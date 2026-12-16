@@ -33,7 +33,7 @@ macro_rules! code_text {
         impl $name {
             /// The stable code text (`"DATABASE_UNREACHABLE"`).
             pub fn text(self) -> &'static str {
-                unimplemented!("API v10 design crate")
+                crate::code_sets::ReasonCode::from(self).text()
             }
         }
 
@@ -45,19 +45,144 @@ macro_rules! code_text {
     )*};
 }
 
+/// The conversions of a catalog of codes: `CodeSet` (its catalog is itself) and `From` into `ReasonCode`.
+macro_rules! catalog_codes {
+    ($($name:ident),* $(,)?) => {$(
+        impl crate::sealed::Sealed for $name {}
+        impl crate::reasons::CodeSet for $name {
+            type Catalog = $name;
+            fn catalog(self) -> $name {
+                self
+            }
+        }
+    )*};
+}
+
+/// `From` a catalog into `ReasonCode`, variant by variant: a variant that `ReasonCode` lacks fails the build.
+macro_rules! into_reason_code {
+    ($name:ident { $($variant:ident),* $(,)? }) => {
+        impl From<$name> for crate::code_sets::ReasonCode {
+            fn from(code: $name) -> crate::code_sets::ReasonCode {
+                match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
+            }
+        }
+    };
+}
+
+/// A catalog that is a part of a wider one (`BuiltInCode` of `FailureCause`): `From` into the wider catalog, variant
+/// by variant.
+macro_rules! code_parts {
+    ($part:ident => $whole:ident { $($variant:ident),* $(,)? }) => {
+        impl From<$part> for crate::code_sets::$whole {
+            fn from(code: $part) -> crate::code_sets::$whole {
+                match code { $($part::$variant => crate::code_sets::$whole::$variant,)* }
+            }
+        }
+    };
+}
+
+/// An exact code set of a call: `CodeSet`, `From` into its catalog and into `ReasonCode` (variant by variant, so a
+/// code that its catalog lacks fails the build), `text()` and `Display`.
+macro_rules! code_set {
+    ($name:ident => $catalog:ident { $($variant:ident),* $(,)? }) => {
+        impl crate::sealed::Sealed for $name {}
+        impl From<$name> for $catalog {
+            fn from(code: $name) -> $catalog {
+                match code { $($name::$variant => $catalog::$variant,)* }
+            }
+        }
+        impl From<$name> for crate::code_sets::ReasonCode {
+            fn from(code: $name) -> crate::code_sets::ReasonCode {
+                match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
+            }
+        }
+        impl crate::reasons::CodeSet for $name {
+            type Catalog = $catalog;
+            fn catalog(self) -> $catalog {
+                self.into()
+            }
+        }
+        impl $name {
+            /// Every code of the set.
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
+        }
+        impl TryFrom<$catalog> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            /// The code as a member of this set. A code that the set does not list is refused with its text.
+            fn try_from(code: $catalog) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                match $name::ALL.iter().copied().find(|member| $catalog::from(*member) == code) {
+                    Some(member) => Ok(member),
+                    None => Err(crate::reasons::CodeOutsideSet {
+                        code: crate::code_sets::ReasonCode::from(code),
+                        set: stringify!($name),
+                    }),
+                }
+            }
+        }
+        impl $name {
+            /// The stable code text (`"DATABASE_UNREACHABLE"`).
+            pub fn text(self) -> &'static str {
+                crate::code_sets::ReasonCode::from(self).text()
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.text())
+            }
+        }
+    };
+}
+
+/// A reason set: `Reason` (each method asks the reason inside), `Display` and `std::error::Error`.
+macro_rules! reason_set {
+    ($name:ident { $($variant:ident),* $(,)? }) => {
+        impl crate::reasons::Reason for $name {
+            fn code(&self) -> crate::code_sets::ReasonCode {
+                match self { $(Self::$variant(reason) => reason.code(),)* }
+            }
+            fn retry(&self) -> crate::reasons::RetryCondition {
+                match self { $(Self::$variant(reason) => reason.retry(),)* }
+            }
+            fn subject(&self) -> &crate::reasons::ReasonSubject {
+                match self { $(Self::$variant(reason) => reason.subject(),)* }
+            }
+            fn detail(&self) -> &str {
+                match self { $(Self::$variant(reason) => reason.detail(),)* }
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}: {}", crate::reasons::Reason::code(self), crate::reasons::Reason::detail(self))
+            }
+        }
+        impl std::error::Error for $name {}
+    };
+}
+
 mod blocking_forms;
 mod client;
-pub mod code_sets;
+mod code_sets;
 mod context;
 mod definitions;
+mod error_codec;
 mod graph;
+mod link;
+mod mirror;
 mod outcomes;
 mod reasons;
+mod refusal_map;
+mod registry;
 mod runs;
 mod testing;
+mod wire;
 
 pub(crate) mod sealed {
     pub trait Sealed {}
+
+    /// The time bound that a [`TimeBound`](crate::TimeBound) holds. The trait is unnameable outside the crate.
+    pub trait BoundSource {
+        fn to_bound(&self) -> crate::registry::Bound;
+    }
 }
 
 /// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
@@ -66,6 +191,7 @@ pub mod blocking {
 }
 
 pub use client::*;
+pub use code_sets::*;
 pub use context::*;
 pub use definitions::*;
 pub use graph::*;

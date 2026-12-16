@@ -25,15 +25,8 @@ use crate::outcomes::{
     SignalOrStartHeld, Signaled, SignaledOrStarted, StartBatchHeld, StartError, StartHeld, Started, StateWaitAnswer,
     UnregisterAnswer, UnregisterError, VersionMoveRecorded, WaitAnswer, WaitError, WorkerStopped,
 };
-use crate::reasons::{
-    WorkflowRunReadReason, LostReply, RepairBySameCall, RunId, SendReason, StartReason, ChangeReadReason, ChangeValueReadReason, CheckLiveReason, DatabaseTimeReason, DrainReason,
-    FeedPositionReason, HealthReason, InvalidConfig,
-    KeyedBatchSendReason, KeyedBatchStartReason, LimitCommandReason, LimitReadReason, ListRunsReason,
-    QueueCommandReason, QueueReadReason, ReadReason, RegisteredWorkflowReason, ReplayTestReason, ReplyReadReason,
-    RunForKeyReason, ScheduleChangeReason, SchedulePauseReason, ScheduleReadReason, ServeReason,
-    TransactionBatchReason, TransactionCallReason, UnblockReason, ValueReadReason, VersionMoveReason,
-    WorkflowCommandReason,
-};
+use crate::code_sets::*;
+use crate::reasons::*;
 use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, Fire, FeedPosition, FeedReadAnswer, FeedStart, HealthReport,
     HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId, QuarantineReason, QueueState,
@@ -461,8 +454,9 @@ impl Config {
 // v10 decision: the list follows the lead decisions of 2026-12-16 (10): no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
 // `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodySourceNotAvailable`, `BodyScanBoundReached`
-// (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. The client-only codes of
-// other clients stay in the list, because the catalog is shared.
+// (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
+// model is in the list of its clients only: Rust has `CancelGraceOnBlockingSharedTask` and
+// `BlockingDurableBodyNeedsPanicUnwind`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,
@@ -546,6 +540,8 @@ pub enum CheckProblemCode {
     /// task panic must not end the process.
     // v10 decision: the panic-strategy check covers every Rust app (lead decision (10)); the model keeps the name.
     BlockingDurableBodyNeedsPanicUnwind,
+    /// The program is built with `panic = "abort"`: a panic of a body ends the process, so horsies cannot record it.
+    PanicStrategyIsAbort,
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     InlineStepOfLimitedTask,
     DurableBodyReadsEnvironment,
@@ -608,10 +604,6 @@ pub enum CheckProblemCode {
     BodyScanBoundReached,
     /// A check input of a graph does not encode, so the builder could not run on it.
     GraphCheckInputDoesNotEncode,
-    /// (Python only) `_ = <horsies call>` discards an outcome without `ignore(..)`.
-    OutcomeDiscardedWithoutIgnore,
-    /// (Python only) A declared error class is final.
-    DeclaredErrorIsFinal,
     /// A cancel grace on a blocking task with `Execution::Shared`: a thread seat cannot be cancelled.
     CancelGraceOnBlockingSharedTask,
 }
@@ -638,8 +630,25 @@ pub enum CheckSeverity {
 pub struct ConfigProblem {
     pub code: CheckProblemCode,
     pub severity: CheckSeverity,
-    pub subject: String,
+    pub subject: CheckSubject,
     pub detail: String,
+}
+
+/// What a problem or a finding of `create`, `check` or the live check is about (a task, a workflow version, a
+/// schedule, a queue, a run limit, a setting), as horsies writes it: `task charge`, `workflow order version 2`,
+/// `schedule nightly`. 1 to 1,024 bytes; a longer text is cut and ends with the truncation mark.
+// v10 decision (lead 2026-12-16, Rust step 2 (10)): one subject type for problems and findings; its text only (the
+// core writes text).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CheckSubject {
+    pub text: String,
+}
+
+impl std::fmt::Display for CheckSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
@@ -719,6 +728,23 @@ impl CallerConnection for StepConnection {
     }
 }
 
+/// The connection of a caller transaction: borrowed from the caller, or owned (a blocking transaction owns the adapter
+/// that runs a blocking connection as an async one).
+#[derive(Debug)]
+pub(crate) enum ConnectionRef<'c, C> {
+    Borrowed(&'c mut C),
+    Owned(C),
+}
+
+impl<C> ConnectionRef<'_, C> {
+    pub(crate) fn get(&mut self) -> &mut C {
+        match self {
+            ConnectionRef::Borrowed(connection) => connection,
+            ConnectionRef::Owned(connection) => connection,
+        }
+    }
+}
+
 /// The caller's own transaction on the horsies database. An unkeyed send, an unkeyed send batch and an unkeyed rerun
 /// are written in it (`…OnCommit`: the run exists if and only if it commits); every other call is held (`…Held`:
 /// horsies applies it after the commit, and `call_answer` reads the apply). There is no `Maybe…`: the caller's commit
@@ -726,78 +752,78 @@ impl CallerConnection for StepConnection {
 /// purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the caller's driver
 /// transaction commits or rolls back, and the borrow ends at the last call.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
-    connection: &'c mut C,
+    connection: ConnectionRef<'c, C>,
 }
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.connection
+        self.connection.get()
     }
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionCallReason> {
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionCallReason> {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
         unimplemented!("API v10 design crate")
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchReason> {
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
         unimplemented!("API v10 design crate")
     }
     /// 1 to 1,000 keyed sends, held.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionBatchReason> {
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionCallReason> {
+    pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionCallReason> {
+    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
         unimplemented!("API v10 design crate")
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalHeld<R>, TransactionCallReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionCallReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         unimplemented!("API v10 design crate")
     }
     /// An unkeyed rerun, written in the transaction.
@@ -810,7 +836,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionCallReason> {
+    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -818,77 +844,77 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
 /// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). Every call writes one outbox row
 /// and is held: horsies relays it after the commit. Nothing is written when the caller rolls back.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
-    connection: &'c mut C,
+    connection: ConnectionRef<'c, C>,
 }
 
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.connection
+        self.connection.get()
     }
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>>, TransactionCallReason> {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionCallReason> {
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, TransactionBatchReason> {
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionBatchReason> {
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionCallReason> {
+    pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionCallReason> {
+    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchReason> {
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalHeld<R>, TransactionCallReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalHeld<R>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionCallReason> {
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, TransactionCallReason> {
+    pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn rerun_keyed<R: RunRef>(
@@ -896,7 +922,7 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionCallReason> {
+    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -992,7 +1018,7 @@ impl RunFilter {
 
 /// Schedules at run time. A schedule is declared in code (`Definitions::schedule`) or made at run time with
 /// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Schedules {
     client: (),
 }
@@ -1011,12 +1037,16 @@ impl Schedules {
     ) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
+    pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<ScheduleRemoveReason>> {
         unimplemented!("API v10 design crate")
     }
+    /// Pauses the schedule: it fires no run until `resume`.
     pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
         unimplemented!("API v10 design crate")
     }
+    /// Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`: the
+    /// newest `catch_up` of them fire once each, oldest first; the older ones are skipped and counted
+    /// (`skipped_before` of the next fire).
     pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
         unimplemented!("API v10 design crate")
     }
@@ -1034,13 +1064,13 @@ impl Schedules {
         from: Option<Timestamp>,
         to: Option<Timestamp>,
         page: PageRequest,
-    ) -> Result<Page<Fire>, ScheduleReadReason> {
+    ) -> Result<Page<Fire>, ScheduleFiresReadReason> {
         unimplemented!("API v10 design crate")
     }
 }
 
 /// Queues at run time.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Queues {
     client: (),
 }
@@ -1073,7 +1103,7 @@ pub enum LimitKey<'a> {
 }
 
 /// Run limits at run time.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Limits {
     client: (),
 }
@@ -1098,13 +1128,13 @@ impl Limits {
         key: LimitKey<'_>,
         role: Option<LimitRole>,
         page: PageRequest,
-    ) -> Result<RunPage, LimitReadReason> {
+    ) -> Result<RunPage, LimitRunsReadReason> {
         unimplemented!("API v10 design crate")
     }
 }
 
 /// The event feed: every run event in transaction order, for registered readers.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Feed {
     client: (),
 }
@@ -1125,7 +1155,7 @@ impl Feed {
     pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> Result<FeedReadAnswer, FeedReadError> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn current_position(&self) -> Result<FeedPosition, FeedPositionReason> {
+    pub async fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -1144,7 +1174,7 @@ impl WebUi {
 }
 
 /// Operator, monitoring and deploy calls.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Ops {
     client: (),
 }
@@ -1154,7 +1184,7 @@ impl Ops {
         unimplemented!("API v10 design crate")
     }
     /// The health checks of the cluster and the live worker snapshots.
-    pub async fn health(&self) -> Result<HealthReport, HealthReason> {
+    pub async fn health(&self) -> Result<HealthReport, OpsReadReason> {
         unimplemented!("API v10 design crate")
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
@@ -1169,11 +1199,11 @@ impl Ops {
     ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn database_time(&self) -> Result<Timestamp, DatabaseTimeReason> {
+    pub async fn database_time(&self) -> Result<Timestamp, OpsReadReason> {
         unimplemented!("API v10 design crate")
     }
     /// The checks of `horsies check --live`: this build against the live database.
-    pub async fn check_live(&self) -> Result<LiveCheckAnswer, CheckLiveReason> {
+    pub async fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
         unimplemented!("API v10 design crate")
     }
     /// Runs this build's durable-function code against the records of its open runs, with no side effect.
@@ -1217,6 +1247,8 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API v10 design crate")
     }
+    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
+    /// cannot wait for I/O).
     pub async fn close(self) {
         unimplemented!("API v10 design crate")
     }
@@ -1252,7 +1284,7 @@ impl Client {
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, SendReason, LostReply<RepairBySameCall>>> {
+    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
         unimplemented!("API v10 design crate")
     }
     /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
@@ -1278,7 +1310,7 @@ impl Client {
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, StartReason, LostReply<RepairBySameCall>>> {
+    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
         unimplemented!("API v10 design crate")
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
@@ -1293,19 +1325,19 @@ impl Client {
         unimplemented!("API v10 design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<Signaled<R>, SignalError<R>> {
+        signal: SignalCall<P, R, K>,
+    ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
         unimplemented!("API v10 design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
         unimplemented!("API v10 design crate")
     }
@@ -1318,7 +1350,7 @@ impl Client {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<KeyedRerun<R>, RerunError<R, R::RerunReason, LostReply<RepairBySameCall>>> {
+    ) -> Result<KeyedRerun<R>, RerunError<R, R::KeyedRerunReason, LostReply<RepairBySameCall>>> {
         unimplemented!("API v10 design crate")
     }
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
@@ -1340,6 +1372,18 @@ impl Client {
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
     pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
+        unimplemented!("API v10 design crate")
+    }
+    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
+    pub(crate) fn transaction_owned<'c, C: CallerConnection>(&self, connection: C) -> CallerTransaction<'c, C> {
+        unimplemented!("API v10 design crate")
+    }
+    /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
+    pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
+        &self,
+        connection: C,
+        app_database: &str,
+    ) -> OutboxTransaction<'c, C> {
         unimplemented!("API v10 design crate")
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
@@ -1372,7 +1416,7 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, ReadReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
         unimplemented!("API v10 design crate")
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
@@ -1381,7 +1425,7 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, ChangeReadReason> {
+    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
         unimplemented!("API v10 design crate")
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
@@ -1390,7 +1434,7 @@ impl Client {
         run: &R,
         value: PublishedValue<V>,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, ValueReadReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitReason> {
         unimplemented!("API v10 design crate")
     }
     /// Waits up to `max_wait` for the next published value after `after`.
@@ -1400,7 +1444,7 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, ChangeValueReadReason> {
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
         unimplemented!("API v10 design crate")
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
@@ -1408,7 +1452,7 @@ impl Client {
         &self,
         signaled: &Signaled<R>,
         max_wait: Duration,
-    ) -> Result<ReplyWaitAnswer<R>, ReplyReadReason> {
+    ) -> Result<ReplyWaitAnswer<R>, ReplyWaitReason> {
         unimplemented!("API v10 design crate")
     }
     /// Waits for live output chunks after `after` (`None`: chunk 1 of the newest attempt). Chunk numbers start again
@@ -1418,7 +1462,7 @@ impl Client {
         run: &TaskRunRef<In, T, E>,
         after: Option<OutputPosition>,
         max_wait: Duration,
-    ) -> Result<OutputWaitAnswer, ValueReadReason> {
+    ) -> Result<OutputWaitAnswer, OutputWaitReason> {
         unimplemented!("API v10 design crate")
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
@@ -1433,7 +1477,7 @@ impl Client {
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, ValueReadReason> {
+    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
         unimplemented!("API v10 design crate")
     }
     /// The attempts of a task run, in attempt order.
@@ -1465,7 +1509,7 @@ impl Client {
         unimplemented!("API v10 design crate")
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
-    pub async fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, ReadReason> {
+    pub async fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
         unimplemented!("API v10 design crate")
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
@@ -1509,7 +1553,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, CommandError<WorkflowCommandReason>> {
+    ) -> Result<EndRequestAnswer, CommandError<RequestEndReason>> {
         unimplemented!("API v10 design crate")
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.

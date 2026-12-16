@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use crate::definitions::BuiltInCode;
+use crate::code_sets::*;
 use crate::runs::{FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId};
 
 /// What must change before a second try of the same call can work. Each value has one meaning. A `match` on it has
@@ -41,7 +41,17 @@ pub enum RetryCondition {
 impl RetryCondition {
     /// The stable text (`"LATER"`).
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        match self {
+            Self::AfterCallChange => "AFTER_CALL_CHANGE",
+            Self::Never => "NEVER",
+            Self::AfterDeploymentChange => "AFTER_DEPLOYMENT_CHANGE",
+            Self::Later => "LATER",
+            Self::AfterTargetStateChange => "AFTER_TARGET_STATE_CHANGE",
+            Self::OnlyAsRepeat => "ONLY_AS_REPEAT",
+            Self::SameCallAgain => "SAME_CALL_AGAIN",
+            Self::ReconcileByIds => "RECONCILE_BY_IDS",
+            Self::AfterCallerTransactionRestart => "AFTER_CALLER_TRANSACTION_RESTART",
+        }
     }
 }
 
@@ -189,18 +199,13 @@ pub enum InvalidCallCode {
     TextOfAnotherDefinition,
     SignalNotDeclared,
     PublishedValueNotDeclared,
-    CallerTransactionNotOpen,
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
     TestDatabaseInUse,
     DurationOverMaximum,
-    TimeZonePresent,
-    TextOfAnotherList,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
-    NoNodeNamed,
-    GraphBuildRefused,
     AppDatabaseNotInConfig,
     CursorOfAnotherList,
     KeyRepeatedInBatch,
@@ -221,93 +226,10 @@ pub enum InvalidCallCode {
     DurationNotWholeMicroseconds,
 }
 
-/// Every reason code. A coded reason class carries a code of its own catalog (`Transient`, `Deploy`, `InvalidCall`,
-/// `SystemFailure`, `Cancelled`, `DeadlinePassed`); every other reason has one code.
-///
-/// Compared with v9: `OutcomeUnknown` and `OutcomeUnknownCallAgain` became `LostReply` (the reason of the `Maybe…`
-/// outcomes); `KeyConflict` and `ScheduleNameTaken` are answers, not reasons; `SignalRefusedWorkflowRunEnded` became
-/// `RunAlreadyEnded`; `GraphRunRefusesEndRequest` and `VersionMoveOfGraphRun` are gone, because a graph run has its
-/// own ref type; `SignalAlreadyReplied` is a defect (a panic); `AttemptLostClaim`, `OutputAfterLimit` and
-/// `InlineStepHasNoOutput` are gone, because `publish` and `output.write` give no outcome. `InvalidConfig`,
-/// `BatchItemKeyConflict` and the ends of a step or a run that did not complete are new.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReasonCode {
-    Transient(TransientCode),
-    Deploy(DeployCode),
-    InvalidCall(InvalidCallCode),
-    SystemFailure(FailureCause),
-    Cancelled(CancelCause),
-    DeadlinePassed(DeadlineCause),
-    InvalidConfig,
-    LostReply,
-    OutcomeUnknowable,
-    CallerTransactionFailed,
-    ApplyRefused,
-    RunLimitFull,
-    RunNotFound,
-    RunDroppedByRetention,
-    RunNotFoundMayStillCommit,
-    RunOfAnotherDefinition,
-    RunAlreadyEnded,
-    SignalRefusedWorkflowRunEnding,
-    SignalBufferFull,
-    SignalDedupKeyConflict,
-    CommandNotAllowedInState,
-    CancelRefusedTaskRunning,
-    TaskRunIsStepOfWorkflowRun,
-    CommandOnOwnRun,
-    NotQuarantined,
-    QuarantineNotCurrent,
-    VersionMoveChangesRunLimit,
-    VersionMoveDropsBufferedSignal,
-    ValueErased,
-    IdRangeClosed,
-    BatchItemRefused,
-    BatchItemKeyConflict,
-    BatchItemRunLimitFull,
-    RepeatRefusedFirstCallNotCommitted,
-    RerunSourceIsChild,
-    RerunRefusedSourceCompleted,
-    RerunRefusedSourceNotEnded,
-    KeyRunEnding,
-    KeyRunEndedInsideWindow,
-    KeyRunEndedKeyKeptForever,
-    TokenOfAnotherRun,
-    WaitTargetRunsInsideWakeUp,
-    NewSegmentWithOpenSteps,
-    FireTimeTakenByAnotherRun,
-    ScheduleOwnedByCode,
-    ScheduleWasRemoved,
-    StepNotInGraph,
-    StepNotRecordedYet,
-    GraphNotBuiltYet,
-    FeedGap,
-    FeedReaderNotRegistered,
-    FeedPositionAheadOfReader,
-    WorkerNotFound,
-    WorkerAlreadyDeclaredDead,
-    StepLimitReached,
-    EndJoinNotMet,
-    NodeSkipped,
-    ChildStepReleased,
-}
+code_text!(TransientCode, DeployCode, InvalidCallCode, CancelCause, DeadlineCause);
 
-impl ReasonCode {
-    /// The stable code text (`"RUN_NOT_FOUND"`, `"DATABASE_UNREACHABLE"`).
-    pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
-    }
-}
-
-code_text!(TransientCode, DeployCode, InvalidCallCode, FailureCause, CancelCause, DeadlineCause);
-
-impl fmt::Display for ReasonCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.text())
-    }
-}
-
-/// The call that a reason names, and the call whose next reply a test runtime loses.
+/// The call that a reason names, and the call whose next reply a test runtime loses. A refusal of `create` or
+/// `check` names `Create` or `Check`, never `Parse`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallName {
     Send,
@@ -370,6 +292,8 @@ pub enum CallName {
     CheckLive,
     ReplayTest,
     Serve,
+    Create,
+    Check,
     Parse,
     TestRuntime,
 }
@@ -450,60 +374,102 @@ pub trait Reason: fmt::Debug + fmt::Display {
     fn detail(&self) -> &str;
 }
 
+/// A closed set of codes of one coded reason class: a catalog (`TransientCode`) or the exact codes that one call can
+/// give (`SendTransient`). Each converts into its catalog and into [`ReasonCode`]. Sealed: only horsies defines one.
+pub trait CodeSet: Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed {
+    /// The catalog of the class (`TransientCode` for `SendTransient`).
+    type Catalog;
+    /// The code as a member of its catalog.
+    fn catalog(self) -> Self::Catalog;
+}
+
+/// A code that a call cannot give: the core gave a code that the exact code set of the call does not list. It is a
+/// defect of the core or of the model, never an answer of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeOutsideSet {
+    /// The code that the core gave.
+    pub code: ReasonCode,
+    /// The exact code set that does not list it.
+    pub set: &'static str,
+}
+
+impl fmt::Display for CodeOutsideSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the code {} is outside the code set {}", self.code, self.set)
+    }
+}
+
+impl std::error::Error for CodeOutsideSet {}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The three infrastructure kinds
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The database could not serve the call. Nothing was written. The same call later can work.
+/// The database could not serve the call. Nothing was written. The same call later can work. `C`: the exact codes
+/// of the call (`SendTransient`); the default is the whole catalog.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct TransientError {
-    pub code: TransientCode,
+pub struct TransientError<C = TransientCode> {
+    pub code: C,
     pub subject: ReasonSubject,
     pub detail: String,
 }
 
-/// The call is right, but the deployment is not ready for it. Nothing was written.
+/// The call is right, but the deployment is not ready for it. Nothing was written. `C`: the exact codes of the call.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct DeployError {
-    pub code: DeployCode,
+pub struct DeployError<C = DeployCode> {
+    pub code: C,
     pub subject: ReasonSubject,
     pub detail: String,
 }
 
-/// A value of the call is refused at the boundary. Nothing was written. `field` names the argument.
+/// A value of the call is refused at the boundary. Nothing was written. `field` names the argument. `C`: the exact
+/// codes of the call.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct InvalidCall {
-    pub code: InvalidCallCode,
+pub struct InvalidCall<C = InvalidCallCode> {
+    pub code: C,
     pub field: String,
     pub subject: ReasonSubject,
     pub detail: String,
 }
 
 macro_rules! reason_kind {
-    ($($name:ident: $variant:ident => $retry:ident),* $(,)?) => {$(
-        impl Reason for $name {
-            fn code(&self) -> ReasonCode { ReasonCode::$variant(self.code) }
+    ($($name:ident => $retry:ident),* $(,)?) => {$(
+        impl<C: CodeSet> Reason for $name<C> {
+            fn code(&self) -> ReasonCode { self.code.into() }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
             fn detail(&self) -> &str { &self.detail }
         }
-        impl fmt::Display for $name {
+        impl<C: CodeSet> fmt::Display for $name<C> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}: {}", Reason::code(self), self.detail)
+                write!(f, "{}: {}", self.code, self.detail)
             }
         }
-        impl std::error::Error for $name {}
+        impl<C: CodeSet> std::error::Error for $name<C> {}
     )*};
 }
 
-reason_kind!(
-    TransientError: Transient => Later,
-    DeployError: Deploy => AfterDeploymentChange,
-    InvalidCall: InvalidCall => AfterCallChange,
-);
+reason_kind!(TransientError => Later, DeployError => AfterDeploymentChange, InvalidCall => AfterCallChange);
+
+macro_rules! narrow_reason {
+    ($($name:ident { $($field:ident),* }),* $(,)?) => {$(
+        impl<C: CodeSet> $name<C> {
+            /// The same reason with a code of a narrower set. A code that the narrower set does not list gives the
+            /// reason back unchanged.
+            pub(crate) fn narrow<N: CodeSet + TryFrom<C>>(self) -> Result<$name<N>, $name<C>> {
+                match N::try_from(self.code) {
+                    Ok(code) => Ok($name { code, $($field: self.$field,)* subject: self.subject, detail: self.detail }),
+                    Err(_) => Err(self),
+                }
+            }
+        }
+    )*};
+}
+
+narrow_reason!(TransientError {}, DeployError {}, InvalidCall { field });
 
 /// `create`, `check` or a test runtime found problems in the configuration or the definitions. `problems` lists every
 /// item found: at least one with `CheckSeverity::Problem`, and the findings (`CheckSeverity::Finding`) of the same
@@ -539,18 +505,11 @@ impl fmt::Display for InvalidConfig {
 
 impl std::error::Error for InvalidConfig {}
 
-/// The database cause of a failed statement on the caller's connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallerStatementCause {
-    Transient(TransientCode),
-    Deploy(DeployCode),
-}
-
 /// Why the apply of a deferred call was refused outside the domain reasons: the deployment or the call check.
 #[derive(Debug, Clone)]
 pub enum ApplyRefusedCause {
-    DeployError(DeployError),
-    InvalidCall(InvalidCall),
+    DeployError(DeployError<ApplyRefusedDeploy>),
+    InvalidCall(InvalidCall<ApplyRefusedInvalid>),
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -680,17 +639,59 @@ domain_reasons! {
     /// `call_answer` reads. Reconcile by `run_ids` (empty for a lost command that names no run: read the command's
     /// `subject`).
     OutcomeUnknowable { run_ids: Vec<RunId> } => ReconcileByIds;
-    /// A statement failed on the caller's connection. The transaction can only roll back now; run it again.
-    CallerTransactionFailed { cause: CallerStatementCause } => AfterCallerTransactionRestart;
+}
+
+/// A statement failed on the caller's connection. The transaction can only roll back now; run it again. `C`: the exact
+/// causes of the call (`TxSendCallerCause`); the default is every transient and deployment code.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CallerTransactionFailed<C = CallerStatementCause> {
+    pub cause: C,
+    pub subject: ReasonSubject,
+    pub detail: String,
+}
+
+impl<C: CodeSet> Reason for CallerTransactionFailed<C> {
+    fn code(&self) -> ReasonCode {
+        ReasonCode::CallerTransactionFailed
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::AfterCallerTransactionRestart
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}: {}", ReasonCode::CallerTransactionFailed, self.cause, self.detail)
+    }
+}
+
+impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
+
+impl<C: CodeSet> CallerTransactionFailed<C> {
+    /// The same reason with a cause of a narrower set. A cause that the narrower set does not list gives the reason
+    /// back unchanged.
+    pub(crate) fn narrow<N: CodeSet + TryFrom<C>>(self) -> Result<CallerTransactionFailed<N>, CallerTransactionFailed<C>> {
+        match N::try_from(self.cause) {
+            Ok(cause) => Ok(CallerTransactionFailed { cause, subject: self.subject, detail: self.detail }),
+            Err(_) => Err(self),
+        }
+    }
 }
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
 /// follows the key: `SameCallAgain` when the same call again is safe (a key, a dedup key, a schedule name, a
 /// command), `OnlyAsRepeat` when it is not (only `app.repeat(maybe)` with the same run id).
 ///
-/// `K` says how the lost write is repaired, by type: [`RepairByRepeat`] (a write with no key, and a signal, whose
-/// dedup key is a value) or [`RepairBySameCall`] (a keyed write, a command, a schedule write, a feed write). Only a
-/// maybe with `LostReply<RepairByRepeat>` is [`Repeatable`](crate::Repeatable).
+/// `K` says how the lost write is repaired, by type: [`RepairByRepeat`] (a write with no key, a signal with no dedup
+/// key) or [`RepairBySameCall`] (a keyed write, a signal with a dedup key, a command, a schedule write, a feed write).
+/// Only a maybe with `LostReply<RepairByRepeat>` is [`Repeatable`](crate::Repeatable).
 // v10 decision (lead 2026-12-16 (9): repeat is typed per maybe kind; a keyed maybe has no repeat): the marker `K`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -701,13 +702,28 @@ pub struct LostReply<K = RepairByRepeat> {
     repair: std::marker::PhantomData<fn() -> K>,
 }
 
-/// The repair of a lost write with no key (and of a signal): `app.repeat(maybe)` with the same run id.
+impl<K> LostReply<K> {
+    /// A lost reply with its retry value. Only the base layer makes one, from a core refusal.
+    pub(crate) fn new(subject: ReasonSubject, detail: String, retry: RetryCondition) -> LostReply<K> {
+        LostReply { subject, detail, retry, repair: std::marker::PhantomData }
+    }
+}
+
+/// The repair of a lost write with no key (a signal with no dedup key too): `app.repeat(maybe)` with the same run id.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairByRepeat;
 
-/// The repair of a lost keyed write, command, schedule write or feed write: the same call again.
+/// The repair of a lost keyed write (a signal with a dedup key too), command, schedule write or feed write: the same
+/// call again.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairBySameCall;
+
+/// The two repairs of a lost write: [`RepairByRepeat`] and [`RepairBySameCall`]. Sealed.
+pub trait LostReplyRepair: fmt::Debug + crate::sealed::Sealed {}
+impl crate::sealed::Sealed for RepairByRepeat {}
+impl crate::sealed::Sealed for RepairBySameCall {}
+impl LostReplyRepair for RepairByRepeat {}
+impl LostReplyRepair for RepairBySameCall {}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {
@@ -736,15 +752,6 @@ impl<K: fmt::Debug> std::error::Error for LostReply<K> {}
 // The ends of a step or a run that did not complete: the reasons of `NotCompleted`. They cross the wire in a node
 // outcome and in an end hook input, so they are values.
 // ---------------------------------------------------------------------------------------------------------------------
-
-/// Why a run failed when its code returned no declared error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FailureCause {
-    /// horsies ended the run with a built-in code (a task run, or a workflow run with `ResultTooLarge`).
-    BuiltIn(BuiltInCode),
-    FailedByOperator,
-    FailedByRun,
-}
 
 /// Why a run ended cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -785,14 +792,14 @@ macro_rules! end_reasons {
             pub detail: String,
         }
         impl Reason for $name {
-            fn code(&self) -> ReasonCode { end_reason_code!($name, self) }
+            fn code(&self) -> ReasonCode { ReasonCode::$name }
             fn retry(&self) -> RetryCondition { RetryCondition::$retry }
             fn subject(&self) -> &ReasonSubject { &self.subject }
             fn detail(&self) -> &str { &self.detail }
         }
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}: {}", Reason::code(self), self.detail)
+                write!(f, "{}: {}", ReasonCode::$name, self.detail)
             }
         }
         impl std::error::Error for $name {}
@@ -809,21 +816,53 @@ macro_rules! end_reasons {
     )*};
 }
 
-/// A coded end class takes the code of its cause; the other end reasons have one code.
-macro_rules! end_reason_code {
-    (SystemFailure, $reason:expr) => { ReasonCode::SystemFailure($reason.cause) };
-    (Cancelled, $reason:expr) => { ReasonCode::Cancelled($reason.cause) };
-    (DeadlinePassed, $reason:expr) => { ReasonCode::DeadlinePassed($reason.cause) };
-    ($name:ident, $reason:expr) => { ReasonCode::$name };
+/// A coded end class: its code is one of the code set `C` (the exact codes of the run's or the step's kind).
+macro_rules! coded_end_reasons {
+    ($($(#[$doc:meta])* $name:ident<$default:ident> { $($field:ident: $ty:ty),* $(,)? };)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone)]
+        #[non_exhaustive]
+        pub struct $name<C = $default> {
+            pub code: C,
+            $(pub $field: $ty,)*
+            pub subject: ReasonSubject,
+            pub detail: String,
+        }
+        impl<C: CodeSet> Reason for $name<C> {
+            fn code(&self) -> ReasonCode { self.code.into() }
+            fn retry(&self) -> RetryCondition { RetryCondition::Never }
+            fn subject(&self) -> &ReasonSubject { &self.subject }
+            fn detail(&self) -> &str { &self.detail }
+        }
+        impl<C: CodeSet> fmt::Display for $name<C> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}: {}", self.code, self.detail)
+            }
+        }
+        impl<C: CodeSet> std::error::Error for $name<C> {}
+        impl<C> serde::Serialize for $name<C> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        unimplemented!("wire form of this type is not built")
+    }
+}
+        impl<'de, C> serde::Deserialize<'de> for $name<C> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        unimplemented!("wire form of this type is not built")
+    }
+}
+    )*};
+}
+
+coded_end_reasons! {
+    /// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
+    SystemFailure<FailureCause> { ended_at: Timestamp };
+    /// The step or run ended cancelled. Work done before the stop stays done; horsies undoes nothing.
+    Cancelled<CancelCause> { ended_at: Timestamp };
+    /// The deadline passed before the step or run ended.
+    DeadlinePassed<DeadlineCause> { ended_at: Timestamp };
 }
 
 end_reasons! {
-    /// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
-    SystemFailure { cause: FailureCause, ended_at: Timestamp } => Never;
-    /// The step or run ended cancelled. Work done before the stop stays done; horsies undoes nothing.
-    Cancelled { cause: CancelCause, ended_at: Timestamp } => Never;
-    /// The deadline passed before the step or run ended.
-    DeadlinePassed { cause: DeadlineCause, ended_at: Timestamp } => Never;
     /// (graph run) Every node ended and the end join did not hold. `not_completed`: the node ids that it needed and
     /// that did not complete, in end order (at most 100); `total` counts all of them.
     EndJoinNotMet { not_completed: Vec<String>, total: u32, ended_at: Timestamp } => Never;
@@ -835,282 +874,107 @@ end_reasons! {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Reason sets: one closed enum per call. Each set lists what its call can give, and nothing else.
+// Reason sets: generated into code_sets.rs (`tools/gen_code_sets.py`), one closed enum per failure fact of a call.
 // ---------------------------------------------------------------------------------------------------------------------
 
-macro_rules! reason_set {
-    ($($(#[$doc:meta])* $name:ident { $($variant:ident),* $(,)? })*) => {$(
-        $(#[$doc])*
-        #[derive(Debug, Clone)]
-        pub enum $name {
-            $($variant($variant),)*
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_sets::{exact_code_sets, SendTransient, REASON_SET_USES};
+
+    fn subject() -> ReasonSubject {
+        ReasonSubject { call: CallName::Send, target: None }
+    }
+
+    #[test]
+    fn every_reason_code_has_one_distinct_screaming_snake_text() {
+        let mut seen = std::collections::HashSet::new();
+        for code in ReasonCode::ALL {
+            let text = code.text();
+            assert!(text.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()), "{text}");
+            assert!(seen.insert(text), "two codes have the text {text}");
         }
-        impl Reason for $name {
-            fn code(&self) -> ReasonCode { match self { $(Self::$variant(reason) => reason.code(),)* } }
-            fn retry(&self) -> RetryCondition { match self { $(Self::$variant(reason) => reason.retry(),)* } }
-            fn subject(&self) -> &ReasonSubject { match self { $(Self::$variant(reason) => reason.subject(),)* } }
-            fn detail(&self) -> &str { match self { $(Self::$variant(reason) => reason.detail(),)* } }
-        }
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}: {}", self.code(), self.detail())
+    }
+
+    #[test]
+    fn every_code_of_the_core_text_matches_the_flat_code_text() {
+        // A code that the core lists has the text of the flat code: no code is renamed between the two.
+        for code in ReasonCode::ALL {
+            if let Some(core) = crate::mirror::reason_code_to_core(*code) {
+                assert_eq!(horsies_core::catalog::CodeEnum::wire_value(&core), code.text());
             }
         }
-        impl std::error::Error for $name {}
-    )*};
-}
+    }
 
-reason_set! {
+    #[test]
+    fn every_exact_code_set_lists_each_code_once_and_names_a_known_code() {
+        let sets = exact_code_sets();
+        assert!(sets.len() > 80);
+        for (name, codes) in sets {
+            assert!(!codes.is_empty(), "{name} is empty");
+            let unique: std::collections::HashSet<_> = codes.iter().collect();
+            assert_eq!(unique.len(), codes.len(), "{name} lists a code twice");
+            for code in codes {
+                assert!(ReasonCode::ALL.contains(&code), "{name}: {code:?}");
+            }
+        }
+    }
 
-    // --- Sends, starts, batches, signals, reruns and repeats of the client and of a task body's no-wait app
+    #[test]
+    fn a_code_of_the_catalog_in_the_exact_set_narrows() {
+        let narrowed = SendTransient::try_from(TransientCode::DatabaseUnreachable);
+        assert_eq!(narrowed, Ok(SendTransient::DatabaseUnreachable));
+    }
 
-    /// `send`, `send_keyed`: why nothing was sent.
-    SendReason { InvalidCall, RunLimitFull, DeployError, TransientError }
-    /// `start`, `start_keyed`: why nothing was started.
-    StartReason { InvalidCall, RunLimitFull, DeployError, TransientError }
-    /// `send_batch`: why no item was sent.
-    BatchSendReason { BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError }
-    /// `send_batch_keyed`: why no item was sent.
-    KeyedBatchSendReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError }
-    /// `start_batch`: why no item was started.
-    BatchStartReason { BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError }
-    /// `start_batch_keyed`: why no item was started.
-    KeyedBatchStartReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError }
-    /// `signal`: why the signal was not written. An ended run gives `RunAlreadyEnded`.
-    SignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError }
-    /// `signal_or_start`: why nothing was signaled and nothing was started.
-    SignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError }
-    /// `rerun`, `rerun_keyed` of a task run: why no rerun was made.
-    TaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `rerun`, `rerun_keyed` of a workflow run: why no rerun was made.
-    WorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `repeat` of a `MaybeSent`: the first call did not commit, and the same request now was refused.
-    RepeatSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, DeployError, TransientError }
-    /// `repeat` of a `MaybeBatchSent`.
-    RepeatBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRunLimitFull, DeployError, TransientError }
-    /// `repeat` of a `MaybeStarted`.
-    RepeatStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, DeployError, TransientError }
-    /// `repeat` of a `MaybeBatchStarted`.
-    RepeatBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRunLimitFull, DeployError, TransientError }
-    /// `repeat` of a `MaybeSignaled`.
-    RepeatSignalReason { RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, DeployError, TransientError }
-    /// `repeat` of the `MaybeRerun` of a task run.
-    RepeatTaskRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError, TransientError }
-    /// `repeat` of the `MaybeRerun` of a workflow run.
-    RepeatWorkflowRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError, TransientError }
-    /// The reason of a `Maybe…` that `repeat` gives: its reply was lost too, or no call can tell (retention removed the record).
-    MaybeReason { LostReply, OutcomeUnknowable }
-    /// `run_for_key`: why the key was not read.
-    RunForKeyReason { InvalidCall, DeployError, TransientError }
+    #[test]
+    fn a_code_of_the_catalog_outside_the_exact_set_is_refused_with_its_code_and_the_set() {
+        let refused = SendTransient::try_from(TransientCode::AppDatabaseUnreachable);
+        assert_eq!(
+            refused,
+            Err(CodeOutsideSet { code: ReasonCode::AppDatabaseUnreachable, set: "SendTransient" })
+        );
+    }
 
-    // --- Commands of the client
+    #[test]
+    fn an_exact_code_widens_to_the_catalog_and_to_the_flat_code_with_one_text() {
+        let code = SendTransient::DatabaseConnectionLost;
+        assert_eq!(TransientCode::from(code), TransientCode::DatabaseConnectionLost);
+        assert_eq!(ReasonCode::from(code), ReasonCode::DatabaseConnectionLost);
+        assert_eq!(code.to_string(), "DATABASE_CONNECTION_LOST");
+        assert_eq!(TransientCode::DatabaseConnectionLost.text(), "DATABASE_CONNECTION_LOST");
+    }
 
-    /// `cancel` of a task run.
-    TaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `cancel` of a workflow run, `pause`, `resume`, `fail`, `request_end`.
-    WorkflowCommandReason { CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `unblock`.
-    UnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `move_to_version` (durable-function runs only, so no graph refusal).
-    VersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
+    #[test]
+    fn a_coded_reason_gives_the_flat_code_of_its_exact_code() {
+        let reason = TransientError { code: SendTransient::DatabaseUnreachable, subject: subject(), detail: "x".into() };
+        assert_eq!(reason.code(), ReasonCode::DatabaseUnreachable);
+        assert_eq!(reason.retry(), RetryCondition::Later);
+        assert_eq!(reason.to_string(), "DATABASE_UNREACHABLE: x");
+    }
 
-    // --- Commands of a task body's no-wait app: as the client, and `CommandOnOwnRun`
+    #[test]
+    fn narrowing_a_reason_keeps_its_subject_and_detail_and_gives_a_refused_reason_back() {
+        let wide = TransientError { code: TransientCode::DatabaseUnreachable, subject: subject(), detail: "d".into() };
+        let narrow: TransientError<SendTransient> = wide.narrow().expect("in the set");
+        assert_eq!(narrow.detail, "d");
+        let outside = TransientError { code: TransientCode::AppDatabaseUnreachable, subject: subject(), detail: "e".into() };
+        let back = outside.narrow::<SendTransient>().expect_err("outside the set");
+        assert_eq!(back.detail, "e");
+    }
 
-    /// `attempt.app().cancel` of a task run.
-    NoWaitTaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `attempt.app()` workflow commands: `cancel`, `pause`, `resume`, `fail`, `request_end`.
-    NoWaitWorkflowCommandReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `attempt.app().unblock`.
-    NoWaitUnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `attempt.app().move_to_version`.
-    NoWaitVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
+    #[test]
+    fn the_retry_text_is_the_stable_text_of_each_condition() {
+        assert_eq!(RetryCondition::AfterCallerTransactionRestart.text(), "AFTER_CALLER_TRANSACTION_RESTART");
+        assert_eq!(RetryCondition::Never.to_string(), "NEVER");
+    }
 
-    // --- Recorded calls of a durable body: a replay gives the recorded answer, so no lost reply, no deployment and no
-    // --- transient reason (a deployment cause quarantines the run instead)
-
-    /// `ctx.send`, `ctx.send_keyed`.
-    RecordedSendReason { InvalidCall, RunLimitFull }
-    /// `ctx.start`, `ctx.start_keyed`.
-    RecordedStartReason { InvalidCall, RunLimitFull }
-    /// `ctx.signal`.
-    RecordedSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall }
-    /// `ctx.signal_or_start`.
-    RecordedSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall }
-    /// `ctx.state`.
-    RecordedReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ctx.published`.
-    RecordedValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall }
-    /// `ctx.cancel` of a task run.
-    RecordedTaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ctx` workflow commands: `cancel`, `pause`, `resume`, `fail`, `request_end`.
-    RecordedWorkflowCommandReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ctx.unblock`.
-    RecordedUnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ctx.move_to_version`.
-    RecordedVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::end` of a task run: why its end was not read.
-    ChangeOfTaskEndReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::end` of a workflow run.
-    ChangeOfWorkflowEndReason { ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::state`.
-    ChangeOfStateReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::state_after`.
-    ChangeOfStateAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::published`.
-    ChangeOfPublishedReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::published_after`.
-    ChangeOfPublishedAfterReason { TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall }
-    /// `ChangeOf::reply`.
-    ChangeOfReplyReason { RunDroppedByRetention, ValueErased }
-
-    // --- Reads and waits
-
-    /// `state`, `attempts`, `history`, `steps` of a durable-function run, `end_hooks` of a run, `wait_change`: why the run was not read.
-    ReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `workflow_run`: why the run of the id was not read.
-    WorkflowRunReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, DeployError, TransientError }
-    /// `input`, `published`, `wait_published`, `wait_output`, and `NotRead` of `wait`: why the value was not read.
-    ValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError }
-    /// `wait_change_after`.
-    ChangeReadReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `wait_published_after`.
-    ChangeValueReadReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError }
-    /// `wait_reply`: why the reply was not read.
-    ReplyReadReason { RunDroppedByRetention, ValueErased, InvalidCall, DeployError, TransientError }
-    /// `steps` of a graph run.
-    GraphStepsReadReason { GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `step` of a durable-function run.
-    DurableStepReadReason { StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError }
-    /// `step` (a node) of a graph run.
-    GraphStepReadReason { StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError }
-    /// `step_end_hooks` of a durable-function run: it reads no value, so no `ValueErased`.
-    DurableStepEndHooksReadReason { StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `step_end_hooks` (a node) of a graph run.
-    GraphStepEndHooksReadReason { StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError }
-    /// `attempt.read_published`: the task run's own published value.
-    AttemptReadReason { ValueErased, InvalidCall, DeployError, TransientError }
-
-    // --- Caller transactions: no `Maybe…`, the commit of the caller decides. After a failed call the transaction can
-    // --- only roll back
-
-    /// `tx.send`, `tx.send_keyed`, `tx.start`, `tx.start_keyed`, `tx.signal`, `tx.signal_or_start`, `tx.rerun_keyed`, and the calls of an outbox transaction except the batches and the reruns.
-    TransactionCallReason { CallerTransactionFailed, InvalidCall, DeployError, TransientError }
-    /// The batches of a caller or outbox transaction (a run limit decides at the apply, never in the caller transaction).
-    TransactionBatchReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError, TransientError }
-    /// `tx.rerun` of a task run (written in the caller transaction).
-    TransactionTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError, TransientError }
-    /// `tx.rerun` of a workflow run (written in the caller transaction).
-    TransactionWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError, TransientError }
-
-    // --- The apply of a held call, as `call_answer` reads it: the call was checked when it was held, so these reasons
-    // --- carry no call-time codes
-
-    /// A held send or keyed send.
-    HeldSendReason { RunLimitFull, IdRangeClosed, ApplyRefused }
-    /// A held send batch.
-    HeldBatchSendReason { BatchItemRunLimitFull, IdRangeClosed, ApplyRefused }
-    /// A held keyed send batch.
-    HeldKeyedBatchSendReason { BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ApplyRefused }
-    /// A held start or keyed start.
-    HeldStartReason { RunLimitFull, IdRangeClosed, ApplyRefused }
-    /// A held start batch.
-    HeldBatchStartReason { BatchItemRunLimitFull, IdRangeClosed, ApplyRefused }
-    /// A held keyed start batch.
-    HeldKeyedBatchStartReason { BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ApplyRefused }
-    /// A held signal: it finds its run at the apply.
-    HeldSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused }
-    /// A held `signal_or_start`.
-    HeldSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused }
-    /// A held rerun or keyed rerun.
-    HeldRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused }
-    /// `call_answer`: why the answer of the held call was not read.
-    CallAnswerReadReason { InvalidCall, DeployError, TransientError }
-
-    // --- Schedules, queues, limits, the feed, operations, the client
-
-    /// `schedules().create`: why nothing was created.
-    ScheduleCreateReason { InvalidCall, DeployError, TransientError }
-    /// `schedules().change`, `schedules().remove`.
-    ScheduleChangeReason { ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError }
-    /// `schedules().pause`, `schedules().resume`.
-    SchedulePauseReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError }
-    /// `schedules().fire`: why the fire time made no run.
-    ScheduleFireReason { FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, InvalidCall, DeployError, TransientError }
-    /// `schedules().state`, `schedules().fires`.
-    ScheduleReadReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError }
-    /// `queues().state`.
-    QueueReadReason { InvalidCall, DeployError, TransientError }
-    /// `queues().pause`, `queues().resume`.
-    QueueCommandReason { InvalidCall, DeployError, TransientError }
-    /// `limits().state`, `limits().list_runs`.
-    LimitReadReason { InvalidCall, DeployError, TransientError }
-    /// `limits().set_max_open`.
-    LimitCommandReason { InvalidCall, DeployError, TransientError }
-    /// `feed().register`.
-    FeedRegisterReason { InvalidCall, DeployError, TransientError }
-    /// `feed().unregister`.
-    FeedUnregisterReason { InvalidCall, DeployError, TransientError }
-    /// `feed().read`.
-    FeedReadReason { FeedGap, FeedReaderNotRegistered, FeedPositionAheadOfReader, InvalidCall, DeployError, TransientError }
-    /// `feed().current_position`.
-    FeedPositionReason { DeployError, TransientError }
-    /// `ops().list_runs`.
-    ListRunsReason { InvalidCall, DeployError, TransientError }
-    /// `ops().health`.
-    HealthReason { DeployError, TransientError }
-    /// `ops().drain_worker`.
-    DrainReason { WorkerNotFound, WorkerAlreadyDeclaredDead, InvalidCall, DeployError, TransientError }
-    /// `ops().registered_workflow`.
-    RegisteredWorkflowReason { InvalidCall, DeployError, TransientError }
-    /// `ops().database_time`.
-    DatabaseTimeReason { DeployError, TransientError }
-    /// `ops().check_live`: why the live check did not run.
-    CheckLiveReason { DeployError, TransientError }
-    /// `ops().replay_test`: why no run was tested.
-    ReplayTestReason { InvalidCall, DeployError, TransientError }
-    /// `serve`: why the worker did not serve. A start that the deployment cannot give is a `DeployError` whose code names the cause (the registry, the served queues, the placement of the worker and its children, the session URL).
-    ServeReason { InvalidCall, DeployError, TransientError }
-
-    // --- The test runtime
-
-    /// `TestRuntime::run`: why no test runtime was made, or why it was not closed.
-    TestRuntimeReason { InvalidConfig, InvalidCall, DeployError, TransientError }
-    /// `run_until_idle`.
-    RunUntilIdleReason { StepLimitReached, InvalidCall, DeployError, TransientError }
-    /// `step`, `lose_worker`, `clock().now`.
-    TestServiceReason { DeployError, TransientError }
-    /// `clock().advance`.
-    ClockAdvanceReason { InvalidCall, DeployError, TransientError }
-
-    // --- The reasons of `NotCompleted`: how a step, a run or a node ended with no output and no declared error
-
-    /// A step, a task run, a durable-function run, or a durable child.
-    EndReason { SystemFailure, Cancelled, DeadlinePassed }
-    /// A graph run, or a graph child of a durable function.
-    GraphEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet }
-    /// A graph node that runs a task or a durable function, and a task step as `app.step` reads it.
-    NodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped }
-    /// A graph node that runs a child graph.
-    GraphNodeEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped }
-    /// A durable child step as `app.step` reads it: also released by its parent.
-    ChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased }
-    /// A graph child step as `app.step` reads it.
-    GraphChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased }
-}
-
-macro_rules! end_reason_values {
-    ($($name:ident),*) => {$(
-        impl serde::Serialize for $name {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+    #[test]
+    fn the_reason_set_registry_names_each_set_once_with_its_calls() {
+        let mut names = std::collections::HashSet::new();
+        for (name, uses) in REASON_SET_USES {
+            assert!(names.insert(*name), "{name} twice");
+            assert!(!uses.is_empty());
+        }
+        assert!(REASON_SET_USES.iter().any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent")));
     }
 }
-        impl<'de> serde::Deserialize<'de> for $name {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
-    )*};
-}
-
-end_reason_values!(EndReason, GraphEndReason, NodeEndReason, GraphNodeEndReason, ChildStepEndReason, GraphChildStepEndReason);

@@ -12,32 +12,47 @@ use std::str::FromStr;
 
 use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
 use crate::outcomes::StepError;
-use crate::reasons::{
-    CancelCause, ChangeOfTaskEndReason, ChangeOfWorkflowEndReason, ChildStepEndReason, DeadlineCause,
-    DurableStepEndHooksReadReason, DurableStepReadReason, EndReason, GraphChildStepEndReason, GraphEndReason,
-    GraphNodeEndReason, GraphStepEndHooksReadReason, GraphStepReadReason, GraphStepsReadReason, InvalidCall,
-    NoWaitTaskCancelReason, NoWaitWorkflowCommandReason, NodeEndReason, ReadReason, Reason, RecordedTaskCancelReason,
-    RecordedWorkflowCommandReason, RepeatTaskRerunReason, RepeatWorkflowRerunReason, RunId, TaskCancelReason,
-    TaskRerunReason, TransactionTaskRerunReason, TransactionWorkflowRerunReason, WorkflowCommandReason,
-    WorkflowRerunReason,
-};
+use crate::code_sets::*;
+use crate::reasons::*;
 use crate::sealed::Sealed;
 
 /// An instant (UTC).
 pub type Timestamp = chrono::DateTime<chrono::Utc>;
 
+/// An opaque id with one text form. The text is the canonical text of its core text form: `Display` writes it,
+/// `FromStr` reads it (and refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`), and serde
+/// writes and reads the same text.
 macro_rules! opaque_id {
-    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+    ($($(#[$doc:meta])* $name:ident: $core:ty;)*) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub struct $name {
             text: String,
         }
+        impl $name {
+            /// The id of a core text form.
+            pub(crate) fn of_text_form(core: $core) -> $name {
+                $name { text: crate::link::text_of(core.to_text()) }
+            }
+            /// The core text form of the id. An id is made only from a valid text form, so a text that does not parse
+            /// back is a defect of this client.
+            pub(crate) fn to_text_form(&self) -> $core {
+                match <$core>::parse(&self.text) {
+                    Ok(core) => core,
+                    Err(error) => crate::link::defect(
+                        stringify!($name).to_owned(),
+                        format!("a valid id did not parse back: {error}"),
+                    ),
+                }
+            }
+        }
         impl FromStr for $name {
             type Err = InvalidCall;
-            /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
             fn from_str(text: &str) -> Result<$name, InvalidCall> {
-                unimplemented!("API v10 design crate")
+                match <$core>::parse(text) {
+                    Ok(core) => Ok($name::of_text_form(core)),
+                    Err(error) => Err(crate::link::invalid_text(&error)),
+                }
             }
         }
         impl fmt::Display for $name {
@@ -46,51 +61,124 @@ macro_rules! opaque_id {
             }
         }
         impl serde::Serialize for $name {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.text)
+            }
+        }
         impl<'de> serde::Deserialize<'de> for $name {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+                text.parse::<$name>().map_err(serde::de::Error::custom)
+            }
+        }
     )*};
 }
+
+use horsies_core::text_forms::{
+    ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
+    WorkflowRunIdText,
+};
 
 // v10 decision: an id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
 opaque_id! {
     /// The id of a task run. Opaque.
-    TaskRunId;
+    TaskRunId: TaskRunIdText;
     /// The id of a workflow run (a graph run or a durable-function run). Opaque.
-    WorkflowRunId;
+    WorkflowRunId: WorkflowRunIdText;
     /// The id of one quarantine of a run. A quarantine id never becomes current again.
-    QuarantineId;
+    QuarantineId: QuarantineIdText;
     /// The id of a worker.
-    WorkerId;
+    WorkerId: WorkerIdText;
     /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
-    ChangeToken;
+    ChangeToken: ChangeTokenText;
     /// The cursor of the next page of a list.
-    PageCursor;
+    PageCursor: PageCursorText;
+    /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it
+    /// back. Positions order the events of the feed, one position per event.
+    FeedPosition: FeedPositionText;
 }
 
-/// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it back.
-/// Positions order the events of the feed, one position per event.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FeedPosition {
-    text: String,
-}
-
-impl FromStr for FeedPosition {
-    type Err = InvalidCall;
-    fn from_str(text: &str) -> Result<FeedPosition, InvalidCall> {
-        unimplemented!("API v10 design crate")
+impl TaskRunId {
+    pub(crate) fn of_core(id: horsies_core::refusal::TaskRunId) -> TaskRunId {
+        TaskRunId::of_text_form(TaskRunIdText(id.uuid()))
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::refusal::TaskRunId {
+        horsies_core::refusal::TaskRunId::new(self.to_text_form().0)
     }
 }
 
-impl fmt::Display for FeedPosition {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+impl WorkflowRunId {
+    pub(crate) fn of_core(id: horsies_core::refusal::WorkflowRunId) -> WorkflowRunId {
+        WorkflowRunId::of_text_form(WorkflowRunIdText(id.uuid()))
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::refusal::WorkflowRunId {
+        horsies_core::refusal::WorkflowRunId::new(self.to_text_form().0)
+    }
+}
+
+impl QuarantineId {
+    pub(crate) fn of_core(id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
+        QuarantineId::of_text_form(QuarantineIdText { event_seq: id.event_seq(), workflow_run_id: None })
+    }
+    /// The id of a quarantine of the workflow run `run`: its text form names the run.
+    pub(crate) fn of_core_in(run: &WorkflowRunId, id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
+        QuarantineId::of_text_form(QuarantineIdText {
+            event_seq: id.event_seq(),
+            workflow_run_id: Some(run.to_core().uuid()),
+        })
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::operations::reads::QuarantineId {
+        horsies_core::operations::reads::QuarantineId::from_event_seq(self.to_text_form().event_seq)
+    }
+}
+
+impl WorkerId {
+    pub(crate) fn of_core(core: WorkerIdText) -> WorkerId {
+        WorkerId::of_text_form(core)
+    }
+    pub(crate) fn to_core(&self) -> WorkerIdText {
+        self.to_text_form()
+    }
+}
+
+impl ChangeToken {
+    pub(crate) fn of_core(core: ChangeTokenText) -> ChangeToken {
+        ChangeToken::of_text_form(core)
+    }
+    pub(crate) fn to_core(&self) -> ChangeTokenText {
+        self.to_text_form()
+    }
+}
+
+impl PageCursor {
+    pub(crate) fn of_core(core: &PageCursorText) -> PageCursor {
+        PageCursor::of_text_form(core.clone())
+    }
+    /// The text of the cursor, which each list of the core reads with its own cursor type.
+    pub(crate) fn as_text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl FeedPosition {
+    pub(crate) fn of_core(core: FeedPositionText) -> FeedPosition {
+        FeedPosition::of_text_form(core)
+    }
+    pub(crate) fn to_core(&self) -> FeedPositionText {
+        self.to_text_form()
+    }
+}
+
+impl PartialOrd for FeedPosition {
+    fn partial_cmp(&self, other: &FeedPosition) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FeedPosition {
+    fn cmp(&self, other: &FeedPosition) -> std::cmp::Ordering {
+        let (left, right) = (self.to_text_form(), other.to_text_form());
+        (left.group, left.within).cmp(&(right.group, right.within))
     }
 }
 
@@ -142,8 +230,10 @@ pub trait RunRef: Sealed + Clone + fmt::Debug {
     type Output;
     /// The declared errors of the run ([`NoError`] for a graph).
     type Error;
-    /// The reasons of `NotCompleted` when the run is waited for, or is a child of a durable function.
+    /// The reasons of `NotCompleted` when the run is waited for (`wait`, `ChangeOf::end`, a run end hook).
     type EndReason;
+    /// The reasons of `NotCompleted` when the run is a step or a child of a durable function.
+    type ChildEndReason;
     /// The reasons of `NotCompleted` when the run is a node of a graph.
     type NodeEndReason;
     type StateCode: Copy + fmt::Debug;
@@ -158,6 +248,8 @@ pub trait RunRef: Sealed + Clone + fmt::Debug {
     type RecordedCancelReason: Reason;
     /// The reasons of `NotRerun`: `TaskRerunReason` or `WorkflowRerunReason`.
     type RerunReason: Reason;
+    /// The reasons of `NotRerun` of a keyed rerun: `KeyedTaskRerunReason` or `KeyedWorkflowRerunReason`.
+    type KeyedRerunReason: Reason;
     /// The reasons of `NotRerun` of a `repeat` of a lost rerun.
     type RepeatRerunReason: Reason;
     /// The reasons of an unkeyed rerun in a caller transaction (written in it).
@@ -295,7 +387,8 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type Input = In;
     type Output = T;
     type Error = E;
-    type EndReason = EndReason;
+    type EndReason = TaskRunEndReason;
+    type ChildEndReason = StepEndReason;
     type NodeEndReason = NodeEndReason;
     type StateCode = TaskRunStateCode;
     type State = TaskRunState;
@@ -304,6 +397,7 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type NoWaitCancelReason = NoWaitTaskCancelReason;
     type RecordedCancelReason = RecordedTaskCancelReason;
     type RerunReason = TaskRerunReason;
+    type KeyedRerunReason = KeyedTaskRerunReason;
     type RepeatRerunReason = RepeatTaskRerunReason;
     type TransactionRerunReason = TransactionTaskRerunReason;
     type ChangeOfEndReason = ChangeOfTaskEndReason;
@@ -318,7 +412,8 @@ impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
     type Input = In;
     type Output = T;
     type Error = E;
-    type EndReason = EndReason;
+    type EndReason = DurableRunEndReason;
+    type ChildEndReason = DurableChildEndReason;
     type NodeEndReason = NodeEndReason;
     type StateCode = WorkflowRunStateCode;
     type State = WorkflowRunState;
@@ -327,6 +422,7 @@ impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
     type NoWaitCancelReason = NoWaitWorkflowCommandReason;
     type RecordedCancelReason = RecordedWorkflowCommandReason;
     type RerunReason = WorkflowRerunReason;
+    type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
     type TransactionRerunReason = TransactionWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
@@ -341,7 +437,8 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
     type Input = In;
     type Output = T;
     type Error = NoError;
-    type EndReason = GraphEndReason;
+    type EndReason = GraphRunEndReason;
+    type ChildEndReason = GraphChildEndReason;
     type NodeEndReason = GraphNodeEndReason;
     type StateCode = WorkflowRunStateCode;
     type State = WorkflowRunState;
@@ -350,6 +447,7 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
     type NoWaitCancelReason = NoWaitWorkflowCommandReason;
     type RecordedCancelReason = RecordedWorkflowCommandReason;
     type RerunReason = WorkflowRerunReason;
+    type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
     type TransactionRerunReason = TransactionWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
@@ -360,7 +458,7 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
 }
 
 impl<In, T, E> WorkflowRef for DurableRunRef<In, T, E> {
-    type StepsReadReason = ReadReason;
+    type StepsReadReason = PageReadReason;
     type StepReadReason = DurableStepReadReason;
     type StepEndHooksReadReason = DurableStepEndHooksReadReason;
     type Step = u32;
@@ -372,10 +470,14 @@ impl<In, T> WorkflowRef for GraphRunRef<In, T> {
     type Step = String;
 }
 
-/// How a run of `R` ends, as a wait, a child step or an end hook sees it: its value, or `StepError` (a declared error
-/// or `NotCompleted` with the reasons of its kind).
+/// How a run of `R` ends, as a wait, `ChangeOf::end` or a run end hook sees it: its value, or `StepError` (a declared
+/// error or `NotCompleted` with the reasons of its kind).
 pub type RunOutcome<R> =
     Result<<R as RunRef>::Output, StepError<<R as RunRef>::Error, <R as RunRef>::EndReason>>;
+
+/// How a run of `R` ends as a child of a durable function (`ctx.run_child`): the reasons of a child step.
+pub type ChildOutcome<R> =
+    Result<<R as RunRef>::Output, StepError<<R as RunRef>::Error, <R as RunRef>::ChildEndReason>>;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Run ends, states and facts
@@ -531,14 +633,13 @@ pub enum Origin {
     EndHookOf { run: WorkflowRunId, step: Option<u32> },
 }
 
-/// Where a task run is in its life, with its facts. `end`: its end kind (`None`: it has not ended).
+/// Where a task run is in its life, with its facts. `state` holds the end once the run ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TaskRunState {
-    pub state: TaskRunStateCode,
+    pub state: TaskRunStatus,
     pub task_name: String,
-    /// `None` for an inline or database step task run, which has no queue.
-    pub queue: Option<String>,
+    pub queue: TaskRunQueue,
     pub origin: Origin,
     pub sent_at: Timestamp,
     pub due_at: Timestamp,
@@ -548,8 +649,129 @@ pub struct TaskRunState {
     pub priority: u8,
     pub limit_place: LimitPlace,
     pub trace_id: Option<String>,
-    pub end: Option<RunEndKind>,
 }
+
+// v10 decision (lead 2026-12-16, Rust step 2 (7)): a run-state read is a closed union by state; the end, the
+// quarantine and the pause reason exist only inside the states that have them.
+/// The state of a task run: open (with its state code), or ended (with its end).
+#[derive(Debug, Clone)]
+pub enum TaskRunStatus {
+    Open(TaskRunOpen),
+    Ended(RunEnded),
+}
+
+/// A task run that has not ended.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TaskRunOpen {
+    pub code: TaskRunOpenCode,
+}
+
+/// The state code of an open task run: a `TaskRunStateCode` other than `Ended`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskRunOpenCode {
+    Waiting,
+    /// A step task run that waits for its workflow run to be active again.
+    WaitsForWorkflowRun,
+    Claimed,
+    Running,
+    Cancelling,
+}
+
+/// A run that ended: the one place where an end exists in a state read.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RunEnded {
+    pub end: RunEndKind,
+}
+
+/// Where a task run waits for a worker: on a named queue, or nowhere because it is an inline or a database step of a
+/// workflow run (it runs in the wake-up of that run).
+#[derive(Debug, Clone)]
+pub enum TaskRunQueue {
+    OnQueue(OnQueue),
+    InlineStepRun,
+    DatabaseStepRun,
+}
+
+/// The queue of a task run.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct OnQueue {
+    pub name: String,
+}
+
+/// The state of a workflow run, with the data that only that state has.
+#[derive(Debug, Clone)]
+pub enum WorkflowRunStatus {
+    Open(WorkflowRunOpen),
+    Paused(WorkflowRunPaused),
+    Quarantined(WorkflowRunQuarantined),
+    QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused),
+    Ended(RunEnded),
+}
+
+/// A workflow run that runs (`Active`) or is ending (`Ending`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunOpen {
+    pub code: WorkflowRunOpenCode,
+}
+
+/// The state code of an open workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkflowRunOpenCode {
+    Active,
+    Ending,
+}
+
+/// A paused workflow run; `pause_reason` says who paused it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunPaused {
+    pub pause_reason: PauseReason,
+}
+
+/// A quarantined workflow run that was running (`Quarantined`) or ending (`QuarantinedWhileEnding`); `unblock`
+/// returns it there.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunQuarantined {
+    pub code: WorkflowRunQuarantinedCode,
+    pub quarantine: Quarantine,
+}
+
+/// The state code of a quarantined workflow run that was not paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkflowRunQuarantinedCode {
+    Quarantined,
+    QuarantinedWhileEnding,
+}
+
+/// A quarantined workflow run that was paused; `unblock` returns it to paused with `pause_reason`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunQuarantinedWhilePaused {
+    pub quarantine: Quarantine,
+    pub pause_reason: PauseReason,
+}
+
+/// The state code of a state, for the list filters (`TaskRunStateCode`, `WorkflowRunStateCode`).
+macro_rules! code_into {
+    ($($part:ident => $whole:ident { $($variant:ident),* });* $(;)?) => {$(
+        impl From<$part> for $whole {
+            fn from(code: $part) -> $whole {
+                match code { $($part::$variant => $whole::$variant,)* }
+            }
+        }
+    )*};
+}
+
+code_into!(
+    TaskRunOpenCode => TaskRunStateCode { Waiting, WaitsForWorkflowRun, Claimed, Running, Cancelling };
+    WorkflowRunOpenCode => WorkflowRunStateCode { Active, Ending };
+    WorkflowRunQuarantinedCode => WorkflowRunStateCode { Quarantined, QuarantinedWhileEnding };
+);
 
 /// Why the engine quarantined a workflow run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -575,7 +797,6 @@ pub enum QuarantineReason {
     StepStartDeploymentProblem,
 }
 
-code_text!(QuarantineReason);
 
 /// The current quarantine of a run.
 #[derive(Debug, Clone)]
@@ -606,7 +827,7 @@ pub enum WorkflowForm {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WorkflowRunState {
-    pub state: WorkflowRunStateCode,
+    pub state: WorkflowRunStatus,
     pub workflow_name: String,
     pub form: WorkflowForm,
     pub allowed_commands: Vec<WorkflowCommand>,
@@ -617,13 +838,10 @@ pub struct WorkflowRunState {
     pub deadline: Option<Timestamp>,
     pub limit_place: LimitPlace,
     pub idempotency_key: RunKey,
-    pub pause_reason: Option<PauseReason>,
-    pub quarantine: Option<Quarantine>,
     pub end_requested_at: Option<Timestamp>,
     pub end_window_ends_at: Option<Timestamp>,
     pub pending_version_move: Option<u16>,
     pub trace_id: Option<String>,
-    pub end: Option<RunEndKind>,
 }
 
 /// How a worker child process exited.
@@ -740,19 +958,37 @@ pub enum RunForm {
     Graph,
 }
 
-/// One run of a list.
+/// One run of a list. A task run and a workflow run are two variants, so a task row has no version and no workflow
+/// state.
+#[derive(Debug, Clone)]
+pub enum RunSummary {
+    Task(TaskRunSummary),
+    Workflow(WorkflowRunSummary),
+}
+
+/// One task run of a list. The variant `RunSummary::Task` names its form, so a tool makes its ref with
+/// `TaskRunRef::of_id`.
+// v10 decision: the model's `form` of a task row (always TASK) is the variant itself; Rust has no constant field.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct RunSummary {
-    pub run: RunId,
-    /// The form of the run, so a tool makes the ref of its form (`DurableRunRef::of_id`, `GraphRunRef::of_id`).
-    pub form: RunForm,
+pub struct TaskRunSummary {
+    pub run: TaskRunId,
     pub name: String,
-    pub workflow_version: Option<u16>,
-    pub state: RunStateCode,
+    pub state: TaskRunStatus,
     pub sent_at: Timestamp,
-    pub end: Option<RunEndKind>,
-    pub quarantine: Option<Quarantine>,
+}
+
+/// One workflow run of a list. `form` names its form, so a tool makes the ref of that form
+/// (`DurableRunRef::of_id`, `GraphRunRef::of_id`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunSummary {
+    pub run: WorkflowRunId,
+    pub form: WorkflowForm,
+    pub name: String,
+    pub workflow_version: u16,
+    pub state: WorkflowRunStatus,
+    pub sent_at: Timestamp,
 }
 
 /// What a cancel of a task run does when its body runs.
@@ -1288,3 +1524,52 @@ pub enum FeedReadAnswer {
     FeedEmpty { position: FeedPosition },
 }
 
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn task_id() -> TaskRunId {
+        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(7)))
+    }
+
+    #[test]
+    fn an_id_reads_back_from_its_text_to_an_equal_id() {
+        let id = task_id();
+        assert_eq!(id.to_string().parse::<TaskRunId>().expect("parses"), id);
+    }
+
+    #[test]
+    fn an_id_of_the_core_converts_back_to_the_same_core_id() {
+        let core = horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(9));
+        assert_eq!(TaskRunId::of_core(core).to_core().uuid(), core.uuid());
+    }
+
+    #[test]
+    fn a_text_of_another_kind_is_refused_with_its_code() {
+        let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(1)));
+        let refused = workflow.to_string().parse::<TaskRunId>().expect_err("another kind");
+        assert_eq!(refused.code, crate::InvalidCallCode::TextOfAnotherKind);
+    }
+
+    #[test]
+    fn a_malformed_text_is_refused_as_malformed() {
+        let refused = "x".parse::<WorkflowRunId>().expect_err("malformed");
+        assert_eq!(refused.code, crate::InvalidCallCode::TextFormMalformed);
+    }
+
+    #[test]
+    fn an_id_serializes_as_its_text_and_reads_back() {
+        let id = task_id();
+        let json = serde_json::to_string(&id).expect("serializes");
+        assert_eq!(json, format!("\"{id}\""));
+        assert_eq!(serde_json::from_str::<TaskRunId>(&json).expect("reads"), id);
+    }
+
+    #[test]
+    fn feed_positions_order_by_group_then_within_and_not_by_text() {
+        let low = FeedPosition::of_core(FeedPositionText::end_of_group(2));
+        let high = FeedPosition::of_core(FeedPositionText::end_of_group(10));
+        assert!(low < high);
+    }
+}

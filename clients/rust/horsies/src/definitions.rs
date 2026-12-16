@@ -24,7 +24,8 @@ use crate::context::{
 };
 use crate::graph::{GraphBuilder, GraphEnd};
 use crate::outcomes::{MaybeSent, MaybeStarted};
-use crate::reasons::InvalidCall;
+use crate::code_sets::*;
+use crate::reasons::*;
 use crate::runs::{DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef, WorkflowRunId};
 use crate::sealed::Sealed;
 
@@ -87,6 +88,13 @@ impl Retention {
     }
     pub const fn forever() -> Retention {
         Retention { kept: RetentionLength::Forever }
+    }
+    /// The whole days of the period; none for forever.
+    pub(crate) fn period_days(&self) -> Option<u32> {
+        match self.kept {
+            RetentionLength::Days(days) => Some(days),
+            RetentionLength::Forever => None,
+        }
     }
 }
 
@@ -156,13 +164,13 @@ impl HorsiesError for NoError {
 }
 
 impl serde::Serialize for NoError {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {}
     }
 }
 impl<'de> serde::Deserialize<'de> for NoError {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+    fn deserialize<D: serde::Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
+        Err(serde::de::Error::custom("NoError has no value: a definition that declares no error stores none"))
     }
 }
 
@@ -297,27 +305,46 @@ impl<E: HorsiesError> Retry<E> {
 }
 
 /// A duration or an instant. Each use states what a duration counts from.
-pub trait TimeBound: Sealed {}
+pub trait TimeBound: Sealed + crate::sealed::BoundSource {}
 
 impl Sealed for Duration {}
 impl TimeBound for Duration {}
+impl crate::sealed::BoundSource for Duration {
+    fn to_bound(&self) -> crate::registry::Bound {
+        crate::registry::Bound::After(*self)
+    }
+}
 impl Sealed for Timestamp {}
 impl TimeBound for Timestamp {}
+impl crate::sealed::BoundSource for Timestamp {
+    fn to_bound(&self) -> crate::registry::Bound {
+        crate::registry::Bound::At(*self)
+    }
+}
 
 /// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
 #[derive(Debug, Clone)]
 pub struct Deadline {
     every_attempt: bool,
+    start_by: crate::registry::Bound,
 }
 
 impl Deadline {
     /// Only the first attempt must begin by `start_by`.
     pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API v10 design crate")
+        Deadline { every_attempt: false, start_by: start_by.to_bound() }
     }
     /// Every attempt, retries too, must begin by `start_by`.
     pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
-        unimplemented!("API v10 design crate")
+        Deadline { every_attempt: true, start_by: start_by.to_bound() }
+    }
+    /// Whether every attempt (and not only the first) must begin by the bound.
+    pub(crate) fn covers_every_attempt(&self) -> bool {
+        self.every_attempt
+    }
+    /// The time bound that an attempt must begin by.
+    pub(crate) fn start_by(&self) -> crate::registry::Bound {
+        self.start_by
     }
 }
 
@@ -332,11 +359,19 @@ pub struct Once {
 impl Once {
     /// Keeps the key for `length` (0 or more) after its run ends.
     pub fn keep(key: impl Into<String>, length: Duration) -> Once {
-        unimplemented!("API v10 design crate")
+        Once { key: key.into(), keep: Some(length) }
     }
     /// Keeps the key with no end after its run ends.
     pub fn forever(key: impl Into<String>) -> Once {
-        unimplemented!("API v10 design crate")
+        Once { key: key.into(), keep: None }
+    }
+    /// The key text.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+    /// How long the key lasts after its run ends (`None`: forever).
+    pub(crate) fn keep_length(&self) -> Option<Duration> {
+        self.keep
     }
 }
 
@@ -478,31 +513,38 @@ impl<P, R> Clone for Signal<P, R> {
 impl<P, R> Copy for Signal<P, R> {}
 
 /// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
-/// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup).
+/// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
+/// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
+/// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
+// v10 decision (lead 2026-12-16 (9)): a signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
-pub struct SignalCall<P, R> {
+pub struct SignalCall<P, R, K = RepairByRepeat> {
     name: &'static str,
     payload: P,
     match_key: Option<String>,
     dedup_key: Option<String>,
-    reply: PhantomData<fn() -> R>,
+    types: PhantomData<fn() -> (R, K)>,
 }
 
 /// A copy of the call, so a lost keyed write can be repaired by the same call again.
-impl<P, R> Clone for SignalCall<P, R>
+impl<P, R, K> Clone for SignalCall<P, R, K>
 where
     P: Clone,
 {
-    fn clone(&self) -> SignalCall<P, R> {
+    fn clone(&self) -> SignalCall<P, R, K> {
         unimplemented!("API v10 design crate")
     }
 }
 
-impl<P, R> SignalCall<P, R> {
-    pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R> {
+impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
+    pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R, K> {
         unimplemented!("API v10 design crate")
     }
-    pub fn dedup_key(self, key: impl Into<String>) -> SignalCall<P, R> {
+}
+
+impl<P, R> SignalCall<P, R, RepairByRepeat> {
+    /// The same signal with a dedup key: a lost reply is repaired by the same call again.
+    pub fn dedup_key(self, key: impl Into<String>) -> SignalCall<P, R, RepairBySameCall> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -596,7 +638,7 @@ pub trait Task: Sized + Send + Sync + 'static {
         unimplemented!("API v10 design crate")
     }
     /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
-    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall> {
+    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -621,7 +663,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         unimplemented!("API v10 design crate")
     }
-    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall> {
+    fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -866,7 +908,7 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     /// Reads a stored `MaybeStarted` of a start of this function, typed for `repeat`.
     fn parse_lost_start(
         text: &str,
-    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall> {
+    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -894,7 +936,7 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     }
     fn parse_lost_start(
         text: &str,
-    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall> {
+    ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -1082,7 +1124,7 @@ pub trait Graph: Sized + Send + Sync + 'static {
         unimplemented!("API v10 design crate")
     }
     /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
-    fn parse_lost_start(text: &str) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall> {
+    fn parse_lost_start(text: &str) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -1181,7 +1223,7 @@ impl SchedulePattern {
         start: Timestamp,
         end: Timestamp,
         limit: u32,
-    ) -> Result<Vec<Timestamp>, InvalidCall> {
+    ) -> Result<Vec<Timestamp>, InvalidCall<FireTimesInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }

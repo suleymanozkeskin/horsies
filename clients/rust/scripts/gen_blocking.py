@@ -1,0 +1,396 @@
+"""Writes horsies/src/blocking_forms.rs from the async surfaces of client.rs and context.rs.
+
+The blocking forms have the same calls, names and outcomes as the async forms; a call blocks until its answer. The
+generator copies each async impl block, drops `async`, keeps every signature, and writes the body: each blocking call
+runs its async call on the shared runtime (`self.runtime.run(self.inner.<name>(<arguments>))`). No blocking body is
+written by hand. A synchronous method that builds or lends a blocking type has a body template in `TEMPLATES`; a
+synchronous method that returns a plain value delegates as it is.
+
+Run it after an edit of an async surface: python3 -I scripts/gen_blocking.py [--check] (from clients/rust).
+"""
+
+import pathlib
+import re
+import sys
+
+SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
+CHECK = "--check" in sys.argv
+
+# (source file, impl header as written in the source) of the surfaces that have a blocking twin.
+SURFACES = [
+    ("client.rs", "impl<'c, C: CallerConnection> CallerTransaction<'c, C> {"),
+    ("client.rs", "impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {"),
+    ("client.rs", "impl Schedules {"),
+    ("client.rs", "impl Queues {"),
+    ("client.rs", "impl Limits {"),
+    ("client.rs", "impl Feed {"),
+    ("client.rs", "impl Ops {"),
+    ("client.rs", "impl Client {"),
+    ("context.rs", "impl OutputWriter {"),
+    ("context.rs", "impl NoWaitApp {"),
+    ("context.rs", "impl Attempt {"),
+    ("context.rs", "impl WorkflowContext {"),
+]
+
+HEADER = '''//! The blocking forms: the blocking client and its sub-surfaces, the blocking caller transactions, and the contexts
+//! of blocking bodies ([`BlockingTask`](crate::BlockingTask), [`BlockingDurableFunction`](crate::BlockingDurableFunction),
+//! [`BlockingDatabaseStepTask`](crate::BlockingDatabaseStepTask)).
+//!
+//! Each blocking type has the same calls, names and outcomes as its async form; a call blocks until its answer. A
+//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime. Written by
+//! `scripts/gen_blocking.py` from the async surfaces; do not edit.
+
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use crate::*;
+
+/// The runtime that runs the async call of each blocking call. One runtime serves every blocking type of the process.
+#[derive(Debug, Clone)]
+pub(crate) struct BlockingRuntime {
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+impl BlockingRuntime {
+    /// The shared runtime. A runtime that cannot start is a defect of the process (no thread, no memory).
+    pub(crate) fn shared() -> BlockingRuntime {
+        static SHARED: OnceLock<Result<Arc<tokio::runtime::Runtime>, String>> = OnceLock::new();
+        let built = SHARED.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("horsies-blocking")
+                .build()
+                .map(Arc::new)
+                .map_err(|cause| cause.to_string())
+        });
+        match built {
+            Ok(runtime) => BlockingRuntime { runtime: Arc::clone(runtime) },
+            Err(cause) => std::panic::panic_any(HorsiesDefect {
+                subject: "blocking runtime".to_owned(),
+                cause: cause.clone(),
+            }),
+        }
+    }
+
+    /// Runs `future` to its end on the calling thread. A body that runs inside a runtime thread is a defect of the
+    /// body: a blocking body runs on a thread seat.
+    pub(crate) fn run<F: Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(future)
+    }
+}
+
+/// The caller's own blocking driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+pub trait CallerConnection: Send {
+    /// Executes a statement and answers the number of rows affected.
+    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
+    /// Runs a query and answers rows of column text values (`None` for SQL NULL).
+    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+}
+
+/// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
+/// on the calling thread.
+#[derive(Debug)]
+pub struct ConnectionAdapter<'c, C: CallerConnection> {
+    connection: &'c mut C,
+}
+
+impl<C: CallerConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
+    async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+        self.connection.execute(statement, params)
+    }
+    async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        self.connection.query(statement, params)
+    }
+}
+
+/// The connection of a blocking database step body: its statements and its caller-transaction calls run in the
+/// transaction of the step, as [`crate::StepConnection`].
+#[derive(Debug)]
+pub struct StepConnection {
+    inner: crate::StepConnection,
+    runtime: BlockingRuntime,
+}
+
+impl CallerConnection for StepConnection {
+    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+        self.runtime.run(crate::CallerConnection::execute(&mut self.inner, statement, params))
+    }
+    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        self.runtime.run(crate::CallerConnection::query(&mut self.inner, statement, params))
+    }
+}
+
+/// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
+/// [`crate::CallerTransaction`]; no `Drop`.
+pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+    inner: crate::CallerTransaction<'c, ConnectionAdapter<'c, C>>,
+    runtime: BlockingRuntime,
+}
+
+/// The caller's own transaction on a separate app database (blocking). Every call is held.
+pub struct OutboxTransaction<'c, C: CallerConnection> {
+    inner: crate::OutboxTransaction<'c, ConnectionAdapter<'c, C>>,
+    runtime: BlockingRuntime,
+}
+
+/// Schedules at run time (blocking).
+#[derive(Debug)]
+pub struct Schedules {
+    inner: crate::Schedules,
+    runtime: BlockingRuntime,
+}
+
+/// Queues at run time (blocking).
+#[derive(Debug)]
+pub struct Queues {
+    inner: crate::Queues,
+    runtime: BlockingRuntime,
+}
+
+/// Run limits at run time (blocking).
+#[derive(Debug)]
+pub struct Limits {
+    inner: crate::Limits,
+    runtime: BlockingRuntime,
+}
+
+/// The event feed (blocking).
+#[derive(Debug)]
+pub struct Feed {
+    inner: crate::Feed,
+    runtime: BlockingRuntime,
+}
+
+/// Operator, monitoring and deploy calls (blocking).
+#[derive(Debug)]
+pub struct Ops {
+    inner: crate::Ops,
+    runtime: BlockingRuntime,
+}
+
+/// The blocking client: the same calls as the async [`crate::Client`], each blocking until its answer.
+#[derive(Debug)]
+pub struct Client {
+    inner: crate::Client,
+    runtime: BlockingRuntime,
+    schedules: Schedules,
+    queues: Queues,
+    limits: Limits,
+    feed: Feed,
+    ops: Ops,
+}
+
+impl Client {
+    /// The blocking client of an async client.
+    pub(crate) fn of(inner: crate::Client) -> Client {
+        let runtime = BlockingRuntime::shared();
+        Client {
+            schedules: Schedules { inner: inner.schedules().clone(), runtime: runtime.clone() },
+            queues: Queues { inner: inner.queues().clone(), runtime: runtime.clone() },
+            limits: Limits { inner: inner.limits().clone(), runtime: runtime.clone() },
+            feed: Feed { inner: inner.feed().clone(), runtime: runtime.clone() },
+            ops: Ops { inner: inner.ops().clone(), runtime: runtime.clone() },
+            inner,
+            runtime,
+        }
+    }
+}
+
+/// The live output of one attempt of a blocking body.
+#[derive(Debug)]
+pub struct OutputWriter {
+    inner: crate::OutputWriter,
+    runtime: BlockingRuntime,
+}
+
+/// The no-wait app of a blocking task body.
+#[derive(Debug)]
+pub struct NoWaitApp {
+    inner: crate::NoWaitApp,
+    runtime: BlockingRuntime,
+}
+
+/// One attempt of a task run, as its blocking body sees it.
+#[derive(Debug)]
+pub struct Attempt {
+    inner: crate::Attempt,
+    runtime: BlockingRuntime,
+    output: OutputWriter,
+    app: NoWaitApp,
+}
+
+/// The context of a blocking durable body: the same recorded calls as the async form.
+#[derive(Debug)]
+pub struct WorkflowContext {
+    inner: crate::WorkflowContext,
+    runtime: BlockingRuntime,
+}
+'''
+
+# The body of a synchronous method that builds or lends a blocking type: (type, method) -> body.
+TEMPLATES = {
+    ("CallerTransaction", "connection"): "self.inner.connection().connection",
+    ("OutboxTransaction", "connection"): "self.inner.connection().connection",
+    ("Client", "create"): "crate::Client::create(definitions, config).map(Client::of)",
+    ("Client", "with_give_up_after"): "Client::of(self.inner.with_give_up_after(bound))",
+    ("Client", "transaction"): (
+        "CallerTransaction { inner: self.inner.transaction_owned(ConnectionAdapter { connection }), "
+        "runtime: self.runtime.clone() }"
+    ),
+    ("Client", "transaction_in"): (
+        "OutboxTransaction { inner: self.inner.transaction_in_owned(ConnectionAdapter { connection }, app_database), "
+        "runtime: self.runtime.clone() }"
+    ),
+    ("Client", "schedules"): "&self.schedules",
+    ("Client", "queues"): "&self.queues",
+    ("Client", "limits"): "&self.limits",
+    ("Client", "feed"): "&self.feed",
+    ("Client", "ops"): "&self.ops",
+    ("WorkflowContext", "new_segment"): (
+        'unimplemented!("the blocking new_segment waits for the async new_segment: its bound is DurableFunction, '
+        'the blocking one BlockingDurableFunction")'
+    ),
+    ("Attempt", "output"): "&self.output",
+    ("Attempt", "app"): "&self.app",
+}
+
+
+def impl_block(text: str, header: str) -> str:
+    start = text.index(header)
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    raise SystemExit(f"no end of {header!r}")
+
+
+def split_top(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for char in text:
+        if char in "<([{":
+            depth += 1
+        elif char in ">)]}":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    if "".join(current).strip():
+        parts.append("".join(current).strip())
+    return parts
+
+
+HEAD = re.compile(r"^    pub (?P<async>async )?fn (?P<name>\w+)", re.M)
+
+
+def matching(text: str, start: int, open_char: str, close_char: str) -> int:
+    """The index of the character that closes the group opened at `start`."""
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == open_char:
+            depth += 1
+        elif text[index] == close_char:
+            depth -= 1
+            if depth == 0:
+                return index
+    raise SystemExit(f"no {close_char} for the {open_char} at {start}")
+
+
+def parse_function(block: str, match: "re.Match[str]") -> dict[str, object]:
+    """One method: its head (up to the body), its parameters, its return type and the span of its body."""
+    index = match.end()
+    if block[index] == "<":
+        index = matching(block, index, "<", ">") + 1
+    params_end = matching(block, index, "(", ")")
+    brace = block.index("{", params_end)
+    body_end = matching(block, brace, "{", "}")
+    return {
+        "start": match.start(),
+        "head_end": brace,
+        "body_end": body_end,
+        "params": block[index + 1 : params_end],
+        "ret": block[params_end + 1 : brace],
+    }
+
+
+def argument_names(params: str) -> list[str]:
+    names: list[str] = []
+    for part in split_top(params):
+        if part in ("&self", "&mut self", "self", "mut self"):
+            continue
+        names.append(part.split(":", 1)[0].replace("mut ", "").strip())
+    return names
+
+
+def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, unwritten: list[str]) -> str:
+    arguments = ", ".join(argument_names(params))
+    template = TEMPLATES.get((owner, name))
+    if template is not None:
+        return template
+    if is_async:
+        return f"self.runtime.run(self.inner.{name}({arguments}))"
+    # A synchronous method delegates when it answers a plain value. A return type that names a blocking type has to
+    # have a template, so the generator names it as not written.
+    blocking_words = ("Client", "Transaction", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp")
+    if any(word in returns for word in blocking_words):
+        unwritten.append(f"{owner}::{name}")
+        return 'unimplemented!("the blocking form of this method needs a body template in scripts/gen_blocking.py")'
+    return f"self.inner.{name}({arguments})"
+
+
+def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
+    # The blocking WorkflowContext rolls over into a blocking durable function.
+    block = block.replace("pub async fn new_segment<D: DurableFunction>", "pub async fn new_segment<D: BlockingDurableFunction>")
+    out: list[str] = []
+    cursor = 0
+    for match in HEAD.finditer(block):
+        if match.start() < cursor:
+            continue
+        fn = parse_function(block, match)
+        head = block[fn["start"] : fn["head_end"]].rstrip()
+        head = re.sub(r"\bpub async fn\b", "pub fn", head)
+        body = body_of(owner, match.group("name"), bool(match.group("async")), str(fn["params"]), str(fn["ret"]), unwritten)
+        out.append(block[cursor : fn["start"]])
+        out.append(f"{head} {{\n        {body}\n    }}")
+        cursor = int(fn["body_end"]) + 1
+    out.append(block[cursor:])
+    return "".join(out)
+
+
+def owner_of(header: str) -> str:
+    return re.search(r"impl(?:<[^>]*>)? (\w+)", header).group(1)
+
+
+def render() -> tuple[str, list[str]]:
+    parts = [HEADER]
+    unwritten: list[str] = []
+    for file_name, header in SURFACES:
+        text = (SOURCE / file_name).read_text(encoding="utf-8")
+        parts.append("\n" + to_blocking(impl_block(text, header), owner_of(header), unwritten) + "\n")
+    return "".join(parts), unwritten
+
+
+def main() -> int:
+    text, unwritten = render()
+    target = SOURCE / "blocking_forms.rs"
+    if CHECK:
+        if target.read_text(encoding="utf-8") != text:
+            print("blocking_forms.rs differs from the generated text")
+            return 1
+        print("blocking_forms.rs is current")
+        return 0
+    target.write_text(text, encoding="utf-8")
+    print(f"wrote {target}; methods with no template: {unwritten}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

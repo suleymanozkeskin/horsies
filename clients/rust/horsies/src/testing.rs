@@ -10,7 +10,8 @@ use crate::blocking_forms;
 use crate::client::{CallerTransaction, Client};
 use crate::context::{Attempt, AttemptStop};
 use crate::definitions::{BlockingDatabaseStepTask, BlockingTask, DatabaseStepTask, Definitions, Task};
-use crate::reasons::{CallName, ClockAdvanceReason, RunUntilIdleReason, TestRuntimeReason, TestServiceReason};
+use crate::code_sets::*;
+use crate::reasons::*;
 use crate::runs::Timestamp;
 
 /// Where the next pass of the engine dies, as a process crash would.
@@ -70,7 +71,7 @@ impl TestClock {
     pub async fn advance(&self, by: Duration) -> Result<Timestamp, ClockAdvanceReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn now(&self) -> Result<Timestamp, TestServiceReason> {
+    pub async fn now(&self) -> Result<Timestamp, ClockNowReason> {
         unimplemented!("API v10 design crate")
     }
 }

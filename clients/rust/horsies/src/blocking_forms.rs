@@ -2,13 +2,49 @@
 //! of blocking bodies ([`BlockingTask`](crate::BlockingTask), [`BlockingDurableFunction`](crate::BlockingDurableFunction),
 //! [`BlockingDatabaseStepTask`](crate::BlockingDatabaseStepTask)).
 //!
-//! Each blocking type has the same calls, names and outcomes as its async form; a call blocks until its answer. The
-//! blocking client runs its own runtime and delegates to the async client. Written by `tools/gen_blocking.py` from the
-//! async surfaces.
+//! Each blocking type has the same calls, names and outcomes as its async form; a call blocks until its answer. A
+//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime. Written by
+//! `scripts/gen_blocking.py` from the async surfaces; do not edit.
 
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::*;
+
+/// The runtime that runs the async call of each blocking call. One runtime serves every blocking type of the process.
+#[derive(Debug, Clone)]
+pub(crate) struct BlockingRuntime {
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+impl BlockingRuntime {
+    /// The shared runtime. A runtime that cannot start is a defect of the process (no thread, no memory).
+    pub(crate) fn shared() -> BlockingRuntime {
+        static SHARED: OnceLock<Result<Arc<tokio::runtime::Runtime>, String>> = OnceLock::new();
+        let built = SHARED.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("horsies-blocking")
+                .build()
+                .map(Arc::new)
+                .map_err(|cause| cause.to_string())
+        });
+        match built {
+            Ok(runtime) => BlockingRuntime { runtime: Arc::clone(runtime) },
+            Err(cause) => std::panic::panic_any(HorsiesDefect {
+                subject: "blocking runtime".to_owned(),
+                cause: cause.clone(),
+            }),
+        }
+    }
+
+    /// Runs `future` to its end on the calling thread. A body that runs inside a runtime thread is a defect of the
+    /// body: a blocking body runs on a thread seat.
+    pub(crate) fn run<F: Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(future)
+    }
+}
 
 /// The caller's own blocking driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
 pub trait CallerConnection: Send {
@@ -18,66 +54,92 @@ pub trait CallerConnection: Send {
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
+/// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
+/// on the calling thread.
+#[derive(Debug)]
+pub struct ConnectionAdapter<'c, C: CallerConnection> {
+    connection: &'c mut C,
+}
+
+impl<C: CallerConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
+    async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+        self.connection.execute(statement, params)
+    }
+    async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        self.connection.query(statement, params)
+    }
+}
+
 /// The connection of a blocking database step body: its statements and its caller-transaction calls run in the
 /// transaction of the step, as [`crate::StepConnection`].
 #[derive(Debug)]
 pub struct StepConnection {
-    _private: (),
+    inner: crate::StepConnection,
+    runtime: BlockingRuntime,
 }
 
 impl CallerConnection for StepConnection {
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(crate::CallerConnection::execute(&mut self.inner, statement, params))
     }
     fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(crate::CallerConnection::query(&mut self.inner, statement, params))
     }
 }
 
 /// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
 /// [`crate::CallerTransaction`]; no `Drop`.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
-    connection: &'c mut C,
+    inner: crate::CallerTransaction<'c, ConnectionAdapter<'c, C>>,
+    runtime: BlockingRuntime,
 }
 
 /// The caller's own transaction on a separate app database (blocking). Every call is held.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
-    connection: &'c mut C,
+    inner: crate::OutboxTransaction<'c, ConnectionAdapter<'c, C>>,
+    runtime: BlockingRuntime,
 }
 
 /// Schedules at run time (blocking).
 #[derive(Debug)]
 pub struct Schedules {
-    client: (),
+    inner: crate::Schedules,
+    runtime: BlockingRuntime,
 }
 
 /// Queues at run time (blocking).
 #[derive(Debug)]
 pub struct Queues {
-    client: (),
+    inner: crate::Queues,
+    runtime: BlockingRuntime,
 }
 
 /// Run limits at run time (blocking).
 #[derive(Debug)]
 pub struct Limits {
-    client: (),
+    inner: crate::Limits,
+    runtime: BlockingRuntime,
 }
 
 /// The event feed (blocking).
 #[derive(Debug)]
 pub struct Feed {
-    client: (),
+    inner: crate::Feed,
+    runtime: BlockingRuntime,
 }
 
 /// Operator, monitoring and deploy calls (blocking).
 #[derive(Debug)]
 pub struct Ops {
-    client: (),
+    inner: crate::Ops,
+    runtime: BlockingRuntime,
 }
 
 /// The blocking client: the same calls as the async [`crate::Client`], each blocking until its answer.
 #[derive(Debug)]
 pub struct Client {
+    inner: crate::Client,
+    runtime: BlockingRuntime,
     schedules: Schedules,
     queues: Queues,
     limits: Limits,
@@ -85,21 +147,41 @@ pub struct Client {
     ops: Ops,
 }
 
+impl Client {
+    /// The blocking client of an async client.
+    pub(crate) fn of(inner: crate::Client) -> Client {
+        let runtime = BlockingRuntime::shared();
+        Client {
+            schedules: Schedules { inner: inner.schedules().clone(), runtime: runtime.clone() },
+            queues: Queues { inner: inner.queues().clone(), runtime: runtime.clone() },
+            limits: Limits { inner: inner.limits().clone(), runtime: runtime.clone() },
+            feed: Feed { inner: inner.feed().clone(), runtime: runtime.clone() },
+            ops: Ops { inner: inner.ops().clone(), runtime: runtime.clone() },
+            inner,
+            runtime,
+        }
+    }
+}
+
 /// The live output of one attempt of a blocking body.
 #[derive(Debug)]
 pub struct OutputWriter {
-    attempt: u32,
+    inner: crate::OutputWriter,
+    runtime: BlockingRuntime,
 }
 
 /// The no-wait app of a blocking task body.
 #[derive(Debug)]
 pub struct NoWaitApp {
-    attempt: u32,
+    inner: crate::NoWaitApp,
+    runtime: BlockingRuntime,
 }
 
 /// One attempt of a task run, as its blocking body sees it.
 #[derive(Debug)]
 pub struct Attempt {
+    inner: crate::Attempt,
+    runtime: BlockingRuntime,
     output: OutputWriter,
     app: NoWaitApp,
 }
@@ -107,83 +189,84 @@ pub struct Attempt {
 /// The context of a blocking durable body: the same recorded calls as the async form.
 #[derive(Debug)]
 pub struct WorkflowContext {
-    run: u32,
+    inner: crate::WorkflowContext,
+    runtime: BlockingRuntime,
 }
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.connection
+        self.inner.connection().connection
     }
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
+        self.runtime.run(self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
+        self.runtime.run(self.inner.send_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        self.runtime.run(self.inner.send_batch(calls))
     }
     /// 1 to 1,000 keyed sends, held.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
+        self.runtime.run(self.inner.send_batch_keyed(items))
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
+        self.runtime.run(self.inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
+        self.runtime.run(self.inner.start_keyed(call, key))
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
+        self.runtime.run(self.inner.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
+        self.runtime.run(self.inner.start_batch_keyed(items))
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalHeld<R>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalHeld<R>, TransactionSignalReason> {
+        self.runtime.run(self.inner.signal(run, signal))
     }
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
+        self.runtime.run(self.inner.signal_or_start(call, key, signal))
     }
     /// An unkeyed rerun, written in the transaction.
     pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.rerun(source, reason))
     }
     /// A keyed rerun, held.
     pub fn rerun_keyed<R: RunRef>(
@@ -191,95 +274,95 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
+        self.runtime.run(self.inner.rerun_keyed(source, key, reason))
     }
 }
 
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.connection
+        self.inner.connection().connection
     }
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
+        self.runtime.run(self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
+        self.runtime.run(self.inner.send_keyed(call, key))
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
+        self.runtime.run(self.inner.send_batch(calls))
     }
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
+        self.runtime.run(self.inner.send_batch_keyed(items))
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
+        self.runtime.run(self.inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
-    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
+        self.runtime.run(self.inner.start_keyed(call, key))
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
-    ) -> Result<StartBatchHeld<S::Run>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
+        self.runtime.run(self.inner.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
+        self.runtime.run(self.inner.start_batch_keyed(items))
     }
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalHeld<R>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalHeld<R>, OutboxCallReason> {
+        self.runtime.run(self.inner.signal(run, signal))
     }
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
-    ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+        signal: SignalCall<P, R, K>,
+    ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
+        self.runtime.run(self.inner.signal_or_start(call, key, signal))
     }
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
+        self.runtime.run(self.inner.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionCallReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
+        self.runtime.run(self.inner.rerun_keyed(source, key, reason))
     }
 }
 
 impl Schedules {
     /// Creates a schedule that data owns. The schedule value is the same as a code schedule.
     pub fn create(&self, schedule: Schedule, reason: &str) -> Result<ScheduleCreateAnswer, ScheduleCreateError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.create(schedule, reason))
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // v10 decision: `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
@@ -288,23 +371,27 @@ impl Schedules {
         schedule: Schedule,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.change(schedule, reason))
     }
-    pub fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
-        unimplemented!("API v10 design crate")
+    pub fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<ScheduleRemoveReason>> {
+        self.runtime.run(self.inner.remove(name, reason))
     }
+    /// Pauses the schedule: it fires no run until `resume`.
     pub fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.pause(name, reason))
     }
+    /// Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`: the
+    /// newest `catch_up` of them fire once each, oldest first; the older ones are skipped and counted
+    /// (`skipped_before` of the next fire).
     pub fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.resume(name, reason))
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
     pub fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> Result<FireAnswer, FireError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.fire(name, fire_time, reason))
     }
     pub fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.state(name))
     }
     /// The fire history of a schedule, bounded to `[from, to]` when given.
     pub fn fires(
@@ -313,20 +400,20 @@ impl Schedules {
         from: Option<Timestamp>,
         to: Option<Timestamp>,
         page: PageRequest,
-    ) -> Result<Page<Fire>, ScheduleReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<Page<Fire>, ScheduleFiresReadReason> {
+        self.runtime.run(self.inner.fires(name, from, to, page))
     }
 }
 
 impl Queues {
     pub fn state(&self, name: &str) -> Result<QueueState, QueueReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.state(name))
     }
     pub fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.pause(name, reason))
     }
     pub fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.resume(name, reason))
     }
 }
 
@@ -337,10 +424,10 @@ impl Limits {
         max_open: u32,
         reason: &str,
     ) -> Result<MaxOpenChanged, CommandError<LimitCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.set_max_open(name, max_open, reason))
     }
     pub fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.state(name))
     }
     /// The runs that hold or wait for places of `name`, by `key`, and by `role` (`None`: both roles). A key of the
     /// wrong kind for the limit gives `InvalidCall` (`RunLimitHasNoKeyField`, `RunLimitNotKeyedByCreatingRun`).
@@ -350,8 +437,8 @@ impl Limits {
         key: LimitKey<'_>,
         role: Option<LimitRole>,
         page: PageRequest,
-    ) -> Result<RunPage, LimitReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<RunPage, LimitRunsReadReason> {
+        self.runtime.run(self.inner.list_runs(name, key, role, page))
     }
 }
 
@@ -359,34 +446,34 @@ impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
     pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> Result<RegisterAnswer, RegisterError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.register(name, start, max_lag))
     }
     pub fn unregister(&self, name: &str) -> Result<UnregisterAnswer, UnregisterError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.unregister(name))
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
     /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
     /// as `after` and goes on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
     pub fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> Result<FeedReadAnswer, FeedReadError> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.read(name, after, max_wait))
     }
-    pub fn current_position(&self) -> Result<FeedPosition, FeedPositionReason> {
-        unimplemented!("API v10 design crate")
+    pub fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
+        self.runtime.run(self.inner.current_position())
     }
 }
 
 impl Ops {
     pub fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.list_runs(filter, page))
     }
     /// The health checks of the cluster and the live worker snapshots.
-    pub fn health(&self) -> Result<HealthReport, HealthReason> {
-        unimplemented!("API v10 design crate")
+    pub fn health(&self) -> Result<HealthReport, OpsReadReason> {
+        self.runtime.run(self.inner.health())
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
     pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, CommandError<DrainReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.drain_worker(worker, reason))
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
     pub fn registered_workflow(
@@ -394,28 +481,28 @@ impl Ops {
         name: &str,
         version: Option<u16>,
     ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.registered_workflow(name, version))
     }
-    pub fn database_time(&self) -> Result<Timestamp, DatabaseTimeReason> {
-        unimplemented!("API v10 design crate")
+    pub fn database_time(&self) -> Result<Timestamp, OpsReadReason> {
+        self.runtime.run(self.inner.database_time())
     }
     /// The checks of `horsies check --live`: this build against the live database.
-    pub fn check_live(&self) -> Result<LiveCheckAnswer, CheckLiveReason> {
-        unimplemented!("API v10 design crate")
+    pub fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
+        self.runtime.run(self.inner.check_live())
     }
     /// Runs this build's durable-function code against the records of its open runs, with no side effect.
     /// `max_runs`: 1 to 1,000,000.
     pub fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.replay_test(max_runs))
     }
     /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
     /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
     /// is a defect (a panic with `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        unimplemented!("API v10 design crate")
+        self.inner.on_notice(handler)
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        unimplemented!("API v10 design crate")
+        self.inner.web_ui(allow_commands)
     }
 }
 
@@ -423,15 +510,17 @@ impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        unimplemented!("API v10 design crate")
+        crate::Client::create(definitions, config).map(Client::of)
     }
+    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
+    /// cannot wait for I/O).
     pub fn close(self) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.close())
     }
     /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
     // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        unimplemented!("API v10 design crate")
+        Client::of(self.inner.with_give_up_after(bound))
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -453,90 +542,90 @@ impl Client {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.send(call))
     }
     /// Sends one task run guarded by an idempotency key.
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, SendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
+        self.runtime.run(self.inner.send_keyed(call, key))
     }
     /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.send_batch(calls))
     }
     /// Sends 1 to 1,000 keyed task runs of one task in one transaction.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.send_batch_keyed(items))
     }
     /// Starts one workflow run (a durable function or a graph).
     pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start(call))
     }
     /// Starts one workflow run guarded by an idempotency key.
     pub fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, StartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
+        self.runtime.run(self.inner.start_keyed(call, key))
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
     pub fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start_batch(calls))
     }
     /// Starts 1 to 1,000 keyed runs of one workflow in one transaction.
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start_batch_keyed(items))
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<Signaled<R>, SignalError<R>> {
-        unimplemented!("API v10 design crate")
+        signal: SignalCall<P, R, K>,
+    ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
+        self.runtime.run(self.inner.signal(run, signal))
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.signal_or_start(call, key, signal))
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
     pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<Rerun<R>, RerunError<R, R::RerunReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
         &self,
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<KeyedRerun<R>, RerunError<R, R::RerunReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedRerun<R>, RerunError<R, R::KeyedRerunReason, LostReply<RepairBySameCall>>> {
+        self.runtime.run(self.inner.rerun_keyed(source, key, reason))
     }
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
     /// makes the same request now.
     pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.repeat(maybe))
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.workflow_run(id))
     }
     /// The run that an idempotency key of `definition` names now.
     pub fn run_for_key<R>(
@@ -544,10 +633,22 @@ impl Client {
         definition: DefinitionRef<R>,
         key: &str,
     ) -> Result<RunForKeyAnswer<R>, RunForKeyReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_for_key(definition, key))
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
     pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
+        CallerTransaction { inner: self.inner.transaction_owned(ConnectionAdapter { connection }), runtime: self.runtime.clone() }
+    }
+    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
+    pub(crate) fn transaction_owned<'c, C: CallerConnection>(&self, connection: C) -> CallerTransaction<'c, C> {
+        unimplemented!("API v10 design crate")
+    }
+    /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
+    pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
+        &self,
+        connection: C,
+        app_database: &str,
+    ) -> OutboxTransaction<'c, C> {
         unimplemented!("API v10 design crate")
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
@@ -557,14 +658,14 @@ impl Client {
         connection: &'c mut C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        OutboxTransaction { inner: self.inner.transaction_in_owned(ConnectionAdapter { connection }, app_database), runtime: self.runtime.clone() }
     }
     /// Reads the answer of the apply of a held call (`held.call`).
     pub fn call_answer<D: HeldCall>(
         &self,
         call: &D,
     ) -> Result<CallAnswer<D::Answer>, CallAnswerError<D::Failure>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.call_answer(call))
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
     pub fn wait<R: RunRef>(
@@ -572,7 +673,7 @@ impl Client {
         run: &R,
         max_wait: Duration,
     ) -> Result<WaitAnswer<R::Output, R::StateCode>, WaitError<R::Error, R::EndReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait(run, max_wait))
     }
     /// Answers a workflow run's state at once, with its change token (for a later `wait_change_after`). A task run
     /// has no state wait: wait for its end, a published value or its output.
@@ -580,8 +681,8 @@ impl Client {
         &self,
         run: &W,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, ReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
+        self.runtime.run(self.inner.wait_change(run, max_wait))
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
     pub fn wait_change_after<W: WorkflowRef>(
@@ -589,8 +690,8 @@ impl Client {
         run: &W,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<StateWaitAnswer<WorkflowRunState>, ChangeReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
+        self.runtime.run(self.inner.wait_change_after(run, after, max_wait))
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
     pub fn wait_published<R: RunRef, V: Value>(
@@ -598,8 +699,8 @@ impl Client {
         run: &R,
         value: PublishedValue<V>,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitReason> {
+        self.runtime.run(self.inner.wait_published(run, value, max_wait))
     }
     /// Waits up to `max_wait` for the next published value after `after`.
     pub fn wait_published_after<R: RunRef, V: Value>(
@@ -608,16 +709,16 @@ impl Client {
         value: PublishedValue<V>,
         after: &ChangeToken,
         max_wait: Duration,
-    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, ChangeValueReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
+        self.runtime.run(self.inner.wait_published_after(run, value, after, max_wait))
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
     pub fn wait_reply<R: Value>(
         &self,
         signaled: &Signaled<R>,
         max_wait: Duration,
-    ) -> Result<ReplyWaitAnswer<R>, ReplyReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<ReplyWaitAnswer<R>, ReplyWaitReason> {
+        self.runtime.run(self.inner.wait_reply(signaled, max_wait))
     }
     /// Waits for live output chunks after `after` (`None`: chunk 1 of the newest attempt). Chunk numbers start again
     /// at 1 in every attempt; a position of an earlier attempt starts the newest attempt at chunk 1.
@@ -626,30 +727,30 @@ impl Client {
         run: &TaskRunRef<In, T, E>,
         after: Option<OutputPosition>,
         max_wait: Duration,
-    ) -> Result<OutputWaitAnswer, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<OutputWaitAnswer, OutputWaitReason> {
+        self.runtime.run(self.inner.wait_output(run, after, max_wait))
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.state(run))
     }
     pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.input(run))
     }
     /// Reads the latest value that the run published under this name.
     pub fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+        self.runtime.run(self.inner.published(run, value))
     }
     /// The attempts of a task run, in attempt order.
     pub fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.attempts(run))
     }
     pub fn steps<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<StepFacts>, W::StepsReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.steps(run, page))
     }
     /// One step read with the definition that it ran.
     pub fn step<W: WorkflowRef, R: RunRef>(
@@ -658,11 +759,11 @@ impl Client {
         step: impl Into<W::Step>,
         definition: DefinitionRef<R>,
     ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.step(run, step, definition))
     }
     /// The runs that the run end hooks started.
     pub fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.end_hooks(run))
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
     pub fn step_end_hooks<W: WorkflowRef>(
@@ -670,11 +771,11 @@ impl Client {
         run: &W,
         step: impl Into<W::Step>,
     ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.step_end_hooks(run, step))
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
-    pub fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, ReadReason> {
-        unimplemented!("API v10 design crate")
+    pub fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
+        self.runtime.run(self.inner.history(run, page))
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
     /// ending lifts the quarantine and keeps the run's intended end.
@@ -684,13 +785,13 @@ impl Client {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<R::CancelReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.cancel(run, how, reason))
     }
     pub fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.pause(run, reason))
     }
     pub fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.resume(run, reason))
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
     pub fn unblock<W: WorkflowRef>(
@@ -699,7 +800,7 @@ impl Client {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<UnblockReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.unblock(run, quarantine, reason))
     }
     /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
     pub fn fail<W: WorkflowRef>(
@@ -708,7 +809,7 @@ impl Client {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.fail(run, running_steps, reason))
     }
     /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
     /// takes only a `DurableRunRef`, so a graph run here fails the build.
@@ -717,8 +818,8 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<EndRequestAnswer, CommandError<RequestEndReason>> {
+        self.runtime.run(self.inner.request_end(run, window, reason))
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
     pub fn move_to_version<In, T, E>(
@@ -727,20 +828,20 @@ impl Client {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, CommandError<VersionMoveReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.move_to_version(run, version, reason))
     }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
     /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
     pub fn serve(&self) -> Result<WorkerStopped, ServeReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.serve())
     }
 }
 
 impl OutputWriter {
     pub fn write(&self, chunk: &[u8]) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.write(chunk))
     }
 }
 
@@ -749,90 +850,90 @@ impl NoWaitApp {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, SendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
+        self.runtime.run(self.inner.send_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.send_batch(calls))
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.send_batch_keyed(items))
     }
     pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, StartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
+        self.runtime.run(self.inner.start_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
     pub fn start_batch<S: StartCall>(
         &self,
         calls: Vec<S>,
     ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start_batch(calls))
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start_batch_keyed(items))
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<Signaled<R>, SignalError<R>> {
-        unimplemented!("API v10 design crate")
+        signal: SignalCall<P, R, K>,
+    ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
+        self.runtime.run(self.inner.signal(run, signal))
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.signal_or_start(call, key, signal))
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.state(run))
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub fn workflow_run(
         &self,
         id: &WorkflowRunId,
-    ) -> Result<crate::outcomes::EncodedWorkflowRunRef, crate::reasons::WorkflowRunReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<crate::outcomes::EncodedWorkflowRunRef, WorkflowRunReadReason> {
+        self.runtime.run(self.inner.workflow_run(id))
     }
     pub fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
+        self.runtime.run(self.inner.published(run, value))
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
     pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.repeat(maybe))
     }
     pub fn cancel<R: RunRef>(
         &self,
@@ -840,21 +941,21 @@ impl NoWaitApp {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<R::NoWaitCancelReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.cancel(run, how, reason))
     }
     pub fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.pause(run, reason))
     }
     pub fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.resume(run, reason))
     }
     pub fn unblock<W: WorkflowRef>(
         &self,
@@ -862,7 +963,7 @@ impl NoWaitApp {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitUnblockReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.unblock(run, quarantine, reason))
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub fn fail<W: WorkflowRef>(
@@ -871,7 +972,7 @@ impl NoWaitApp {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.fail(run, running_steps, reason))
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub fn request_end<In, T, E>(
@@ -879,8 +980,8 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<EndRequestAnswer, CommandError<NoWaitRequestEndReason>> {
+        self.runtime.run(self.inner.request_end(run, window, reason))
     }
     pub fn move_to_version<In, T, E>(
         &self,
@@ -888,7 +989,7 @@ impl NoWaitApp {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, CommandError<NoWaitVersionMoveReason>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.move_to_version(run, version, reason))
     }
 }
 
@@ -899,55 +1000,55 @@ impl Attempt {
     /// The same text in every attempt of this task run: the idempotency key of an outside system that compares keys
     /// for equality.
     pub fn operation_key(&self) -> &str {
-        unimplemented!("API v10 design crate")
+        self.inner.operation_key()
     }
     /// A number that grows with every attempt. Give it only to a store that compares tokens and refuses an older one.
     pub fn fencing_token(&self) -> u64 {
-        unimplemented!("API v10 design crate")
+        self.inner.fencing_token()
     }
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
     pub fn run(&self) -> &TaskRunId {
-        unimplemented!("API v10 design crate")
+        self.inner.run()
     }
     /// 1-based attempt number.
     pub fn number(&self) -> u32 {
-        unimplemented!("API v10 design crate")
+        self.inner.number()
     }
     pub fn worker(&self) -> &WorkerId {
-        unimplemented!("API v10 design crate")
+        self.inner.worker()
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        self.inner.origin()
     }
     /// The top-level origin of this run's lineage (through steps, children, reruns and end hooks).
     pub fn root_origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        self.inner.root_origin()
     }
     /// The stop request that reached the attempt, or none.
     pub fn stop_request(&self) -> StopRequestAnswer {
-        unimplemented!("API v10 design crate")
+        self.inner.stop_request()
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
     /// goes on.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.publish(value, current))
     }
     /// The latest value that this task run published under this name (an earlier attempt, or this one).
     pub fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.read_published(value))
     }
 }
 
 impl WorkflowContext {
     /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
     pub fn run_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_step(call))
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -955,14 +1056,14 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_step_with_end_hooks(call, hooks))
     }
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Pending<StepOutcome<T, E>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start_step(call))
     }
     /// As `start_step`, with 1 to 8 end hooks.
     pub fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -970,7 +1071,7 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.start_step_with_end_hooks(call, hooks))
     }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (an isolated or limited task is a check
     /// problem). Its call (`Task::inline_call`) has no deadline and no priority.
@@ -978,7 +1079,7 @@ impl WorkflowContext {
         &self,
         call: InlineStepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_inline_step(call))
     }
     /// As `run_inline_step`, with 1 to 8 end hooks.
     pub fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -986,14 +1087,14 @@ impl WorkflowContext {
         call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_inline_step_with_end_hooks(call, hooks))
     }
     /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
     pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_database_step(call))
     }
     /// As `run_database_step`, with 1 to 8 end hooks.
     pub fn run_database_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1001,20 +1102,20 @@ impl WorkflowContext {
         call: DatabaseStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.run_database_step_with_end_hooks(call, hooks))
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub fn run_child<S: StartCall>(&self, call: S) -> RunOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+    pub fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
+        self.runtime.run(self.inner.run_child(call))
     }
     /// As `run_child`, with 1 to 8 end hooks.
     pub fn run_child_with_end_hooks<S: StartCall>(
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> RunOutcome<S::Run> {
-        unimplemented!("API v10 design crate")
+    ) -> ChildOutcome<S::Run> {
+        self.runtime.run(self.inner.run_child_with_end_hooks(call, hooks))
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
@@ -1022,8 +1123,8 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<RunOutcome<S::Run>> {
-        unimplemented!("API v10 design crate")
+    ) -> Pending<ChildOutcome<S::Run>> {
+        self.runtime.run(self.inner.start_child(call, when_parent_ends))
     }
     /// As `start_child`, with 1 to 8 end hooks.
     pub fn start_child_with_end_hooks<S: StartCall>(
@@ -1031,82 +1132,82 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<RunOutcome<S::Run>> {
-        unimplemented!("API v10 design crate")
+    ) -> Pending<ChildOutcome<S::Run>> {
+        self.runtime.run(self.inner.start_child_with_end_hooks(call, when_parent_ends, hooks))
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one
     /// failed fact, `Err(reason)`.
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedSendReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedNewRunReason> {
+        self.runtime.run(self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedSendReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
+        self.runtime.run(self.inner.send_keyed(call, key))
     }
-    pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedStartReason> {
-        unimplemented!("API v10 design crate")
+    pub fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
+        self.runtime.run(self.inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, RecordedStartReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
+        self.runtime.run(self.inner.start_keyed(call, key))
     }
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, RecordedSignalReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.signal(run, signal))
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.signal_or_start(call, key, signal))
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.state(run))
     }
     pub fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.published(run, value))
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
     /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.publish(value, current))
     }
     /// Sends the reply to a received signal. A second reply to one signal is a defect (a panic with
     /// `HorsiesDefect`).
     pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.reply(received, value))
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
     pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_first(members, until))
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_all(pending))
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
     pub fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_all_until(members, until))
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
     /// passes.
@@ -1116,15 +1217,15 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_all_or_signal(members, early, until))
     }
     /// Waits for every pending member of one type (1 to 10,000).
     pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_all_list(pending))
     }
     /// As `wait_all_list`, bounded by `until`.
     pub fn wait_all_list_until<A>(&self, pending: Vec<Pending<A>>, until: impl TimeBound) -> FirstOf1<Vec<A>> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_all_list_until(pending, until))
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
     pub fn wait_all_list_or_signal<A, S>(
@@ -1133,57 +1234,57 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<Vec<A>, S> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.wait_all_list_or_signal(pending, early, until))
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.
     pub fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.stop_steps(pending))
     }
     /// As `stop_steps`, for a list (1 to 1,000).
     pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.stop_steps_list(items))
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
     pub fn sleep(&self, until: impl TimeBound) {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.sleep(until))
     }
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the
     /// recorded value maximum: `InvalidCall` (`ValueTooLarge`).
-    pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall> {
-        unimplemented!("API v10 design crate")
+    pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall<RecordedValueInvalid>> {
+        self.runtime.run(self.inner.record(compute))
     }
     /// The recorded current UTC time (the same in every replay).
     pub fn now(&self) -> Timestamp {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.now())
     }
     /// A recorded random UUID (the same in every replay).
     pub fn new_id(&self) -> uuid::Uuid {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.new_id())
     }
     /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
     /// one).
     pub fn patch_applies(&self, patch: Patch) -> bool {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.patch_applies(patch))
     }
     /// The steps left in the current segment before the run must roll over with `new_segment`.
     pub fn segment_steps_left(&self) -> u32 {
-        unimplemented!("API v10 design crate")
+        self.inner.segment_steps_left()
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
     /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
-    pub fn new_segment<D: BlockingDurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        unimplemented!("API v10 design crate")
+    pub fn new_segment<D: DurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        unimplemented!("the blocking new_segment waits for the async new_segment: its bound is DurableFunction, the blocking one BlockingDurableFunction")
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        self.inner.origin()
     }
     /// The top-level origin of this run's lineage.
     pub fn root_origin(&self) -> &Origin {
-        unimplemented!("API v10 design crate")
+        self.inner.root_origin()
     }
     pub fn cancel<R: RunRef>(
         &self,
@@ -1191,21 +1292,21 @@ impl WorkflowContext {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, R::RecordedCancelReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.cancel(run, how, reason))
     }
     pub fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.pause(run, reason))
     }
     pub fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.resume(run, reason))
     }
     pub fn unblock<W: WorkflowRef>(
         &self,
@@ -1213,7 +1314,7 @@ impl WorkflowContext {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, RecordedUnblockReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.unblock(run, quarantine, reason))
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub fn fail<W: WorkflowRef>(
@@ -1222,7 +1323,7 @@ impl WorkflowContext {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.fail(run, running_steps, reason))
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub fn request_end<In, T, E>(
@@ -1230,8 +1331,8 @@ impl WorkflowContext {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+    ) -> Result<EndRequestAnswer, RecordedRequestEndReason> {
+        self.runtime.run(self.inner.request_end(run, window, reason))
     }
     /// Moves an open durable-function run to `version` (checked by replay).
     pub fn move_to_version<In, T, E>(
@@ -1240,6 +1341,6 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedVersionMoveReason> {
-        unimplemented!("API v10 design crate")
+        self.runtime.run(self.inner.move_to_version(run, version, reason))
     }
 }

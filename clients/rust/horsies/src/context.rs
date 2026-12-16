@@ -16,17 +16,10 @@ use crate::outcomes::{
     KeyedSent, KeyedStarted, NotCompleted, PublishedAnswer, Repeatable, ReplyNotComing, SendError, Sent, SignalError,
     SignalOrStartError, Signaled, SignaledOrStarted, StartError, Started, StepError, StepOutcome, VersionMoveRecorded,
 };
-use crate::reasons::{
-    RunId, WorkflowRunReadReason, LostReply, RepairBySameCall, SendReason, StartReason, AttemptReadReason, ChangeOfPublishedAfterReason, ChangeOfPublishedReason, ChangeOfReplyReason,
-    ChangeOfStateAfterReason, ChangeOfStateReason, ChangeOfTaskEndReason, ChangeOfWorkflowEndReason, EndReason,
-    GraphEndReason, InvalidCall, KeyedBatchSendReason, KeyedBatchStartReason, NewSegmentWithOpenSteps,
-    NoWaitUnblockReason, NoWaitVersionMoveReason, NoWaitWorkflowCommandReason, ReadReason, Reason, ReasonCode,
-    ReasonSubject, RecordedReadReason, RecordedSendReason, RecordedSignalOrStartReason, RecordedSignalReason,
-    RecordedStartReason, RecordedTaskCancelReason, RecordedUnblockReason, RecordedValueReadReason,
-    RecordedVersionMoveReason, RecordedWorkflowCommandReason, RetryCondition, ValueReadReason,
-};
+use crate::code_sets::*;
+use crate::reasons::*;
 use crate::runs::{
-    ChangeToken, DurableRunRef, GraphRunRef, Origin, QuarantineId, RunEndKind, RunOutcome, RunRef, RunningSteps,
+    ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId, RunEndKind, RunOutcome, RunRef, RunningSteps,
     Seen, StepEndKind, StopRequested, TaskRunId, TaskRunRef, Timestamp, WorkerId, WorkflowRef, WorkflowRunId,
     WorkflowRunState,
 };
@@ -69,7 +62,7 @@ impl NoWaitApp {
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, SendReason, LostReply<RepairBySameCall>>> {
+    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
         unimplemented!("API v10 design crate")
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
@@ -93,7 +86,7 @@ impl NoWaitApp {
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, StartReason, LostReply<RepairBySameCall>>> {
+    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
         unimplemented!("API v10 design crate")
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
@@ -111,19 +104,19 @@ impl NoWaitApp {
         unimplemented!("API v10 design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
-        signal: SignalCall<P, R>,
-    ) -> Result<Signaled<R>, SignalError<R>> {
+        signal: SignalCall<P, R, K>,
+    ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
         unimplemented!("API v10 design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
         unimplemented!("API v10 design crate")
     }
@@ -134,14 +127,14 @@ impl NoWaitApp {
     pub async fn workflow_run(
         &self,
         id: &WorkflowRunId,
-    ) -> Result<crate::outcomes::EncodedWorkflowRunRef, crate::reasons::WorkflowRunReadReason> {
+    ) -> Result<crate::outcomes::EncodedWorkflowRunRef, WorkflowRunReadReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
-    ) -> Result<PublishedAnswer<V>, ValueReadReason> {
+    ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
         unimplemented!("API v10 design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
@@ -193,7 +186,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, CommandError<NoWaitWorkflowCommandReason>> {
+    ) -> Result<EndRequestAnswer, CommandError<NoWaitRequestEndReason>> {
         unimplemented!("API v10 design crate")
     }
     pub async fn move_to_version<In, T, E>(
@@ -393,7 +386,7 @@ impl ChangeOf {
     }
     /// Answers a workflow run's state at once, with its change token. A task run has no state wait: wait for its end
     /// or a published value.
-    pub fn state<W: WorkflowRef>(run: &W) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateReason>> {
+    pub fn state<W: WorkflowRef>(run: &W) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
         unimplemented!("API v10 design crate")
     }
     /// Waits for a workflow run's next state change after `after`.
@@ -436,17 +429,110 @@ pub trait WaitAllMembers: Sealed {
     type Answers;
 }
 
+/// The answer of a `wait_first` of 1 member: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf1<A> {
+    First(A),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 2 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf2<A, B> {
+    First(A),
+    Second(B),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 3 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf3<A, B, C> {
+    First(A),
+    Second(B),
+    Third(C),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 4 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf4<A, B, C, D> {
+    First(A),
+    Second(B),
+    Third(C),
+    Fourth(D),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 5 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf5<A, B, C, D, E> {
+    First(A),
+    Second(B),
+    Third(C),
+    Fourth(D),
+    Fifth(E),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 6 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf6<A, B, C, D, E, F> {
+    First(A),
+    Second(B),
+    Third(C),
+    Fourth(D),
+    Fifth(E),
+    Sixth(F),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 7 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf7<A, B, C, D, E, F, G> {
+    First(A),
+    Second(B),
+    Third(C),
+    Fourth(D),
+    Fifth(E),
+    Sixth(F),
+    Seventh(G),
+    TimeReached(TimeReached),
+}
+
+/// The answer of a `wait_first` of 8 members: the member that came first, in member order, or the `until`
+/// bound.
+#[derive(Debug)]
+#[must_use = "a wait answer says which member came first"]
+pub enum FirstOf8<A, B, C, D, E, F, G, H> {
+    First(A),
+    Second(B),
+    Third(C),
+    Fourth(D),
+    Fifth(E),
+    Sixth(F),
+    Seventh(G),
+    Eighth(H),
+    TimeReached(TimeReached),
+}
+
+// v10 decision (lead 2026-12-16, (4)): Rust has no anonymous named sums, so the answer of a `wait_first` is `FirstOfN`
+// with one variant per member in order, written out per arity.
 macro_rules! first_of {
-    ($name:ident { $($variant:ident: $param:ident),+ }) => {
-        /// The answer of a `wait_first`: the member that came first, in member order, or the `until` bound.
-        // v10 decision (lead 2026-12-16, (4)): Rust has no anonymous named sums, so the answer is `FirstOfN` with one
-        // variant per member in order; a macro to name them would be a second way.
-        #[derive(Debug)]
-        #[must_use = "a wait answer says which member came first"]
-        pub enum $name<$($param),+> {
-            $($variant($param),)+
-            TimeReached(TimeReached),
-        }
+    ($name:ident { $($param:ident),+ }) => {
         impl<$($param: AnyWaitMember),+> Sealed for ($($param,)+) {}
         impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
             type Answer = $name<$($param::Answer),+>;
@@ -458,14 +544,14 @@ macro_rules! first_of {
     };
 }
 
-first_of!(FirstOf1 { First: A });
-first_of!(FirstOf2 { First: A, Second: B });
-first_of!(FirstOf3 { First: A, Second: B, Third: C });
-first_of!(FirstOf4 { First: A, Second: B, Third: C, Fourth: D });
-first_of!(FirstOf5 { First: A, Second: B, Third: C, Fourth: D, Fifth: E });
-first_of!(FirstOf6 { First: A, Second: B, Third: C, Fourth: D, Fifth: E, Sixth: F });
-first_of!(FirstOf7 { First: A, Second: B, Third: C, Fourth: D, Fifth: E, Sixth: F, Seventh: G });
-first_of!(FirstOf8 { First: A, Second: B, Third: C, Fourth: D, Fifth: E, Sixth: F, Seventh: G, Eighth: H });
+first_of!(FirstOf1 { A });
+first_of!(FirstOf2 { A, B });
+first_of!(FirstOf3 { A, B, C });
+first_of!(FirstOf4 { A, B, C, D });
+first_of!(FirstOf5 { A, B, C, D, E });
+first_of!(FirstOf6 { A, B, C, D, E, F });
+first_of!(FirstOf7 { A, B, C, D, E, F, G });
+first_of!(FirstOf8 { A, B, C, D, E, F, G, H });
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The stop of a durable body
@@ -486,14 +572,16 @@ pub struct NewSegment {
 /// A step or a child run that did not complete, as the stop of a body names it.
 #[derive(Debug, Clone)]
 pub enum StepNotCompleted {
-    /// A step, or a child durable function.
-    Step(NotCompleted<EndReason>),
+    /// A task step (queued, inline or database step).
+    Step(NotCompleted<StepEndReason>),
+    /// A child durable function.
+    DurableChild(NotCompleted<DurableChildEndReason>),
     /// A child graph.
-    GraphChild(NotCompleted<GraphEndReason>),
+    GraphChild(NotCompleted<GraphChildEndReason>),
 }
 
 macro_rules! call_failure {
-    ($($variant:ident($reason:ident)),* $(,)?) => {
+    ($($variant:ident($reason:ty)),* $(,)?) => {
         /// The failed outcome of a `ctx` call that a body returns (`?` on the call). The run ends failed with the
         /// built-in code `FailedOutcomeReturned`, and this reason is its cause.
         #[derive(Debug, Clone)]
@@ -524,31 +612,31 @@ macro_rules! call_failure {
 // v10 decision: a durable body can return the failed outcome of a `ctx` call (`?`), as Python and TypeScript bodies
 // can; the run ends failed with `FailedOutcomeReturned` and the reason as its cause.
 call_failure!(
-    Send(RecordedSendReason),
-    Start(RecordedStartReason),
+    NewRun(RecordedNewRunReason),
+    KeyedNewRun(RecordedKeyedNewRunReason),
     Signal(RecordedSignalReason),
     SignalOrStart(RecordedSignalOrStartReason),
     Read(RecordedReadReason),
     ValueRead(RecordedValueReadReason),
     TaskCancel(RecordedTaskCancelReason),
     WorkflowCommand(RecordedWorkflowCommandReason),
+    RequestEnd(RecordedRequestEndReason),
     Unblock(RecordedUnblockReason),
     VersionMove(RecordedVersionMoveReason),
     ChangeOfTaskEnd(ChangeOfTaskEndReason),
     ChangeOfWorkflowEnd(ChangeOfWorkflowEndReason),
-    ChangeOfState(ChangeOfStateReason),
     ChangeOfStateAfter(ChangeOfStateAfterReason),
     ChangeOfPublished(ChangeOfPublishedReason),
     ChangeOfPublishedAfter(ChangeOfPublishedAfterReason),
     ChangeOfReply(ChangeOfReplyReason),
-    Record(InvalidCall),
+    Record(InvalidCall<RecordedValueInvalid>),
     NewSegment(NewSegmentWithOpenSteps),
 );
 
 /// Why a task body gives no output. The body returns `Result<T, AttemptStop<E>>`: a declared error becomes a stop
 /// with `.into()` or `?`, and so does the failed outcome (`Not…` or `Maybe…`) of an `attempt.app()` call or of an
 /// attempt read. The retry policy then decides: a declared error by its code, a returned call failure by
-/// `BuiltInCode::FailedOutcomeReturned`.
+/// `BuiltInCode::FailedOutcomeReturned`. A body that saw a stop request ends cleanly with `Stopped`.
 // v10 decision (lead 2026-12-16 (7)): a task body may return the failed outcome of one of its calls, a `Maybe…` too,
 // as Python and TypeScript bodies can.
 #[derive(Debug, Clone)]
@@ -557,6 +645,19 @@ pub enum AttemptStop<E> {
     Failed(E),
     /// The attempt fails with the failed outcome of a call (`FailedOutcomeReturned`).
     CallFailed(AttemptCallFailure),
+    /// The body ends cleanly after the stop request that `attempt.stop_request()` gave it. The end follows the cause
+    /// of the request: a cancel cause (`TaskRunCancel`, `TaskRunCancelByRun`, `WorkflowRunEnding`,
+    /// `StoppedByWorkflowCode`) ends the run `Cancelled` with that cancel cause; `WorkerDraining` releases the attempt
+    /// (no failure, no retry; the run waits for the next claim); `TimeoutPassed`, `WakeUpTimeLimit` and `ClaimLost`
+    /// keep the end that horsies writes for them.
+    Stopped(StopRequested),
+}
+
+/// `Err(requested.into())`: the clean end after a stop request (only horsies makes a `StopRequested`).
+impl<E> From<StopRequested> for AttemptStop<E> {
+    fn from(requested: StopRequested) -> AttemptStop<E> {
+        AttemptStop::Stopped(requested)
+    }
 }
 
 /// The failed outcome of an `attempt.app()` call or an attempt read, as a task body returns it. Only a conversion
@@ -619,7 +720,7 @@ macro_rules! attempt_read_failure_from {
     };
 }
 
-attempt_read_failure_from!(ReadReason, ValueReadReason, AttemptReadReason, WorkflowRunReadReason);
+attempt_read_failure_from!(ReadReason, PublishedReadReason, AttemptReadReason, WorkflowRunReadReason);
 
 /// Why a durable body stops with no output. The body returns `Result<T, RunStop<E>>`: a declared error becomes a stop
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
@@ -645,37 +746,26 @@ impl<E: HorsiesError> From<E> for RunStop<E> {
     }
 }
 
-impl<E> From<NotCompleted<EndReason>> for RunStop<E> {
-    fn from(failure: NotCompleted<EndReason>) -> RunStop<E> {
-        RunStop::StepNotCompleted(StepNotCompleted::Step(failure))
-    }
-}
-
-impl<E> From<NotCompleted<GraphEndReason>> for RunStop<E> {
-    fn from(failure: NotCompleted<GraphEndReason>) -> RunStop<E> {
-        RunStop::StepNotCompleted(StepNotCompleted::GraphChild(failure))
-    }
-}
-
-/// `?` on a step or a durable child with no declared error. A step with a declared error has no conversion.
-impl<E> From<StepError<NoError>> for RunStop<E> {
-    fn from(failure: StepError<NoError>) -> RunStop<E> {
-        match failure {
-            StepError::Failed(never) => match never {},
-            StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::Step(failure)),
+macro_rules! step_stop_from {
+    ($($reason:ident => $variant:ident),* $(,)?) => {$(
+        impl<E> From<NotCompleted<$reason>> for RunStop<E> {
+            fn from(failure: NotCompleted<$reason>) -> RunStop<E> {
+                RunStop::StepNotCompleted(StepNotCompleted::$variant(failure))
+            }
         }
-    }
+        /// `?` on a step or a child with no declared error. A step with a declared error has no conversion.
+        impl<E> From<StepError<NoError, $reason>> for RunStop<E> {
+            fn from(failure: StepError<NoError, $reason>) -> RunStop<E> {
+                match failure {
+                    StepError::Failed(never) => match never {},
+                    StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::$variant(failure)),
+                }
+            }
+        }
+    )*};
 }
 
-/// `?` on a graph child.
-impl<E> From<StepError<NoError, GraphEndReason>> for RunStop<E> {
-    fn from(failure: StepError<NoError, GraphEndReason>) -> RunStop<E> {
-        match failure {
-            StepError::Failed(never) => match never {},
-            StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::GraphChild(failure)),
-        }
-    }
-}
+step_stop_from!(StepEndReason => Step, DurableChildEndReason => DurableChild, GraphChildEndReason => GraphChild);
 
 impl<E> From<NewSegment> for RunStop<E> {
     fn from(segment: NewSegment) -> RunStop<E> {
@@ -699,7 +789,7 @@ pub type ChildStepEndHookInput<S> = StepEndHookInput<
     <<S as StartCall>::Run as RunRef>::Input,
     <<S as StartCall>::Run as RunRef>::Output,
     <<S as StartCall>::Run as RunRef>::Error,
-    <<S as StartCall>::Run as RunRef>::EndReason,
+    <<S as StartCall>::Run as RunRef>::ChildEndReason,
 >;
 
 /// The context of an `async fn` durable body. Every call is recorded; a replay gives the recorded answer. The body
@@ -770,7 +860,7 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub async fn run_child<S: StartCall>(&self, call: S) -> RunOutcome<S::Run> {
+    pub async fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
         unimplemented!("API v10 design crate")
     }
     /// As `run_child`, with 1 to 8 end hooks.
@@ -778,7 +868,7 @@ impl WorkflowContext {
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> RunOutcome<S::Run> {
+    ) -> ChildOutcome<S::Run> {
         unimplemented!("API v10 design crate")
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
@@ -787,7 +877,7 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<RunOutcome<S::Run>> {
+    ) -> Pending<ChildOutcome<S::Run>> {
         unimplemented!("API v10 design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
@@ -796,7 +886,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<RunOutcome<S::Run>> {
+    ) -> Pending<ChildOutcome<S::Run>> {
         unimplemented!("API v10 design crate")
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one
@@ -804,39 +894,39 @@ impl WorkflowContext {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedSendReason> {
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedNewRunReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedSendReason> {
+    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedStartReason> {
+    pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
         unimplemented!("API v10 design crate")
     }
     pub async fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, RecordedStartReason> {
+    ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
         unimplemented!("API v10 design crate")
     }
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         run: &W,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, RecordedSignalReason> {
         unimplemented!("API v10 design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R>,
+        signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
         unimplemented!("API v10 design crate")
     }
@@ -916,7 +1006,7 @@ impl WorkflowContext {
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the
     /// recorded value maximum: `InvalidCall` (`ValueTooLarge`).
-    pub async fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall> {
+    pub async fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall<RecordedValueInvalid>> {
         unimplemented!("API v10 design crate")
     }
     /// The recorded current UTC time (the same in every replay).
@@ -995,7 +1085,7 @@ impl WorkflowContext {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, RecordedWorkflowCommandReason> {
+    ) -> Result<EndRequestAnswer, RecordedRequestEndReason> {
         unimplemented!("API v10 design crate")
     }
     /// Moves an open durable-function run to `version` (checked by replay).
@@ -1019,7 +1109,7 @@ impl WorkflowContext {
 pub struct RunEndHookInput<In, T, E> {
     pub run: DurableRunRef<In, T, E>,
     pub input: In,
-    pub end: StepOutcome<T, E>,
+    pub end: Result<T, StepError<E, DurableRunEndReason>>,
 }
 
 /// The input of a run end hook of a graph: the run, its input and how it ended.
@@ -1028,7 +1118,7 @@ pub struct RunEndHookInput<In, T, E> {
 pub struct GraphRunEndHookInput<In, T> {
     pub run: GraphRunRef<In, T>,
     pub input: In,
-    pub end: Result<T, StepError<NoError, GraphEndReason>>,
+    pub end: Result<T, StepError<NoError, GraphRunEndReason>>,
 }
 
 /// How a step ended, as its step end hook sees it.
@@ -1041,10 +1131,10 @@ pub enum StepEnd<T, E, N> {
 }
 
 /// The input of a step end hook: the run, the 1-based step number, the step's input, and how the step ended. `N`:
-/// the reasons of `NotCompleted` of the step's kind (`GraphEndReason` for a child graph).
+/// the reasons of `NotCompleted` of the step's kind (`DurableChildEndReason`, `GraphChildEndReason` for a child).
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct StepEndHookInput<In, T, E, N = EndReason> {
+pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
     pub run: WorkflowRunId,
     pub step: u32,
     pub input: In,

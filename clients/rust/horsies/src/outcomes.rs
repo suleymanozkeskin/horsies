@@ -6,7 +6,7 @@
 //! - A write has three facts: it happened (`Ok`), it did not happen (`Not…(reason)`), it may have happened
 //!   (`Maybe…`). They are the variants of one `Err` enum per verb, generic over the reason set `N` and the reason of
 //!   the maybe `M`, so a call fixes its exact set (`SendError<R>` for `send`, `SendError<R, RepeatSendReason,
-//!   MaybeReason>` for a repeat, `SendError<R, HeldSendReason, OutcomeUnknowable>` for the apply of a held send).
+//!   MaybeReason>` for a repeat, `SendError<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
 //! - An outcome enum is not a [`Reason`]: no shared base joins an answer and a failure.
 //! - Every outcome is a `Result`, and `Result` is `#[must_use]`: with `unused_must_use = "deny"` an outcome that the
 //!   code never looks at fails the build.
@@ -19,16 +19,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::definitions::HorsiesError;
-use crate::reasons::{
-    RunId, BatchSendReason, BatchStartReason, CallAnswerReadReason, EndReason, FeedReadReason, FeedRegisterReason,
-    FeedUnregisterReason, HeldBatchSendReason, HeldBatchStartReason, HeldKeyedBatchSendReason,
-    HeldKeyedBatchStartReason, HeldRerunReason, HeldSendReason, HeldSignalOrStartReason, HeldSignalReason,
-    HeldStartReason, InvalidCall, LostReply, MaybeReason, NodeEndReason, OutcomeUnknowable,
-    RepairBySameCall,
-    Reason, RepeatBatchSendReason, RepeatBatchStartReason, RepeatSendReason, RepeatSignalReason, RepeatStartReason,
-    ScheduleCreateReason, ScheduleFireReason, SendReason, SignalOrStartReason, SignalReason, StartReason,
-    ValueReadReason,
-};
+use crate::code_sets::*;
+use crate::reasons::*;
 use crate::runs::{
     DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
     TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
@@ -383,7 +375,7 @@ pub enum LostCall {
 
 /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
 /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall> {
+pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
     unimplemented!("API v10 design crate")
 }
 
@@ -428,9 +420,10 @@ mod held_call_seal {
     pub trait Sealed {}
 }
 
-macro_rules! deferred_calls {
-    ($( $(#[$doc:meta])* $name:ident<$($param:ident),+> => $answer:ty, $failure:ty; )+) => {$(
-        $(#[$doc])*
+/// A deferred-call type: the stored id, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
+/// below it.
+macro_rules! deferred_call {
+    ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone)]
         pub struct $name<$($param),+> {
             id: String,
@@ -444,40 +437,92 @@ macro_rules! deferred_calls {
         }
 
         impl<$($param),+> held_call_seal::Sealed for $name<$($param),+> {}
-
-        impl<$($param),+> HeldCall for $name<$($param),+> {
-            type Answer = $answer;
-            type Failure = $failure;
-        }
-    )+};
+    };
 }
 
-deferred_calls! {
-    /// A held send with no key (a send in an outbox transaction).
-    DeferredSend<R> => Sent<R>, SendError<R, HeldSendReason, OutcomeUnknowable>;
-    /// A held keyed send.
-    DeferredSendKeyed<R> => KeyedSent<R>, SendError<R, HeldSendReason, OutcomeUnknowable>;
-    /// A held send batch with no keys (in an outbox transaction).
-    DeferredSendBatch<R> => BatchSent<R>, BatchSendError<R, HeldBatchSendReason, OutcomeUnknowable>;
-    /// A held keyed send batch.
-    DeferredSendBatchKeyed<R> => BatchSent<R>, BatchSendError<R, HeldKeyedBatchSendReason, OutcomeUnknowable>;
-    /// A held start with no key.
-    DeferredStart<R> => Started<R>, StartError<R, HeldStartReason, OutcomeUnknowable>;
-    /// A held keyed start.
-    DeferredStartKeyed<R> => KeyedStarted<R>, StartError<R, HeldStartReason, OutcomeUnknowable>;
-    /// A held start batch with no keys.
-    DeferredStartBatch<R> => BatchStarted<R>, BatchStartError<R, HeldBatchStartReason, OutcomeUnknowable>;
-    /// A held keyed start batch.
-    DeferredStartBatchKeyed<R> => BatchStarted<R>, BatchStartError<R, HeldKeyedBatchStartReason, OutcomeUnknowable>;
-    /// A held signal. `R`: the reply type of the signal.
-    DeferredSignal<R> => Signaled<R>, SignalError<R, HeldSignalReason, OutcomeUnknowable>;
-    /// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
-    DeferredSignalOrStart<W, R> => SignaledOrStarted<W, R>,
-        SignalOrStartError<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
-    /// A held rerun with no key (in an outbox transaction).
-    DeferredRerun<R> => Rerun<R>, RerunError<R, HeldRerunReason, OutcomeUnknowable>;
-    /// A held keyed rerun.
-    DeferredRerunKeyed<R> => KeyedRerun<R>, RerunError<R, HeldRerunReason, OutcomeUnknowable>;
+deferred_call!(DeferredSend<R>);
+deferred_call!(DeferredSendKeyed<R>);
+deferred_call!(DeferredSendBatch<R>);
+deferred_call!(DeferredSendBatchKeyed<R>);
+deferred_call!(DeferredStart<R>);
+deferred_call!(DeferredStartKeyed<R>);
+deferred_call!(DeferredStartBatch<R>);
+deferred_call!(DeferredStartBatchKeyed<R>);
+deferred_call!(DeferredSignal<R>);
+deferred_call!(DeferredSignalOrStart<W, R>);
+deferred_call!(DeferredRerun<R>);
+deferred_call!(DeferredRerunKeyed<R>);
+
+/// A held send with no key (a send in an outbox transaction).
+impl<R> HeldCall for DeferredSend<R> {
+    type Answer = Sent<R>;
+    type Failure = SendError<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+/// A held keyed send.
+impl<R> HeldCall for DeferredSendKeyed<R> {
+    type Answer = KeyedSent<R>;
+    type Failure = SendError<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+/// A held send batch with no keys (in an outbox transaction).
+impl<R> HeldCall for DeferredSendBatch<R> {
+    type Answer = BatchSent<R>;
+    type Failure = BatchSendError<R, HeldBatchReason, OutcomeUnknowable>;
+}
+
+/// A held keyed send batch.
+impl<R> HeldCall for DeferredSendBatchKeyed<R> {
+    type Answer = BatchSent<R>;
+    type Failure = BatchSendError<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+}
+
+/// A held start with no key.
+impl<R> HeldCall for DeferredStart<R> {
+    type Answer = Started<R>;
+    type Failure = StartError<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+/// A held keyed start.
+impl<R> HeldCall for DeferredStartKeyed<R> {
+    type Answer = KeyedStarted<R>;
+    type Failure = StartError<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+/// A held start batch with no keys.
+impl<R> HeldCall for DeferredStartBatch<R> {
+    type Answer = BatchStarted<R>;
+    type Failure = BatchStartError<R, HeldBatchReason, OutcomeUnknowable>;
+}
+
+/// A held keyed start batch.
+impl<R> HeldCall for DeferredStartBatchKeyed<R> {
+    type Answer = BatchStarted<R>;
+    type Failure = BatchStartError<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+}
+
+/// A held signal. `R`: the reply type of the signal.
+impl<R> HeldCall for DeferredSignal<R> {
+    type Answer = Signaled<R>;
+    type Failure = SignalError<R, HeldSignalReason, OutcomeUnknowable>;
+}
+
+/// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
+impl<W, R> HeldCall for DeferredSignalOrStart<W, R> {
+    type Answer = SignaledOrStarted<W, R>;
+    type Failure = SignalOrStartError<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
+}
+
+/// A held rerun with no key (in an outbox transaction).
+impl<R> HeldCall for DeferredRerun<R> {
+    type Answer = Rerun<R>;
+    type Failure = RerunError<R, HeldRerunReason, OutcomeUnknowable>;
+}
+
+/// A held keyed rerun.
+impl<R> HeldCall for DeferredRerunKeyed<R> {
+    type Answer = KeyedRerun<R>;
+    type Failure = RerunError<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
 /// A workflow run ref of either form, with its values left encoded: the answer of `app.workflow_run(&id)`, and the
@@ -518,7 +563,7 @@ pub enum DeferredCall {
 impl DeferredCall {
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
-    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall> {
+    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
         unimplemented!("API v10 design crate")
     }
 }
@@ -582,11 +627,13 @@ pub struct RerunHeld<R, D = DeferredRerun<R>> {
     pub call: D,
 }
 
-/// The answer of `call_answer`: the held call's own answer, or where the call is.
+/// The answer of `call_answer`: the held call's own answer (`Answered`: horsies applied the call, and `A` is the answer
+/// of its verb), or where the call is.
+// v10 decision: the variant is `Answered`, not `Applied`, so it does not reuse the name of a command's answer.
 #[derive(Debug, Clone)]
 #[must_use = "a call answer says whether the held call was applied"]
 pub enum CallAnswer<A> {
-    Applied(A),
+    Answered(A),
     /// No record of the call yet, and its id window is open: the caller's transaction may still be open.
     CallNotCommittedYet,
     /// The caller's transaction committed, and horsies has not applied the call yet.
@@ -670,9 +717,10 @@ pub struct NotCompleted<N> {
 }
 
 /// How a step did not give its value: a declared error of the task, or `NotCompleted`. `N` is the reason set of
-/// `NotCompleted`: [`EndReason`] for a step, [`NodeEndReason`] for a graph node, `GraphEndReason` for a graph child.
+/// `NotCompleted`: [`StepEndReason`] for a task step, [`NodeEndReason`] for a graph node, [`DurableChildEndReason`] or
+/// [`GraphChildEndReason`] for a child, the run end reasons of a waited run ([`TaskRunEndReason`], ...).
 #[derive(Debug, Clone)]
-pub enum StepError<E, N = EndReason> {
+pub enum StepError<E, N = StepEndReason> {
     Failed(E),
     NotCompleted(NotCompleted<N>),
 }
@@ -728,7 +776,7 @@ pub enum WaitAnswer<T, S> {
 pub enum WaitError<E, N> {
     Failed(E),
     NotCompleted(NotCompleted<N>),
-    NotRead(ValueReadReason),
+    NotRead(WaitReadReason),
 }
 
 failure_display!(WaitError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
