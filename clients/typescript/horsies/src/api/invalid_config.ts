@@ -1,0 +1,22 @@
+// The `InvalidConfig` reason: one or more problems of a configuration or of definitions, all at once.
+
+import type { ConfigProblem, InvalidConfig } from "./types.ts";
+
+/**
+ * The reason that `Horsies.create`, `check` and `TestRuntime.create` give when the configuration or the definitions
+ * have problems. `call`: the name of the call that found them (`"SERVE"` for the start of an app, `"TEST_RUNTIME"` for
+ * a test runtime).
+ */
+export function invalidConfig(
+  problems: readonly [ConfigProblem, ...ConfigProblem[]],
+  call: "SERVE" | "TEST_RUNTIME",
+): InvalidConfig {
+  return {
+    kind: "INVALID_CONFIG",
+    code: "INVALID_CONFIG",
+    retry: "AFTER_CALL_CHANGE",
+    subject: { call },
+    detail: `${problems.length} problem${problems.length === 1 ? "" : "s"} found; the first: ${problems[0].code} (${problems[0].subject})`,
+    problems,
+  };
+}

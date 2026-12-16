@@ -90,6 +90,7 @@ import {
 } from "../_catalog/wire_ops.ts";
 import type {
   CallAnswerAnsAppliedOutcome,
+  RepeatAnsRepaired,
   ReadAttemptsAnsAttemptsItem,
   ReadStepAns,
   ReadStepAnsOutcome,
@@ -166,7 +167,8 @@ import {
   taskRunIdToUuid,
   UTF8_DECODER,
   UTF8_ENCODER,
-  WorkflowRunRef as WorkflowRunRefValue,
+  DurableRunRef,
+  GraphRunRef,
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
@@ -174,7 +176,18 @@ import type {
   TaskRunRefInternal,
   WorkflowRunRefInternal,
 } from "./ids.ts";
-import { HorsiesDefect, makeInvalidCall, ok } from "./results.ts";
+import { invalidConfig } from "../api/invalid_config.ts";
+import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
+import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
+import {
+  failedCommand,
+  failedWrite,
+  onlyRun,
+  repeatPlanOf,
+  specWithPlan,
+} from "../api/write_outcomes.ts";
+import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
+import { HorsiesDefect, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import {
   checkSchemaBytes,
   decodeSchemaBytes,
@@ -294,6 +307,34 @@ import type {
   WorkflowRunRef,
   WorkflowRunState,
   WorkflowRunStateCode,
+  AnyDurableRunRef,
+  AnyTaskRunRef,
+  AnyWorkflowRunRef,
+  CallAnswerPending,
+  CancelScope,
+  CommandOptions,
+  DeferredCall,
+  DeferredVerb,
+  Err,
+  DurableRunRef as DurableRunRefOf,
+  GraphRunRef as GraphRunRefOf,
+  InvalidCallCode,
+  KeyedSendBatchOutcome,
+  KeyedSendItem,
+  KeyedSendOptions,
+  QuarantineId,
+  KeyedSendOutcome,
+  KeyedStartItem,
+  KeyedStartOptions,
+  Repeatable,
+  RunningSteps,
+  SendBatchOutcome,
+  SendItem,
+  SendOptions,
+  SendOutcome,
+  SignalOrStartOptions,
+  StartItem,
+  StartOptions,
 } from "./types.ts";
 
 const US_PER_SECOND = 1_000_000;
@@ -308,9 +349,6 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
   readonly _replySchema?: Schema<R> | undefined;
 }
 
-interface DeferredCallWithOutcomeDecoder<S, R extends Refusal> extends DeferredCallInternal<S, R> {
-  readonly _decodeOutcome?: ((outcome: CallAnswerAnsAppliedOutcome) => S) | undefined;
-}
 
 function makeEncodedValueV9(bytes: Uint8Array): EncodedValue {
   let text: string;
@@ -383,7 +421,7 @@ function convertNativeProblems(
 // =============================================================================
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
-export function check(definitions: Definitions): Ok<CheckPassed> | InvalidConfig {
+export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
   const serialized = serializeDefinitions(definitions);
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
@@ -403,11 +441,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | InvalidConfig
     });
   }
 
-  return {
-    ok: false,
-    kind: "INVALID_CONFIG",
-    problems: convertNativeProblems(outcome.problems),
-  };
+  return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "SERVE"), undefined, "check");
 }
 
 // =============================================================================
@@ -1702,12 +1736,12 @@ function decodeSignalAnswerObject<R>(
   return buildSignalAnswer(runId, "DUPLICATE", null, rcId, dd, replySchema);
 }
 
-function decodeSignalOrStartAnswerObject<I, O, E, R>(
+function decodeSignalOrStartAnswerObject<R>(
   ans: SignalOrStartWorkflowAns,
-  workflow: WorkflowDefinition<I, O, E>,
+  refOf: (id: WorkflowRunId) => AnyWorkflowRunRef,
   replySchema: Schema<R> | undefined,
 ): {
-  readonly run: WorkflowRunRef<I, O, E>;
+  readonly run: AnyWorkflowRunRef;
   readonly started: boolean;
   readonly signal: SignalSent | SignalAwaitingReply<R>;
 } {
@@ -1725,7 +1759,7 @@ function decodeSignalOrStartAnswerObject<I, O, E, R>(
     );
 
     return {
-      run: workflow.ref(runId),
+      run: refOf(runId),
       started: true,
       signal,
     };
@@ -1735,106 +1769,164 @@ function decodeSignalOrStartAnswerObject<I, O, E, R>(
   const signal = decodeSignalAnswerObject(ans.signal, runId, replySchema);
 
   return {
-    run: workflow.ref(runId),
+    run: refOf(runId),
     started: false,
     signal,
   };
 }
 
-function decodeCallAnswerAppliedOutcomeFallback(
-  outcome: CallAnswerAnsAppliedOutcome,
-  targetDef?: unknown,
-  signalDef?: unknown,
-): unknown {
-  const makeTaskRef = (uuid: string) =>
-    targetDef !== undefined
-      ? makeTaskRunRef(makeTaskRunIdFromUuid(uuid), targetDef)
-      : TaskRunRefValue.ofId(makeTaskRunIdFromUuid(uuid));
 
-  const makeWfRef = (uuid: string) =>
-    targetDef !== undefined
-      ? makeWorkflowRunRef(makeWorkflowRunIdFromUuid(uuid), targetDef)
-      : WorkflowRunRefValue.ofId(makeWorkflowRunIdFromUuid(uuid));
+function notKindOfVerb(verb: DeferredVerb): string {
+  switch (verb) {
+    case "SEND":
+    case "SEND_BATCH":
+      return "NOT_SENT";
+    case "START":
+    case "START_BATCH":
+      return "NOT_STARTED";
+    case "SIGNAL":
+      return "NOT_SIGNALED";
+    case "SIGNAL_OR_START":
+      return "NOT_SIGNALED_OR_STARTED";
+    case "RERUN":
+      return "NOT_RERUN";
+  }
+}
 
-  const replySchema = (/* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
+/** `NOT_...` kind and the data of the `MAYBE_...` kind of a lost write that the client parsed from text. */
+function parsedRepeatPlan(maybe: { readonly kind: string }, ledger: LedgerSlot): RepeatPlan {
+  const subject = "app.repeat";
+  const refs = ENCODED_WRITE_REFS;
+  const maybeKind = maybe.kind;
+  const spec = specWithPlan(
+    {
+      kinds: { not: notKindOfMaybe(maybeKind), maybe: maybeKind },
+      keyed: false,
+      subject,
+      ledger,
+      maybeFields: (runs) => {
+        switch (maybeKind) {
+          case "MAYBE_BATCH_SENT":
+          case "MAYBE_BATCH_STARTED":
+            return { runs: runs.map((id) => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id))) };
+          case "MAYBE_SIGNALED":
+            return {};
+          default: {
+            const id = onlyRun(runs, subject);
+
+            return { run: id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id) };
+          }
+        }
+      },
+    },
+    (repaired) => decodeRepairedWrite(repaired, refs),
+  );
+
+  // SAFETY: `specWithPlan` always sets the plan.
+  return spec.plan as RepeatPlan;
+}
+
+function notKindOfMaybe(maybeKind: string): string {
+  switch (maybeKind) {
+    case "MAYBE_SENT":
+    case "MAYBE_BATCH_SENT":
+      return "NOT_SENT";
+    case "MAYBE_STARTED":
+    case "MAYBE_BATCH_STARTED":
+      return "NOT_STARTED";
+    case "MAYBE_SIGNALED":
+      return "NOT_SIGNALED";
+    case "MAYBE_SIGNALED_OR_STARTED":
+      return "NOT_SIGNALED_OR_STARTED";
+    case "MAYBE_RERUN":
+      return "NOT_RERUN";
+    default:
+      throw new HorsiesDefect("app.repeat", `${maybeKind} is not a lost write that app.repeat takes`);
+  }
+}
+
+/**
+ * The v10 outcome of an applied held call (the wire answer of `app.callAnswer`). A caller transaction gives its
+ * deferred calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
+ */
+export function decodeAppliedHeldOutcome(outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
+  const subject = "app.callAnswer";
+  const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
+  const workflowRef = (uuid: string): AnyWorkflowRunRef => refs.workflow(makeWorkflowRunIdFromUuid(uuid));
 
   switch (outcome.kind) {
     case "task_sent":
-      return {
-        run: makeTaskRef(outcome.run),
-        replayed: false,
-      };
-    case "task_rerun_applied":
-      return {
-        run: makeTaskRef(outcome.run),
-        replayed: false,
-      };
+      return sentOutcome(taskRef(outcome.run), false);
     case "task_key_replayed":
-      return {
-        run: makeTaskRef(outcome.run),
-        replayed: true,
-      };
+      return sentOutcome(taskRef(outcome.run), true);
+    case "task_rerun_applied":
+      return makeOutcome("RERUN", { run: taskRef(outcome.run), alreadyRerun: false }, undefined, subject);
     case "task_batch_applied":
-      return {
-        answers: outcome.items.map((it) => ({
-          run: makeTaskRef(it.run),
-          replayed: it.replayed,
-        })),
-      };
+      return batchSentOutcome(outcome.items.map((it) => sentOutcome(taskRef(it.run), it.replayed)));
     case "workflow_started":
-      return {
-        run: makeWfRef(outcome.run),
-        replayed: false,
-      };
-    case "workflow_rerun_applied":
-      return {
-        run: makeWfRef(outcome.run),
-        replayed: false,
-      };
+      return makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: false }, undefined, subject);
     case "workflow_key_replayed":
-      return {
-        run: makeWfRef(outcome.run),
-        replayed: true,
-      };
+      return makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: true }, undefined, subject);
+    case "workflow_rerun_applied":
+      return makeOutcome("RERUN", { run: workflowRef(outcome.run), alreadyRerun: false }, undefined, subject);
     case "workflow_batch_applied":
-      return {
-        answers: outcome.items.map((it) => ({
-          run: makeWfRef(it.run),
-          replayed: it.replayed,
-        })),
-      };
+      return makeOutcome(
+        "BATCH_STARTED",
+        {
+          answers: outcome.items.map((it) =>
+            makeOutcome("STARTED", { run: workflowRef(it.run), alreadyStarted: it.replayed }, undefined, subject),
+          ),
+        },
+        undefined,
+        subject,
+      );
     case "signal_sent":
-      return decodeSignalAnswerObject(
-        outcome.answer,
-        makeWorkflowRunIdFromUuid(outcome.receiver.run),
-        replySchema,
+      return makeOutcome(
+        "SIGNALED",
+        {
+          sent: decodeSignalAnswerObject(
+            outcome.answer,
+            makeWorkflowRunIdFromUuid(outcome.receiver.run),
+            refs.replySchema,
+          ),
+        },
+        undefined,
+        subject,
       );
     case "run_started_with_signal": {
       const runId = makeWorkflowRunIdFromUuid(outcome.run.run);
       const delivery: SignalDelivery = outcome.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
 
-      return {
-        run: makeWfRef(outcome.run.run),
-        started: true,
-        signal: buildSignalAnswer(
-          runId,
-          delivery,
-          outcome.buffered,
-          outcome.sent.receiver.retentionClassId,
-          outcome.sent.dedupDigest,
-          replySchema,
-        ),
-      };
+      return makeOutcome(
+        "STARTED_WITH_SIGNAL",
+        {
+          run: workflowRef(outcome.run.run),
+          sent: buildSignalAnswer(
+            runId,
+            delivery,
+            outcome.buffered,
+            outcome.sent.receiver.retentionClassId,
+            outcome.sent.dedupDigest,
+            refs.replySchema,
+          ),
+        },
+        undefined,
+        subject,
+      );
     }
 
     case "signaled_open_run": {
       const runId = makeWorkflowRunIdFromUuid(outcome.run.run);
 
-      return {
-        run: WorkflowRunRefValue.ofId(runId),
-        started: false,
-        signal: decodeSignalAnswerObject(outcome.answer, runId, undefined),
-      };
+      return makeOutcome(
+        "SIGNALED_OPEN_RUN",
+        {
+          run: workflowRef(outcome.run.run),
+          sent: decodeSignalAnswerObject(outcome.answer, runId, refs.replySchema),
+        },
+        undefined,
+        subject,
+      );
     }
   }
 }
@@ -2022,6 +2114,159 @@ function serializeAppConfigForBridge(
 }
 
 // =============================================================================
+// Outcomes of the write calls
+// =============================================================================
+
+/** The refs that a write makes: the engine knows the definition (or the form) of the call. */
+interface WriteRefs {
+  readonly task: (id: TaskRunId | WorkflowRunId) => AnyTaskRunRef;
+  readonly workflow: (id: TaskRunId | WorkflowRunId) => AnyWorkflowRunRef;
+  readonly replySchema?: Schema<unknown> | undefined;
+}
+
+/** A defect of the client: a write got an id of the wrong kind from the core. */
+function failWrite(cause: string): never {
+  throw new HorsiesDefect("app.write", cause);
+}
+
+type WireCommandAppliedAns =
+  | { readonly kind: "applied"; readonly appliedAt: number }
+  | { readonly kind: "already_in_target_state" };
+
+/** `APPLIED` or `ALREADY_IN_TARGET_STATE` of the answer of a command. */
+function appliedOutcome(ans: WireCommandAppliedAns, subject: string): object {
+  return ans.kind === "applied"
+    ? makeOutcome("APPLIED", { appliedAt: microsToDate(ans.appliedAt) }, undefined, subject)
+    : makeOutcome("ALREADY_IN_TARGET_STATE", {}, undefined, subject);
+}
+
+function sentOutcome(run: unknown, alreadySent: boolean): object {
+  return makeOutcome("SENT", { run, alreadySent }, undefined, "sent");
+}
+
+function batchSentOutcome(answers: readonly object[]): object {
+  return makeOutcome("BATCH_SENT", { answers }, undefined, "sent");
+}
+
+/** `true` when the key named a run of an earlier, equal rerun. */
+function rerunReplayed(ans: { readonly kind: string; readonly replayed?: boolean }): boolean {
+  return ans.kind === "key_replayed" ? true : ans.kind === "already_applied" ? ans.replayed === true : false;
+}
+
+function signalOrStartOutcome(
+  decoded: {
+    readonly run: AnyWorkflowRunRef;
+    readonly started: boolean;
+    readonly signal: SignalSent | SignalAwaitingReply<unknown>;
+  },
+  subject: string,
+): object {
+  return makeOutcome(
+    decoded.started ? "STARTED_WITH_SIGNAL" : "SIGNALED_OPEN_RUN",
+    { run: decoded.run, sent: decoded.signal },
+    undefined,
+    subject,
+  );
+}
+
+/**
+ * The happened outcome of the answer that `app.repeat` gives (the first call if it committed, else the same request
+ * applied now). `refs` names the definitions of the lost call; a parsed lost call has encoded refs.
+ */
+function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
+  // SAFETY: the value is the `repaired` field of a decoded repeat answer.
+  const repaired = repairedValue as RepeatAnsRepaired;
+
+  switch (repaired.call) {
+    case "send_task": {
+      const item = repaired.answer.item;
+
+      return sentOutcome(refs.task(makeTaskRunIdFromUuid(item.run)), item.kind === "replayed");
+    }
+
+    case "send_task_batch":
+      return batchSentOutcome(
+        repaired.answer.items.map((it) =>
+          sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed"),
+        ),
+      );
+    case "start_workflow": {
+      const item = repaired.answer.answer.item;
+
+      return makeOutcome(
+        "STARTED",
+        { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
+        undefined,
+        "app.repeat",
+      );
+    }
+
+    case "start_workflow_batch":
+      return makeOutcome(
+        "BATCH_STARTED",
+        {
+          answers: repaired.answer.answer.items.map((it) =>
+            makeOutcome(
+              "STARTED",
+              { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
+              undefined,
+              "app.repeat",
+            ),
+          ),
+        },
+        undefined,
+        "app.repeat",
+      );
+    case "signal_workflow": {
+      const runId = makeWorkflowRunIdFromUuid(repaired.answer.sent.receiver.workflowRunId);
+
+      return makeOutcome(
+        "SIGNALED",
+        { sent: decodeSignalAnswerObject(repaired.answer, runId, refs.replySchema) },
+        undefined,
+        "app.repeat",
+      );
+    }
+
+    case "signal_or_start_workflow":
+      return signalOrStartOutcome(
+        decodeSignalOrStartAnswerObject(
+          repaired.answer,
+          (id) => refs.workflow(id),
+          refs.replySchema,
+        ),
+        "app.repeat",
+      );
+    case "rerun_task_run":
+      return makeOutcome(
+        "RERUN",
+        { run: refs.task(makeTaskRunIdFromUuid(repaired.answer.run)), alreadyRerun: rerunReplayed(repaired.answer) },
+        undefined,
+        "app.repeat",
+      );
+    case "rerun_workflow_run": {
+      const inner = repaired.answer.answer;
+
+      return makeOutcome(
+        "RERUN",
+        { run: refs.workflow(makeWorkflowRunIdFromUuid(inner.run)), alreadyRerun: rerunReplayed(inner) },
+        undefined,
+        "app.repeat",
+      );
+    }
+
+    default:
+      throw new HorsiesDefect("app.repeat", `the repeat of ${repaired.call} is not a write that app.repeat takes`);
+  }
+}
+
+/** The refs of a lost call that the client parsed from text: the values stay encoded. */
+const ENCODED_WRITE_REFS: WriteRefs = {
+  task: (id) => TaskRunRefValue.ofId(id.kind === "TASK_RUN_ID" ? id : failWrite("a task run id is due")),
+  workflow: (id) => DurableRunRef.ofId(id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due")),
+};
+
+// =============================================================================
 // createHorsiesApp
 // =============================================================================
 
@@ -2031,6 +2276,8 @@ export function createHorsiesApp(
   definitions: Definitions,
   options: {
     readonly valueCodec?: ValueCodec | undefined;
+    /** The ledger of the body whose calls these are (`attempt.app`); absent for the app of a process. */
+    readonly ledger?: OutcomeLedger | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<Ok<ReplayReport> | InvalidCall | DeployError | TransientError>)
       | undefined;
@@ -2050,6 +2297,526 @@ export function createHorsiesApp(
     },
   });
 
+  const ledger: LedgerSlot = options.ledger;
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const defaultRetention = (definitions as unknown as DefinitionsInternal)._defaultRetention;
+
+  const taskIdOf = (id: TaskRunId | WorkflowRunId): TaskRunId =>
+    id.kind === "TASK_RUN_ID" ? id : failWrite("a key names a workflow run id where a task run id is due");
+  const workflowIdOf = (id: TaskRunId | WorkflowRunId): WorkflowRunId =>
+    id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a key names a task run id where a workflow run id is due");
+
+  /** Writes one task run (`send`, `sendKeyed`). `key` absent: the call has no key. */
+  const writeTask = async <I, O, E>(
+    task: TaskDefinition<I, O, E>,
+    input: I,
+    sendOptions: SendOptions | KeyedSendOptions | undefined,
+    key: Once | undefined,
+  ): Promise<object> => {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const def = task as unknown as TaskDefinitionInternal<I, O, E>;
+    const subject = key === undefined ? "app.send" : "app.sendKeyed";
+    const refs: WriteRefs = {
+      task: (id) => task.ref(taskIdOf(id)),
+      workflow: () => failWrite("a send names a workflow run"),
+    };
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_SENT", maybe: "MAYBE_SENT" },
+        keyed: key !== undefined,
+        subject,
+        ledger,
+        maybeFields: (runs) => ({ run: refs.task(onlyRun(runs, subject)) }),
+        keyConflict: key === undefined ? undefined : (run) => ({ run: refs.task(run) }),
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+
+    let inputBytes: Uint8Array;
+    let runLimit: SendTaskReqItemRunLimit | null;
+
+    try {
+      inputBytes = encodeSchemaBytes(def._signature.input, input);
+      runLimit = encodeRunLimitOption(def._runLimit, input);
+    } catch (err) {
+      return notWritten(spec, "INPUT_REFUSED", "SEND", err, "input");
+    }
+
+    const call = encodeSendTask({
+      task: { name: task.name },
+      trace: null,
+      item: {
+        input: inputBytes,
+        priority: sendOptions?.priority ?? null,
+        queue: sendOptions?.queue?.name ?? null,
+        retention: encodeRetentionOption(sendOptions?.retention, def._retention ?? defaultRetention),
+        due: encodeDueOption(sendOptions?.delay),
+        deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
+        key: encodeOnceOption(key),
+        runLimit,
+      },
+    });
+
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const ans = decodeSendTaskAnswer(reply.meta, reply.values);
+
+    return sentOutcome(refs.task(makeTaskRunIdFromUuid(ans.item.run)), ans.item.kind === "replayed");
+  };
+
+  /** Starts one workflow run (`start`, `startKeyed`). */
+  const writeWorkflow = async <I, O, E>(
+    workflow: WorkflowDefinition<I, O, E>,
+    input: I,
+    startOptions: StartOptions | KeyedStartOptions | undefined,
+    key: Once | undefined,
+  ): Promise<object> => {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
+    const subject = key === undefined ? "app.start" : "app.startKeyed";
+    const refs: WriteRefs = {
+      task: () => failWrite("a start names a task run"),
+      workflow: (id) => workflow.ref(workflowIdOf(id)),
+    };
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_STARTED", maybe: "MAYBE_STARTED" },
+        keyed: key !== undefined,
+        subject,
+        ledger,
+        maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
+        keyConflict: key === undefined ? undefined : (run) => ({ run: refs.workflow(run) }),
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+
+    let inputBytes: Uint8Array;
+    let runLimit: SendTaskReqItemRunLimit | null;
+
+    try {
+      inputBytes = encodeSchemaBytes(def._signature.input, input);
+      runLimit = encodeRunLimitOption(def._runLimit, input);
+    } catch (err) {
+      return notWritten(spec, "INPUT_REFUSED", "START", err, "input");
+    }
+
+    const call = encodeStartWorkflow({
+      workflow: { name: workflow.name, version: workflow.version },
+      trace: null,
+      item: {
+        input: inputBytes,
+        priority: startOptions?.priority ?? null,
+        retention: encodeRetentionOption(startOptions?.retention, def._retention ?? defaultRetention),
+        due: encodeDueOption(startOptions?.delay),
+        deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
+        key: encodeOnceOption(key),
+        runLimit,
+      },
+    });
+
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
+    const item = ans.answer.item;
+
+    return makeOutcome(
+      "STARTED",
+      { run: refs.workflow(makeWorkflowRunIdFromUuid(item.run)), alreadyStarted: item.kind === "replayed" },
+      undefined,
+      subject,
+    );
+  };
+
+  /** Sends one batch of task runs (`sendBatch`, `sendBatchKeyed`). */
+  const writeTaskBatch = async <I, O, E>(
+    task: TaskDefinition<I, O, E>,
+    items: readonly (SendItem<I> | KeyedSendItem<I>)[],
+    keyed: boolean,
+  ): Promise<object> => {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const def = task as unknown as TaskDefinitionInternal<I, O, E>;
+    const subject = keyed ? "app.sendBatchKeyed" : "app.sendBatch";
+    const refs: WriteRefs = {
+      task: (id) => task.ref(taskIdOf(id)),
+      workflow: () => failWrite("a send batch names a workflow run"),
+    };
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_SENT", maybe: "MAYBE_BATCH_SENT" },
+        keyed,
+        subject,
+        ledger,
+        maybeFields: (runs) => ({ runs: runs.map((id) => refs.task(id)) }),
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+    const wireItems: SendTaskBatchReqItemsItem[] = [];
+
+    for (const item of items) {
+      try {
+        const inputBytes = encodeSchemaBytes(def._signature.input, item.input);
+        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
+
+        wireItems.push({
+          input: inputBytes,
+          priority: item.priority ?? null,
+          queue: item.queue?.name ?? null,
+          retention: encodeRetentionOption(item.retention, def._retention ?? defaultRetention),
+          due: encodeDueOption(item.delay),
+          deadline: encodeTaskDeadlineOption(item.deadline),
+          key: encodeOnceOption("key" in item ? item.key : undefined),
+          runLimit,
+        });
+      } catch (err) {
+        return notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", err, "items");
+      }
+    }
+
+    const call = encodeSendTaskBatch({ task: { name: task.name }, trace: null, items: wireItems });
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
+
+    return batchSentOutcome(
+      ans.items.map((it) => sentOutcome(refs.task(makeTaskRunIdFromUuid(it.run)), it.kind === "replayed")),
+    );
+  };
+
+  /** Starts one batch of workflow runs (`startBatch`, `startBatchKeyed`). */
+  const writeWorkflowBatch = async <I, O, E>(
+    workflow: WorkflowDefinition<I, O, E>,
+    items: readonly (StartItem<I> | KeyedStartItem<I>)[],
+    keyed: boolean,
+  ): Promise<object> => {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
+    const subject = keyed ? "app.startBatchKeyed" : "app.startBatch";
+    const refs: WriteRefs = {
+      task: () => failWrite("a start batch names a task run"),
+      workflow: (id) => workflow.ref(workflowIdOf(id)),
+    };
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_STARTED", maybe: "MAYBE_BATCH_STARTED" },
+        keyed,
+        subject,
+        ledger,
+        maybeFields: (runs) => ({ runs: runs.map((id) => refs.workflow(id)) }),
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+    const wireItems: StartWorkflowBatchReqItemsItem[] = [];
+
+    for (const item of items) {
+      try {
+        const inputBytes = encodeSchemaBytes(def._signature.input, item.input);
+        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
+
+        wireItems.push({
+          input: inputBytes,
+          priority: item.priority ?? null,
+          retention: encodeRetentionOption(item.retention, def._retention ?? defaultRetention),
+          due: encodeDueOption(item.delay),
+          deadline: encodeWorkflowDeadlineOption(item.deadline),
+          key: encodeOnceOption("key" in item ? item.key : undefined),
+          runLimit,
+        });
+      } catch (err) {
+        return notWritten(spec, "INPUT_REFUSED", "START_BATCH", err, "items");
+      }
+    }
+
+    const call = encodeStartWorkflowBatch({
+      workflow: { name: workflow.name, version: workflow.version },
+      trace: null,
+      items: wireItems,
+    });
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const ans = decodeStartWorkflowBatchAnswer(reply.meta, reply.values);
+
+    return makeOutcome(
+      "BATCH_STARTED",
+      {
+        answers: ans.answer.items.map((it) =>
+          makeOutcome(
+            "STARTED",
+            { run: refs.workflow(makeWorkflowRunIdFromUuid(it.run)), alreadyStarted: it.kind === "replayed" },
+            undefined,
+            subject,
+          ),
+        ),
+      },
+      undefined,
+      subject,
+    );
+  };
+
+  /** Signals a workflow run (`signal`). `dedupKey` present: the call has a key. */
+  const writeSignal = async <N extends string, P, R>(
+    run: AnyWorkflowRunRef,
+    signalDef: SignalDefinition<N, P, R>,
+    payload: P,
+    sigOptions: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined } | undefined,
+  ): Promise<object> => {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
+    const subject = "app.signal";
+    const refs: WriteRefs = {
+      task: () => failWrite("a signal names a task run"),
+      workflow: (id) => run.form === "GRAPH" ? GraphRunRef.ofId(workflowIdOf(id)) : DurableRunRef.ofId(workflowIdOf(id)),
+      replySchema: sigInternal._replySchema,
+    };
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_SIGNALED", maybe: "MAYBE_SIGNALED" },
+        keyed: sigOptions?.dedupKey !== undefined,
+        subject,
+        ledger,
+        maybeFields: () => ({}),
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+    let payloadBytes: Uint8Array;
+
+    try {
+      payloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
+    } catch (err) {
+      return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
+    }
+
+    const refMeta = getWorkflowRefMeta(run);
+    const call = encodeSignalWorkflow({
+      run: workflowRunIdToUuid(run.id),
+      workflow: refMeta.expected ?? "",
+      signal: {
+        name: signalDef.name,
+        payload: payloadBytes,
+        matchKey: sigOptions?.matchKey ?? null,
+        dedupKey: sigOptions?.dedupKey ?? null,
+      },
+    });
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const ans = decodeSignalWorkflowAnswer(reply.meta, reply.values);
+
+    return makeOutcome("SIGNALED", { sent: decodeSignalAnswerObject(ans, run.id, sigInternal._replySchema) }, undefined, subject);
+  };
+
+  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). The call always has a key. */
+  const writeSignalOrStart = async <I, O, E, N extends string, P, R>(
+    workflow: WorkflowDefinition<I, O, E>,
+    input: I,
+    signalDef: SignalDefinition<N, P, R>,
+    payload: P,
+    sosOptions: SignalOrStartOptions,
+  ): Promise<object> => {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
+    const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
+    const subject = "app.signalOrStart";
+    const refs: WriteRefs = {
+      task: () => failWrite("a signal-or-start names a task run"),
+      workflow: (id) => workflow.ref(workflowIdOf(id)),
+      replySchema: sigInternal._replySchema,
+    };
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
+        keyed: true,
+        subject,
+        ledger,
+        maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
+        keyConflict: (run) => ({ run: refs.workflow(run) }),
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+    let inputBytes: Uint8Array;
+    let payloadBytes: Uint8Array;
+    let runLimit: SendTaskReqItemRunLimit | null;
+
+    try {
+      inputBytes = encodeSchemaBytes(wfDef._signature.input, input);
+      runLimit = encodeRunLimitOption(wfDef._runLimit, input);
+    } catch (err) {
+      return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", err, "input");
+    }
+
+    try {
+      payloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
+    } catch (err) {
+      return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", err, "payload");
+    }
+
+    const call = encodeSignalOrStartWorkflow({
+      workflow: { name: workflow.name, version: workflow.version },
+      trace: null,
+      item: {
+        input: inputBytes,
+        priority: sosOptions.priority ?? null,
+        retention: encodeRetentionOption(sosOptions.retention, wfDef._retention ?? defaultRetention),
+        due: encodeDueOption(sosOptions.delay),
+        deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
+        key: encodeOnceOption(sosOptions.key),
+        runLimit,
+      },
+      signal: {
+        name: signalDef.name,
+        payload: payloadBytes,
+        matchKey: sosOptions.matchKey ?? null,
+        dedupKey: sosOptions.dedupKey ?? null,
+      },
+    });
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const ans = decodeSignalOrStartWorkflowAnswer(reply.meta, reply.values);
+
+    return signalOrStartOutcome(decodeSignalOrStartAnswerObject(ans, (id) => refs.workflow(id), sigInternal._replySchema), subject);
+  };
+
+  /** Reruns a run that ended (`rerun`, `rerunKeyed`). */
+  const writeRerun = async <I, O, E>(
+    source: AnyTaskRunRef | AnyWorkflowRunRef,
+    rerunOptions: { readonly reason: string; readonly key?: Once | undefined },
+  ): Promise<object> => {
+    const keyed = rerunOptions.key !== undefined;
+    const subject = keyed ? "app.rerunKeyed" : "app.rerun";
+    const isTask = isTaskRunRefValue(source);
+    const taskMeta = isTask ? getTaskRefMeta(source) : undefined;
+    const workflowMeta = isTask ? undefined : getWorkflowRefMeta(source);
+    const refs: WriteRefs = {
+      task: (id) => {
+        const taskId = taskIdOf(id);
+
+        return taskMeta?.definition !== undefined
+          ? // SAFETY: the ref of a typed run names its definition.
+            (taskMeta.definition.ref(taskId) as TaskRunRef<I, O, E>)
+          : TaskRunRefValue.ofId(taskId);
+      },
+      workflow: (id) => {
+        const workflowId = workflowIdOf(id);
+
+        return workflowMeta?.definition !== undefined
+          ? // SAFETY: the ref of a typed run names its definition.
+            (workflowMeta.definition.ref(workflowId) as AnyWorkflowRunRef)
+          : !isTask && source.form === "GRAPH"
+            ? GraphRunRef.ofId(workflowId)
+            : DurableRunRef.ofId(workflowId);
+      },
+    };
+    const refOf = (id: TaskRunId | WorkflowRunId): object => (isTask ? refs.task(id) : refs.workflow(id));
+    const spec = specWithPlan(
+      {
+        kinds: { not: "NOT_RERUN", maybe: "MAYBE_RERUN" },
+        keyed,
+        subject,
+        ledger,
+        maybeFields: (runs) => ({ run: refOf(onlyRun(runs, subject)) }),
+        keyConflict: keyed ? (run) => ({ run: refOf(run) }) : undefined,
+      },
+      (repaired) => decodeRepairedWrite(repaired, refs),
+    );
+
+    if (isTask) {
+      const call = encodeRerunTaskRun({
+        source: taskRunIdToUuid(source.id),
+        reason: rerunOptions.reason,
+        key: encodeOnceOption(rerunOptions.key),
+        trace: null,
+      });
+      const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        return failedWrite(refusalFromWireMeta(reply.meta), spec);
+      }
+
+      const ans = decodeRerunTaskRunAnswer(reply.meta, reply.values);
+
+      return makeOutcome(
+        "RERUN",
+        { run: refs.task(makeTaskRunIdFromUuid(ans.run)), alreadyRerun: rerunReplayed(ans) },
+        undefined,
+        subject,
+      );
+    }
+
+    const call = encodeRerunWorkflowRun({
+      source: workflowRunIdToUuid(source.id),
+      reason: rerunOptions.reason,
+      key: encodeOnceOption(rerunOptions.key),
+      trace: null,
+    });
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedWrite(refusalFromWireMeta(reply.meta), spec);
+    }
+
+    const inner = decodeRerunWorkflowRunAnswer(reply.meta, reply.values).answer;
+
+    return makeOutcome(
+      "RERUN",
+      { run: refs.workflow(makeWorkflowRunIdFromUuid(inner.run)), alreadyRerun: rerunReplayed(inner) },
+      undefined,
+      subject,
+    );
+  };
+
+  /** The reason of a write that refused its input before any wire call: `NOT_...` with an `InvalidCall`. */
+  const notWritten = (
+    spec: FailedWriteSpec,
+    code: InvalidCallCode,
+    call: CallName,
+    cause: unknown,
+    field: string,
+  ): object =>
+    makeOutcome(
+      spec.kinds.not,
+      { reason: makeInvalidCall(code, call, cause instanceof Error ? cause.message : String(cause), field) },
+      spec.ledger,
+      spec.subject,
+    );
+
+  /** Runs one command call: the answer of the core, or the failed outcome of the command. */
+  const runCommand = async (
+    subject: string,
+    call: { readonly meta: Uint8Array; readonly values: Uint8Array },
+    onAnswer: (reply: { readonly meta: Uint8Array; readonly values: Uint8Array }) => object,
+  ): Promise<object> => {
+    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+
+    if (!reply.answered) {
+      return failedCommand(refusalFromWireMeta(reply.meta), subject, ledger);
+    }
+
+    return onAnswer(reply);
+  };
+
   const app: HorsiesApp = {
     schedules,
     queues,
@@ -2060,584 +2827,110 @@ export function createHorsiesApp(
     async send<I, O, E>(
       task: TaskDefinition<I, O, E>,
       input: NoInfer<I>,
-      sendOptions?: {
-        readonly deadline?: Deadline | undefined;
-        readonly delay?: Duration | Date | undefined;
-        readonly priority?: number | undefined;
-        readonly retention?: Retention | undefined;
-        readonly queue?: Queue | undefined;
-        readonly key?: Once | undefined;
-      },
-    ): Promise<never> {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const def = task as unknown as TaskDefinitionInternal<I, O, E>;
-      let inputBytes: Uint8Array;
-      let runLimit: SendTaskReqItemRunLimit | null;
+      sendOptions?: SendOptions,
+    ) {
+      // SAFETY: the result is the exact `SendOutcome` of the call; the engine builds it from the reply.
+      return (await writeTask(task, input, sendOptions, undefined)) as SendOutcome<TaskRunRef<I, O, E>>;
+    },
 
-      try {
-        inputBytes = encodeSchemaBytes(def._signature.input, input);
-        runLimit = encodeRunLimitOption(def._runLimit, input);
-      } catch (err) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return makeInvalidCall(
-          "INPUT_REFUSED",
-          "SEND",
-          err instanceof Error ? err.message : String(err),
-          "input",
-        ) as never;
-      }
-
-      const call = encodeSendTask({
-        task: { name: task.name },
-        trace: null,
-        item: {
-          input: inputBytes,
-          priority: sendOptions?.priority ?? null,
-          queue: sendOptions?.queue?.name ?? null,
-          retention: encodeRetentionOption(sendOptions?.retention, def._retention),
-          due: encodeDueOption(sendOptions?.delay),
-          deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
-          key: encodeOnceOption(sendOptions?.key),
-          runLimit,
-        },
-      });
-
-      const reply = await unwrapAsync("app.send", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, (repaired): Sent<TaskRunRef<I, O, E>> => {
-          if (repaired.call === "send_task") {
-            const item = repaired.answer.item;
-
-            return {
-              run: task.ref(makeTaskRunIdFromUuid(item.run)),
-              replayed: item.kind === "replayed",
-            };
-          }
-
-          throw new HorsiesDefect("repeat", `unexpected repaired call ${repaired.call} for SEND`);
-        }) as never;
-      }
-
-      const ans = decodeSendTaskAnswer(reply.meta, reply.values);
-
-      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-      return ok<Sent<TaskRunRef<I, O, E>>>({
-        run: task.ref(makeTaskRunIdFromUuid(ans.item.run)),
-        replayed: ans.item.kind === "replayed",
-      }) as never;
+    async sendKeyed<I, O, E>(
+      task: TaskDefinition<I, O, E>,
+      input: NoInfer<I>,
+      sendOptions: KeyedSendOptions,
+    ) {
+      // SAFETY: the result is the exact `KeyedSendOutcome` of the call; the engine builds it from the reply.
+      return (await writeTask(task, input, sendOptions, sendOptions.key)) as KeyedSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async start<I, O, E>(
       workflow: WorkflowDefinition<I, O, E>,
       input: NoInfer<I>,
-      startOptions?: {
-        readonly deadline?: Duration | undefined;
-        readonly delay?: Duration | Date | undefined;
-        readonly priority?: number | undefined;
-        readonly retention?: Retention | undefined;
-        readonly key?: Once | undefined;
-      },
-    ): Promise<never> {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const def = workflow as unknown as
-        | DurableFunctionDefinitionInternal<I, O, E>
-        | GraphDefinitionInternal<I, O>;
-
-      let inputBytes: Uint8Array;
-      let runLimit: SendTaskReqItemRunLimit | null;
-
-      try {
-        inputBytes = encodeSchemaBytes(def._signature.input, input);
-        runLimit = encodeRunLimitOption(def._runLimit, input);
-      } catch (err) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return makeInvalidCall(
-          "INPUT_REFUSED",
-          "START",
-          err instanceof Error ? err.message : String(err),
-          "input",
-        ) as never;
-      }
-
-      const call = encodeStartWorkflow({
-        workflow: { name: workflow.name, version: workflow.version },
-        trace: null,
-        item: {
-          input: inputBytes,
-          priority: startOptions?.priority ?? null,
-          retention: encodeRetentionOption(startOptions?.retention, def._retention),
-          due: encodeDueOption(startOptions?.delay),
-          deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
-          key: encodeOnceOption(startOptions?.key),
-          runLimit,
-        },
-      });
-
-      const reply = await unwrapAsync("app.start", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, (repaired): Started<WorkflowRunRef<I, O, E>> => {
-          if (repaired.call === "start_workflow") {
-            const item = repaired.answer.answer.item;
-
-            return {
-              run: workflow.ref(makeWorkflowRunIdFromUuid(item.run)),
-              replayed: item.kind === "replayed",
-            };
-          }
-
-          throw new HorsiesDefect("repeat", `unexpected repaired call ${repaired.call} for START`);
-        }) as never;
-      }
-
-      const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
-      const item = ans.answer.item;
-
-      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-      return ok<Started<WorkflowRunRef<I, O, E>>>({
-        run: workflow.ref(makeWorkflowRunIdFromUuid(item.run)),
-        replayed: item.kind === "replayed",
-      }) as never;
-    },
-
-    async sendBatch<I, O, E>(
-      task: TaskDefinition<I, O, E>,
-      items: readonly BatchItem<NoInfer<I>, Deadline>[],
+      startOptions?: StartOptions,
     ) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const def = task as unknown as TaskDefinitionInternal<I, O, E>;
-      const wireItems: SendTaskBatchReqItemsItem[] = [];
-
-      for (const item of items) {
-        try {
-          const inputBytes = encodeSchemaBytes(def._signature.input, item.input);
-          const runLimit = encodeRunLimitOption(def._runLimit, item.input);
-
-          wireItems.push({
-            input: inputBytes,
-            priority: item.priority ?? null,
-            queue: item.queue?.name ?? null,
-            retention: encodeRetentionOption(item.retention, def._retention),
-            due: encodeDueOption(item.delay),
-            deadline: encodeTaskDeadlineOption(item.deadline),
-            key: encodeOnceOption(item.key),
-            runLimit,
-          });
-        } catch (err) {
-          return makeInvalidCall(
-            "INPUT_REFUSED",
-            "SEND_BATCH",
-            err instanceof Error ? err.message : String(err),
-            "items",
-          );
-        }
-      }
-
-      const call = encodeSendTaskBatch({
-        task: { name: task.name },
-        trace: null,
-        items: wireItems,
-      });
-
-      const reply = await unwrapAsync("app.sendBatch", () =>
-        client.runWire(call.meta, call.values),
-      );
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(
-          reply.meta,
-          (repaired): BatchSent<Sent<TaskRunRef<I, O, E>>> => {
-            if (repaired.call === "send_task_batch") {
-              return {
-                kind: "BATCH_SENT",
-                answers: repaired.answer.items.map((it) => ({
-                  run: task.ref(makeTaskRunIdFromUuid(it.run)),
-                  replayed: it.kind === "replayed",
-                })),
-              };
-            }
-
-            throw new HorsiesDefect(
-              "repeat",
-              `unexpected repaired call ${repaired.call} for SEND_BATCH`,
-            );
-          },
-        ) as never;
-      }
-
-      const ans = decodeSendTaskBatchAnswer(reply.meta, reply.values);
-
-      return ok<BatchSent<Sent<TaskRunRef<I, O, E>>>>({
-        kind: "BATCH_SENT",
-        answers: ans.items.map((it) => ({
-          run: task.ref(makeTaskRunIdFromUuid(it.run)),
-          replayed: it.kind === "replayed",
-        })),
-      });
+      // SAFETY: the result is the exact `StartOutcome` of the call; the engine builds it from the reply.
+      return (await writeWorkflow(workflow, input, startOptions, undefined)) as never;
     },
 
-    async startBatch<I, O, E>(
-      workflow: WorkflowDefinition<I, O, E>,
-      items: readonly BatchItem<NoInfer<I>, Duration>[],
-    ) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const def = workflow as unknown as
-        | DurableFunctionDefinitionInternal<I, O, E>
-        | GraphDefinitionInternal<I, O>;
-
-      const wireItems: StartWorkflowBatchReqItemsItem[] = [];
-
-      for (const item of items) {
-        try {
-          const inputBytes = encodeSchemaBytes(def._signature.input, item.input);
-          const runLimit = encodeRunLimitOption(def._runLimit, item.input);
-
-          wireItems.push({
-            input: inputBytes,
-            priority: item.priority ?? null,
-            retention: encodeRetentionOption(item.retention, def._retention),
-            due: encodeDueOption(item.delay),
-            deadline: encodeWorkflowDeadlineOption(item.deadline),
-            key: encodeOnceOption(item.key),
-            runLimit,
-          });
-        } catch (err) {
-          return makeInvalidCall(
-            "INPUT_REFUSED",
-            "START_BATCH",
-            err instanceof Error ? err.message : String(err),
-            "items",
-          );
-        }
-      }
-
-      const call = encodeStartWorkflowBatch({
-        workflow: { name: workflow.name, version: workflow.version },
-        trace: null,
-        items: wireItems,
-      });
-
-      const reply = await unwrapAsync("app.startBatch", () =>
-        client.runWire(call.meta, call.values),
-      );
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(
-          reply.meta,
-          (repaired): BatchSent<Started<WorkflowRunRef<I, O, E>>> => {
-            if (repaired.call === "start_workflow_batch") {
-              return {
-                kind: "BATCH_SENT",
-                answers: repaired.answer.answer.items.map((it) => ({
-                  run: workflow.ref(makeWorkflowRunIdFromUuid(it.run)),
-                  replayed: it.kind === "replayed",
-                })),
-              };
-            }
-
-            throw new HorsiesDefect(
-              "repeat",
-              `unexpected repaired call ${repaired.call} for START_BATCH`,
-            );
-          },
-        ) as never;
-      }
-
-      const ans = decodeStartWorkflowBatchAnswer(reply.meta, reply.values);
-
-      return ok<BatchSent<Started<WorkflowRunRef<I, O, E>>>>({
-        kind: "BATCH_SENT",
-        answers: ans.answer.items.map((it) => ({
-          run: workflow.ref(makeWorkflowRunIdFromUuid(it.run)),
-          replayed: it.kind === "replayed",
-        })),
-      });
-    },
-
-    async signal<N extends string, P, R>(
-      run: WorkflowRunRef<unknown, unknown, unknown>,
-      signalDef: SignalDefinition<N, P, R>,
-      payload: NoInfer<P>,
-      sigOptions?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
-    ) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
-      let payloadBytes: Uint8Array;
-
-      try {
-        payloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
-      } catch (err) {
-        return makeInvalidCall(
-          "PAYLOAD_REFUSED",
-          "SIGNAL",
-          err instanceof Error ? err.message : String(err),
-          "payload",
-        );
-      }
-
-      const refMeta = getWorkflowRefMeta(run);
-
-      const call = encodeSignalWorkflow({
-        run: workflowRunIdToUuid(run.id),
-        workflow: refMeta.expected ?? "",
-        signal: {
-          name: signalDef.name,
-          payload: payloadBytes,
-          matchKey: sigOptions?.matchKey ?? null,
-          dedupKey: sigOptions?.dedupKey ?? null,
-        },
-      });
-
-      const reply = await unwrapAsync("app.signal", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: public branded handle was constructed by this package with its internal metadata.
-        return decodeWireRefusal(reply.meta, (repaired) => {
-          if (repaired.call === "signal_workflow") {
-            return decodeSignalAnswerObject(repaired.answer, run.id, sigInternal._replySchema);
-          }
-
-          throw new HorsiesDefect("repeat", `unexpected repaired call ${repaired.call} for SIGNAL`);
-        }) as never;
-      }
-
-      const ans = decodeSignalWorkflowAnswer(reply.meta, reply.values);
-
-      // SAFETY: public branded handle was constructed by this package with its internal metadata.
-      return ok(decodeSignalAnswerObject(ans, run.id, sigInternal._replySchema)) as never;
-    },
-
-    async signalOrStart<I, O, E, N extends string, P, R>(
+    async startKeyed<I, O, E>(
       workflow: WorkflowDefinition<I, O, E>,
       input: NoInfer<I>,
-      signalDef: SignalDefinition<N, P, R>,
-      payload: NoInfer<P>,
-      sosOptions: {
-        readonly deadline?: Duration | undefined;
-        readonly delay?: Duration | Date | undefined;
-        readonly priority?: number | undefined;
-        readonly retention?: Retention | undefined;
-        readonly key: Once;
-        readonly matchKey?: string | undefined;
-        readonly dedupKey?: string | undefined;
-      },
+      startOptions: KeyedStartOptions,
     ) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const wfDef = workflow as unknown as
-        | DurableFunctionDefinitionInternal<I, O, E>
-        | GraphDefinitionInternal<I, O>;
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
-      let inputBytes: Uint8Array;
-      let payloadBytes: Uint8Array;
-      let runLimit: SendTaskReqItemRunLimit | null;
-
-      try {
-        inputBytes = encodeSchemaBytes(wfDef._signature.input, input);
-        runLimit = encodeRunLimitOption(wfDef._runLimit, input);
-      } catch (err) {
-        return makeInvalidCall(
-          "INPUT_REFUSED",
-          "SIGNAL_OR_START",
-          err instanceof Error ? err.message : String(err),
-          "input",
-        );
-      }
-
-      try {
-        payloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
-      } catch (err) {
-        return makeInvalidCall(
-          "PAYLOAD_REFUSED",
-          "SIGNAL_OR_START",
-          err instanceof Error ? err.message : String(err),
-          "payload",
-        );
-      }
-
-      const call = encodeSignalOrStartWorkflow({
-        workflow: { name: workflow.name, version: workflow.version },
-        trace: null,
-        item: {
-          input: inputBytes,
-          priority: sosOptions.priority ?? null,
-          retention: encodeRetentionOption(sosOptions.retention, wfDef._retention),
-          due: encodeDueOption(sosOptions.delay),
-          deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
-          key: encodeOnceOption(sosOptions.key),
-          runLimit,
-        },
-        signal: {
-          name: signalDef.name,
-          payload: payloadBytes,
-          matchKey: sosOptions.matchKey ?? null,
-          dedupKey: sosOptions.dedupKey ?? null,
-        },
-      });
-
-      const reply = await unwrapAsync("app.signalOrStart", () =>
-        client.runWire(call.meta, call.values),
-      );
-
-      if (!reply.answered) {
-        // SAFETY: public branded handle was constructed by this package with its internal metadata.
-        return decodeWireRefusal(reply.meta, (repaired) => {
-          if (repaired.call === "signal_or_start_workflow") {
-            return decodeSignalOrStartAnswerObject(
-              repaired.answer,
-              workflow,
-              sigInternal._replySchema,
-            );
-          }
-
-          throw new HorsiesDefect(
-            "repeat",
-            `unexpected repaired call ${repaired.call} for SIGNAL_OR_START`,
-          );
-        }) as never;
-      }
-
-      const ans = decodeSignalOrStartWorkflowAnswer(reply.meta, reply.values);
-
-      // SAFETY: public branded handle was constructed by this package with its internal metadata.
-      return ok(decodeSignalOrStartAnswerObject(ans, workflow, sigInternal._replySchema)) as never;
+      // SAFETY: the result is the exact `KeyedStartOutcome` of the call; the engine builds it from the reply.
+      return (await writeWorkflow(workflow, input, startOptions, startOptions.key)) as never;
     },
+
+    async sendBatch<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly SendItem<NoInfer<I>>[]) {
+      // SAFETY: the result is the exact `SendBatchOutcome` of the call.
+      return (await writeTaskBatch(task, items, false)) as SendBatchOutcome<TaskRunRef<I, O, E>>;
+    },
+
+    async sendBatchKeyed<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly KeyedSendItem<NoInfer<I>>[]) {
+      // SAFETY: the result is the exact `KeyedSendBatchOutcome` of the call.
+      return (await writeTaskBatch(task, items, true)) as KeyedSendBatchOutcome<TaskRunRef<I, O, E>>;
+    },
+
+    async startBatch<I, O, E>(workflow: WorkflowDefinition<I, O, E>, items: readonly StartItem<NoInfer<I>>[]) {
+      // SAFETY: the result is the exact `StartBatchOutcome` of the call.
+      return (await writeWorkflowBatch(workflow, items, false)) as never;
+    },
+
+    async startBatchKeyed<I, O, E>(
+      workflow: WorkflowDefinition<I, O, E>,
+      items: readonly KeyedStartItem<NoInfer<I>>[],
+    ) {
+      // SAFETY: the result is the exact `KeyedStartBatchOutcome` of the call.
+      return (await writeWorkflowBatch(workflow, items, true)) as never;
+    },
+
+    // SAFETY: `signal` and `signalOrStart` have one overload per workflow form and reply type; one body serves all.
+    signal: (async (
+      run: AnyWorkflowRunRef,
+      signalDef: SignalDefinition<string, unknown, unknown>,
+      payload: unknown,
+      sigOptions?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
+    ): Promise<object> => writeSignal(run, signalDef, payload, sigOptions)) as unknown as Horsies["signal"],
+
+    signalOrStart: (async (
+      workflow: WorkflowDefinition<unknown, unknown, unknown>,
+      input: unknown,
+      signalDef: SignalDefinition<string, unknown, unknown>,
+      payload: unknown,
+      sosOptions: SignalOrStartOptions,
+    ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(
-      source: TaskRunRef<I, O, E> | WorkflowRunRef<I, O, E>,
-      rerunOptions: { readonly reason: string; readonly key?: Once | undefined },
-    ): Promise<never> {
-      if (isTaskRunRefValue(source)) {
-        const meta = getTaskRefMeta(source);
-
-        const makeRef = (uuid: string): TaskRunRef<I, O, E> => {
-          const id = makeTaskRunIdFromUuid(uuid);
-
-          return meta.definition !== undefined
-            ? (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ meta.definition.ref(id) as TaskRunRef<I, O, E>)
-            : (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ TaskRunRefValue.ofId(id) as unknown as TaskRunRef<I, O, E>);
-        };
-
-        const call = encodeRerunTaskRun({
-          source: taskRunIdToUuid(source.id),
-          reason: rerunOptions.reason,
-          key: encodeOnceOption(rerunOptions.key),
-          trace: null,
-        });
-
-        const reply = await unwrapAsync("app.rerun", () => client.runWire(call.meta, call.values));
-
-        if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta, (repaired): Sent<TaskRunRef<I, O, E>> => {
-            if (repaired.call === "rerun_task_run") {
-              const a = repaired.answer;
-
-              const replayed =
-                a.kind === "key_replayed" ? true : a.kind === "already_applied" ? a.replayed : false;
-
-              return { run: makeRef(a.run), replayed };
-            }
-
-            throw new HorsiesDefect("repeat", `unexpected repaired call ${repaired.call} for RERUN`);
-          }) as never;
-        }
-
-        const ans = decodeRerunTaskRunAnswer(reply.meta, reply.values);
-
-        const replayed =
-          ans.kind === "key_replayed"
-            ? true
-            : ans.kind === "already_applied"
-              ? ans.replayed
-              : false;
-
-        // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-        return ok<Sent<TaskRunRef<I, O, E>>>({ run: makeRef(ans.run), replayed }) as never;
-      }
-
-      const meta = getWorkflowRefMeta(source);
-
-      const makeRef = (uuid: string): WorkflowRunRef<I, O, E> => {
-        const id = makeWorkflowRunIdFromUuid(uuid);
-
-        return meta.definition !== undefined
-          ? (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ meta.definition.ref(id) as WorkflowRunRef<I, O, E>)
-          : (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ WorkflowRunRefValue.ofId(id) as unknown as WorkflowRunRef<I, O, E>);
-      };
-
-      const call = encodeRerunWorkflowRun({
-        source: workflowRunIdToUuid(source.id),
-        reason: rerunOptions.reason,
-        key: encodeOnceOption(rerunOptions.key),
-        trace: null,
-      });
-
-      const reply = await unwrapAsync("app.rerun", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, (repaired): Started<WorkflowRunRef<I, O, E>> => {
-          if (repaired.call === "rerun_workflow_run") {
-            const inner = repaired.answer.answer;
-
-            const replayed =
-              inner.kind === "key_replayed"
-                ? true
-                : inner.kind === "already_applied"
-                  ? inner.replayed
-                  : false;
-
-            return { run: makeRef(inner.run), replayed };
-          }
-
-          throw new HorsiesDefect("repeat", `unexpected repaired call ${repaired.call} for RERUN`);
-        }) as never;
-      }
-
-      const ans = decodeRerunWorkflowRunAnswer(reply.meta, reply.values);
-      const inner = ans.answer;
-
-      const replayed =
-        inner.kind === "key_replayed"
-          ? true
-          : inner.kind === "already_applied"
-            ? inner.replayed
-            : false;
-
-      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-      return ok<Started<WorkflowRunRef<I, O, E>>>({ run: makeRef(inner.run), replayed }) as never;
+      source: TaskRunRef<I, O, E> | DurableRunRefOf<I, O, E> | GraphRunRefOf<I, O>,
+      rerunOptions: { readonly reason: string },
+    ) {
+      // SAFETY: the result is the exact `RerunOutcome` of the call.
+      return (await writeRerun<I, O, E>(source, rerunOptions)) as never;
     },
 
-    async repeat<S, _R>(lost: { readonly toText: () => string }) {
-      const decoder = getLostAnswerDecoder(lost);
-      const call = encodeRepeat({ lost: UTF8_ENCODER.encode(lost.toText()) });
-      const reply = await unwrapAsync("app.repeat", () => client.runWire(call.meta, call.values));
+    async rerunKeyed<I, O, E>(
+      source: TaskRunRef<I, O, E> | DurableRunRefOf<I, O, E> | GraphRunRefOf<I, O>,
+      rerunOptions: { readonly reason: string; readonly key: Once },
+    ) {
+      // SAFETY: the result is the exact `KeyedRerunOutcome` of the call.
+      return (await writeRerun<I, O, E>(source, rerunOptions)) as never;
+    },
+
+    async repeat<O>(maybe: Repeatable<O>): Promise<O> {
+      const subject = "app.repeat";
+      const plan = repeatPlanOf(maybe) ?? parsedRepeatPlan(maybe as unknown as { readonly kind: string }, ledger);
+      const text = maybe.toText();
+      const call = encodeRepeat({ lost: UTF8_ENCODER.encode(text) });
+      const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, decoder) as never;
+        // SAFETY: the plan builds the failed outcome of the verb, which is a member of `O`.
+        return plan.failed(refusalFromWireMeta(reply.meta), text) as O;
       }
 
       const ans = decodeRepeatAnswer(reply.meta, reply.values);
 
-      const answer: S =
-        decoder !== undefined
-          ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ decoder(ans.repaired) as S)
-          : (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(
-              UTF8_ENCODER.encode(JSON.stringify(ans.repaired, bigintJsonReplacer)),
-            ) as unknown as S);
-
-      return ok({
-        answer,
-        firstCallCommitted: ans.firstCallCommitted,
-      });
+      // SAFETY: the plan builds the happened outcome of the verb, which is a member of `O`.
+      return plan.decode(ans.repaired) as O;
     },
 
     async runForKey<I, O, E>(
@@ -2717,65 +3010,45 @@ export function createHorsiesApp(
       }) as never;
     },
 
-    async callAnswer<S, R extends Refusal>(callRef: { readonly toText: () => string }) {
+    async callAnswer<A>(callRef: DeferredCall<A>): Promise<A | CallAnswerPending> {
+      const subject = "app.callAnswer";
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
-
-      const reply = await unwrapAsync("app.callAnswer", () =>
-        client.runWire(wireCall.meta, wireCall.values),
-      );
+      const reply = await unwrapAsync(subject, () => client.runWire(wireCall.meta, wireCall.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        const wire = refusalFromWireMeta(reply.meta);
+
+        if (wire.kind === "APPLY_REFUSED") {
+          // SAFETY: the apply of the held call was refused: the answer of its verb is its `NOT_...` outcome.
+          return makeOutcome(notKindOfVerb(callRef.verb), { reason: wire }, ledger, subject) as A;
+        }
+
+        // SAFETY: any other refusal is a reason of the read `NOT_READ`.
+        return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as CallAnswerPending;
       }
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
 
-      if (ans.kind === "not_committed_yet") {
-        const res: CallNotCommittedYet = { ok: false, kind: "CALL_NOT_COMMITTED_YET" };
-
-        return res;
+      switch (ans.kind) {
+        case "not_committed_yet":
+          return makeOutcome("CALL_NOT_COMMITTED_YET", {}, ledger, subject);
+        case "not_yet_applied":
+          return makeOutcome("CALL_NOT_YET_APPLIED", {}, ledger, subject);
+        case "not_committed":
+          return makeOutcome("CALL_NOT_COMMITTED", {}, ledger, subject);
+        case "applied":
+          break;
       }
 
-      if (ans.kind === "not_yet_applied") {
-        const res: CallNotYetApplied = { ok: false, kind: "CALL_NOT_YET_APPLIED" };
-
-        return res;
-      }
-
-      if (ans.kind === "not_committed") {
-        const res: CallNotCommitted = { ok: false, kind: "CALL_NOT_COMMITTED" };
-
-        return res;
-      }
-
-      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-      const internal = callRef as unknown as Partial<DeferredCallWithOutcomeDecoder<S, R>> & {
-        readonly kind?: string | undefined;
-        readonly _targetDef?: unknown;
-        readonly _signalDef?: unknown;
-      };
+      // SAFETY: a deferred call that this client made holds the decode of its verb; a parsed call has none.
+      const internal = callRef as unknown as Partial<DeferredCallInternal<A>>;
 
       if (typeof internal._decodeOutcome === "function") {
-        return ok(internal._decodeOutcome(ans.outcome));
+        return internal._decodeOutcome(ans.outcome);
       }
 
-      const serializedOutcome = UTF8_ENCODER.encode(
-        JSON.stringify(ans.outcome, bigintJsonReplacer),
-      );
-
-      if (typeof internal._decodeAnswer === "function") {
-        return ok(internal._decodeAnswer(serializedOutcome));
-      }
-
-      if (internal.kind === "DEFERRED_CALL") {
-        return ok(
-          // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-          decodeCallAnswerAppliedOutcomeFallback(ans.outcome, internal._targetDef, internal._signalDef) as S,
-        );
-      }
-
-      return ok(/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ makeEncodedValueV9(serializedOutcome) as unknown as S);
+      // SAFETY: the applied outcome of a parsed call is decoded with encoded refs; its type is the held answer.
+      return decodeAppliedHeldOutcome(ans.outcome, ENCODED_WRITE_REFS) as A;
     },
 
     async wait<I, O, E>(
@@ -3616,219 +3889,140 @@ export function createHorsiesApp(
     },
 
     async cancel(
-      run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
+      run: AnyTaskRunRef | AnyWorkflowRunRef,
       cancelOptions:
-        | { readonly reason: string; readonly scope: "STOP_IF_RUNNING" | "ONLY_IF_NOT_RUNNING" }
-        | {
-            readonly reason: string;
-            readonly runningSteps: "STOP_RUNNING_STEPS" | "LET_RUNNING_STEPS_FINISH";
-          },
-    ): Promise<never> {
+        | { readonly reason: string; readonly scope: CancelScope }
+        | { readonly reason: string; readonly runningSteps: RunningSteps },
+    ) {
+      const subject = "app.cancel";
+
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
-
-        const scope =
-          "scope" in cancelOptions ? cancelOptions.scope : "STOP_IF_RUNNING";
-
         const call = encodeCancelTaskRun({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
-          scope,
+          scope: "scope" in cancelOptions ? cancelOptions.scope : "STOP_IF_RUNNING",
           reason: cancelOptions.reason,
         });
 
-        const reply = await unwrapAsync("app.cancel", () =>
-          client.runWire(call.meta, call.values),
-        );
-
-        if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
-        }
-
-        // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-        return ok(
-          convertCommandApplied(decodeCancelTaskRunAnswer(reply.meta, reply.values)),
-        ) as never;
+        // SAFETY: the result is the exact outcome of a command.
+        return (await runCommand(subject, call, (reply) =>
+          appliedOutcome(decodeCancelTaskRunAnswer(reply.meta, reply.values), subject),
+        )) as never;
       }
 
       const meta = getWorkflowRefMeta(run);
-
-      const runningSteps =
-        "runningSteps" in cancelOptions ? cancelOptions.runningSteps : "STOP_RUNNING_STEPS";
-
       const call = encodeCancelWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
-        runningSteps,
+        runningSteps: "runningSteps" in cancelOptions ? cancelOptions.runningSteps : "STOP_RUNNING_STEPS",
         reason: cancelOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.cancel", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
-      }
-
-      // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-      return ok(
-        convertCommandApplied(decodeCancelWorkflowRunAnswer(reply.meta, reply.values)),
-      ) as never;
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) =>
+        appliedOutcome(decodeCancelWorkflowRunAnswer(reply.meta, reply.values), subject),
+      )) as never;
     },
 
-    async pause(run, pauseOptions) {
-      const meta = getWorkflowRefMeta(run);
-
+    async pause(run: AnyWorkflowRunRef, pauseOptions: CommandOptions) {
+      const subject = "app.pause";
       const call = encodePauseWorkflowRun({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
+        expected: getWorkflowRefMeta(run).expected,
         reason: pauseOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.pause", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
-      }
-
-      return ok(convertCommandApplied(decodePauseWorkflowRunAnswer(reply.meta, reply.values)));
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) =>
+        appliedOutcome(decodePauseWorkflowRunAnswer(reply.meta, reply.values), subject),
+      )) as never;
     },
 
-    async resume(run, resumeOptions) {
-      const meta = getWorkflowRefMeta(run);
-
+    async resume(run: AnyWorkflowRunRef, resumeOptions: CommandOptions) {
+      const subject = "app.resume";
       const call = encodeResumeWorkflowRun({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
+        expected: getWorkflowRefMeta(run).expected,
         reason: resumeOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.resume", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
-      }
-
-      return ok(convertCommandApplied(decodeResumeWorkflowRunAnswer(reply.meta, reply.values)));
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) =>
+        appliedOutcome(decodeResumeWorkflowRunAnswer(reply.meta, reply.values), subject),
+      )) as never;
     },
 
-    async unblock(run, unblockOptions) {
-      const meta = getWorkflowRefMeta(run);
-
+    async unblock(run: AnyWorkflowRunRef, unblockOptions: CommandOptions & { readonly quarantine: QuarantineId }) {
+      const subject = "app.unblock";
       const call = encodeUnblockWorkflowRun({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
+        expected: getWorkflowRefMeta(run).expected,
         quarantine: parseQuarantineEventSeq(unblockOptions.quarantine.toText()),
         reason: unblockOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.unblock", () =>
-        client.runWire(call.meta, call.values),
-      );
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
-      }
-
-      return ok(convertCommandApplied(decodeUnblockWorkflowRunAnswer(reply.meta, reply.values)));
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) =>
+        appliedOutcome(decodeUnblockWorkflowRunAnswer(reply.meta, reply.values), subject),
+      )) as never;
     },
 
-    async fail(run, failOptions) {
-      const meta = getWorkflowRefMeta(run);
-
+    async fail(run: AnyWorkflowRunRef, failOptions: CommandOptions & { readonly runningSteps: RunningSteps }) {
+      const subject = "app.fail";
       const call = encodeFailWorkflowRun({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
+        expected: getWorkflowRefMeta(run).expected,
         runningSteps: failOptions.runningSteps,
         reason: failOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.fail", () => client.runWire(call.meta, call.values));
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
-      }
-
-      return ok(convertCommandApplied(decodeFailWorkflowRunAnswer(reply.meta, reply.values)));
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) =>
+        appliedOutcome(decodeFailWorkflowRunAnswer(reply.meta, reply.values), subject),
+      )) as never;
     },
 
-    async requestEnd(run, endOptions) {
-      const meta = getWorkflowRefMeta(run);
-
+    async requestEnd(run: AnyDurableRunRef, endOptions: CommandOptions & { readonly window: Duration }) {
+      const subject = "app.requestEnd";
       const call = encodeRequestWorkflowEnd({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
+        expected: getWorkflowRefMeta(run).expected,
         window: durationToMicros(endOptions.window),
         reason: endOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.requestEnd", () =>
-        client.runWire(call.meta, call.values),
-      );
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) => {
+        const ans = decodeRequestWorkflowEndAnswer(reply.meta, reply.values);
 
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, (repaired): EndRequestRecorded => {
-          if (repaired.call === "request_workflow_end") {
-            return {
-              windowEndsAt: microsToDate(repaired.answer.windowEndsAt),
-              earlierRequestKept: repaired.answer.earlierRequestKept,
-            };
-          }
-
-          throw new HorsiesDefect(
-            "repeat",
-            `unexpected repaired call ${repaired.call} for REQUEST_WORKFLOW_END`,
-          );
-        }) as never;
-      }
-
-      const ans = decodeRequestWorkflowEndAnswer(reply.meta, reply.values);
-
-      const recorded: EndRequestRecorded = {
-        windowEndsAt: microsToDate(ans.windowEndsAt),
-        earlierRequestKept: ans.earlierRequestKept,
-      };
-
-      return ok(recorded);
+        return makeOutcome(
+          ans.earlierRequestKept ? "EARLIER_END_REQUEST_KEPT" : "END_REQUEST_RECORDED",
+          { windowEndsAt: microsToDate(ans.windowEndsAt) },
+          undefined,
+          subject,
+        );
+      })) as never;
     },
 
-    async moveToVersion(run, moveOptions) {
-      const meta = getWorkflowRefMeta(run);
-
+    async moveToVersion(run: AnyDurableRunRef, moveOptions: CommandOptions & { readonly version: number }) {
+      const subject = "app.moveToVersion";
       const call = encodeMoveWorkflowToVersion({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
+        expected: getWorkflowRefMeta(run).expected,
         version: moveOptions.version,
         reason: moveOptions.reason,
       });
 
-      const reply = await unwrapAsync("app.moveToVersion", () =>
-        client.runWire(call.meta, call.values),
-      );
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, (repaired): VersionMoveRecorded => {
-          if (repaired.call === "move_workflow_to_version") {
-            return { version: repaired.answer.version };
-          }
-
-          throw new HorsiesDefect(
-            "repeat",
-            `unexpected repaired call ${repaired.call} for MOVE_WORKFLOW_TO_VERSION`,
-          );
-        }) as never;
-      }
-
-      const ans = decodeMoveWorkflowToVersionAnswer(reply.meta, reply.values);
-
-      return ok<VersionMoveRecorded>({ version: ans.version });
+      // SAFETY: the result is the exact outcome of a command.
+      return (await runCommand(subject, call, (reply) =>
+        makeOutcome(
+          "VERSION_MOVE_RECORDED",
+          { version: decodeMoveWorkflowToVersionAnswer(reply.meta, reply.values).version },
+          undefined,
+          subject,
+        ),
+      )) as never;
     },
 
     async serve() {
@@ -3895,6 +4089,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     definitions: Definitions,
     config: {
       readonly database: Database;
+      readonly giveUpAfter?: Duration | undefined;
       readonly worker?: Worker | undefined;
       readonly scheduler?: Scheduler | undefined;
       readonly appDatabases?: readonly AppDatabase[] | undefined;
@@ -3902,7 +4097,25 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly valueCodec?: ValueCodec | undefined;
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
-  ): Ok<HorsiesApp> | InvalidConfig {
+  ): Ok<HorsiesApp> | Err<InvalidConfig> {
+    if (config.giveUpAfter !== undefined && durationToMicros(config.giveUpAfter) <= 0) {
+      return makeErr(
+        invalidConfig(
+          [
+            {
+              severity: "PROBLEM",
+              code: "VALUE_OUT_OF_BOUND",
+              subject: "giveUpAfter",
+              detail: "giveUpAfter must be longer than zero",
+            },
+          ],
+          "SERVE",
+        ),
+        undefined,
+        "Horsies.create",
+      );
+    }
+
     const serialized = serializeDefinitions(definitions, {
       cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
@@ -3931,14 +4144,10 @@ export const Horsies: HorsiesApi = Object.freeze({
     );
 
     if (!outcome.ok || outcome.client === null || outcome.client === undefined) {
-      return {
-        ok: false,
-        kind: "INVALID_CONFIG",
-        problems: convertNativeProblems(outcome.problems),
-      };
+      return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "SERVE"), undefined, "Horsies.create");
     }
 
-    return ok(
+    return makeOk(
       createHorsiesApp(outcome.client, definitions, {
         valueCodec: config.valueCodec,
       }),
