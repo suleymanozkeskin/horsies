@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+import pickle
+from datetime import datetime, timezone
+
 import pytest
 
 import horsies
@@ -118,3 +122,105 @@ def test_a_declared_error_keeps_its_class_name_code_and_equality() -> None:
     assert type(first).__name__ == '_Declined'
     assert first == _Declined(reason='x')
     assert getattr(first, '__horsies_error_code__') == 'LEDGER_DECLINED'
+
+
+# --- The hidden subclass is the public class to every reader: equality, repr, codec, copy, pickle ---
+
+
+def _public_class_instance(cls: type, **fields: object) -> object:
+    """An instance of exactly the public class, made without the metaclass call (how a user-made one can exist)."""
+    made = object.__new__(cls)
+    for name, value in fields.items():
+        object.__setattr__(made, name, value)
+    return made
+
+
+def _cancelled() -> horsies.Cancelled:
+    return horsies.Cancelled(
+        code='CANCELLED', ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc), subject='run', detail='stopped'
+    )
+
+
+def test_an_outcome_of_horsies_equals_an_outcome_of_the_public_class_in_both_directions() -> None:
+    made = horsies.NotCompleted(_cancelled())
+    user_made = _public_class_instance(horsies.NotCompleted, reason=made.reason)
+    assert type(user_made) is horsies.NotCompleted
+    assert type(made) is not horsies.NotCompleted
+    assert made == user_made
+    assert user_made == made
+    assert hash(made) == hash(user_made)
+    assert made != _public_class_instance(horsies.NotCompleted, reason='another')
+    assert made != horsies.NotSent(horsies.NotCompleted)  # type: ignore[arg-type]
+
+
+def test_a_declared_error_of_horsies_equals_one_of_the_public_class_in_both_directions() -> None:
+    made = _Declined(reason='no funds')
+    user_made = _public_class_instance(_Declined, reason='no funds')
+    assert type(user_made) is _Declined
+    assert made == user_made
+    assert user_made == made
+    assert hash(made) == hash(user_made)
+    assert made != _public_class_instance(_Declined, reason='other')
+
+
+def test_the_repr_names_the_public_class() -> None:
+    assert repr(_Declined(reason='x')) == "_Declined(reason='x')"
+    assert repr(horsies.NotCompleted(_cancelled())).startswith('NotCompleted(reason=Cancelled(')
+
+
+def test_the_codec_encodes_a_made_value_as_it_encodes_a_public_class_one() -> None:
+    from horsies.core.codec import encode_value
+
+    made = horsies.NotCompleted(5)  # type: ignore[arg-type]
+    user_made = _public_class_instance(horsies.NotCompleted, reason=5)
+    assert encode_value(made) == encode_value(user_made) == b'{"reason":5}'
+    declared = _Declined(reason='no funds')
+    assert encode_value(declared) == encode_value(_public_class_instance(_Declined, reason='no funds'))
+
+
+def test_a_comparison_is_not_a_look() -> None:
+    (ledger, token), outcome = _tracked_not_completed()  # type: ignore[misc]
+    try:
+        assert outcome == outcome
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+    finally:
+        end_ledger(token)
+
+
+@pytest.mark.parametrize('how', ['copy', 'deepcopy', 'pickle'])
+def test_copy_and_pickle_give_an_equal_value_that_the_ledger_still_sees(how: str) -> None:
+    original = horsies.NotCompleted(_cancelled())
+    copies = {
+        'copy': copy.copy,
+        'deepcopy': copy.deepcopy,
+        'pickle': lambda value: pickle.loads(pickle.dumps(value)),
+    }
+    again = copies[how](original)
+    assert again == original
+    assert type(again) is type(original)
+    ledger, token = begin_ledger()
+    try:
+        _ = track_failed_outcome(again, 'WAIT')
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+        assert isinstance(again, horsies.NotCompleted)
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
+def test_a_look_at_any_time_before_the_body_ends_counts_also_after_the_outcome_was_stored() -> None:
+    ledger, token = begin_ledger()
+    try:
+        stored: list[object] = []
+        for call in ('WAIT_ONE', 'WAIT_TWO'):
+            stored.append(track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), call))  # type: ignore[arg-type]
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+        for outcome in stored:  # the looks come later, when the list is matched
+            match outcome:
+                case horsies.NotCompleted():
+                    pass
+                case _:
+                    pytest.fail('the class pattern did not match')
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)

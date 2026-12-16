@@ -8,6 +8,7 @@ check, which every class pattern of a `match` runs, marks the outcome as looked 
 
 from __future__ import annotations
 
+import dataclasses
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
@@ -109,11 +110,55 @@ def _looked_at_subclass(cls: 'LookedAtKind') -> 'LookedAtKind':
         type(cls),
         cls.__name__,
         (cls,),
-        {'__slots__': (), '__module__': cls.__module__, '__qualname__': cls.__qualname__, '_is_looked_at_subclass': True},
+        {
+            '__slots__': (),
+            '__module__': cls.__module__,
+            '__qualname__': cls.__qualname__,
+            '_is_looked_at_subclass': True,
+            **_value_methods_of_hidden_subclass(cls),
+        },
         **cls.hidden_subclass_keywords(),
     )
     type.__setattr__(cls, _SUBCLASS_ATTRIBUTE, made)
     return made
+
+
+def _restore_looked_at_instance(public_class: 'LookedAtKind', state: tuple[tuple[str, object], ...]) -> object:
+    """Makes an instance of the hidden subclass of `public_class` with the given field values (unpickle, copy)."""
+    restored = object.__new__(_looked_at_subclass(public_class))
+    for name, value in state:
+        object.__setattr__(restored, name, value)
+    return restored
+
+
+def _value_methods_of_hidden_subclass(public_class: 'LookedAtKind') -> dict[str, Any]:
+    """Equality, hash and copy methods of the hidden subclass: it is the public class to every reader.
+
+    An instance of the hidden subclass equals an instance of `public_class` (or of the hidden subclass) with the same
+    field values, in both directions, and has the same hash. A comparison is not a look. `copy` and `pickle` give an
+    instance of the hidden subclass again (pickle names the public class).
+    """
+    field_names = tuple(f.name for f in dataclasses.fields(typing_cast('Any', public_class)))
+
+    def is_value_of_public_class(other: object) -> bool:
+        other_class: type = type(other)
+        public: type = public_class
+        return other_class is public or (
+            other_class.__dict__.get('_is_looked_at_subclass', False) and other_class.__bases__ == (public,)
+        )
+
+    def equal(self: object, other: object) -> bool:
+        if not is_value_of_public_class(other):
+            return NotImplemented
+        return all(getattr(self, name) == getattr(other, name) for name in field_names)
+
+    def hashed(self: object) -> int:
+        return hash(tuple(getattr(self, name) for name in field_names))
+
+    def reduced(self: object) -> tuple[object, ...]:
+        return (_restore_looked_at_instance, (public_class, tuple((name, getattr(self, name)) for name in field_names)))
+
+    return {'__eq__': equal, '__hash__': hashed, '__reduce__': reduced}
 
 
 def is_instance_of_class_without_marking(value: object, cls: type) -> bool:
