@@ -250,11 +250,8 @@ describe("frozen v10 programs on the test runtime", () => {
     });
   });
 
-  it("3. durable_order: check passes, payment timeout compensation (d.ts waitFirst form), happy path and carrier rejection", async () => {
-    const ported = portedProgramCopy("durable_order", "workflow.ts", [
-      ["paymentEvent.payload.paymentId", "paymentEvent.value.payload.paymentId"],
-      ["ctx.reply(paymentEvent,", "ctx.reply(paymentEvent.value,"],
-    ]);
+  it("3. durable_order: check passes, payment timeout compensation, happy path and carrier rejection", async () => {
+    const ported = portedProgramCopy("durable_order", "workflow.ts", []);
 
     CLEANUPS.push(ported.cleanup);
     const mainMod = await loadModule<DefinitionsModule>(path.join(ported.dir, "main.ts"));
@@ -553,14 +550,8 @@ describe("frozen v10 programs on the test runtime", () => {
 
     assert.equal(checked.kind, "OK", `acme-billing check failed: ${JSON.stringify(checked)}`);
 
-    // The official lifecycle tests, from a copy whose `waitFirst` reads take the member answer in `.value`.
-    const ported = portedProgramCopy("acme-billing", "src/workflows/invoice-lifecycle.ts", [
-      ["switch (decision.kind) {", "const answered = decision.kind === \"TIME_REACHED\" ? decision : decision.value;\n    switch (answered.kind) {"],
-      ["ctx.reply(decision,", "ctx.reply(answered,"],
-      ["decision.payload.", "answered.payload."],
-      ["return decision.endRunCancelled();", "return answered.endRunCancelled();"],
-      ["return decision satisfies never;", "return answered satisfies never;"],
-    ]);
+    // The official lifecycle tests, run from a copy of the program (the copy keeps the program tree in one place).
+    const ported = portedProgramCopy("acme-billing", "src/workflows/invoice-lifecycle.ts", []);
 
     CLEANUPS.push(ported.cleanup);
 

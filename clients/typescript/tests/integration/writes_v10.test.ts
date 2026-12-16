@@ -476,7 +476,7 @@ describe("lost replies of signals and commands, parsed lost calls, create", () =
 
     if (created.kind === "ERR") {
       assert.equal(created.error.kind, "INVALID_CONFIG");
-      assert.equal(created.error.problems[0].subject, "giveUpAfter");
+      assert.equal(created.error.problems[0].subject.text, "giveUpAfter");
     }
   });
 });

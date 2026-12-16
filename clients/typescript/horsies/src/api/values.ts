@@ -148,7 +148,12 @@ export const AnyOf: T.AnyOfApi = engine_AnyOf;
 export const QuorumOf: T.QuorumOfApi = engine_QuorumOf;
 export const outcomesOf: T.outcomesOfApi = engine_outcomesOf;
 export const valuesOf: T.valuesOfApi = engine_valuesOf;
-export const check: T.checkApi = engine_check;
+
+/** The checks of `horsies check`, from code, with no worker and no database. */
+export function check(definitions: T.Definitions): ReturnType<T.checkApi> {
+  return engine_check(definitions);
+}
+
 export const RunFilter: T.RunFilterApi = engine_RunFilter;
 export const Horsies: T.HorsiesApi = engine_Horsies;
 export const TestRuntime: T.TestRuntimeApi = engine_TestRuntime;
@@ -168,8 +173,12 @@ export const DurableRunRef: T.DurableRunRefApi = engine_DurableRunRef;
 export const GraphRunRef: T.GraphRunRefApi = engine_GraphRunRef;
 
 /** Reads a stored lost write of any call; see `parseLostWrite` for the run ids. */
-export const parseLostCall: T.parseLostCallApi = (text: string): ReturnType<T.parseLostCallApi> =>
+export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
   // SAFETY: the outcome has the kind and fields of the `LostCall` member of its operation.
-  parseLostWrite(text) as unknown as ReturnType<T.parseLostCallApi>;
+  return parseLostWrite(text) as unknown as ReturnType<T.parseLostCallApi>;
+}
 
-export const ignore: T.ignoreApi = ignoreOutcome;
+/** The one deliberate discard of an outcome. */
+export function ignore(outcome: { readonly kind: string }): void {
+  ignoreOutcome(outcome);
+}

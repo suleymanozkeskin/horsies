@@ -37,7 +37,7 @@ import {
 } from "horsies";
 import type { CodecContext, ValueCodec, WorkerId } from "horsies";
 
-import { assertKind, assertOk, assertDone } from "../support/outcomes.ts";
+import { assertKind, assertOk, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("dg_work", { priority: 50 });
@@ -307,7 +307,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         // sync child is still sleeping (5s)
         const midState = assertOk(await rt.app.state(pCancel.run));
-        assert.equal(midState.state, "ACTIVE");
+        assert.equal(stateCodeText(midState.state), "ACTIVE");
 
         assertOk(await rt.clock.advance(Duration.seconds(6)));
         await runIdle(rt);
@@ -347,7 +347,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         // Child is still ACTIVE after parent ended, and completes once its 30s sleep elapses
         const releasedMid = assertOk(await rt.app.state(releasedChildRef));
-        assert.equal(releasedMid.state, "ACTIVE");
+        assert.equal(stateCodeText(releasedMid.state), "ACTIVE");
 
         assertOk(await rt.clock.advance(Duration.seconds(31)));
         await runIdle(rt);

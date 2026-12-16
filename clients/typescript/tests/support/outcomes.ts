@@ -103,3 +103,8 @@ export function requireQuarantine(
 export function assertDone(outcome: { readonly kind: string }): void {
   assertOk(outcome);
 }
+
+/** The state of a run as the code that it has in the model: `WAITING`, `ACTIVE`, `PAUSED`, `ENDED`, ... */
+export function stateCodeText(status: { readonly kind: string; readonly code?: string }): string {
+  return status.kind === "OPEN" || status.kind === "QUARANTINED" ? (status.code ?? status.kind) : status.kind;
+}

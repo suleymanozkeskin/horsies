@@ -179,8 +179,7 @@ describe("reads and waits of the app (v10 outcomes)", () => {
 
       const state = await rt.app.state(run);
       assert.equal(state.kind, "FOUND");
-      assert.equal(state.value.state, "ENDED");
-      assert.equal(state.value.end, "COMPLETED");
+      assert.deepEqual({ ...state.value.state }, { kind: "ENDED", end: "COMPLETED" });
 
       const attempts = await rt.app.attempts(run);
       assert.equal(attempts.kind, "FOUND");

@@ -31,7 +31,7 @@ import {
 } from "horsies";
 import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
 
-import { assertKind, assertOk, quarantineOf, assertDone } from "../support/outcomes.ts";
+import { assertKind, assertOk, quarantineOf, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
@@ -666,7 +666,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const heldTask = assertOk(await rt.app.send(pausableTask, { n: 42 }));
         await runIdle(rt);
-        assert.equal(assertOk(await rt.app.state(heldTask.run)).state, "WAITING");
+        assert.equal(stateCodeText(assertOk(await rt.app.state(heldTask.run)).state), "WAITING");
 
         // --- 4. Limits: state, setMaxOpen, listRuns (whole, perKey, perCreatingRun) ---
         const limStateBefore = assertOk(await rt.app.limits.state("sub_whole_lim"));
@@ -1002,10 +1002,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // pause -> resume -> signal -> complete -> steps / step / endHooks / history
         assertDone(await rt.app.pause(parentStarted.run, { reason: "operator_pause" }));
-        assert.equal(assertOk(await rt.app.state(parentStarted.run)).state, "PAUSED");
+        assert.equal(stateCodeText(assertOk(await rt.app.state(parentStarted.run)).state), "PAUSED");
 
         assertDone(await rt.app.resume(parentStarted.run, { reason: "operator_resume" }));
-        assert.equal(assertOk(await rt.app.state(parentStarted.run)).state, "ACTIVE");
+        assert.equal(stateCodeText(assertOk(await rt.app.state(parentStarted.run)).state), "ACTIVE");
 
         assertDone(await rt.app.signal(parentStarted.run, ResumeSig, { note: "go" }));
         await runIdle(rt);
