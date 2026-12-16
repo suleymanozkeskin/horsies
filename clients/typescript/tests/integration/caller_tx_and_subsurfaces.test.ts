@@ -201,6 +201,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           done: "ok:b1",
         });
         assert.equal(
+          // SAFETY: the test narrows the type of this value by the kind checked next to it.
           (await rt.app.wait(rerunInline.run as typeof failedTask.run, { maxWait: Duration.seconds(5) })).kind,
           "TASK_FAIL_ERR",
         );
@@ -288,6 +289,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           rt.app.inTransaction(pg, async (tx) => {
             await tx.connection.query("INSERT INTO app_rb_items (id) VALUES ($1)", ["rb-1"]);
             inlineSent = assertKind(await tx.send(workTask, { label: "rolled_back" }), "SENT_ON_COMMIT");
+            // SAFETY: the test narrows the type of this value by the kind checked next to it.
             deferredStart = assertKind(await tx.start(quickFlow, { tag: "rolled_back_wf" }), "START_HELD").call as DeferredStart<unknown>;
 
             throw new Error("roll back on purpose");
@@ -323,6 +325,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         );
 
         // Before range closes, callAnswer reports CALL_NOT_COMMITTED_YET
+        // SAFETY: the test narrows the type of this value by the kind checked next to it.
         const beforeClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
         assert.equal(beforeClose.kind, "CALL_NOT_COMMITTED_YET");
 
@@ -331,6 +334,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE state = 1 AND purged_at IS NULL",
         );
 
+        // SAFETY: the test narrows the type of this value by the kind checked next to it.
         const afterClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
         assert.equal(afterClose.kind, "CALL_NOT_COMMITTED");
       } finally {
@@ -1334,6 +1338,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             "SEND_BATCH_HELD",
           );
 
+          // SAFETY: the test narrows the type of this value by the kind checked next to it.
           held = keyed.call as DeferredCall<unknown>;
 
           return "done";
@@ -1343,6 +1348,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await runIdle(rt);
 
         assert.ok(held !== undefined);
+        // SAFETY: the test narrows the type of this value by the kind checked next to it.
         const answer = (await rt.app.callAnswer(held)) as { readonly kind: string; readonly answers: readonly unknown[] };
         assert.equal(answer.kind, "BATCH_SENT");
         assert.equal(answer.answers.length, 1);

@@ -5,6 +5,7 @@ import { FAILED_OUTCOME_KINDS } from "../../horsies/src/api/outcomes.ts";
 /** Kinds whose `value` is the payload of the call. */
 type ValueKind = "OK" | "COMPLETED" | "FOUND" | "SEEN" | "PUBLISHED" | "REPLIED";
 /** Outcome kinds that are not a success of the call. */
+
 type NotSuccessKind =
   | "ERR"
   | `NOT_${string}`
@@ -39,6 +40,7 @@ const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
   "OUTPUT_DONE",
   "ALREADY_FIRED",
 ]);
+
 const VALUE_KINDS: ReadonlySet<string> = new Set(["OK", "COMPLETED", "FOUND", "SEEN", "PUBLISHED", "REPLIED"]);
 
 /** What `assertOk` gives for the outcome `O`: the payload of a value kind, else the outcome of a success kind. */

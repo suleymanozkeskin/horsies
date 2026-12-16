@@ -47,6 +47,7 @@ const WRITE_RETRY_PAUSE_MS = 250;
 async function untilWritten<O extends { readonly kind: string }>(call: () => Promise<O>): Promise<O> {
   for (let attempt = 1; attempt < WRITE_RETRY_LIMIT; attempt += 1) {
     const outcome = await call();
+    // SAFETY: the test narrows the type of this value by the kind checked next to it.
     const reason = (outcome as { readonly reason?: { readonly retry?: string } }).reason;
 
     if (reason?.retry !== "LATER") {
