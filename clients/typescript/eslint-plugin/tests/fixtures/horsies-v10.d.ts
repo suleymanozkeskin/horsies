@@ -4684,7 +4684,6 @@ export type CheckProblemCode =
   | "POOLER_SESSION_URL_EQUALS_DATABASE_URL"
   | "WORKFLOW_POLICY_MISSING"
   | "WORKER_HAS_NO_CHILD_PROCESSES"
-  | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
   | "WORKER_SERVES_NO_QUEUE"
   | "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"
   | "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"
@@ -4775,7 +4774,8 @@ export type CheckProblemCode =
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
-  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE";
+  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
+  | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
