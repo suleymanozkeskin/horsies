@@ -33,11 +33,11 @@ const readerBody = implement(reader, async (_ctx, _input) => {
 
 const definitions = Definitions({ workflows: [readerBody] });
 
-function hostProblems(options?: { readonly parseProgram?: ParseProgram }): readonly { readonly code: string; readonly subject: string }[] {
+function hostProblems(options?: { readonly parseProgram?: ParseProgram }): readonly { readonly code: string; readonly subject: unknown }[] {
   const bundle: unknown = JSON.parse(serializeDefinitions(definitions, options).bundleJson);
 
   // SAFETY: the bundle is the JSON object that the serializer writes.
-  return (bundle as { readonly host_problems: readonly { readonly code: string; readonly subject: string }[] }).host_problems;
+  return (bundle as { readonly host_problems: readonly { readonly code: string; readonly subject: unknown }[] }).host_problems;
 }
 
 describe("body scan wiring", () => {
@@ -45,7 +45,7 @@ describe("body scan wiring", () => {
     const problems = hostProblems({ parseProgram });
 
     assert.equal(problems.length >= 1, true);
-    assert.equal(problems[0]?.subject, "reads_clock@1");
+    assert.deepEqual(problems[0]?.subject, { kind: "WORKFLOW_VERSION", name: "reads_clock", version: 1 });
   });
 
   it("no parser, no scan", () => {

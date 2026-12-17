@@ -746,7 +746,7 @@ describe("check(definitions) static verification", () => {
     assert.equal(res.ok, false);
     assert.ok(res.error.problems.some((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"));
     assert.deepEqual(
-      res.error.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.subject),
+      res.error.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.subject.text),
       ["workflow throwing_graph version 1 check input 0"],
     );
     void taskDef;
@@ -781,7 +781,7 @@ describe("check(definitions) static verification", () => {
 
     assert.equal(res.ok, false);
     assert.deepEqual(
-      res.error.problems.map((p) => [p.code, p.subject]),
+      res.error.problems.map((p) => [p.code, p.subject.text]),
       [["GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "workflow unencodable_graph version 1 check input 0"]],
     );
   });

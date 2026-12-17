@@ -1,10 +1,5 @@
-// The host problems of a body scan: the typed subject of the check contract, and the wire object that the current core
-// reads (`code`, `severity`, `subject` text, `detail`).
-//
-// Waits for the check-contracts core package: it replaces the `subject` text of the wire object by the typed
-// `CheckSubject` and takes a closed `ClientCheckCode`. Until then, `legacySubjectText` renders the subject in the form
-// that the TypeScript serializer writes today (`name@version`), and the codes `BODY_SOURCE_NOT_AVAILABLE` and
-// `BODY_SCAN_BOUND_REACHED` are not in the core catalog yet.
+// The host problems of a client: the typed subject and the closed code of the check contract, and the wire object that
+// the core reads (`code`, typed `subject`, `detail`). The core gives each code its severity.
 
 import type { BodyFinding, BodyScanOutcome, SourcePosition } from "./body_scan.ts";
 
@@ -13,40 +8,53 @@ export type CheckSubject =
   | { readonly kind: "TASK"; readonly name: string }
   | { readonly kind: "WORKFLOW_VERSION"; readonly name: string; readonly version: number }
   | { readonly kind: "CHECK_INPUT"; readonly name: string; readonly version: number; readonly index: number }
-  | { readonly kind: "SCHEDULE"; readonly name: string };
+  | { readonly kind: "SCHEDULE"; readonly name: string }
+  | { readonly kind: "APP_MODULE"; readonly name: string }
+  | { readonly kind: "PROGRAM" };
 
-/** The wire object of a host problem, as the core reads it today. */
+/** The check problem codes that a client produces (the closed catalog `ClientCheckCode` of the core). */
+export type ClientCheckCode =
+  | "NODE_VALUE_USED_OUTSIDE_INPUT"
+  | "NODE_OF_ANOTHER_BUILDER"
+  | "GRAPH_BUILDER_READS_CLOCK"
+  | "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"
+  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
+  | "TYPE_CANNOT_CROSS_WIRE"
+  | "RUN_LIMIT_KEY_OF_ANOTHER_INPUT"
+  | "SCHEDULE_INPUT_DOES_NOT_FIT"
+  | "END_HOOK_INPUT_TYPE_MISMATCH"
+  | "CHILD_NESTING_CANNOT_END"
+  | "DURABLE_BODY_READS_CLOCK"
+  | "DURABLE_BODY_READS_RANDOMNESS"
+  | "DURABLE_BODY_CALLS_NETWORK"
+  | "DURABLE_BODY_CALLS_DATABASE"
+  | "DURABLE_BODY_READS_ENVIRONMENT"
+  | "DURABLE_BODY_READS_FILE"
+  | "DURABLE_BODY_UNORDERED_ITERATION"
+  | "DURABLE_BODY_CONCURRENCY_PRIMITIVE"
+  | "DURABLE_BODY_SWALLOWS_SUSPEND"
+  | "BODY_SOURCE_NOT_AVAILABLE"
+  | "BODY_SCAN_BOUND_REACHED"
+  | "RECORD_FUNCTION_CALLS_HORSIES"
+  | "RECORD_FUNCTION_DOES_IO"
+  | "BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND"
+  | "PANIC_STRATEGY_IS_ABORT"
+  | "PATCH_NOT_DECLARED"
+  | "NEW_SEGMENT_OF_ANOTHER_WORKFLOW"
+  | "APP_IMPORT_RAISED";
+
+/** The wire object of a host problem. */
 export interface HostProblemDto {
-  readonly code: string;
-  readonly severity: "PROBLEM";
-  readonly subject: string;
+  readonly code: ClientCheckCode;
+  readonly subject: CheckSubject;
   readonly detail: string;
 }
 
 /** A problem of a body scan with its typed subject. */
 export interface BodyCheckProblem {
-  readonly code: string;
+  readonly code: ClientCheckCode;
   readonly subject: CheckSubject;
   readonly detail: string;
-}
-
-/** The subject text that the serializer writes today. Pure. */
-export function legacySubjectText(subject: CheckSubject): string {
-  switch (subject.kind) {
-    case "TASK":
-      return subject.name;
-    case "WORKFLOW_VERSION":
-      return `${subject.name}@${subject.version}`;
-    case "CHECK_INPUT":
-      return `${subject.name}@${subject.version}`;
-    case "SCHEDULE":
-      return subject.name;
-    default: {
-      const unreachable: never = subject;
-
-      return unreachable;
-    }
-  }
 }
 
 function positionText(position: SourcePosition): string {
@@ -75,12 +83,7 @@ export function problemsOfScan(outcome: BodyScanOutcome, subject: CheckSubject):
   }
 }
 
-/** The wire objects of `problems`, in the form of the current core. Pure. */
+/** The wire objects of `problems`. Pure. */
 export function toHostProblemDtos(problems: readonly BodyCheckProblem[]): readonly HostProblemDto[] {
-  return problems.map((problem) => ({
-    code: problem.code,
-    severity: "PROBLEM",
-    subject: legacySubjectText(problem.subject),
-    detail: problem.detail,
-  }));
+  return problems.map((problem) => ({ code: problem.code, subject: problem.subject, detail: problem.detail }));
 }

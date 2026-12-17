@@ -184,10 +184,10 @@ describe("body scan: the host problems", () => {
     const problems = problemsOfScan(durable("async (ctx) => { Date.now(); Math.random(); }"), subject);
 
     assert.deepEqual(
-      toHostProblemDtos(problems).map((dto) => [dto.code, dto.subject, dto.severity]),
+      toHostProblemDtos(problems).map((dto) => [dto.code, dto.subject]),
       [
-        ["DURABLE_BODY_READS_CLOCK", "process_order@2", "PROBLEM"],
-        ["DURABLE_BODY_READS_RANDOMNESS", "process_order@2", "PROBLEM"],
+        ["DURABLE_BODY_READS_CLOCK", subject],
+        ["DURABLE_BODY_READS_RANDOMNESS", subject],
       ],
     );
   });
