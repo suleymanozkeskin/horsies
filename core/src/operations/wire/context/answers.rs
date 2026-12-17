@@ -23,8 +23,8 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::context::members::{
-    AbsenceWire, LongText, MessageText, RunEndKindWire, RunLocationWire, SentSignalWire,
-    SignalDeliveryWire, StepOutcomeWire,
+    name_text_of, AbsenceWire, LongText, MessageText, NameText, RunEndKindWire, RunLocationWire,
+    SentSignalWire, SignalDeliveryWire, StepOutcomeWire,
 };
 use crate::operations::wire::context::request_members::StepDatumWire;
 use crate::operations::wire::context::scalars::{
@@ -426,7 +426,7 @@ context_union! {
     pub enum SignalRefusalWire, tag "kind" {
         RunEnding = "run_ending" {},
         RunEnded = "run_ended" { end: RunEndKindWire, ended_at: DateTime<Utc> },
-        RunOfAnotherDefinition = "run_of_another_definition" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
         NotDeclared = "not_declared" {},
         BufferFull = "buffer_full" { buffer_limit: Unsigned32 },
         DedupKeyConflict = "dedup_key_conflict" { first_sent_at: DateTime<Utc> },
@@ -442,7 +442,9 @@ impl From<SignalRefusal> for SignalRefusalWire {
                 end: end.into(),
                 ended_at,
             },
-            SignalRefusal::RunOfAnotherDefinition => Self::RunOfAnotherDefinition {},
+            SignalRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
             SignalRefusal::NotDeclared => Self::NotDeclared {},
             SignalRefusal::BufferFull { buffer_limit } => Self::BufferFull {
                 buffer_limit: Unsigned32(buffer_limit),

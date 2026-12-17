@@ -210,9 +210,10 @@ async fn a_value_wait_registration_that_waits_for_a_publish_answers_the_new_publ
             MemberFactRead::Changed(
                 crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowPublished {
                     step_seq,
+                    value_name_id,
                     ..
                 }
-            ) if *step_seq == newer
+            ) if *step_seq == newer && matches!(progress, WatchedFact::WorkflowRun { fact: WorkflowRunFact::PublishedValue { value_name_id: watched }, .. } if watched == *value_name_id)
         ),
         "the registration read the publish that held the run: {read:?}"
     );

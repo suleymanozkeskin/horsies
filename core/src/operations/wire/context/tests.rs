@@ -555,6 +555,50 @@ fn recorded_read_and_observed_state_wire_emit_full_public_state() {
 }
 
 #[test]
+fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_its_next_call() {
+    use super::answers::SignalRefusalWire;
+    use super::members::ReadRefusalWire;
+    use super::wait_answers::ObservedFactWire;
+    use crate::operations::wire::write::WriteWire;
+    use crate::refusal::RegisteredName;
+    use crate::workflow_engine::change_waiters::ObservedFact;
+    use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
+    use crate::workflow_engine::signals::SignalRefusal;
+    use uuid::Uuid;
+    let mut out = WireOut::new();
+    let workflow = ObservedFactWire::from(ObservedFact::WorkflowPublished {
+        step_seq: 3,
+        publish_count: 2,
+        value_name_id: 41,
+        stored_value: b"w".to_vec(),
+        codec_root: Uuid::from_u128(1),
+    })
+    .write(&mut out);
+    assert_eq!(workflow["kind"], "workflow_published");
+    assert_eq!(workflow["value_name_id"], 41);
+    let task = ObservedFactWire::from(ObservedFact::TaskPublished {
+        publish_count: 5,
+        value_name_id: 42,
+        stored_value: b"t".to_vec(),
+    })
+    .write(&mut out);
+    assert_eq!(task["value_name_id"], 42);
+
+    let found = || RegisteredName::new("wf.other".to_owned()).expect("a name");
+    let read =
+        ReadRefusalWire::from(RecordedReadRefusal::RunOfAnotherDefinition { found: found() })
+            .write(&mut out);
+    assert_eq!(read["kind"], "run_of_another_definition");
+    assert_eq!(read["found"], "wf.other");
+    let absent = ReadRefusalWire::from(RecordedReadRefusal::RunNotFound).write(&mut out);
+    assert_eq!(absent["kind"], "run_not_found");
+    let signal = SignalRefusalWire::from(SignalRefusal::RunOfAnotherDefinition { found: found() })
+        .write(&mut out);
+    assert_eq!(signal["kind"], "run_of_another_definition");
+    assert_eq!(signal["found"], "wf.other");
+}
+
+#[test]
 fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
     use chrono::DateTime;
     use uuid::Uuid;

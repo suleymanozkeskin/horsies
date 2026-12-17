@@ -293,12 +293,15 @@ async fn an_undeclared_name_another_definition_and_the_reserved_name_are_refused
         Err(SignalSendError::Refused(SignalRefusal::NotDeclared))
     ));
     let other = send(&h, request(&h, run, "dur.peer", "ask", b"1")).await;
-    assert!(matches!(
-        other,
-        Err(SignalSendError::Refused(
-            SignalRefusal::RunOfAnotherDefinition
-        ))
-    ));
+    assert!(
+        matches!(
+            &other,
+            Err(SignalSendError::Refused(
+                SignalRefusal::RunOfAnotherDefinition { found }
+            )) if found.as_str() == "dur.sig"
+        ),
+        "the refusal names the workflow that the run has: {other:?}"
+    );
     let reserved = prepare_signal(
         request(&h, run, "dur.sig", "horsies.end_request", b"1"),
         SignalSender::Caller,

@@ -236,7 +236,7 @@ async fn send(
                 None => Err(SignalWorkflowError::RunEndedButStoredNotEnded { state: facts.state }),
             }
         }
-        Err(SignalSendError::Refused(SignalRefusal::RunOfAnotherDefinition)) => {
+        Err(SignalSendError::Refused(SignalRefusal::RunOfAnotherDefinition { .. })) => {
             let facts = read_refused_run_facts(pools.main(), log, prepared.target())
                 .await
                 .map_err(SignalWorkflowError::RefusedRunUnread)?;

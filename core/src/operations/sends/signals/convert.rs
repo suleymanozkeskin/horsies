@@ -71,7 +71,7 @@ pub(super) fn deploy(code: DeployCode, detail: &str) -> Failure {
 }
 
 /// The failure of a refusal that the signal's own text decides.
-pub(super) fn refusal_failure(refusal: SignalRefusal, detail: &str) -> Failure {
+pub(super) fn refusal_failure(refusal: &SignalRefusal, detail: &str) -> Failure {
     match refusal {
         SignalRefusal::RunEnding => {
             Failure::refused(RefusalKind::SignalRefusedWorkflowRunEnding, detail)
@@ -81,17 +81,22 @@ pub(super) fn refusal_failure(refusal: SignalRefusal, detail: &str) -> Failure {
             CallField::Payload,
             detail,
         ),
-        SignalRefusal::BufferFull { buffer_limit } => {
-            Failure::refused(RefusalKind::SignalBufferFull { buffer_limit }, detail)
-        }
+        SignalRefusal::BufferFull { buffer_limit } => Failure::refused(
+            RefusalKind::SignalBufferFull {
+                buffer_limit: *buffer_limit,
+            },
+            detail,
+        ),
         SignalRefusal::DedupKeyConflict { first_sent_at } => Failure::refused(
-            RefusalKind::SignalDedupKeyConflict { first_sent_at },
+            RefusalKind::SignalDedupKeyConflict {
+                first_sent_at: *first_sent_at,
+            },
             detail,
         ),
         SignalRefusal::PayloadOverLimit { .. } => {
             deploy(DeployCode::ValueOverRegisteredLimit, detail)
         }
-        SignalRefusal::RunEnded { .. } | SignalRefusal::RunOfAnotherDefinition => defect(
+        SignalRefusal::RunEnded { .. } | SignalRefusal::RunOfAnotherDefinition { .. } => defect(
             DefectCause::ContractBroken {
                 what: ContractDefect::RefusalFactsNotRead,
             },
@@ -127,7 +132,7 @@ fn absence_failure(reason: WorkflowAbsenceReason, detail: &str) -> Failure {
 pub(super) fn send_failure(error: SignalSendError, site: &CallSite) -> Failure {
     let detail = error.to_string();
     match error {
-        SignalSendError::Refused(refusal) => refusal_failure(refusal, &detail),
+        SignalSendError::Refused(refusal) => refusal_failure(&refusal, &detail),
         SignalSendError::Absent(reason) => absence_failure(reason, &detail),
         SignalSendError::NotEncodable(cause) => codec_failure(&cause, &detail),
         SignalSendError::ClusterSettingsNotRegistered => {
