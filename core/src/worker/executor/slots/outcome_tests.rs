@@ -358,6 +358,18 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         .await;
 }
 
+/// The columns of a released attempt: state, attempt, worker, generation,
+/// begun, claimed and lease.
+type ReleasedRow = (
+    i16,
+    i16,
+    Option<i32>,
+    Option<i64>,
+    Option<chrono::DateTime<Utc>>,
+    Option<chrono::DateTime<Utc>>,
+    Option<chrono::DateTime<Utc>>,
+);
+
 /// A body that returned at a worker drain leaves its begun attempt unfinished.
 /// The writer releases the attempt to the queue: the same attempt number, no
 /// retry used (the run has a retry policy that names every code), no end row,
@@ -391,15 +403,7 @@ async fn a_body_that_returned_at_a_drain_releases_its_begun_attempt_with_no_retr
         writer.settle(&task, drained(&task)).await,
         Settlement::Written(WrittenEnd::ClaimReleased)
     );
-    let (state, attempt, worker, generation, begun, claimed, lease): (
-        i16,
-        i16,
-        Option<i32>,
-        Option<i64>,
-        Option<chrono::DateTime<Utc>>,
-        Option<chrono::DateTime<Utc>>,
-        Option<chrono::DateTime<Utc>>,
-    ) = sql::query_as(
+    let row: ReleasedRow = sql::query_as(
         "SELECT state, attempt, worker_id, claim_generation, begun_at, claimed_at, lease_until \
          FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
     )
@@ -407,6 +411,7 @@ async fn a_body_that_returned_at_a_drain_releases_its_begun_attempt_with_no_retr
     .fetch_one(&fx.pool)
     .await
     .unwrap();
+    let (state, attempt, worker, generation, begun, claimed, lease) = row;
     assert_eq!((state, attempt), (1, 1), "waiting again, attempt 1");
     assert_eq!((worker, generation), (None, None));
     assert_eq!((begun, claimed, lease), (None, None, None));
