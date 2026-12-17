@@ -652,12 +652,12 @@ pub(crate) fn pool_plan(
 }
 
 /// The age at which a pool replaces a connection: never, or after the
-/// recycle milliseconds. Pure.
+/// recycle microseconds. Pure.
 fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
     match recycle {
         PoolRecycle::Never => ConnectionAge::Unlimited,
-        PoolRecycle::AfterMilliseconds { milliseconds } => {
-            ConnectionAge::ReplaceAfter(milliseconds.as_duration())
+        PoolRecycle::AfterMicroseconds { microseconds } => {
+            ConnectionAge::ReplaceAfter(microseconds.as_duration())
         }
     }
 }
@@ -820,7 +820,7 @@ pub(crate) fn session_core_pool_for_test_url_with_timeout(
     pool_timeout_seconds: u32,
 ) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
-    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(pool_timeout_seconds);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
     session_core_pool_for_test_config(config, size)
 }
 
@@ -857,7 +857,7 @@ pub(crate) fn worker_main_pool_for_test_url(
     pool_timeout_seconds: u32,
 ) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
-    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(pool_timeout_seconds);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(pool_timeout_seconds);
     let pools = BrokerPools::open_with_loops(
         &config,
         PoolProfile::Worker,
@@ -909,7 +909,7 @@ mod tests {
     use super::*;
     use crate::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
-        TcpUserTimeoutMs,
+        TcpUserTimeoutMicros,
     };
     use crate::db::{CheckoutClass, CheckoutFailure};
 
@@ -918,7 +918,7 @@ mod tests {
             PostgresConfig::from_database_url("postgresql://horsies:secret@db.example:5432/app");
         config.pool_size = 5;
         config.max_overflow = 3;
-        config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(7);
+        config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(7);
         config.pool_recycle = PoolRecycle::after_seconds(1800);
         config.pool_pre_ping = true;
         config
@@ -1348,7 +1348,7 @@ mod tests {
                 probes: KeepaliveProbes::try_from(5_u32).expect("in bounds"),
             },
             TcpUserTimeoutConfig::After {
-                milliseconds: TcpUserTimeoutMs::try_from(1500_u32).expect("in bounds"),
+                microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
         );
         for pools in pools_of_each_profile(&config) {

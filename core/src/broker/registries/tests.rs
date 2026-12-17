@@ -3059,17 +3059,17 @@ async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_
 /// The declared options of a shared async task with a timeout of 5 s and no
 /// retry.
 fn shared_async_options(
-    timeout_ms: crate::core::task::declared_options::DeclaredMilliseconds,
+    timeout_micros: crate::core::task::declared_options::DeclaredMicroseconds,
 ) -> crate::core::task::declared_options::DeclaredTaskOptions {
     use crate::core::task::declared_options::{
-        DeclaredMilliseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
+        DeclaredMicroseconds, DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
     };
     DeclaredTaskOptions {
         task_name: "t.shared".to_owned(),
         queue: "default".to_owned(),
         execution: crate::core::task::ExecutionMode::SharedAsync,
-        timeout_ms,
-        cancel_grace_ms: DeclaredMilliseconds::NotSet,
+        timeout_micros,
+        cancel_grace_micros: DeclaredMicroseconds::NotSet,
         retry: DeclaredRetry::NoRetry,
         retry_codes: RetryCodeScope::AnyCustomCode,
     }
@@ -3077,25 +3077,26 @@ fn shared_async_options(
 
 #[test]
 fn declared_task_options_give_the_stored_options_text_that_the_worker_reads() {
-    use crate::core::task::declared_options::DeclaredMilliseconds;
-    let spec = TaskOptionsSpec::of_declared(shared_async_options(DeclaredMilliseconds::Set(5_000)))
-        .expect("the declaration passes");
+    use crate::core::task::declared_options::DeclaredMicroseconds;
+    let spec =
+        TaskOptionsSpec::of_declared(shared_async_options(DeclaredMicroseconds::Set(5_000_000)))
+            .expect("the declaration passes");
     let stored: serde_json::Value =
         serde_json::from_slice(&spec.encoded).expect("the stored options are JSON");
     assert_eq!(stored["execution"], "SHARED_ASYNC");
-    assert_eq!(stored["timeout_ms"], 5_000);
+    assert_eq!(stored["timeout_micros"], 5_000_000);
     assert_eq!(stored["retry_policy"], serde_json::Value::Null);
     assert_eq!(
-        stored["cancel_grace_ms"],
-        crate::core::task::DEFAULT_CANCEL_GRACE_MS
+        stored["cancel_grace_micros"],
+        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS
     );
     assert_eq!(spec, TaskOptionsSpec::from_encoded(spec.encoded.clone()));
 }
 
 #[test]
 fn declared_task_options_that_break_a_rule_give_every_refusal() {
-    use crate::core::task::declared_options::{DeclaredMilliseconds, DeclaredOptionRefusal};
-    let refused = TaskOptionsSpec::of_declared(shared_async_options(DeclaredMilliseconds::NotSet))
+    use crate::core::task::declared_options::{DeclaredMicroseconds, DeclaredOptionRefusal};
+    let refused = TaskOptionsSpec::of_declared(shared_async_options(DeclaredMicroseconds::NotSet))
         .expect_err("a shared async task needs a timeout");
     assert!(
         matches!(

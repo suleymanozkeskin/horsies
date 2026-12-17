@@ -36,9 +36,10 @@ pub use info::{
 };
 pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck, RootOrigin};
 pub use options::{
-    check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryPolicy, RetryPolicyError,
-    TaskOptions, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_JITTER_PERCENT,
-    MAX_MAX_ATTEMPTS, MAX_RETRY_DURATION_MICROS, MIN_MAX_ATTEMPTS, MIN_RETRY_INTERVAL_MICROS,
+    check_cancel_grace_micros, BackoffStrategy, CancelGraceOutOfRange, RetryPolicy,
+    RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,
+    MAX_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MAX_RETRY_DURATION_MICROS, MIN_MAX_ATTEMPTS,
+    MIN_RETRY_INTERVAL_MICROS,
 };
 pub use result::TaskResult;
 pub use result_blocks::{

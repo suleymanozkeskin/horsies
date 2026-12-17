@@ -135,7 +135,7 @@ async fn a_timeout_fails_a_running_row_once_and_its_replay_writes_nothing() {
     assert_eq!(stored.code.as_deref(), Some("TASK_TIMEOUT"));
     assert_eq!(
         stored.message.as_deref(),
-        Some("Task timed out after 1000 ms")
+        Some("Task timed out after 1000000 microseconds")
     );
     assert_eq!(stored_end(&fx, &claimed).await, Some(stored));
     close(&writer).await;

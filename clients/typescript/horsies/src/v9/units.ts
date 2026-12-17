@@ -1,37 +1,51 @@
-// Duration value object and unit conversions matching the frozen v9 API.
+// Duration value object and unit conversions matching the frozen v9 API. A Duration holds microseconds.
 
 import { brand } from "./types.ts";
 import type { Duration as DurationType, DurationNamespace } from "./types.ts";
 
-const MS_PER_SECOND = 1_000;
-const MS_PER_MINUTE = 60_000;
-const MS_PER_HOUR = 3_600_000;
-const MS_PER_DAY = 86_400_000;
 const MICROS_PER_MS = 1_000;
+const MICROS_PER_SECOND = 1_000_000;
+const MICROS_PER_MINUTE = 60_000_000;
+const MICROS_PER_HOUR = 3_600_000_000;
+const MICROS_PER_DAY = 86_400_000_000;
+/** The part below one microsecond that a floating-point product may carry: `0.1 * 1000` is `100.00000000000001`. */
+const WHOLE_MICROS_TOLERANCE = 1e-6;
 
 interface DurationInternal extends DurationType {
-  readonly _ms: number;
+  /** The length in microseconds. A value with a part below one microsecond is kept as it is: the call that takes the
+   * `Duration` refuses it (`DURATION_NOT_WHOLE_MICROSECONDS`). */
+  readonly _micros: number;
 }
 
-function makeDuration(ms: number): DurationType {
-  if (!Number.isFinite(ms)) {
-    throw new RangeError(`Duration must be a finite number of milliseconds, got ${ms}`);
+/** A length with a part below one microsecond, as a call refuses it: the code `DURATION_NOT_WHOLE_MICROSECONDS`. */
+export class DurationNotWholeMicroseconds extends Error {
+  readonly code = "DURATION_NOT_WHOLE_MICROSECONDS" as const;
+  readonly micros: number;
+
+  constructor(micros: number) {
+    super(`a length of ${micros} microseconds has a part below one microsecond`);
+    this.name = "DurationNotWholeMicroseconds";
+    this.micros = micros;
+  }
+}
+
+function makeDuration(micros: number): DurationType {
+  if (!Number.isFinite(micros)) {
+    throw new RangeError(`Duration must be a finite length of time, got ${micros} microseconds`);
   }
 
-  const wholeMs = Math.round(ms);
+  const nearest = Math.round(micros);
+  const whole = Math.abs(micros - nearest) <= WHOLE_MICROS_TOLERANCE;
+  const kept = whole ? nearest : micros;
 
-  if (Math.abs(ms - wholeMs) > 1e-9) {
-    throw new RangeError(`Duration must be a whole number of milliseconds, got ${ms}`);
-  }
-
-  if (!Number.isSafeInteger(wholeMs)) {
-    throw new RangeError(`Duration milliseconds ${wholeMs} outside safe integer range`);
+  if (Math.abs(kept) > Number.MAX_SAFE_INTEGER) {
+    throw new RangeError(`Duration microseconds ${kept} outside safe integer range`);
   }
 
   const obj: DurationInternal = {
     [brand]: "Duration",
-    milliseconds: wholeMs,
-    _ms: wholeMs,
+    milliseconds: kept / MICROS_PER_MS,
+    _micros: kept,
   };
 
   return Object.freeze(obj);
@@ -39,47 +53,42 @@ function makeDuration(ms: number): DurationType {
 
 export type Duration = DurationType;
 
-/** Extract whole milliseconds from a branded `Duration`. */
-export function durationToMs(value: DurationType): number {
+/** Extract whole microseconds from a branded `Duration`.
+ * @throws DurationNotWholeMicroseconds for a length with a part below one microsecond. */
+export function durationToMicros(value: DurationType): number {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = value as unknown as Partial<DurationInternal>;
 
-  if (typeof internal._ms !== "number" || !Number.isSafeInteger(internal._ms)) {
-    throw new TypeError("expected a Duration built with Duration.ms / seconds / minutes / hours / days");
+  if (typeof internal._micros !== "number" || !Number.isFinite(internal._micros)) {
+    throw new TypeError("expected a Duration built with Duration.milliseconds / seconds / minutes / hours / days");
   }
 
-  return internal._ms;
+  if (!Number.isInteger(internal._micros)) {
+    throw new DurationNotWholeMicroseconds(internal._micros);
+  }
+
+  return internal._micros;
 }
 
-/** Extract whole microseconds from a branded `Duration`. */
-export function durationToMicros(value: DurationType): number {
-  return durationToMs(value) * MICROS_PER_MS;
-}
-
-/** Build a branded `Duration` from whole milliseconds. */
-export function durationFromMs(ms: number): DurationType {
-  return makeDuration(ms);
-}
-
-/** Build a branded `Duration` from whole microseconds (truncating sub-ms remainder). */
+/** Build a branded `Duration` from microseconds. */
 export function durationFromMicros(micros: number): DurationType {
-  return makeDuration(Math.trunc(micros / MICROS_PER_MS));
+  return makeDuration(micros);
 }
 
 export const Duration: DurationNamespace = Object.freeze({
   milliseconds(n: number): DurationType {
-    return makeDuration(n);
+    return makeDuration(n * MICROS_PER_MS);
   },
   seconds(n: number): DurationType {
-    return makeDuration(n * MS_PER_SECOND);
+    return makeDuration(n * MICROS_PER_SECOND);
   },
   minutes(n: number): DurationType {
-    return makeDuration(n * MS_PER_MINUTE);
+    return makeDuration(n * MICROS_PER_MINUTE);
   },
   hours(n: number): DurationType {
-    return makeDuration(n * MS_PER_HOUR);
+    return makeDuration(n * MICROS_PER_HOUR);
   },
   days(n: number): DurationType {
-    return makeDuration(n * MS_PER_DAY);
+    return makeDuration(n * MICROS_PER_DAY);
   },
 });

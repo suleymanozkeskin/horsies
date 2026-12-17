@@ -27,7 +27,7 @@ use crate::client::AttemptHandle;
 use crate::core::codec::user_value::check_input_text;
 use crate::core::codec::{check_json_text, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
-use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
+use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
@@ -40,7 +40,7 @@ use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::worker::executor::protocol::{
     FailureDetail, ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
 };
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// What every run of one child shares. Plain task children carry no database
 /// pool or broker connection.
@@ -126,18 +126,18 @@ pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> Ru
             reason,
             serde_json::json!({
                 "task_name": task_name,
-                "field": "timeout_ms",
-                "min_ms": MIN_TASK_TIMEOUT_MS,
-                "max_ms": MAX_TASK_TIMEOUT_MS,
+                "field": "timeout_micros",
+                "min_micros": MIN_TASK_TIMEOUT_MICROS,
+                "max_micros": MAX_TASK_TIMEOUT_MICROS,
             }),
         ),
         StoredOptionsRefusal::CancelGraceInvalid(reason) => (
             reason,
             serde_json::json!({
                 "task_name": task_name,
-                "field": "cancel_grace_ms",
-                "min_ms": MIN_CANCEL_GRACE_MS,
-                "max_ms": MAX_CANCEL_GRACE_MS,
+                "field": "cancel_grace_micros",
+                "min_micros": MIN_CANCEL_GRACE_MICROS,
+                "max_micros": MAX_CANCEL_GRACE_MICROS,
             }),
         ),
     };

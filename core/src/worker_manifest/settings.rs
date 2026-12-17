@@ -10,7 +10,7 @@
 //!   CPUs it inherits (v9 has no placement setting);
 //! - the recovery check and snapshot intervals, the retention passes and the
 //!   payload thresholds: the defaults of their config sections;
-//! - the claim renew age: [`MAX_CLAIM_RENEW_AGE_MS`];
+//! - the claim renew age: [`MAX_CLAIM_RENEW_AGE_MICROS`];
 //! - the key horizon and the rerun input default, which no worker reads.
 
 #![deny(
@@ -28,20 +28,20 @@ use std::num::NonZeroU16;
 use std::time::Duration;
 
 use super::sections::{
-    BeatIntervalMs, CheckIntervalMs, ClaimLeaseMs, ClusterWindowDays, DeleteBatchSize,
-    LivenessMarginMs, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
-    RecoveryManifest, RetentionManifest, SelfStopAfterMs, ShutdownWaitLimitMs, SnapshotIntervalMs,
-    SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice, WakeUpLingerMs,
-    WakeUpTimeLimitMs, WakeUpTimeSliceMs,
+    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
+    LivenessMarginMicros, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
+    RecoveryManifest, RetentionManifest, SelfStopAfterMicros, ShutdownWaitLimitMicros,
+    SnapshotIntervalMicros, SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice,
+    WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
 };
 use super::{
     ChildCommandManifest, ChildLaunchManifest, ChildPoolConnections, ChildPoolMinSize,
-    ChildStartHookManifest, ChildStartHookMs, ClaimCount, ClaimLease, ClaimLimitsManifest,
-    ClusterWideCap, CustomQueueManifest, DatabaseStepConnections, DefaultExecutor, DrainTimeoutMs,
-    EventHandlers, Isolated, IsolatedCount, IsolatedPoolManifest, IsolatedRecycleManifest,
-    LimitBytes, LimitTasks, MaxDrainTimeMs, MemoryLimit, MetricsEndpoint, Milliseconds,
-    ParentPoolManifest, PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency,
-    QueueConcurrencyLimit, QueuePriority, Queues, SharedAsync, SharedAsyncCount,
+    ChildStartHookManifest, ChildStartHookMicros, ClaimCount, ClaimLease, ClaimLimitsManifest,
+    ClusterWideCap, CustomQueueManifest, DatabaseStepConnections, DefaultExecutor,
+    DrainTimeoutMicros, EventHandlers, Isolated, IsolatedCount, IsolatedPoolManifest,
+    IsolatedRecycleManifest, LimitBytes, LimitTasks, MaxDrainTimeMicros, MemoryLimit,
+    MetricsEndpoint, Microseconds, ParentPoolManifest, PoolMaxSize, Preload, PreloadLaunch,
+    QueueConcurrency, QueueConcurrencyLimit, QueuePriority, Queues, SharedAsync, SharedAsyncCount,
     SharedAsyncSeatCount, SharedPoolManifest, SharedRecycleManifest, SharedThread,
     SharedThreadCount, SharedThreadSeatCount, TaskLimit, WorkerClaimManifest,
     WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest, WorkerManifestVersion,
@@ -62,7 +62,7 @@ use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::child_sizing::DEFAULT_ISOLATED_POOL_CONNECTIONS;
 use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES};
 use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig, RetentionConfig};
-use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MS;
+use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MICROS;
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::manifest::{SendManifest, SessionDatabase};
 use crate::telemetry::listen::{ListenHost, ListenPort};
@@ -220,12 +220,12 @@ const fn cluster_field_name(field: ClusterSettingField) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum WorkerSettingCause {
     /// The value is outside the bound of its manifest field (for a length:
-    /// in milliseconds; for a memory limit: in bytes).
+    /// in microseconds; for a memory limit: in bytes).
     #[error("it is outside {minimum}..={maximum}")]
     OutsideBound { minimum: u64, maximum: u64 },
-    /// The length has a part below a millisecond.
-    #[error("it has a part below a millisecond")]
-    NotWholeMilliseconds,
+    /// The length has a part below a microsecond.
+    #[error("it has a part below a microsecond")]
+    NotWholeMicroseconds,
     /// The length has a part below a second.
     #[error("it has a part below a second")]
     NotWholeSeconds,
@@ -276,26 +276,36 @@ fn bounded<const MIN: u32, const MAX: u32>(
         .ok_or(outside(field, u64::from(MIN), u64::from(MAX)))
 }
 
-/// `length` in whole milliseconds. Pure.
+/// `value` as the bounded length of `field`. Pure.
 ///
-/// Errors: [`WorkerSettingCause::NotWholeMilliseconds`] for a part below a
-/// millisecond; [`WorkerSettingCause::OutsideBound`] above `u64` of them.
-fn millis(length: Duration, field: WorkerSettingField) -> Result<u64, WorkerSettingRefused> {
-    if !length.subsec_nanos().is_multiple_of(1_000_000) {
-        return Err(WorkerSettingRefused {
-            field,
-            cause: WorkerSettingCause::NotWholeMilliseconds,
-        });
-    }
-    u64::try_from(length.as_millis()).map_err(|_| outside(field, 0, u64::MAX))
+/// Errors: [`WorkerSettingCause::OutsideBound`] outside `MIN..=MAX`.
+fn bounded_u64<const MIN: u64, const MAX: u64>(
+    value: u64,
+    field: WorkerSettingField,
+) -> Result<BoundedU64<MIN, MAX>, WorkerSettingRefused> {
+    BoundedU64::try_from(value).map_err(|_out_of_bounds| outside(field, MIN, MAX))
 }
 
-/// `length` as the bounded milliseconds of `field`. Pure.
-fn bounded_millis<const MIN: u32, const MAX: u32>(
+/// `length` in whole microseconds. Pure.
+///
+/// Errors: [`WorkerSettingCause::NotWholeMicroseconds`] for a part below a
+/// microsecond; [`WorkerSettingCause::OutsideBound`] above `u64` of them.
+fn micros(length: Duration, field: WorkerSettingField) -> Result<u64, WorkerSettingRefused> {
+    if !length.subsec_nanos().is_multiple_of(1_000) {
+        return Err(WorkerSettingRefused {
+            field,
+            cause: WorkerSettingCause::NotWholeMicroseconds,
+        });
+    }
+    u64::try_from(length.as_micros()).map_err(|_| outside(field, 0, u64::MAX))
+}
+
+/// `length` as the bounded microseconds of `field`. Pure.
+fn bounded_micros<const MIN: u64, const MAX: u64>(
     length: Duration,
     field: WorkerSettingField,
-) -> Result<BoundedU32<MIN, MAX>, WorkerSettingRefused> {
-    bounded(millis(length, field)?, field)
+) -> Result<BoundedU64<MIN, MAX>, WorkerSettingRefused> {
+    bounded_u64(micros(length, field)?, field)
 }
 
 /// The value of a core default that converts: each default is inside the
@@ -304,6 +314,19 @@ fn default_inside<T, E: std::fmt::Display>(converted: Result<T, E>, what: &str) 
     match converted {
         Ok(value) => value,
         Err(refused) => unreachable!("the core default {what} is inside its bound: {refused}"),
+    }
+}
+
+/// A core default length as the bounded length of its field. Pure.
+fn default_bounded_micros<const MIN: u64, const MAX: u64>(
+    value: u64,
+    what: &str,
+) -> BoundedU64<MIN, MAX> {
+    match BoundedU64::try_from(value) {
+        Ok(bounded) => bounded,
+        Err(_out_of_bounds) => {
+            unreachable!("the core default {what} ({value}) is inside {MIN}..={MAX}")
+        }
     }
 }
 
@@ -319,8 +342,8 @@ fn default_bounded<const MIN: u32, const MAX: u32>(value: u64, what: &str) -> Bo
 }
 
 /// The oldest claimed attempt whose lease the worker renews.
-const CLAIM_RENEW_AGE: Milliseconds =
-    Milliseconds(BoundedU32::from_constant(MAX_CLAIM_RENEW_AGE_MS));
+const CLAIM_RENEW_AGE: Microseconds =
+    Microseconds(BoundedU64::from_constant(MAX_CLAIM_RENEW_AGE_MICROS));
 
 /// The recycle count of a child process: runs per child process. Pure.
 fn task_limit(
@@ -390,7 +413,7 @@ fn shared_parts(
 ) -> Result<
     (
         SharedRecycleManifest,
-        MaxDrainTimeMs,
+        MaxDrainTimeMicros,
         DatabaseStepConnections,
     ),
     WorkerSettingRefused,
@@ -407,7 +430,7 @@ fn shared_parts(
         )?,
     };
     let drain_field = field(ProcessSettingField::MaxDrainTime);
-    let drain = MaxDrainTimeMs::try_from(millis(settings.max_drain_time, drain_field)?)
+    let drain = MaxDrainTimeMicros::try_from(micros(settings.max_drain_time, drain_field)?)
         .map_err(|_| outside(drain_field, 1, u64::MAX))?;
     let connections = DatabaseStepConnections(bounded(
         u64::from(settings.database_step_connections),
@@ -422,7 +445,8 @@ fn shared_async_of(settings: SharedProcessesSettings) -> Result<SharedAsync, Wor
     let SharedProcessesSettings::Processes(processes) = settings else {
         return Ok(SharedAsync::NoChildren);
     };
-    let (recycle, max_drain_time_ms, database_step_connections) = shared_parts(&processes, field)?;
+    let (recycle, max_drain_time_micros, database_step_connections) =
+        shared_parts(&processes, field)?;
     Ok(SharedAsync::Children {
         count: SharedAsyncCount(bounded(
             u64::from(processes.count),
@@ -435,7 +459,7 @@ fn shared_async_of(settings: SharedProcessesSettings) -> Result<SharedAsync, Wor
         recycle,
         pool: SHARED_POOL,
         executor: DefaultExecutor::FromSeats,
-        max_drain_time_ms,
+        max_drain_time_micros,
         database_step_connections,
     })
 }
@@ -448,7 +472,8 @@ fn shared_thread_of(
     let SharedProcessesSettings::Processes(processes) = settings else {
         return Ok(SharedThread::NoChildren);
     };
-    let (recycle, max_drain_time_ms, database_step_connections) = shared_parts(&processes, field)?;
+    let (recycle, max_drain_time_micros, database_step_connections) =
+        shared_parts(&processes, field)?;
     Ok(SharedThread::Children {
         count: SharedThreadCount(bounded(
             u64::from(processes.count),
@@ -460,7 +485,7 @@ fn shared_thread_of(
         )?),
         recycle,
         pool: SHARED_POOL,
-        max_drain_time_ms,
+        max_drain_time_micros,
         database_step_connections,
     })
 }
@@ -468,9 +493,9 @@ fn shared_thread_of(
 /// The profile of the settings. Pure.
 fn profile_of(worker: &WorkerSettings) -> Result<WorkerProfileManifest, WorkerSettingRefused> {
     let drain_field = WorkerSettingField::ShutdownWaitLimit;
-    let drain_timeout_ms =
-        DrainTimeoutMs::try_from(millis(worker.shutdown_wait_limit, drain_field)?)
-            .map_err(|_| outside(drain_field, 1, super::MAX_DRAIN_TIMEOUT_MS))?;
+    let drain_timeout_micros =
+        DrainTimeoutMicros::try_from(micros(worker.shutdown_wait_limit, drain_field)?)
+            .map_err(|_| outside(drain_field, 1, super::MAX_DRAIN_TIMEOUT_MICROS))?;
     Ok(WorkerProfileManifest {
         isolated: isolated_of(worker.isolated)?,
         shared_async: shared_async_of(worker.shared_async)?,
@@ -482,7 +507,7 @@ fn profile_of(worker: &WorkerSettings) -> Result<WorkerProfileManifest, WorkerSe
             per_queue_per_pass: TaskLimit::NoLimit,
             claimed_per_worker: TaskLimit::NoLimit,
         },
-        drain_timeout_ms,
+        drain_timeout_micros,
         preload: match &worker.launch.preload {
             PreloadSettings::NoPreload => Preload::NoPreload,
             PreloadSettings::Preload { imports, .. } => match imports {
@@ -517,7 +542,7 @@ fn scheduler_of(settings: &SchedulerSettings) -> Result<SchedulerChoice, WorkerS
 
 /// The wake-up settings of the recovery section: the policy, or the core
 /// defaults of a worker of no workflow. Pure.
-fn wake_up_millis(
+fn wake_up_micros(
     workflows: WorkflowPolicySettings,
 ) -> Result<(WakeUpCrashLimitChoice, u64, u64, u64), WorkerSettingRefused> {
     let field = WorkerSettingField::Workflows;
@@ -526,9 +551,9 @@ fn wake_up_millis(
             let defaults = RecoveryConfig::default();
             Ok((
                 WakeUpCrashLimitChoice::NotSet,
-                defaults.wake_up_time_limit_ms,
-                defaults.wake_up_time_slice_ms,
-                defaults.wake_up_linger_ms,
+                defaults.wake_up_time_limit_micros,
+                defaults.wake_up_time_slice_micros,
+                defaults.wake_up_linger_micros,
             ))
         }
         WorkflowPolicySettings::Policy {
@@ -543,15 +568,15 @@ fn wake_up_millis(
                     field(WorkflowPolicyField::WakeUpCrashLimit),
                 )?),
             },
-            millis(
+            micros(
                 wake_up_time_limit,
                 field(WorkflowPolicyField::WakeUpTimeLimit),
             )?,
-            millis(
+            micros(
                 wake_up_time_slice,
                 field(WorkflowPolicyField::WakeUpTimeSlice),
             )?,
-            millis(linger, field(WorkflowPolicyField::Linger))?,
+            micros(linger, field(WorkflowPolicyField::Linger))?,
         )),
     }
 }
@@ -559,40 +584,46 @@ fn wake_up_millis(
 /// The recovery section of the settings. Pure.
 fn recovery_of(worker: &WorkerSettings) -> Result<RecoveryManifest, WorkerSettingRefused> {
     use WorkerSettingField as F;
-    let (wake_up_crash_limit, limit, slice, linger) = wake_up_millis(worker.workflows)?;
+    let (wake_up_crash_limit, limit, slice, linger) = wake_up_micros(worker.workflows)?;
     let field = WorkerSettingField::Workflows;
     let defaults = RecoveryConfig::default();
     Ok(RecoveryManifest {
-        beat_interval_ms: BeatIntervalMs(bounded_millis(worker.beat_interval, F::BeatInterval)?),
-        self_stop_after_ms: SelfStopAfterMs(bounded_millis(
+        beat_interval_micros: BeatIntervalMicros(bounded_micros(
+            worker.beat_interval,
+            F::BeatInterval,
+        )?),
+        self_stop_after_micros: SelfStopAfterMicros(bounded_micros(
             worker.self_stop_after,
             F::SelfStopAfter,
         )?),
-        liveness_margin_ms: LivenessMarginMs(bounded_millis(
+        liveness_margin_micros: LivenessMarginMicros(bounded_micros(
             worker.liveness_margin,
             F::LivenessMargin,
         )?),
-        claim_lease_ms: ClaimLeaseMs(bounded_millis(worker.claim_lease, F::ClaimLease)?),
-        shutdown_wait_limit_ms: ShutdownWaitLimitMs(bounded_millis(
+        claim_lease_micros: ClaimLeaseMicros(bounded_micros(worker.claim_lease, F::ClaimLease)?),
+        shutdown_wait_limit_micros: ShutdownWaitLimitMicros(bounded_micros(
             worker.shutdown_wait_limit,
             F::ShutdownWaitLimit,
         )?),
         wake_up_crash_limit,
-        wake_up_time_limit_ms: WakeUpTimeLimitMs(bounded(
+        wake_up_time_limit_micros: WakeUpTimeLimitMicros(bounded_u64(
             limit,
             field(WorkflowPolicyField::WakeUpTimeLimit),
         )?),
-        wake_up_time_slice_ms: WakeUpTimeSliceMs(bounded(
+        wake_up_time_slice_micros: WakeUpTimeSliceMicros(bounded_u64(
             slice,
             field(WorkflowPolicyField::WakeUpTimeSlice),
         )?),
-        wake_up_linger_ms: WakeUpLingerMs(bounded(linger, field(WorkflowPolicyField::Linger))?),
-        check_interval_ms: CheckIntervalMs(default_bounded(
-            defaults.check_interval_ms,
+        wake_up_linger_micros: WakeUpLingerMicros(bounded_u64(
+            linger,
+            field(WorkflowPolicyField::Linger),
+        )?),
+        check_interval_micros: CheckIntervalMicros(default_bounded_micros(
+            defaults.check_interval_micros,
             "check interval",
         )),
-        worker_state_snapshot_interval_ms: SnapshotIntervalMs(default_bounded(
-            defaults.worker_state_snapshot_interval_ms,
+        worker_state_snapshot_interval_micros: SnapshotIntervalMicros(default_bounded_micros(
+            defaults.worker_state_snapshot_interval_micros,
             "snapshot interval",
         )),
     })
@@ -639,13 +670,13 @@ fn claim_of(
             u64::from(worker.prefetch_buffer),
             WorkerSettingField::PrefetchBuffer,
         )?),
-        claim_lease: ClaimLease::Milliseconds {
-            ms: Milliseconds(bounded_millis(
+        claim_lease: ClaimLease::Microseconds {
+            micros: Microseconds(bounded_micros(
                 worker.claim_lease,
                 WorkerSettingField::ClaimLease,
             )?),
         },
-        max_claim_renew_age_ms: CLAIM_RENEW_AGE,
+        max_claim_renew_age_micros: CLAIM_RENEW_AGE,
         cluster_wide_cap: match cluster.cluster_cap {
             None => ClusterWideCap::NoLimit,
             Some(cap) => ClusterWideCap::Tasks {
@@ -766,7 +797,7 @@ fn launch_of(
         start_hook: match start {
             ChildProcessStartSettings::NoStart => ChildStartHookManifest::NoStartHook,
             ChildProcessStartSettings::Within(limit) => ChildStartHookManifest::StartHook {
-                max_duration_ms: ChildStartHookMs::try_from(millis(limit, start_field)?)
+                max_duration_micros: ChildStartHookMicros::try_from(micros(limit, start_field)?)
                     .map_err(|_| outside(start_field, 1, u64::MAX))?,
             },
         },
@@ -786,7 +817,7 @@ fn database_of(database: &DatabaseSettings, connect: &PostgresConfig) -> WorkerD
         },
         pool_pre_ping: connect.pool_pre_ping,
         worker_pool_pre_ping: connect.worker_pool_pre_ping,
-        pool_timeout_ms: connect.pool_timeout,
+        pool_timeout_micros: connect.pool_timeout,
         pool_recycle: connect.pool_recycle,
         echo: connect.echo,
         tcp_keepalives: default_inside(connect.tcp_keepalives.checked(), "TCP keepalives"),

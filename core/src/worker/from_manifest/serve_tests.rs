@@ -80,7 +80,7 @@ pub(super) const ANSWER: u32 = 7;
 /// The name of the separate app database of the relay tests.
 const APP_DATABASE: &str = "orders";
 /// The interval of the polling relay.
-const RELAY_POLL_EVERY_MS: u64 = 100;
+const RELAY_POLL_EVERY_MICROS: u64 = 100_000;
 /// The schedule of the scheduler test.
 const SCHEDULE: &str = "app.schedules.every_second";
 
@@ -401,9 +401,9 @@ async fn a_held_send_in_a_separate_app_database_is_relayed_by_a_worker_whose_rel
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_send_in_a_separate_app_database_is_relayed_by_a_worker_whose_relay_polls() {
     assert_a_held_send_is_relayed_and_runs(
-        &json!({"kind": "POLL", "every_ms": RELAY_POLL_EVERY_MS}),
+        &json!({"kind": "POLL", "every_micros": RELAY_POLL_EVERY_MICROS}),
         RelayWake::Poll {
-            every: RelayPollEvery::parse(Duration::from_millis(RELAY_POLL_EVERY_MS))
+            every: RelayPollEvery::parse(Duration::from_micros(RELAY_POLL_EVERY_MICROS))
                 .expect("an interval"),
         },
     )
@@ -630,7 +630,7 @@ fn split_shared_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest
         "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
         "executor": {"kind": "THREADS", "threads": 2},
-        "max_drain_time_ms": 5000,
+        "max_drain_time_micros": 5_000_000,
         "database_step_connections": 0
     });
     doc["profiles"]["one_isolated"]["claim"]["per_queue_per_pass"] =
@@ -647,7 +647,8 @@ fn shared_thread_definitions() -> AppDefinitions {
         execution_mode: ExecutionMode::SharedThread,
         run_limit: None,
     };
-    defs.tasks[0].options = TaskOptionsSpec::from_encoded(br#"{"timeout_ms":30000}"#.to_vec());
+    defs.tasks[0].options =
+        TaskOptionsSpec::from_encoded(br#"{"timeout_micros":30000000}"#.to_vec());
     defs
 }
 

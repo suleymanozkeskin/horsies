@@ -48,6 +48,7 @@ use crate::core::history::partitions::ddl_lock::{
     release_ddl_session_lock_on, try_ddl_session_lock_on, DdlLockAnswer,
 };
 use crate::core::history::periods::uuid_utc_date;
+use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
     SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline,
@@ -476,9 +477,9 @@ pub async fn drop_expired_ranges(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<DropPassReport, HistoryError> {
-    if options.detach_lock_timeout_ms == 0 {
+    if options.detach_lock_timeout_micros == 0 {
         return Err(HistoryError::contract(
-            "detach_lock_timeout_ms must be positive",
+            "detach_lock_timeout_micros must be positive",
         ));
     }
 
@@ -703,7 +704,7 @@ async fn detach_leaves(
             log,
             &class_partition,
             &leaf,
-            options.detach_lock_timeout_ms,
+            options.detach_lock_timeout_micros,
         )
         .await?;
         match step {
@@ -866,9 +867,9 @@ pub async fn drop_expired_feed_leaves(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<FeedLeavesDropped, HistoryError> {
-    if options.detach_lock_timeout_ms == 0 {
+    if options.detach_lock_timeout_micros == 0 {
         return Err(HistoryError::contract(
-            "detach_lock_timeout_ms must be positive",
+            "detach_lock_timeout_micros must be positive",
         ));
     }
     if !feed_counter_exists(pool, log, pool.worker_parent_work_deadline()).await? {
@@ -947,7 +948,7 @@ async fn detach_and_drop_feed_leaf(
         log,
         &feed_parent,
         &leaf,
-        options.detach_lock_timeout_ms,
+        options.detach_lock_timeout_micros,
     )
     .await?;
     let finalized = match step {
@@ -1024,11 +1025,11 @@ async fn detach_leaf_under_lock(
     log: StatementLog,
     parent: &SqlIdentifier,
     leaf: &SqlIdentifier,
-    lock_timeout_ms: u64,
+    lock_timeout_micros: u64,
 ) -> Result<LeafDetach, HistoryError> {
     let lock_bound = || {
         WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-            Duration::from_millis(lock_timeout_ms),
+            Duration::from_micros(lock_timeout_micros),
         ))
     };
     match try_ddl_session_lock_on(conn, log, parent.as_str(), lock_bound()).await {
@@ -1039,7 +1040,7 @@ async fn detach_leaf_under_lock(
             return Err(error);
         }
     }
-    let outcome = detach_inspected_leaf(conn, log, parent, leaf, lock_timeout_ms).await;
+    let outcome = detach_inspected_leaf(conn, log, parent, leaf, lock_timeout_micros).await;
     release_ddl_session_lock_on(conn, log, parent.as_str(), lock_bound()).await;
     outcome
 }
@@ -1049,10 +1050,10 @@ async fn detach_inspected_leaf(
     log: StatementLog,
     parent: &SqlIdentifier,
     leaf: &SqlIdentifier,
-    lock_timeout_ms: u64,
+    lock_timeout_micros: u64,
 ) -> Result<LeafDetach, HistoryError> {
     let inspect_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_millis(lock_timeout_ms),
+        Duration::from_micros(lock_timeout_micros),
     ));
     let state = inspect_leaf_attachment_on(conn, log, leaf.as_str(), inspect_deadline).await?;
     let detach_pending = match state {
@@ -1065,7 +1066,7 @@ async fn detach_inspected_leaf(
         log,
         parent,
         leaf,
-        inspect_deadline_of(lock_timeout_ms),
+        inspect_deadline_of(lock_timeout_micros),
     )
     .await?
     {
@@ -1073,7 +1074,7 @@ async fn detach_inspected_leaf(
             parent: parent.clone(),
             leaf: other_leaf.clone(),
         };
-        match run_detach_with_lock_timeout(conn, log, &finish_other, lock_timeout_ms).await? {
+        match run_detach_with_lock_timeout(conn, log, &finish_other, lock_timeout_micros).await? {
             DetachStepOutcome::Detached => {}
             DetachStepOutcome::Deferred => {
                 return Ok(LeafDetach::Deferred {
@@ -1092,7 +1093,7 @@ async fn detach_inspected_leaf(
             leaf: leaf.clone(),
         },
     };
-    match run_detach_with_lock_timeout(conn, log, &ddl, lock_timeout_ms).await? {
+    match run_detach_with_lock_timeout(conn, log, &ddl, lock_timeout_micros).await? {
         DetachStepOutcome::Detached => Ok(LeafDetach::Detached {
             finalized: detach_pending,
         }),
@@ -1102,9 +1103,9 @@ async fn detach_inspected_leaf(
     }
 }
 
-fn inspect_deadline_of(lock_timeout_ms: u64) -> WorkDeadline {
+fn inspect_deadline_of(lock_timeout_micros: u64) -> WorkDeadline {
     WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_millis(lock_timeout_ms),
+        Duration::from_micros(lock_timeout_micros),
     ))
 }
 
@@ -1136,11 +1137,11 @@ async fn run_detach_with_lock_timeout(
     conn: &mut PooledConnection,
     log: StatementLog,
     ddl: &PartitionDdl,
-    lock_timeout_ms: u64,
+    lock_timeout_micros: u64,
 ) -> Result<DetachStepOutcome, HistoryError> {
-    let timeout_text = format!("{lock_timeout_ms}ms");
+    let timeout_text = postgres_millis_setting(Duration::from_micros(lock_timeout_micros));
     let setup_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_millis(lock_timeout_ms),
+        Duration::from_micros(lock_timeout_micros),
     ));
     let set_bound = SET_SESSION_LOCK_TIMEOUT
         .bind()
@@ -1149,14 +1150,14 @@ async fn run_detach_with_lock_timeout(
     let _rows = query_on(conn, log, &set_bound, setup_deadline).await?;
 
     let ddl_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_millis(lock_timeout_ms),
+        Duration::from_micros(lock_timeout_micros),
     ));
     let ddl_result = run_ddl_on(conn, log, ddl, ddl_deadline).await;
 
     // Always restore session lock_timeout before returning the connection to
     // the pool; discard the connection if RESET fails.
     let reset_deadline = WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
-        Duration::from_millis(lock_timeout_ms),
+        Duration::from_micros(lock_timeout_micros),
     ));
     if query_on(
         conn,

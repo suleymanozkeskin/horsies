@@ -239,22 +239,22 @@ pub struct SharedAsyncChildren {
     #[serde(default = "executor_threads_from_seats")]
     pub executor: ExecutorThreadsSetting,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_drain_time_ms: Option<u64>,
+    pub max_drain_time_micros: Option<u64>,
     #[serde(default = "default_database_step_connections")]
     pub database_step_connections: u32,
 }
 
 impl SharedAsyncChildren {
     /// `count` children of `seats` seats that drain for at most
-    /// `max_drain_time_ms`, with the default recycle, pools and executor.
-    pub fn new(count: u32, seats: u32, max_drain_time_ms: u64) -> Self {
+    /// `max_drain_time_micros`, with the default recycle, pools and executor.
+    pub fn new(count: u32, seats: u32, max_drain_time_micros: u64) -> Self {
         Self {
             count,
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
-            max_drain_time_ms: Some(max_drain_time_ms),
+            max_drain_time_micros: Some(max_drain_time_micros),
             database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
     }
@@ -274,21 +274,21 @@ pub struct SharedThreadChildren {
     #[serde(default)]
     pub pool: SharedPool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_drain_time_ms: Option<u64>,
+    pub max_drain_time_micros: Option<u64>,
     #[serde(default = "default_database_step_connections")]
     pub database_step_connections: u32,
 }
 
 impl SharedThreadChildren {
     /// `count` children of `seats` seats that drain for at most
-    /// `max_drain_time_ms`, with the default recycle and pools.
-    pub fn new(count: u32, seats: u32, max_drain_time_ms: u64) -> Self {
+    /// `max_drain_time_micros`, with the default recycle and pools.
+    pub fn new(count: u32, seats: u32, max_drain_time_micros: u64) -> Self {
         Self {
             count,
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
-            max_drain_time_ms: Some(max_drain_time_ms),
+            max_drain_time_micros: Some(max_drain_time_micros),
             database_step_connections: DEFAULT_DATABASE_STEP_CONNECTIONS,
         }
     }
@@ -501,9 +501,9 @@ pub enum ProfileValueRefused {
         profile: String,
         refused: DrainTimeoutRefused,
     },
-    /// A shared-child `max_drain_time_ms` of 0.
+    /// A shared-child `max_drain_time_micros` of 0.
     MaxDrainTimeZero { profile: String, field: String },
-    /// A shared-child group with no `max_drain_time_ms`: the value is
+    /// A shared-child group with no `max_drain_time_micros`: the value is
     /// required, with no built-in value.
     MaxDrainTimeMissing { profile: String, field: String },
 }
@@ -542,9 +542,11 @@ impl ProfileValueRefused {
             Self::DrainTimeout { .. } => {
                 format!("set a drain timeout above 0 and at most {MAX_DRAIN_TIMEOUT:?}")
             }
-            Self::MaxDrainTimeZero { .. } => "set max_drain_time_ms to at least 1 ms".to_owned(),
+            Self::MaxDrainTimeZero { .. } => {
+                "set max_drain_time_micros to at least 1 ms".to_owned()
+            }
             Self::MaxDrainTimeMissing { .. } => {
-                "set max_drain_time_ms: the most time a draining shared child process runs \
+                "set max_drain_time_micros: the most time a draining shared child process runs \
                  before it is killed"
                     .to_owned()
             }
@@ -588,11 +590,11 @@ impl fmt::Display for ProfileValueRefused {
                 "{path}: {timeout:?} is above the maximum of {MAX_DRAIN_TIMEOUT:?}"
             ),
             Self::MaxDrainTimeZero { .. } => {
-                write!(formatter, "{path}: max_drain_time_ms must be > 0")
+                write!(formatter, "{path}: max_drain_time_micros must be > 0")
             }
             Self::MaxDrainTimeMissing { .. } => write!(
                 formatter,
-                "{path}: max_drain_time_ms is required for shared child processes"
+                "{path}: max_drain_time_micros is required for shared child processes"
             ),
         }
     }
@@ -736,9 +738,9 @@ impl ProfileCheck {
         }
     }
 
-    /// The required shared-child `max_drain_time_ms` (`> 0`): a value that
+    /// The required shared-child `max_drain_time_micros` (`> 0`): a value that
     /// is missing or 0 is refused.
-    fn max_drain_time_ms(&mut self, field: &str, value: Option<u64>) -> Option<NonZeroU64> {
+    fn max_drain_time_micros(&mut self, field: &str, value: Option<u64>) -> Option<NonZeroU64> {
         let refusal = match value.map(NonZeroU64::new) {
             Some(Some(ms)) => return Some(ms),
             Some(None) => ProfileValueRefused::MaxDrainTimeZero {
@@ -886,8 +888,10 @@ fn shared_async_children(
     let recycle = shared_recycle(check, "shared_async.recycle", children.recycle);
     let pool = shared_pool(check, "shared_async.pool", children.pool);
     let executor = executor_threads(check, "shared_async.executor", children.executor);
-    let max_drain_time_ms =
-        check.max_drain_time_ms("shared_async.max_drain_time_ms", children.max_drain_time_ms);
+    let max_drain_time_micros = check.max_drain_time_micros(
+        "shared_async.max_drain_time_micros",
+        children.max_drain_time_micros,
+    );
     let database_step_connections: Option<DatabaseStepConnectionCount> = check.bounded(
         "shared_async.database_step_connections",
         children.database_step_connections,
@@ -898,7 +902,7 @@ fn shared_async_children(
         Some(recycle),
         Some(pool),
         Some(executor),
-        Some(max_drain_time_ms),
+        Some(max_drain_time_micros),
         Some(database_step_connections),
     ) = (
         count,
@@ -906,7 +910,7 @@ fn shared_async_children(
         recycle,
         pool,
         executor,
-        max_drain_time_ms,
+        max_drain_time_micros,
         database_step_connections,
     )
     else {
@@ -918,7 +922,7 @@ fn shared_async_children(
         recycle,
         pool,
         executor,
-        max_drain_time_ms,
+        max_drain_time_micros,
         database_step_connections,
     })
 }
@@ -932,9 +936,9 @@ fn shared_thread_children(
     let seats: Option<SharedThreadSeats> = check.bounded("shared_thread.seats", children.seats);
     let recycle = shared_recycle(check, "shared_thread.recycle", children.recycle);
     let pool = shared_pool(check, "shared_thread.pool", children.pool);
-    let max_drain_time_ms = check.max_drain_time_ms(
-        "shared_thread.max_drain_time_ms",
-        children.max_drain_time_ms,
+    let max_drain_time_micros = check.max_drain_time_micros(
+        "shared_thread.max_drain_time_micros",
+        children.max_drain_time_micros,
     );
     let database_step_connections: Option<DatabaseStepConnectionCount> = check.bounded(
         "shared_thread.database_step_connections",
@@ -945,14 +949,14 @@ fn shared_thread_children(
         Some(seats),
         Some(recycle),
         Some(pool),
-        Some(max_drain_time_ms),
+        Some(max_drain_time_micros),
         Some(database_step_connections),
     ) = (
         count,
         seats,
         recycle,
         pool,
-        max_drain_time_ms,
+        max_drain_time_micros,
         database_step_connections,
     )
     else {
@@ -963,7 +967,7 @@ fn shared_thread_children(
         seats,
         recycle,
         pool,
-        max_drain_time_ms,
+        max_drain_time_micros,
         database_step_connections,
     })
 }
@@ -1107,7 +1111,7 @@ impl From<super::SharedAsyncChildren> for SharedAsyncChildren {
             recycle: children.recycle.into(),
             pool: children.pool.into(),
             executor: children.executor.into(),
-            max_drain_time_ms: Some(children.max_drain_time_ms.get()),
+            max_drain_time_micros: Some(children.max_drain_time_micros.get()),
             database_step_connections: children.database_step_connections.get(),
         }
     }
@@ -1120,7 +1124,7 @@ impl From<super::SharedThreadChildren> for SharedThreadChildren {
             seats: children.seats.get(),
             recycle: children.recycle.into(),
             pool: children.pool.into(),
-            max_drain_time_ms: Some(children.max_drain_time_ms.get()),
+            max_drain_time_micros: Some(children.max_drain_time_micros.get()),
             database_step_connections: children.database_step_connections.get(),
         }
     }

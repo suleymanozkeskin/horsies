@@ -18,7 +18,7 @@ use super::scripted::{
     send_later, shared_async_init, shared_cancelled, shared_config, shared_result,
     shared_thread_init, shell, start_isolated_with_live, start_shared_with_live, started_at,
     submit_isolated, submit_isolated_with_cancel_stop, submit_shared, task, ticket, tickets,
-    timeout_ms, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport, RunStopSent,
@@ -29,7 +29,7 @@ use super::*;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
-    CancelGraceMs, CancelledBody, CancelledLoop, ChildFrame, NoLeftWork, ProcessId,
+    CancelGraceMicros, CancelledBody, CancelledLoop, ChildFrame, NoLeftWork, ProcessId,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
@@ -37,7 +37,7 @@ use crate::worker::executor::supervisor::{
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.
-const LONG_MS: u64 = 60_000;
+const LONG_MICROS: u64 = 60_000_000;
 
 /// The cause of every stop of these tests.
 const LOST: StopCause = StopCause::ClaimLost;
@@ -81,7 +81,7 @@ async fn route_claim_lost_when_held(live: &LiveDispatches, task: &ClaimedTask) {
 /// with a cooperative cancel only is killed at once.
 #[test]
 fn the_stop_of_a_lost_claim_kills_after_the_grace_or_at_once() {
-    let grace = CancelGraceMs::new(2_000).unwrap();
+    let grace = CancelGraceMicros::new(2_000_000).unwrap();
     assert_eq!(
         IsolatedClaimLostStop::of(IsolatedCancelStop::KillAfterGrace(grace)),
         IsolatedClaimLostStop::KillAfterGrace(grace)
@@ -154,7 +154,7 @@ async fn an_isolated_run_with_a_grace_is_killed_after_the_grace() {
     let live = LiveDispatches::default();
     let (pool, _board) =
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
-    let grace = CancelGraceMs::new(300).unwrap();
+    let grace = CancelGraceMicros::new(300_000).unwrap();
 
     let receiver = submit_isolated_with_cancel_stop(
         &pool,
@@ -169,7 +169,7 @@ async fn an_isolated_run_with_a_grace_is_killed_after_the_grace() {
         answer_of(receiver).await,
         AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
     );
-    assert!(routed_at.elapsed() >= Duration::from_millis(grace.get()));
+    assert!(routed_at.elapsed() >= Duration::from_micros(grace.get()));
     stop_isolated(pool, spawner).await;
 }
 
@@ -196,7 +196,7 @@ async fn an_isolated_child_that_reports_the_stopped_run_ends_it_as_a_lost_claim(
         &pool,
         &first,
         IsolatedDeadline::NoDeadline,
-        IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(5_000).unwrap()),
+        IsolatedCancelStop::KillAfterGrace(CancelGraceMicros::new(5_000_000).unwrap()),
     );
     route_claim_lost_when_held(&live, &first).await;
 
@@ -223,7 +223,7 @@ async fn an_isolated_result_after_the_stop_is_the_end_to_write() {
         &pool,
         &first,
         IsolatedDeadline::NoDeadline,
-        IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(5_000).unwrap()),
+        IsolatedCancelStop::KillAfterGrace(CancelGraceMicros::new(5_000_000).unwrap()),
     );
     route_claim_lost_when_held(&live, &first).await;
 
@@ -248,14 +248,14 @@ fn seat(work: RunWork, report: RunStopReport) -> SeatRun<()> {
 
 fn async_work() -> RunWork {
     RunWork::AsyncTask {
-        timeout: timeout_ms(LONG_MS),
-        grace: CancelGraceMs::new(100).unwrap(),
+        timeout: timeout_micros(LONG_MICROS),
+        grace: CancelGraceMicros::new(100_000).unwrap(),
     }
 }
 
 fn thread_work() -> RunWork {
     RunWork::ThreadTask {
-        timeout: timeout_ms(LONG_MS),
+        timeout: timeout_micros(LONG_MICROS),
     }
 }
 
@@ -347,12 +347,12 @@ async fn a_shared_child_gets_the_stop_and_the_run_ends_as_a_lost_claim() {
             ExecutionMode::SharedThread => (
                 super::scripted::layout(0, 0, 1),
                 shared_thread_init(2),
-                super::scripted::thread_work(LONG_MS),
+                super::scripted::thread_work(LONG_MICROS),
             ),
             ExecutionMode::SharedAsync | ExecutionMode::Isolated => (
                 super::scripted::layout(0, 1, 0),
                 shared_async_init(2),
-                super::scripted::async_work(LONG_MS, 100),
+                super::scripted::async_work(LONG_MICROS, 100_000_000),
             ),
         };
         let script = format!(
@@ -422,7 +422,11 @@ async fn a_shared_async_run_that_ignores_the_stop_ends_with_its_child_killed() {
         live.clone(),
     );
 
-    let receiver = submit_shared(&pool, &first, super::scripted::async_work(LONG_MS, 100));
+    let receiver = submit_shared(
+        &pool,
+        &first,
+        super::scripted::async_work(LONG_MICROS, 100_000_000),
+    );
     route_claim_lost_when_held(&live, &first).await;
 
     assert_eq!(
@@ -484,7 +488,7 @@ async fn a_thread_child_takes_no_new_task_after_the_stop_of_a_lost_claim() {
         live.clone(),
     );
 
-    let first_answer = submit_shared(&pool, &first, super::scripted::thread_work(LONG_MS));
+    let first_answer = submit_shared(&pool, &first, super::scripted::thread_work(LONG_MICROS));
     route_claim_lost_when_held(&live, &first).await;
     until(
         "the first child read the stop",
@@ -493,7 +497,7 @@ async fn a_thread_child_takes_no_new_task_after_the_stop_of_a_lost_claim() {
         || stop_seen.exists(),
     )
     .await;
-    let second_answer = submit_shared(&pool, &second, super::scripted::thread_work(LONG_MS));
+    let second_answer = submit_shared(&pool, &second, super::scripted::thread_work(LONG_MICROS));
 
     assert_eq!(answer_of(first_answer).await, reported_lost());
     assert_eq!(answer_of(second_answer).await, reported(2));

@@ -101,7 +101,7 @@ fn seat_for_occupant_test(
     sent_at: tokio::time::Instant,
     report: RunStopReport,
 ) -> crate::worker::executor::slots::seat_runs::SeatRun<super::RunHold> {
-    use crate::worker::executor::protocol::{CancelGraceMs, TaskTimeoutMs};
+    use crate::worker::executor::protocol::{CancelGraceMicros, TaskTimeoutMicros};
     use crate::worker::executor::slots::dispatch::AttemptLog;
     use crate::worker::executor::slots::seat_runs::{RunWork, SeatRun};
 
@@ -109,8 +109,8 @@ fn seat_for_occupant_test(
     SeatRun {
         run,
         work: RunWork::AsyncTask {
-            timeout: TaskTimeoutMs::new(10_000).expect("timeout"),
-            grace: CancelGraceMs::new(1_000).expect("grace"),
+            timeout: TaskTimeoutMicros::new(10_000_000).expect("timeout"),
+            grace: CancelGraceMicros::new(1_000_000).expect("grace"),
         },
         sent_at,
         report,

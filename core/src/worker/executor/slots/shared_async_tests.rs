@@ -37,17 +37,17 @@ use crate::worker::executor::supervisor::{
 };
 
 /// A long deadline: no backstop of such a run comes due in a test.
-const LONG_MS: u64 = 60_000;
+const LONG_MICROS: u64 = 60_000_000;
 /// The shortest timeout and grace the tests give a run that times out.
-const SHORT_MS: u64 = 1_000;
-const GRACE_MS: u64 = 100;
+const SHORT_MICROS: u64 = 1_000_000;
+const GRACE_MICROS: u64 = 100_000;
 
 fn long_work() -> SharedWork {
-    super::scripted::async_work(LONG_MS, 1_000)
+    super::scripted::async_work(LONG_MICROS, 1_000_000_000)
 }
 
 fn short_work() -> SharedWork {
-    super::scripted::async_work(SHORT_MS, GRACE_MS)
+    super::scripted::async_work(SHORT_MICROS, GRACE_MICROS)
 }
 
 fn shared_task(number: u128) -> ClaimedTask {
@@ -111,7 +111,7 @@ fn crash_reason(end: AttemptEnd) -> String {
 /// The timeout of a run at a kill of its child: no start reached the worker.
 fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: super::scripted::timeout_ms(SHORT_MS),
+        timeout: super::scripted::timeout_micros(SHORT_MICROS),
         retry,
         cancel,
         seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -122,7 +122,7 @@ fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
 /// start of the scripted `shared_result` frame.
 fn timed_out_in_child(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: super::scripted::timeout_ms(SHORT_MS),
+        timeout: super::scripted::timeout_micros(SHORT_MICROS),
         retry,
         cancel,
         seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
@@ -983,7 +983,7 @@ async fn a_result_past_the_deadline_time_with_no_report_keeps_the_child_open() {
     let answer = answer_of(submit_shared(
         &pool,
         &first,
-        super::scripted::async_work(SHORT_MS, 3_000),
+        super::scripted::async_work(SHORT_MICROS, 3_000_000_000),
     ))
     .await;
 

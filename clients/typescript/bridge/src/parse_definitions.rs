@@ -11,7 +11,7 @@ use horsies_core::check::{
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
-    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds,
+    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds,
     DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
@@ -116,8 +116,8 @@ pub struct TaskDto {
     pub queue_name: Option<String>,
     pub execution_mode: Option<String>,
     pub run_limit: Option<RunLimitBindingDto>,
-    pub timeout_ms: Option<u64>,
-    pub cancel_grace_ms: Option<u64>,
+    pub timeout_micros: Option<u64>,
+    pub cancel_grace_micros: Option<u64>,
     pub retry: Option<RetryDto>,
     #[serde(default)]
     pub published_value_names: Vec<String>,
@@ -465,20 +465,20 @@ fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
                     format!("QUEUED task {:?} missing execution_mode", dto.name)
                 })?)?;
             let run_limit = convert_run_limit_binding(dto.run_limit)?;
-            let timeout_ms = match dto.timeout_ms {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let timeout_micros = match dto.timeout_micros {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
-            let cancel_grace_ms = match dto.cancel_grace_ms {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let cancel_grace_micros = match dto.cancel_grace_micros {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
             let options = match TaskOptionsSpec::of_declared(DeclaredTaskOptions {
                 task_name: dto.name.clone(),
                 queue: queue_name.clone(),
                 execution: execution_mode,
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
                 retry,
                 retry_codes,
             }) {
@@ -497,15 +497,13 @@ fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
             })
         }
         "DATABASE_STEP" => {
-            let timeout_ms =
-                u32::try_from(dto.timeout_ms.ok_or_else(|| {
-                    format!("DATABASE_STEP task {:?} missing timeout_ms", dto.name)
-                })?)
-                .unwrap_or(u32::MAX);
+            let timeout_micros = dto.timeout_micros.ok_or_else(|| {
+                format!("DATABASE_STEP task {:?} missing timeout_micros", dto.name)
+            })?;
             let options =
                 match TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
                     task_name: dto.name.clone(),
-                    timeout_ms,
+                    timeout_micros,
                     retry,
                     retry_codes,
                 }) {

@@ -20,7 +20,7 @@ use horsies_core::check::{
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
-    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds,
+    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds,
     DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
@@ -368,20 +368,20 @@ fn parse_single_task(d: &Bound<'_, PyDict>) -> PyResult<TaskDeclaration> {
             let queue_name = req_str(d, "queue_name")?;
             let execution_mode = parse_execution_mode(&req_str(d, "execution_mode")?)?;
             let run_limit = parse_run_limit_binding(opt_dict(d, "run_limit")?.as_ref())?;
-            let timeout_ms = match opt_u64(d, "timeout_ms")? {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let timeout_micros = match opt_u64(d, "timeout_micros")? {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
-            let cancel_grace_ms = match opt_u64(d, "cancel_grace_ms")? {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let cancel_grace_micros = match opt_u64(d, "cancel_grace_micros")? {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
             let options = build_queued_options(DeclaredTaskOptions {
                 task_name: name.clone(),
                 queue: queue_name.clone(),
                 execution: execution_mode,
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
                 retry,
                 retry_codes,
             })?;
@@ -397,10 +397,10 @@ fn parse_single_task(d: &Bound<'_, PyDict>) -> PyResult<TaskDeclaration> {
             })
         }
         "DATABASE_STEP" => {
-            let timeout_ms = req_u32(d, "timeout_ms")?;
+            let timeout_micros = req_u64(d, "timeout_micros")?;
             let options = build_db_step_options(DeclaredDatabaseStepOptions {
                 task_name: name.clone(),
-                timeout_ms,
+                timeout_micros,
                 retry,
                 retry_codes,
             })?;

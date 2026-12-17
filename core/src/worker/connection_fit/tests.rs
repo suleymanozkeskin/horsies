@@ -41,7 +41,7 @@ fn shared_async(
         ..SharedAsyncChildren::new(
             bounded(children),
             bounded(seats),
-            std::num::NonZeroU64::new(15_000).expect("15 s"),
+            std::num::NonZeroU64::new(15_000_000).expect("15 s"),
         )
     })
 }
@@ -52,7 +52,7 @@ fn shared_thread(children: u32, seats: u32, database_step_connections: u32) -> S
         ..SharedThreadChildren::new(
             bounded(children),
             bounded(seats),
-            std::num::NonZeroU64::new(15_000).expect("15 s"),
+            std::num::NonZeroU64::new(15_000_000).expect("15 s"),
         )
     })
 }

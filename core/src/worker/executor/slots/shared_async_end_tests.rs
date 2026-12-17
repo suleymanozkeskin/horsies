@@ -16,7 +16,7 @@ use super::scripted::{
     isolated_config, isolated_init, layout, leftover_cancel, leftover_stuck, ok_envelope,
     process_ended, read_frame, reported, result_frame, run_ref, run_stuck, send, serving,
     shared_async_init, shared_config, shared_result, shell, short_of_descriptors, start_shared,
-    started_at, submit_isolated, submit_shared, take_init, task, ticket, tickets, timeout_ms,
+    started_at, submit_isolated, submit_shared, take_init, task, ticket, tickets, timeout_micros,
     until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
@@ -27,7 +27,7 @@ use super::shared_stop::{ChildKill, LoopHolder};
 use super::RetryPlacement;
 use super::*;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMs, ChildFrame, ProcessId, ReportedBootCause, RunRef,
+    BlockedWhere, BodyEnd, CancelGraceMicros, ChildFrame, ProcessId, ReportedBootCause, RunRef,
     SharedWork,
 };
 use crate::worker::executor::supervisor::{
@@ -35,15 +35,15 @@ use crate::worker::executor::supervisor::{
     CHILD_BOOT_ATTEMPTS,
 };
 
-const SHORT_MS: u64 = 1_000;
-const GRACE_MS: u64 = 100;
+const SHORT_MICROS: u64 = 1_000_000;
+const GRACE_MICROS: u64 = 100_000;
 
 fn long_work() -> SharedWork {
-    super::scripted::async_work(60_000, 1_000)
+    super::scripted::async_work(60_000_000, 1_000_000)
 }
 
 fn short_work() -> SharedWork {
-    super::scripted::async_work(SHORT_MS, GRACE_MS)
+    super::scripted::async_work(SHORT_MICROS, GRACE_MICROS)
 }
 
 fn shared_task(number: u128) -> ClaimedTask {
@@ -83,7 +83,7 @@ fn crash_reason(end: AttemptEnd) -> String {
 
 fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(SHORT_MS),
+        timeout: timeout_micros(SHORT_MICROS),
         retry,
         cancel,
         seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -114,8 +114,8 @@ async fn failure_of(board: &PoolBoard) -> PoolFailure {
 
 fn async_run_work() -> RunWork {
     RunWork::AsyncTask {
-        timeout: timeout_ms(SHORT_MS),
-        grace: CancelGraceMs::new(GRACE_MS).unwrap(),
+        timeout: timeout_micros(SHORT_MICROS),
+        grace: CancelGraceMicros::new(GRACE_MICROS).unwrap(),
     }
 }
 
@@ -151,7 +151,7 @@ fn seen(cause: LossCause) -> SeenLoss {
 fn blocked_by(holder: LoopHolder) -> ChildKill {
     ChildKill::BlockedLoop {
         holder,
-        blocked_ms: 5_000,
+        blocked_micros: 5000000,
         location: BlockedWhere::cut("app/tasks.py:9"),
     }
 }

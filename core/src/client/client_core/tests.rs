@@ -50,7 +50,7 @@ pub(crate) fn small_config(url: &str) -> PostgresConfig {
     let mut config = PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(5);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(5);
     config
 }
 
@@ -465,7 +465,7 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
     let database = TestDatabase::create().await;
     let holder = InstallLockHolder::take(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(1);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(1);
     let client = Arc::new(ClientCore::create(checked_on(
         config,
         SendsAndStarts::Allowed,
@@ -1085,7 +1085,7 @@ fn worker_choice() -> CheckedWorker {
             "per_queue_per_pass": {"kind": "TASKS", "tasks": 1},
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
-        "drain_timeout_ms": 5000,
+        "drain_timeout_micros": 5_000_000,
         "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     });
@@ -1273,7 +1273,7 @@ async fn a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_
         SendsAndStarts::Allowed,
         CheckedWorker::NoWorker,
         empty_definitions(),
-        crate::client::GiveUpAfter::from_millis(400),
+        crate::client::GiveUpAfter::from_micros(400_000),
     ));
     let refused = client
         .run(ProbeWait, CallForm::Async)

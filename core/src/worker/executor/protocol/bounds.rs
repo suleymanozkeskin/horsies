@@ -4,9 +4,9 @@
 //! Text bounds count characters (Unicode scalar values), as Python's `len`.
 
 use super::values::BoundedCount;
-use crate::core::config::recovery::SELF_STOP_AFTER_MAX_MS;
-pub use crate::worker::retry::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+use crate::core::config::recovery::SELF_STOP_AFTER_MAX_MICROS;
+pub use crate::worker::retry::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
+use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// A report of work left on a task loop names at most this many tasks.
 pub const MAX_LEFTOVER_TASK_NAMES: usize = 10;
@@ -54,10 +54,10 @@ pub const MAX_EVENT_HANDLERS: usize = 32;
 /// character or more.
 pub const MAX_HANDLER_NAME_CHARS: usize = 255;
 
-/// The longest run lease that a frame carries, in milliseconds: the
-/// largest `self_stop_after_ms` liveness bound (one hour). The parent
+/// The longest run lease that a frame carries, in microseconds: the
+/// largest `self_stop_after_micros` liveness bound (one hour). The parent
 /// never sends a lease longer than its own liveness self-stop bound.
-pub const MAX_RUN_LEASE_MS: u64 = SELF_STOP_AFTER_MAX_MS;
+pub const MAX_RUN_LEASE_MICROS: u64 = SELF_STOP_AFTER_MAX_MICROS;
 
 /// The most seats of one shared async child.
 pub const MAX_SEATS_PER_SHARED_ASYNC_CHILD: u64 = 1000;
@@ -68,14 +68,14 @@ pub const MAX_CHILD_POOL_CONNECTIONS: u64 = 1000;
 /// The most threads of the default executor of a shared async child.
 pub const MAX_EXECUTOR_THREADS: u64 = 256;
 
-/// The deadline of a task, in milliseconds after the child takes it.
-pub type TaskTimeoutMs = BoundedCount<MIN_TASK_TIMEOUT_MS, MAX_TASK_TIMEOUT_MS>;
+/// The deadline of a task, in microseconds after the child takes it.
+pub type TaskTimeoutMicros = BoundedCount<MIN_TASK_TIMEOUT_MICROS, MAX_TASK_TIMEOUT_MICROS>;
 /// The time an async task gets to stop after its first cancel, in
 /// milliseconds.
-pub type CancelGraceMs = BoundedCount<MIN_CANCEL_GRACE_MS, MAX_CANCEL_GRACE_MS>;
-/// The time that a run lease leaves, in milliseconds after the child
+pub type CancelGraceMicros = BoundedCount<MIN_CANCEL_GRACE_MICROS, MAX_CANCEL_GRACE_MICROS>;
+/// The time that a run lease leaves, in microseconds after the child
 /// received its frame. 0 is valid: the lease ended at the send.
-pub type RunLeaseMs = BoundedCount<0, MAX_RUN_LEASE_MS>;
+pub type RunLeaseMicros = BoundedCount<0, MAX_RUN_LEASE_MICROS>;
 /// The seats of a shared async child.
 pub type AsyncSeats = BoundedCount<1, MAX_SEATS_PER_SHARED_ASYNC_CHILD>;
 /// The seats of a shared thread child.
@@ -90,11 +90,11 @@ pub type PoolMaxSize = BoundedCount<1, MAX_CHILD_POOL_CONNECTIONS>;
 /// database steps; 0 opens no such pool.
 pub type DatabaseStepConnections = BoundedCount<0, MAX_CHILD_POOL_CONNECTIONS>;
 /// The most time that a draining shared child runs before the worker kills
-/// it, in milliseconds (the `u64` of the worker manifest).
-pub type MaxDrainTimeMs = BoundedCount<1, { u64::MAX }>;
-/// The most time of a child's start hook, in milliseconds (the `u64` of the
+/// it, in microseconds (the `u64` of the worker manifest).
+pub type MaxDrainTimeMicros = BoundedCount<1, { u64::MAX }>;
+/// The most time of a child's start hook, in microseconds (the `u64` of the
 /// worker manifest).
-pub type StartHookMs = BoundedCount<1, { u64::MAX }>;
+pub type StartHookMicros = BoundedCount<1, { u64::MAX }>;
 /// The registered stored value limit of the cluster, in bytes: the bounds
 /// of `horsies_cluster_settings.stored_value_limit`.
 pub type StoredValueLimitBytes = BoundedCount<

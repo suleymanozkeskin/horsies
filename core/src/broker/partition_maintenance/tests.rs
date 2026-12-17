@@ -716,7 +716,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         &core,
         StatementLog::Off,
         &DropOptions {
-            detach_lock_timeout_ms: 150,
+            detach_lock_timeout_micros: 150_000,
             ..DropOptions::default()
         },
     )
@@ -1580,7 +1580,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
         .expect("read horsies_task_runs")
         .get(0);
     let short = DropOptions {
-        detach_lock_timeout_ms: 150,
+        detach_lock_timeout_micros: 150_000,
         max_ranges_per_pass: Some(1),
         ..DropOptions::default()
     };
@@ -1755,7 +1755,7 @@ async fn a_drop_pass_with_a_zero_detach_lock_timeout_is_refused_before_it_writes
         expired_closed_task_range(&pool, &core, 1, Utc::now() - ChronoDuration::days(5)).await;
     let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, range.lower_date).unwrap();
     let zero = DropOptions {
-        detach_lock_timeout_ms: 0,
+        detach_lock_timeout_micros: 0,
         ..DropOptions::default()
     };
 
@@ -1772,7 +1772,7 @@ async fn a_drop_pass_with_a_zero_detach_lock_timeout_is_refused_before_it_writes
 
     for refused in [ranges, feed] {
         assert!(
-            matches!(&refused, HistoryError::Contract(text) if text.contains("detach_lock_timeout_ms")),
+            matches!(&refused, HistoryError::Contract(text) if text.contains("detach_lock_timeout_micros")),
             "{refused:?}"
         );
         assert!(!refused.is_retryable(), "{refused}");
@@ -2081,7 +2081,7 @@ async fn a_maintenance_pass_runs_the_sub_steps_after_a_failed_one() {
     let core = session_core_pool_for_test_url(pool.url(), 4);
     register_period_class(&pool, 1, 1, 1, 1).await;
     let refused_drop = DropOptions {
-        detach_lock_timeout_ms: 0,
+        detach_lock_timeout_micros: 0,
         ..DropOptions::default()
     };
 
@@ -2107,7 +2107,9 @@ async fn a_maintenance_pass_runs_the_sub_steps_after_a_failed_one() {
         "expected typed HistoryError::Contract, got {drop_error:?}"
     );
     assert!(
-        drop_error.to_string().contains("detach_lock_timeout_ms"),
+        drop_error
+            .to_string()
+            .contains("detach_lock_timeout_micros"),
         "{drop_error:?}"
     );
     let coverage = report.coverage.expect_done();

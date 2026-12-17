@@ -30,8 +30,8 @@ use crate::workflow_engine::durable::{
 
 use super::{input_value, pause_of, succeeded, ABORT_ONCE_TASK, FLOW_OUTPUT};
 
-/// The blocking task: it blocks its thread for the milliseconds that its
-/// input names (`{"ms": n}`), with no way to stop it from outside, then
+/// The blocking task: it blocks its thread for the microseconds that its
+/// input names (`{"micros": n}`), with no way to stop it from outside, then
 /// returns its input.
 pub(in crate::worker::from_manifest) const BLOCKING_TASK: &str = "app.tasks.blocking";
 
@@ -46,7 +46,7 @@ pub(in crate::worker::from_manifest) const NEIGHBOUR_BLOCKING_TASK: &str =
     "app.tasks.blocking_neighbour";
 
 /// The task that outlives its timeout once: while the file that its input
-/// names exists (`{"ms": n, "timeout_flag": "<path>"}`), it removes the
+/// names exists (`{"micros": n, "timeout_flag": "<path>"}`), it removes the
 /// file and pauses for `ms`; else it returns its input at once.
 pub(in crate::worker::from_manifest) const TIMEOUT_ONCE_TASK: &str = "app.tasks.timeout_once";
 
@@ -74,7 +74,7 @@ pub(in crate::worker::from_manifest) const INLINE_ABORT_ONCE_FLOW: &str =
     "app.flows.inline_abort_once";
 
 /// The durable function that is stuck once: while the file that its input
-/// names exists (`{"ms": n, "stuck_flag": "<path>"}`), its body removes the
+/// names exists (`{"micros": n, "stuck_flag": "<path>"}`), its body removes the
 /// file and blocks its thread for `ms`, with no way to stop it from
 /// outside; else it returns [`FLOW_OUTPUT`].
 pub(in crate::worker::from_manifest) const STUCK_ONCE_FLOW: &str = "app.flows.stuck_once";

@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::args::ChildArgs;
 use super::cancel_tests::{
     async_task, async_work, begun_attempt, blocking_task, context_with, dispatch, returns_one,
-    run_frame as cancel_run_frame, shared_run_frame, thread_work, ChildFrames, LONG_TIMEOUT_MS,
+    run_frame as cancel_run_frame, shared_run_frame, thread_work, ChildFrames, LONG_TIMEOUT_MICROS,
     TASK_NAME, WORKER_ID,
 };
 use super::host::{run_child_host, ChildApp, ChildHostFacts, ChildLogSetup};
@@ -42,12 +42,12 @@ use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::protocol::{
     decode_child_frame, encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildPool,
     ChildProgram, FrameReader, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, PoolMaxSize,
-    PoolMinSize, ProcessId, RunEnd, RunFrame, RunLease, RunLeaseMs, RunRef, TaskInputText,
+    PoolMinSize, ProcessId, RunEnd, RunFrame, RunLease, RunLeaseMicros, RunRef, TaskInputText,
     RUN_LEASE_ENDED_EXIT_CODE,
 };
 
 /// The lease of the probes that must end: short, and many watch ticks long.
-const SHORT_LEASE_MS: u64 = 300;
+const SHORT_LEASE_MICROS: u64 = 300_000;
 /// How often the renewing probe renews, and for how long.
 const RENEW_EVERY: Duration = Duration::from_millis(100);
 const RENEW_FOR: Duration = Duration::from_millis(1_200);
@@ -90,11 +90,11 @@ const MAX_CHILD_FRAMES: usize = 64;
 /// The time between two checks of a probe process that may have ended.
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 /// A lease far past every test: the run frames of the count tests.
-const LONG_LEASE_MS: u64 = 600_000;
+const LONG_LEASE_MICROS: u64 = 600_000_000;
 
-fn lease_ms(milliseconds: u64) -> RunLease {
+fn lease_micros(micros: u64) -> RunLease {
     RunLease::Until {
-        remaining_ms: RunLeaseMs::new(milliseconds).unwrap(),
+        remaining_micros: RunLeaseMicros::new(micros).unwrap(),
     }
 }
 
@@ -171,13 +171,13 @@ fn the_clock_counts_a_lease_from_its_receipt_and_a_renewal_replaces_it() {
     let clock = RunLeaseClock::new();
     assert_eq!(clock.read(), LeaseState::NoneReceived);
     let received = Instant::now();
-    clock.receive(lease_ms(1_000), received);
+    clock.receive(lease_micros(1_000_000), received);
     assert_eq!(
         clock.read(),
         LeaseState::EndsAt(received + Duration::from_millis(1_000))
     );
     let renewed = received + Duration::from_millis(500);
-    clock.receive(lease_ms(200), renewed);
+    clock.receive(lease_micros(200_000), renewed);
     assert_eq!(
         clock.read(),
         LeaseState::EndsAt(renewed + Duration::from_millis(200)),
@@ -261,7 +261,7 @@ fn the_control_thread_records_each_lease_and_keeps_renewals_from_the_serve_loop(
     .expect("the control thread starts");
 
     let before_run = Instant::now();
-    write_parent_frame(&theirs, &run_frame(lease_ms(60_000)));
+    write_parent_frame(&theirs, &run_frame(lease_micros(60_000_000)));
     match frames.blocking_recv() {
         Some(ParentFrame::Run { run, .. }) => assert_eq!(run.task_id, Uuid::from_u128(7)),
         other => panic!("expected the run frame, got {other:?}"),
@@ -294,10 +294,10 @@ fn the_handler_child_hands_a_lease_frame_on() {
         super::relay::ReplyIntake::NotServed,
     )
     .expect("the control thread starts");
-    write_parent_frame(&theirs, &ParentFrame::RunLease(lease_ms(5)));
+    write_parent_frame(&theirs, &ParentFrame::RunLease(lease_micros(5_000)));
     assert_eq!(
         frames.blocking_recv(),
-        Some(ParentFrame::RunLease(lease_ms(5)))
+        Some(ParentFrame::RunLease(lease_micros(5_000)))
     );
 }
 
@@ -413,9 +413,9 @@ fn probe_row() -> ProbeRow {
     }
 }
 
-/// The run frame of `row` for `kind`, with the lease of [`SHORT_LEASE_MS`].
+/// The run frame of `row` for `kind`, with the lease of [`SHORT_LEASE_MICROS`].
 fn serve_run_frame(kind: ServeKind, row: &ProbeRow) -> ParentFrame {
-    let run_lease = lease_ms(SHORT_LEASE_MS);
+    let run_lease = lease_micros(SHORT_LEASE_MICROS);
     let run = RunRef {
         dispatch: dispatch(1),
         task_id: row.task_id,
@@ -426,11 +426,11 @@ fn serve_run_frame(kind: ServeKind, row: &ProbeRow) -> ParentFrame {
             run_lease,
         },
         ServeKind::SharedAsync => ParentFrame::SharedRun {
-            run: shared_run_frame(run, row.begun_at, async_work(LONG_TIMEOUT_MS)),
+            run: shared_run_frame(run, row.begun_at, async_work(LONG_TIMEOUT_MICROS)),
             run_lease,
         },
         ServeKind::SharedThread => ParentFrame::SharedRun {
-            run: shared_run_frame(run, row.begun_at, thread_work(LONG_TIMEOUT_MS)),
+            run: shared_run_frame(run, row.begun_at, thread_work(LONG_TIMEOUT_MICROS)),
             run_lease,
         },
     }
@@ -527,7 +527,10 @@ fn host_link_probe(stderr: LinkProbeStderr) {
     link.start_lease_watch().expect("the lease watch starts");
     link.begin_run();
     mark_lease_sent();
-    write_parent_frame(&parent, &ParentFrame::RunLease(lease_ms(SHORT_LEASE_MS)));
+    write_parent_frame(
+        &parent,
+        &ParentFrame::RunLease(lease_micros(SHORT_LEASE_MICROS)),
+    );
     std::thread::sleep(PROBE_WAIT);
     match stderr {
         LinkProbeStderr::AsGiven => {
@@ -653,7 +656,7 @@ fn exit_code_within(process: &mut std::process::Child, bound: Duration) -> Optio
 /// Run the `child-host` probe as the worker parent of the real child host:
 /// the init frame on the test database `url`, the wait for the ready
 /// frame, then the run frame of the claimed row `task_id` with the lease of
-/// [`SHORT_LEASE_MS`] and no renewal. The time counts from that send.
+/// [`SHORT_LEASE_MICROS`] and no renewal. The time counts from that send.
 fn run_child_host_probe(task_id: Uuid, begun_at: DateTime<Utc>) -> ProbeRun {
     let (parent, child_end) = UnixStream::pair().expect("a socket pair");
     let child_fd = child_end.as_raw_fd();
@@ -683,7 +686,7 @@ fn run_child_host_probe(task_id: Uuid, begun_at: DateTime<Utc>) -> ProbeRun {
         &parent,
         &ParentFrame::Run {
             run: cancel_run_frame(task_id, begun_at),
-            run_lease: lease_ms(SHORT_LEASE_MS),
+            run_lease: lease_micros(SHORT_LEASE_MICROS),
         },
     );
     let code = exit_code_within(&mut process, PROBE_WAIT);
@@ -773,7 +776,7 @@ fn stderr_full_probe() {
     mark_lease_sent();
     write_parent_frame(
         &child.parent,
-        &ParentFrame::RunLease(lease_ms(SHORT_LEASE_MS)),
+        &ParentFrame::RunLease(lease_micros(SHORT_LEASE_MICROS)),
     );
     std::thread::sleep(PROBE_WAIT);
     // SAFETY: `_exit` takes an int and ends the process; no stream is
@@ -785,10 +788,10 @@ fn stderr_full_probe() {
 /// once.
 ///
 /// - `lease-ends`: one run held; one `run_lease` frame of
-///   [`SHORT_LEASE_MS`]; no renewal.
+///   [`SHORT_LEASE_MICROS`]; no renewal.
 /// - `run-frame-lease`: one run held; the run frame brings the lease of
-///   [`SHORT_LEASE_MS`]; no renewal.
-/// - `lease-renewed`: one run held; a renewal of [`SHORT_LEASE_MS`] every
+///   [`SHORT_LEASE_MICROS`]; no renewal.
+/// - `lease-renewed`: one run held; a renewal of [`SHORT_LEASE_MICROS`] every
 ///   [`RENEW_EVERY`] for [`RENEW_FOR`], then none.
 /// - `no-run`: no run held; a lease of 1 ms; the probe exits 0 after
 ///   [`NO_EXIT_WAIT`].
@@ -796,7 +799,7 @@ fn stderr_full_probe() {
 ///   exits 0 after [`NO_EXIT_WAIT`].
 /// - `host-link`: the frame link of a host that reads its own frames, after
 ///   the init frame of a task child, with one run begun and the watch
-///   started; one `run_lease` frame of [`SHORT_LEASE_MS`]; no renewal.
+///   started; one `run_lease` frame of [`SHORT_LEASE_MICROS`]; no renewal.
 /// - `host-link-stderr-full`: as `host-link`, with a standard error that is
 ///   a full pipe: the line of the watch blocks.
 /// - `lease-ends-stderr-full`: as `lease-ends`, with a log that writes each
@@ -817,14 +820,14 @@ fn run_lease_probe() {
             mark_lease_sent();
             write_parent_frame(
                 &child.parent,
-                &ParentFrame::RunLease(lease_ms(SHORT_LEASE_MS)),
+                &ParentFrame::RunLease(lease_micros(SHORT_LEASE_MICROS)),
             );
             child
         }
         Some("run-frame-lease") => {
             let child = start_probe_child(1);
             mark_lease_sent();
-            write_parent_frame(&child.parent, &run_frame(lease_ms(SHORT_LEASE_MS)));
+            write_parent_frame(&child.parent, &run_frame(lease_micros(SHORT_LEASE_MICROS)));
             child
         }
         Some("lease-renewed") => {
@@ -834,7 +837,7 @@ fn run_lease_probe() {
             while Instant::now() < until {
                 write_parent_frame(
                     &child.parent,
-                    &ParentFrame::RunLease(lease_ms(SHORT_LEASE_MS)),
+                    &ParentFrame::RunLease(lease_micros(SHORT_LEASE_MICROS)),
                 );
                 std::thread::sleep(RENEW_EVERY);
             }
@@ -843,7 +846,7 @@ fn run_lease_probe() {
         Some("no-run") => {
             let child = start_probe_child(0);
             mark_lease_sent();
-            write_parent_frame(&child.parent, &ParentFrame::RunLease(lease_ms(1)));
+            write_parent_frame(&child.parent, &ParentFrame::RunLease(lease_micros(1_000)));
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
@@ -964,7 +967,7 @@ fn the_lease_end_line_is_shorter_than_one_atomic_pipe_write() {
 /// the tests accept: the minimum liveness margin separating self-stop from
 /// the reaper.
 fn exit_slack() -> Duration {
-    Duration::from_millis(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MS)
+    Duration::from_micros(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MICROS)
 }
 
 /// The probe ended with the run-lease code, no earlier than `lease_end`
@@ -993,7 +996,7 @@ fn a_child_whose_lease_ends_while_it_holds_a_run_exits_with_the_lease_code() {
     assert_ended_at_lease(
         "lease-ends",
         &probe("lease-ends"),
-        Duration::from_millis(SHORT_LEASE_MS),
+        Duration::from_micros(SHORT_LEASE_MICROS),
     );
 }
 
@@ -1004,7 +1007,7 @@ fn the_lease_of_the_run_frame_ends_the_child_with_no_renewal() {
     assert_ended_at_lease(
         "run-frame-lease",
         &probe("run-frame-lease"),
-        Duration::from_millis(SHORT_LEASE_MS),
+        Duration::from_micros(SHORT_LEASE_MICROS),
     );
 }
 
@@ -1015,7 +1018,7 @@ fn the_lease_of_the_run_frame_ends_the_child_with_no_renewal() {
 fn renewals_keep_the_child_running_until_they_stop() {
     let run = probe("lease-renewed");
     assert_eq!(run.code, Some(RUN_LEASE_ENDED_EXIT_CODE));
-    let short_lease = Duration::from_millis(SHORT_LEASE_MS);
+    let short_lease = Duration::from_micros(SHORT_LEASE_MICROS);
     let earliest = RENEW_FOR - RENEW_EVERY + short_lease;
     let latest = RENEW_FOR + short_lease + exit_slack();
     assert!(
@@ -1033,7 +1036,7 @@ fn the_watch_of_a_host_frame_link_ends_the_child_at_its_lease() {
     assert_ended_at_lease(
         "host-link",
         &probe("host-link"),
-        Duration::from_millis(SHORT_LEASE_MS),
+        Duration::from_micros(SHORT_LEASE_MICROS),
     );
 }
 
@@ -1044,7 +1047,7 @@ fn the_watch_of_a_host_frame_link_exits_at_its_lease_when_its_line_blocks() {
     assert_ended_at_lease(
         "host-link-stderr-full",
         &probe_with_stderr("host-link-stderr-full", &[], ProbeStderr::UnreadPipe),
-        Duration::from_millis(SHORT_LEASE_MS),
+        Duration::from_micros(SHORT_LEASE_MICROS),
     );
 }
 
@@ -1055,7 +1058,7 @@ fn a_child_whose_log_blocks_still_exits_at_its_lease() {
     assert_ended_at_lease(
         "lease-ends-stderr-full",
         &probe_with_stderr("lease-ends-stderr-full", &[], ProbeStderr::UnreadPipe),
-        Duration::from_millis(SHORT_LEASE_MS),
+        Duration::from_micros(SHORT_LEASE_MICROS),
     );
 }
 
@@ -1083,7 +1086,7 @@ async fn a_run_of_the_serve_loop_ends_the_child_at_its_lease(kind: ServeKind) {
     let run = tokio::task::spawn_blocking(move || probe_with(kind.case(), &env))
         .await
         .expect("the probe runner does not panic");
-    assert_ended_at_lease(kind.case(), &run, Duration::from_millis(SHORT_LEASE_MS));
+    assert_ended_at_lease(kind.case(), &run, Duration::from_micros(SHORT_LEASE_MICROS));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1110,7 +1113,11 @@ async fn the_child_host_counts_its_runs_for_its_lease_watch() {
     let run = tokio::task::spawn_blocking(move || run_child_host_probe(task_id, begun_at))
         .await
         .expect("the probe runner does not panic");
-    assert_ended_at_lease("child-host", &run, Duration::from_millis(SHORT_LEASE_MS));
+    assert_ended_at_lease(
+        "child-host",
+        &run,
+        Duration::from_micros(SHORT_LEASE_MICROS),
+    );
 }
 
 /// Protocol v11 plain task path: a real child host boots with
@@ -1224,8 +1231,11 @@ async fn held_at_the_end_frame(child: &mut ChildFrames, held: &HeldRuns) -> usiz
 async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
     let (task_id, begun_at) = begun_attempt();
     let (task, work) = match kind {
-        SharedLoop::Async => (async_task(ReturnsAsync), async_work(LONG_TIMEOUT_MS)),
-        SharedLoop::Thread => (blocking_task(ReturnsBlocking), thread_work(LONG_TIMEOUT_MS)),
+        SharedLoop::Async => (async_task(ReturnsAsync), async_work(LONG_TIMEOUT_MICROS)),
+        SharedLoop::Thread => (
+            blocking_task(ReturnsBlocking),
+            thread_work(LONG_TIMEOUT_MICROS),
+        ),
     };
     let (context, mut child) = context_with(task);
     let held = context.held_runs.clone();
@@ -1255,7 +1265,7 @@ async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
-                run_lease: lease_ms(LONG_LEASE_MS),
+                run_lease: lease_micros(LONG_LEASE_MICROS),
             })
             .await
             .expect("the serve loop reads");
@@ -1286,7 +1296,7 @@ async fn a_run_of_the_shared_thread_serve_loop_counts_until_its_end() {
 #[test]
 fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
     let shortest_window =
-        Duration::from_millis(crate::core::config::recovery::SELF_STOP_AFTER_MIN_MS);
+        Duration::from_micros(crate::core::config::recovery::SELF_STOP_AFTER_MIN_MICROS);
     assert!(
         LEASE_WATCH_TICK * 10 <= shortest_window,
         "{shortest_window:?}"
@@ -1299,7 +1309,7 @@ fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
 fn the_watch_tick_and_the_log_leave_half_of_the_kill_margin_for_delivery_and_exit() {
     assert!(
         (LEASE_WATCH_TICK + LEASE_END_LOG_BOUND) * 2
-            <= Duration::from_millis(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MS),
+            <= Duration::from_micros(crate::core::config::recovery::LIVENESS_MARGIN_MIN_MICROS),
         "{LEASE_WATCH_TICK:?} + {LEASE_END_LOG_BOUND:?}",
     );
 }

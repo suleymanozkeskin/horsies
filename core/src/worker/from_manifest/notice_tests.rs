@@ -71,9 +71,9 @@ static TEST_CHECKOUT: TypedStatement =
 
 /// A beat interval past the length of a test: no stop poll after a beat
 /// runs while a task is held (the first beat runs before any claim).
-const BEAT_PAST_THE_TEST_MS: u32 = 60_000;
+const BEAT_PAST_THE_TEST_MICROS: u32 = 60_000_000;
 /// The shortest beat interval of a manifest.
-const SHORTEST_BEAT_MS: u32 = 1_000;
+const SHORTEST_BEAT_MICROS: u32 = 1_000_000;
 /// The queue that a test pauses, claimed first.
 const PAUSED_QUEUE: &str = "paused";
 /// The queue that a test leaves open, claimed second.
@@ -351,11 +351,11 @@ async fn a_held_send_is_relayed_at_its_relay_notice_well_before_the_recovery_tur
 }
 
 /// The manifest of a worker on `url` whose child (pid in `pid_file`) holds
-/// each run until its cancel, with beats every `beat_ms`.
-fn cancel_ending_document(url: &str, pid_file: &str, beat_ms: u32) -> Value {
+/// each run until its cancel, with beats every `beat_micros`.
+fn cancel_ending_document(url: &str, pid_file: &str, beat_micros: u32) -> Value {
     let command = child_ending_its_run_at_a_cancel(Path::new(pid_file));
     let mut document = worker_document_on(url, &command);
-    document["recovery"]["beat_interval_ms"] = json!(beat_ms);
+    document["recovery"]["beat_interval_micros"] = json!(beat_micros);
     document
 }
 
@@ -491,7 +491,7 @@ async fn the_stop_of_a_running_task_reaches_its_child_by_its_notice() {
     let database = TestDatabase::create_empty().await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
-    let document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MS);
+    let document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MICROS);
     let routes = stop_a_held_run(&database, &document, &pid_file, StopNotice::Owed, || {
         send_owed_notices(&database)
     })
@@ -512,7 +512,7 @@ async fn a_stop_whose_notice_the_listener_lost_is_found_by_the_stop_poll_at_the_
     let proxy = TaskFaultProxy::start_for_url(database.url()).await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
-    let mut document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MS);
+    let mut document = cancel_ending_document(database.url(), &pid_file, BEAT_PAST_THE_TEST_MICROS);
     document["database"]["session_database"] =
         json!({"kind": "SEPARATE", "url": proxy.proxy_url_for(database.url())});
     let routes = stop_a_held_run(
@@ -552,7 +552,7 @@ async fn a_stop_whose_notice_is_never_sent_is_found_by_the_stop_poll_after_the_n
     let database = TestDatabase::create_empty().await;
     let dir = TestDir::new();
     let pid_file = dir.file("child.pid");
-    let document = cancel_ending_document(database.url(), &pid_file, SHORTEST_BEAT_MS);
+    let document = cancel_ending_document(database.url(), &pid_file, SHORTEST_BEAT_MICROS);
     let routes = stop_a_held_run(
         &database,
         &document,

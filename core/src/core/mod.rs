@@ -7,6 +7,7 @@ pub(crate) mod cut_text;
 pub mod defaults;
 pub mod error;
 pub(crate) mod history;
+pub(crate) mod length;
 pub mod lifecycle;
 pub mod python_text;
 pub mod registry;
@@ -28,7 +29,7 @@ pub use config::{
 pub use error::{HorsiesError, HorsiesErrorCategory, HorsiesErrorCode, ValidationReport};
 pub use registry::TaskRegistry;
 pub use task::{
-    check_cancel_grace_ms, check_max_attempts, error_code_label, AsyncTaskFn, BackoffStrategy,
+    check_cancel_grace_micros, check_max_attempts, error_code_label, AsyncTaskFn, BackoffStrategy,
     BlockingTaskFn, BuiltInTaskCode, CancelGraceOutOfRange, ContractCode, CustomCode,
     CustomCodeRefused, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
     DeclaredErrorCodes, EnqueueFailureCause, ErrorCodeLabel, ExceptionRecord, ExecutionMode,
@@ -37,7 +38,7 @@ pub use task::{
     SendOnceError, SentKey, StoredErrorRefused, SubWorkflowFailure, SupersededAttemptFacts,
     TaskAttemptInfo, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions,
     TaskResult, TaskRunOrigin, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult,
-    DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
     UNDECLARED_LABEL,
 };
 pub use types::{TaskAttemptOutcome, TaskStatus, TASK_TERMINAL_STATES, TASK_TERMINAL_VALUES};

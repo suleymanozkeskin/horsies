@@ -73,11 +73,11 @@ pub(super) const STEP_INPUT: &[u8] = br#"{"n":1}"#;
 pub(super) const FLOW_SLEEP: Duration = Duration::from_secs(1);
 /// The output of the durable functions.
 pub(super) const FLOW_OUTPUT: &[u8] = br#"{"done":true}"#;
-/// The task that pauses for the milliseconds that its input names
-/// (`{"ms": n}`), then returns its input.
+/// The task that pauses for the microseconds that its input names
+/// (`{"micros": n}`), then returns its input.
 pub(super) const PAUSE_TASK: &str = "app.tasks.pause";
 /// The task that ends its child process while the file that its input
-/// names exists (`{"ms": n, "abort_flag": "<path>"}`): it removes the file,
+/// names exists (`{"micros": n, "abort_flag": "<path>"}`): it removes the file,
 /// pauses, and aborts; with no file it returns its input.
 pub(super) const ABORT_ONCE_TASK: &str = "app.tasks.abort_once";
 /// The durable function that starts a [`PAUSE_TASK`] step with its own
@@ -422,17 +422,17 @@ fn input_value(input: &[u8]) -> Value {
     }
 }
 
-/// The milliseconds that a task input `{"ms": n}` names; 0 when it names
+/// The microseconds that a task input `{"micros": n}` names; 0 when it names
 /// none.
 fn pause_of(input: &[u8]) -> Duration {
-    let millis = input_value(input)
-        .get("ms")
+    let micros = input_value(input)
+        .get("micros")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    Duration::from_millis(millis)
+    Duration::from_micros(micros)
 }
 
-/// The pause task: pauses for its input's milliseconds, then returns its
+/// The pause task: pauses for its input's microseconds, then returns its
 /// input.
 struct Pause;
 
@@ -447,7 +447,7 @@ impl AsyncTaskFn for Pause {
 }
 
 /// The abort-once task: while the file that its input names exists, it
-/// removes it, pauses for its input's milliseconds and ends the process;
+/// removes it, pauses for its input's microseconds and ends the process;
 /// else it returns its input.
 struct AbortOnce;
 

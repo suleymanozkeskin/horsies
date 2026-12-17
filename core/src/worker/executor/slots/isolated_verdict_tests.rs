@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, idle_child, isolated_config, isolated_init,
     printf_bytes, process_ended, read_frame, reported, result_frame, send, serving, serving_pid,
-    shell, start_isolated, submit_isolated, task, ticket, tickets, timeout_ms, until, Shown,
+    shell, start_isolated, submit_isolated, task, ticket, tickets, timeout_micros, until, Shown,
     TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
@@ -292,14 +292,14 @@ async fn the_deadline_kills_a_child_that_spins() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
     assert_eq!(
         answer,
         AttemptEnd::TimedOut {
-            timeout: timeout_ms(1_000),
+            timeout: timeout_micros(1_000_000),
             retry: RetryPlacement::SameClass,
             cancel: TimeoutCancel::NoSignal,
             seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -332,7 +332,11 @@ async fn a_deadline_ends_with_its_task() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let first_answer = submit_isolated(&pool, &first, IsolatedDeadline::After(timeout_ms(1_000)));
+    let first_answer = submit_isolated(
+        &pool,
+        &first,
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
+    );
     let second_answer = submit_isolated(&pool, &second, IsolatedDeadline::NoDeadline);
 
     assert_eq!(answer_of(first_answer).await, reported(1));
@@ -365,7 +369,11 @@ async fn the_deadline_starts_when_the_task_is_sent() {
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
     let first_answer = submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline);
-    let second_answer = submit_isolated(&pool, &second, IsolatedDeadline::After(timeout_ms(1_000)));
+    let second_answer = submit_isolated(
+        &pool,
+        &second,
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
+    );
 
     assert_eq!(answer_of(first_answer).await, reported(1));
     assert_eq!(answer_of(second_answer).await, reported(2));
@@ -425,14 +433,14 @@ async fn the_deadline_kills_a_stopped_child() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
     assert_eq!(
         answer,
         AttemptEnd::TimedOut {
-            timeout: timeout_ms(1_000),
+            timeout: timeout_micros(1_000_000),
             retry: RetryPlacement::SameClass,
             cancel: TimeoutCancel::NoSignal,
             seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -476,7 +484,7 @@ async fn the_deadline_end_comes_after_the_exit_of_the_killed_child() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 

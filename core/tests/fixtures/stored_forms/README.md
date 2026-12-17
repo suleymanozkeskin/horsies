@@ -248,7 +248,7 @@ made, and the core writer is the only writer.
 | `RUN_START_INCOMPLETE` (error object) | `workflow_id`, `recovery` | removed in 0.8.0 | `core/src/workflow_engine/recovery.rs:1748` |
 | `RUN_EXPIRED` (error object) | `policy`, `older_than_seconds` | `clients/python/horsies/core/workflows/lifecycle.py:845-857` | `core/src/workflow_engine/lifecycle.rs:300` |
 | `UNHANDLED_EXCEPTION`, with the exception record | `exception_type` | `clients/python/horsies/core/task_decorator.py:2031-2036` | `core/src/worker/executor/child_host/panic.rs:175` (a Rust panic) |
-| `WORKER_SERIALIZATION_ERROR`, stored options that the worker cannot use (3 vectors: `field` `task_options`, `timeout_ms` and `cancel_grace_ms`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_ms` and `cancel_grace_ms` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
+| `WORKER_SERIALIZATION_ERROR`, stored options that the worker cannot use (3 vectors: `field` `task_options`, `timeout_micros` and `cancel_grace_micros`) | `task_name`, `field`; then `min_ms`, `max_ms` for `timeout_micros` and `cancel_grace_micros` | `clients/python/horsies/core/worker/child_runner.py:289-326` (`_stored_timeout_refusal_response`) | `core/src/worker/executor/child_host/run.rs` (`refusal_end`) |
 | `WORKER_SERIALIZATION_ERROR`, a result above the bound of a frame body (2 vectors: a value and an error) | `task_name`, `result_bytes_above`, `refused_outcome`; then `refused_error_code` for an error | the text of the core (`clients/python/horsies/core/worker/child_runner.py`, `over_bound_result`) | `core/src/core/task/result_blocks.rs` (`result_over_bound_error`, through `result_over_bound_envelope_text`, which the child host and a client that frames its own result both use) |
 
 The SQL writer is `horsies_task_error_envelope`
@@ -265,7 +265,7 @@ through `outcome_of_record`.
 ## Task options (`task_options.json`)
 
 `{"retry_policy": <policy or null>, "good_until": <instant or null>,
-"timeout_ms": <ms or null>, "execution": <class>, "cancel_grace_ms": <ms or
+"timeout_micros": <microseconds or null>, "execution": <class>, "cancel_grace_micros": <microseconds or
 null>}`, in this order; the policy holds `max_retries`, `intervals_micros`,
 `backoff_strategy`, `jitter_percent`, `max_delay_micros` (only when set) and
 `retry_for`, codes by name. Every task stores the text, nulls included.

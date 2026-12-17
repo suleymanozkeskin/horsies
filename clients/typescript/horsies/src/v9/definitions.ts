@@ -7,7 +7,7 @@
 import { getAddon, unwrapSync } from "./bridge.ts";
 import { makeTaskRunRef, makeWorkflowRunRef, parseLostCallText } from "./ids.ts";
 import { makeInvalidCall, ok, PROCESS_LOSS_CODES } from "./results.ts";
-import { durationToMicros, durationToMs } from "./units.ts";
+import { durationToMicros } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
@@ -974,8 +974,8 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternNamespace = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    const ms = durationToMs(every);
-    const seconds = Math.trunc(ms / 1_000);
+    const micros = durationToMicros(every);
+    const seconds = Math.trunc(micros / 1_000_000);
 
     return makeSchedulePattern({ kind: "interval", every: formatIso8601Seconds(seconds) });
   },

@@ -15,7 +15,7 @@ use horsies_core::check::{
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
-    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds, DeclaredRetry,
+    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionClassDeclaration,
     RetentionFamily, RetentionKind, RetryCodeScope, RunLimitBinding, RunLimitDeclaration,
     RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
@@ -61,24 +61,19 @@ fn execution_mode_of(kind: ExecutionKind) -> ExecutionMode {
     }
 }
 
-fn milliseconds(
-    subject: &str,
-    field: &str,
-    duration: Duration,
-    problems: &mut Vec<CheckProblem>,
-) -> u64 {
-    if !duration.subsec_nanos().is_multiple_of(1_000_000) {
+fn micros(subject: &str, field: &str, duration: Duration, problems: &mut Vec<CheckProblem>) -> u64 {
+    if !duration.subsec_nanos().is_multiple_of(1_000) {
         problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
+            CoreCheckCode::DurationNotWholeMicroseconds,
             subject,
-            format!("{field} has a part below one millisecond"),
+            format!("{field} has a part below one microsecond"),
         ));
     }
-    u64::try_from(duration.as_millis()).unwrap_or_else(|_| {
+    u64::try_from(duration.as_micros()).unwrap_or_else(|_| {
         problems.push(problem(
             CoreCheckCode::ValueOutOfBound,
             subject,
-            format!("{field} is above 64 bits of milliseconds"),
+            format!("{field} is above 64 bits of microseconds"),
         ));
         u64::MAX
     })
@@ -241,20 +236,17 @@ fn task_declaration(
 ) -> Option<TaskDeclaration> {
     let spec = &entry.spec;
     let execution_mode = execution_mode_of(spec.execution.kind);
-    let timeout = milliseconds(entry.name, "the timeout", spec.timeout, problems);
+    let timeout = micros(entry.name, "the timeout", spec.timeout, problems);
     let cancel_grace = match (
         spec.execution.kind,
         spec.execution.on_stop_request,
         spec.execution.cancel_grace,
     ) {
-        (ExecutionKind::Isolated, OnStopRequest::LeaveToBody, _) => DeclaredMilliseconds::NotSet,
-        (_, _, Some(grace)) => DeclaredMilliseconds::Set(milliseconds(
-            entry.name,
-            "the cancel grace",
-            grace,
-            problems,
-        )),
-        (_, _, None) => DeclaredMilliseconds::NotSet,
+        (ExecutionKind::Isolated, OnStopRequest::LeaveToBody, _) => DeclaredMicroseconds::NotSet,
+        (_, _, Some(grace)) => {
+            DeclaredMicroseconds::Set(micros(entry.name, "the cancel grace", grace, problems))
+        }
+        (_, _, None) => DeclaredMicroseconds::NotSet,
     };
     let mut allowed_retry_codes: Vec<String> = entry
         .error_codes
@@ -272,8 +264,8 @@ fn task_declaration(
         task_name: entry.name.to_owned(),
         queue: spec.execution.queue.name().to_owned(),
         execution: execution_mode,
-        timeout_ms: DeclaredMilliseconds::Set(timeout),
-        cancel_grace_ms: cancel_grace,
+        timeout_micros: DeclaredMicroseconds::Set(timeout),
+        cancel_grace_micros: cancel_grace,
         retry: declared_retry(&spec.retry),
         retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
@@ -310,15 +302,7 @@ fn database_step_declaration(
     entry: &DatabaseStepEntry,
     problems: &mut Vec<CheckProblem>,
 ) -> Option<TaskDeclaration> {
-    let timeout_u64 = milliseconds(entry.name, "the timeout", entry.spec.timeout, problems);
-    let timeout_ms = u32::try_from(timeout_u64).unwrap_or_else(|_| {
-        problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
-            entry.name,
-            "the timeout is above 32 bits of milliseconds",
-        ));
-        u32::MAX
-    });
+    let timeout_micros = micros(entry.name, "the timeout", entry.spec.timeout, problems);
     let retry = entry
         .spec
         .retry
@@ -340,7 +324,7 @@ fn database_step_declaration(
     }
     let declared = DeclaredDatabaseStepOptions {
         task_name: entry.name.to_owned(),
-        timeout_ms,
+        timeout_micros,
         retry,
         retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
@@ -1240,5 +1224,49 @@ pub(crate) fn queue_declaration(
             .cap_limit()
             .map(|limit| crate::link::narrowed::<_, i32>("compile.rs", limit)),
         stripe_count: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A length with a part below one millisecond keeps every microsecond,
+    /// and a part below one microsecond is a check problem with its own code.
+    #[test]
+    fn a_length_is_whole_microseconds() {
+        let mut problems = Vec::new();
+        assert_eq!(
+            micros(
+                "t",
+                "the timeout",
+                Duration::from_micros(1_000_500),
+                &mut problems
+            ),
+            1_000_500
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+
+        micros("t", "the timeout", Duration::new(1, 1_500), &mut problems);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems[0].code,
+            CoreCheckCode::DurationNotWholeMicroseconds
+        );
+    }
+
+    /// A length above 64 bits of microseconds is a check problem of its own.
+    #[test]
+    fn a_length_above_64_bits_of_microseconds_is_a_check_problem() {
+        let mut problems = Vec::new();
+        micros(
+            "t",
+            "the timeout",
+            Duration::from_secs(u64::MAX),
+            &mut problems,
+        );
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == CoreCheckCode::ValueOutOfBound));
     }
 }

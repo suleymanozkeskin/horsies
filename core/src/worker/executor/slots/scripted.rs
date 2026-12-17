@@ -28,14 +28,14 @@ use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, BodyEnd, BootDetail,
-    BootErrorName, BootFailedFrame, CancelGraceMs, CancelledBody, CancelledLoop, ChildAfterFrame,
-    ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber, ExecutorThreads,
-    InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame,
-    LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
-    ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame, RssReading, RunCancelledFrame,
-    RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame,
-    SharedThreadChild, SharedWork, ShortageErrno, StuckWork, TaskInputText, TaskTimeoutMs,
-    ThreadSeats, HEADER_BYTES,
+    BootErrorName, BootFailedFrame, CancelGraceMicros, CancelledBody, CancelledLoop,
+    ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
+    ExecutorThreads, InitFrame, IsolatedChild, IsolatedWork, LeftoverCancelFrame, LeftoverName,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, PoolMaxSize,
+    PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame,
+    RssReading, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
+    SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
+    TaskInputText, TaskTimeoutMicros, ThreadSeats, HEADER_BYTES,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::read_stored_options;
@@ -43,7 +43,7 @@ use crate::worker::retry::read_stored_options;
 /// The `max_drain_time` of every scripted shared child: longer than every
 /// wait of the tests of the slot rules, so only a test that names its own
 /// drain time sees the drain kill.
-pub(crate) const SCRIPTED_MAX_DRAIN_TIME_MS: u64 = 120_000;
+pub(crate) const SCRIPTED_MAX_DRAIN_TIME_MICROS: u64 = 120_000_000;
 
 /// The worker id of every scripted pool and run frame.
 pub(super) const WORKER_ID: i32 = 1;
@@ -111,8 +111,8 @@ pub(super) fn input() -> TaskInputText {
     TaskInputText::new("{}".to_owned())
 }
 
-pub(super) fn timeout_ms(milliseconds: u64) -> TaskTimeoutMs {
-    TaskTimeoutMs::new(milliseconds).unwrap()
+pub(super) fn timeout_micros(milliseconds: u64) -> TaskTimeoutMicros {
+    TaskTimeoutMicros::new(milliseconds).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -169,8 +169,8 @@ pub(super) fn shared_async_init(seats: u64) -> InitFrame {
         seats: AsyncSeats::new(seats).unwrap(),
         pool: child_pool(),
         executor_threads: ExecutorThreads::new(2).unwrap(),
-        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
-            SCRIPTED_MAX_DRAIN_TIME_MS,
+        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+            SCRIPTED_MAX_DRAIN_TIME_MICROS,
         )
         .expect("a drain time"),
         database_step_connections: crate::worker::executor::protocol::DatabaseStepConnections::new(
@@ -184,8 +184,8 @@ pub(super) fn shared_thread_init(seats: u64) -> InitFrame {
     init_of(ChildKind::SharedThread(SharedThreadChild {
         seats: ThreadSeats::new(seats).unwrap(),
         pool: child_pool(),
-        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
-            SCRIPTED_MAX_DRAIN_TIME_MS,
+        max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+            SCRIPTED_MAX_DRAIN_TIME_MICROS,
         )
         .expect("a drain time"),
         database_step_connections: crate::worker::executor::protocol::DatabaseStepConnections::new(
@@ -437,21 +437,21 @@ pub(super) fn leftover_stuck(run: RunRef, value: u32) -> ChildFrame {
 pub(super) fn loop_blocked(culprit: LoopCulprit) -> ChildFrame {
     ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit,
-        blocked_ms: 5_100,
+        blocked_micros: 5_100_000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     })
 }
 
 pub(super) fn async_work(timeout: u64, grace: u64) -> SharedWork {
     SharedWork::AsyncTask {
-        timeout_ms: timeout_ms(timeout),
-        cancel_grace_ms: CancelGraceMs::new(grace).unwrap(),
+        timeout_micros: timeout_micros(timeout),
+        cancel_grace_micros: CancelGraceMicros::new(grace).unwrap(),
     }
 }
 
 pub(super) fn thread_work(timeout: u64) -> SharedWork {
     SharedWork::ThreadTask {
-        timeout_ms: timeout_ms(timeout),
+        timeout_micros: timeout_micros(timeout),
     }
 }
 
@@ -627,7 +627,7 @@ pub(crate) fn idle_child_recording_pid(pid_file: &Path) -> ChildCommand {
 /// The most `run_lease` frames that [`child_holding_its_first_run`] takes
 /// while it holds its run. The worker sends one per covered beat pass, and
 /// its beat passes are at least 1 s apart (the floor of
-/// `runner_heartbeat_interval_ms`), so this bound holds a run for at least
+/// `runner_heartbeat_interval_micros`), so this bound holds a run for at least
 /// 10 minutes: longer than every wait of the tests that use the child.
 const HELD_RUN_LEASE_FRAMES: usize = 600;
 

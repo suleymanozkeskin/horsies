@@ -1336,10 +1336,10 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
         })
         .collect();
     let now = fx.db_now().await;
-    let now_ms = now.timestamp_millis();
+    let now_micros = now.timestamp_millis();
     let mut plain_batch_items = Vec::with_capacity(62);
     for i in 0..62 {
-        let id = crate::core::history::identity::uuid7::mint_task_id_at(now_ms).unwrap();
+        let id = crate::core::history::identity::uuid7::mint_task_id_at(now_micros).unwrap();
         plain_batch_items.push(TaskSendItem {
             task_run_id: Some(id),
             task_name: "plain_task".to_owned(),
@@ -3021,9 +3021,9 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     // Part C: Lost multi-item batch commit reply -> opaque OutcomeUnknownTaskSendBatch text ->
     // repeat_task_send_batch confirms all 4 items with zero duplicates!
     let now_batch = fx.db_now().await;
-    let now_ms = now_batch.timestamp_millis();
+    let now_micros = now_batch.timestamp_millis();
     let batch_ids: Vec<Uuid> = (0..4)
-        .map(|_| crate::core::history::identity::uuid7::mint_task_id_at(now_ms).unwrap())
+        .map(|_| crate::core::history::identity::uuid7::mint_task_id_at(now_micros).unwrap())
         .collect();
     let batch_items: Vec<TaskSendItem> = (0..4)
         .map(|i| TaskSendItem {

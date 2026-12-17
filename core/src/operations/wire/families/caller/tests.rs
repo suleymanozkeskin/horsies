@@ -143,7 +143,7 @@ async fn a_wire_send_on_a_declared_app_database_is_queued_in_its_outbox() {
             "kind": "SEPARATE",
             "database_url": app_db.url(),
             "schema": "public",
-            "relay_wake": { "kind": "POLL", "every_ms": 100 },
+            "relay_wake": { "kind": "POLL", "every_micros": 100_000 },
         },
     }))
     .expect("the manifest reads");

@@ -1,6 +1,6 @@
 //! The content that version 6 adds: the run lease of the child. The run
 //! frames carry `run_lease`; the `run_lease` frame renews it. Pinned
-//! bytes, the bounds of `remaining_ms`, the refusals, and the named
+//! bytes, the bounds of `remaining_micros`, the refusals, and the named
 //! mismatch of a version-5 peer.
 
 use serde_json::{json, Value};
@@ -11,9 +11,9 @@ fn malformed_parent_value(meta: &Value, body: &[u8]) -> MalformedFrame {
     malformed_parent(&framed(&meta.to_string(), body))
 }
 
-fn lease_ms(milliseconds: u64) -> RunLease {
+fn lease_micros(micros: u64) -> RunLease {
     RunLease::Until {
-        remaining_ms: RunLeaseMs::new(milliseconds).unwrap(),
+        remaining_micros: RunLeaseMicros::new(micros).unwrap(),
     }
 }
 
@@ -61,7 +61,7 @@ fn shared_run_with(run_lease: RunLease) -> ParentFrame {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             work: SharedWork::ThreadTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
             },
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -110,7 +110,7 @@ fn shared_run_meta_without_lease() -> Value {
         "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "thread_task", "timeout_ms": 5000},
+        "work": {"kind": "thread_task", "timeout_micros": 5000000},
         "trace": {"kind": "no_carrier"},
     })
 }
@@ -141,7 +141,7 @@ fn a_version_five_ready_frame_is_a_protocol_mismatch() {
 #[test]
 fn the_run_frames_carry_their_run_lease() {
     assert_parent_bytes(
-        &run_with(lease_ms(25_000)),
+        &run_with(lease_micros(25_000_000)),
         &framed(
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
@@ -149,7 +149,7 @@ fn the_run_frames_carry_their_run_lease() {
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
                 r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"#,
-                r#""run_lease":{"kind":"until","remaining_ms":25000}}"#,
+                r#""run_lease":{"kind":"until","remaining_micros":25000000}}"#,
             ),
             b"{}",
         ),
@@ -163,7 +163,7 @@ fn the_run_frames_carry_their_run_lease() {
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
-                r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
+                r#""work":{"kind":"thread_task","timeout_micros":5000000},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
@@ -175,9 +175,9 @@ fn the_run_frames_carry_their_run_lease() {
 #[test]
 fn the_run_lease_frame_has_its_bytes() {
     assert_parent_bytes(
-        &ParentFrame::RunLease(lease_ms(149_250)),
+        &ParentFrame::RunLease(lease_micros(149_250_000)),
         &framed(
-            r#"{"kind":"run_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
+            r#"{"kind":"run_lease","lease":{"kind":"until","remaining_micros":149250000}}"#,
             b"",
         ),
     );
@@ -195,8 +195,8 @@ fn the_run_lease_frame_has_its_bytes() {
 #[test]
 fn the_bounds_of_the_lease_round_trip_in_each_frame() {
     for lease in [
-        lease_ms(0),
-        lease_ms(MAX_RUN_LEASE_MS),
+        lease_micros(0),
+        lease_micros(MAX_RUN_LEASE_MICROS),
         RunLease::NotEnforced,
     ] {
         for frame in [
@@ -214,13 +214,13 @@ fn the_bounds_of_the_lease_round_trip_in_each_frame() {
 /// threshold: no worker config gives a longer window.
 #[test]
 fn the_largest_lease_is_bounded_at_one_hour() {
-    assert_eq!(MAX_RUN_LEASE_MS, 3_600_000);
+    assert_eq!(MAX_RUN_LEASE_MICROS, 3_600_000_000);
 }
 
 #[test]
 fn a_lease_gives_the_time_it_leaves() {
     assert_eq!(
-        lease_ms(1_500).remaining(),
+        lease_micros(1_500_000).remaining(),
         Some(std::time::Duration::from_millis(1_500))
     );
     assert_eq!(RunLease::NotEnforced.remaining(), None);
@@ -245,7 +245,7 @@ fn a_run_frame_without_its_run_lease_is_refused() {
 /// `run_lease`) and in the renewal frame (key `lease`).
 #[test]
 fn each_malformed_run_lease_is_refused_with_its_field() {
-    let over = MAX_RUN_LEASE_MS + 1;
+    let over = MAX_RUN_LEASE_MICROS + 1;
     let cases = |key: &str| -> Vec<(Value, MalformedFrame)> {
         vec![
             (
@@ -265,25 +265,25 @@ fn each_malformed_run_lease_is_refused_with_its_field() {
             (
                 json!({"kind": "until"}),
                 MalformedFrame::MissingField {
-                    field: format!("{key}.remaining_ms"),
+                    field: format!("{key}.remaining_micros"),
                 },
             ),
             (
-                json!({"kind": "until", "remaining_ms": over}),
+                json!({"kind": "until", "remaining_micros": over}),
                 MalformedFrame::OutOfBounds {
-                    field: format!("{key}.remaining_ms"),
+                    field: format!("{key}.remaining_micros"),
                 },
             ),
             (
-                json!({"kind": "until", "remaining_ms": -1}),
+                json!({"kind": "until", "remaining_micros": -1}),
                 MalformedFrame::OutOfBounds {
-                    field: format!("{key}.remaining_ms"),
+                    field: format!("{key}.remaining_micros"),
                 },
             ),
             (
-                json!({"kind": "not_enforced", "remaining_ms": 5}),
+                json!({"kind": "not_enforced", "remaining_micros": 5}),
                 MalformedFrame::UnknownField {
-                    field: format!("{key}.remaining_ms"),
+                    field: format!("{key}.remaining_micros"),
                 },
             ),
         ]
@@ -309,7 +309,7 @@ fn each_malformed_run_lease_is_refused_with_its_field() {
 /// refused.
 #[test]
 fn a_run_lease_frame_with_a_body_or_another_field_is_refused() {
-    let lease = json!({"kind": "until", "remaining_ms": 1000});
+    let lease = json!({"kind": "until", "remaining_micros": 1_000_000});
     assert_eq!(
         malformed_parent_value(&json!({"kind": "run_lease", "lease": lease}), b"{}"),
         MalformedFrame::UnexpectedBody {

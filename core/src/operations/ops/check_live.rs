@@ -274,8 +274,8 @@ fn workload_of(definitions: &AppDefinitions) -> WorkerWorkloadKind {
 /// worker. Pure.
 fn wake_up_time_limit_of(worker: &CheckedWorker) -> WakeUpTimeLimit {
     match worker {
-        CheckedWorker::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
-            u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
+        CheckedWorker::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_micros(
+            manifest.recovery.wake_up_time_limit_micros.0.get(),
         )),
         CheckedWorker::NoWorker => WakeUpTimeLimit::NoWorker,
     }

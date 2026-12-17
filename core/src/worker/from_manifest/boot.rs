@@ -77,7 +77,7 @@ use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, NoticeForwarding,
-    PythonProgram, StartHookLimit, StartHookMs, StoredValueLimitBytes,
+    PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
@@ -183,9 +183,9 @@ pub(super) fn plan_of(
         connect,
         launch: launch_of(manifest, connection),
         claim_lease: claim_lease_of(manifest.claim.claim_lease, &recovery),
-        max_claim_renew_age: Duration::from_millis(u64::from(
-            manifest.claim.max_claim_renew_age_ms.0.get(),
-        )),
+        max_claim_renew_age: Duration::from_micros(
+            manifest.claim.max_claim_renew_age_micros.0.get(),
+        ),
         prefetch_buffer: manifest.claim.prefetch_buffer.0.get(),
         payload: manifest.payload.to_config(),
         workload: workload_of(definitions),
@@ -223,8 +223,8 @@ fn workload_of(definitions: &AppDefinitions) -> WorkerWorkloadKind {
 /// recovery lease. Pure.
 fn claim_lease_of(lease: ClaimLease, recovery: &RecoveryConfig) -> Duration {
     match lease {
-        ClaimLease::WorkerDefault => Duration::from_millis(recovery.claim_lease_ms),
-        ClaimLease::Milliseconds { ms } => Duration::from_millis(u64::from(ms.0.get())),
+        ClaimLease::WorkerDefault => Duration::from_micros(recovery.claim_lease_micros),
+        ClaimLease::Microseconds { micros } => Duration::from_micros(micros.0.get()),
     }
 }
 
@@ -290,15 +290,15 @@ fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLau
 /// both hold every time limit from 1 ms up. Pure.
 fn start_hook_of(hook: ChildStartHookManifest) -> StartHookLimit {
     match hook {
-        ChildStartHookManifest::StartHook { max_duration_ms } => {
-            match StartHookMs::new(max_duration_ms.non_zero().get()) {
-                Some(limit) => StartHookLimit::Within(limit),
-                None => panic!(
-                    "the manifest's start hook limit {} ms is outside the frame's bounds",
-                    max_duration_ms.non_zero()
-                ),
-            }
-        }
+        ChildStartHookManifest::StartHook {
+            max_duration_micros,
+        } => match StartHookMicros::new(max_duration_micros.non_zero().get()) {
+            Some(limit) => StartHookLimit::Within(limit),
+            None => panic!(
+                "the manifest's start hook limit {} microseconds is outside the frame's bounds",
+                max_duration_micros.non_zero()
+            ),
+        },
         ChildStartHookManifest::NoStartHook => StartHookLimit::NoStartHook,
     }
 }
@@ -1024,9 +1024,9 @@ fn serving_parts_of(
         notices: running.notices,
         handler: running.handler,
         drain_timeout: profile.drain_timeout.get(),
-        recovery_every: Duration::from_millis(context.plan.recovery.check_interval_ms),
-        snapshot_every: Duration::from_millis(
-            context.plan.recovery.worker_state_snapshot_interval_ms,
+        recovery_every: Duration::from_micros(context.plan.recovery.check_interval_micros),
+        snapshot_every: Duration::from_micros(
+            context.plan.recovery.worker_state_snapshot_interval_micros,
         ),
         snapshot_facts: super::snapshots::StaticFacts::of_process(
             &context.plan.selected.name,

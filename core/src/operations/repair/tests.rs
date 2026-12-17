@@ -101,7 +101,7 @@ impl Bounded {
 
 fn bound(milliseconds: u32) -> Bounded {
     Bounded {
-        bound: GiveUpAfter::from_millis(milliseconds),
+        bound: GiveUpAfter::from_micros(u64::from(milliseconds) * 1_000),
         counts: RepairCounts::default(),
     }
 }
@@ -565,7 +565,7 @@ async fn sent_under(steps: Vec<Step>) -> (TaskSendFixture, Uuid, Arc<FaultScript
     let script = FaultScript::new(steps, lost);
     let counts = RepairCounts::default();
     let within = CallBound {
-        bound: GiveUpAfter::from_millis(10_000),
+        bound: GiveUpAfter::from_micros(10_000_000),
         started: Instant::now(),
         counts: &counts,
     };

@@ -59,7 +59,7 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
             input: TaskInputText::new(r#"{"x":1}"#.to_owned()),
         },
         run_lease: RunLease::Until {
-            remaining_ms: RunLeaseMs::new(15_000).unwrap(),
+            remaining_micros: RunLeaseMicros::new(15_000_000).unwrap(),
         },
     };
     let encoded_run = encode_parent_frame(&run).unwrap().to_bytes();
@@ -82,8 +82,8 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             work: SharedWork::AsyncTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
-                cancel_grace_ms: CancelGraceMs::new(2_000).unwrap(),
+                timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
+                cancel_grace_micros: CancelGraceMicros::new(2_000_000).unwrap(),
             },
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new(r#"{"y":2}"#.to_owned()),
