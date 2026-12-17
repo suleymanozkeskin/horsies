@@ -743,12 +743,12 @@ mod tests {
 
     #[derive(Debug, Serialize, Deserialize)]
     struct Report {
-        outcomes: Vec<NodeValue<crate::outcomes::NodeOutcome<String, NoError>>>,
+        outcomes: Vec<crate::graph::NodeOutcomeValue<String, NoError>>,
     }
 
     #[derive(Debug, Serialize, Deserialize)]
     struct Judge {
-        verdict: NodeValue<crate::outcomes::NodeOutcome<String, NoError>>,
+        verdict: crate::graph::NodeOutcomeValue<String, NoError>,
     }
 
     fn specs() -> CallSpecs {

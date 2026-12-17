@@ -8,7 +8,7 @@ use crate::context::{ChildStepEndHookInput, SignalReceived, StepEndHookInput, Wa
 use crate::definitions::{EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value};
 use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, PlaceholderOf, OutcomePlaceholderMarker};
 use crate::graph_build::{GraphBuilderInner, JoinData, JoinRuleData};
-use crate::outcomes::NodeOutcome;
+use crate::outcomes::{NodeOutcome, StepError};
 use crate::runs::{Origin, RunRef};
 use crate::sealed::Sealed;
 
@@ -60,39 +60,91 @@ impl<T: serde::Serialize> serde::Serialize for NodeValue<T> {
     }
 }
 
-/// The value that horsies put in the input before the node ran. A node value of a value (`NodeValue<T>`) arrives as
-/// the value itself. A node value of an outcome (`NodeValue<NodeOutcome<..>>`) arrives as the core's outcome JSON
-/// (`{"kind": "ok" | "err" | "cancelled" | "skipped" | "released", ...}`); `Result` reads it through its serde form
-/// `{"Ok": ..}` / `{"Err": ..}`, whose `Err` content `StepError` reads in the outcome form. So the value is tried as
-/// it is first, and an outcome object that does not read as `T` is tried again in the `Result` form.
-// Why not a sealed trait that picks the form by `T`: `impl<T: Deserialize> Form for T` and an impl for
-// `Result<V, StepError<..>>` overlap, because serde (a foreign crate) may add an impl for `Result<_, StepError<_, _>>`
-// (rustc E0119).
+/// The value that horsies put in the input before the node ran: the value itself, read as `T`. A node value never
+/// reads an outcome: the outcome of a node has its own type, [`NodeOutcomeValue`], so the form comes from the type and
+/// no decoder guesses it.
 impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let raw = serde_json::Value::deserialize(deserializer)?;
-        let as_value = serde_json::from_value::<T>(raw.clone());
-        let value = match (as_value, result_form_of_outcome(&raw)) {
-            (Ok(value), _) => value,
-            (Err(error), None) => return Err(D::Error::custom(error)),
-            (Err(value_error), Some(tagged)) => serde_json::from_value::<T>(tagged).map_err(|outcome_error| {
-                D::Error::custom(format!(
-                    "the node value reads neither as its value ({value_error}) nor as an outcome ({outcome_error})"
-                ))
-            })?,
-        };
+        let value = T::deserialize(deserializer)?;
         Ok(NodeValue { form: NodeValueForm::Real(value) })
     }
 }
 
-/// The core's outcome JSON in the tagged form of `Result`, or `None` when `raw` is no outcome object.
-fn result_form_of_outcome(raw: &serde_json::Value) -> Option<serde_json::Value> {
-    let kind = raw.as_object()?.get("kind")?.as_str()?;
-    match kind {
-        "ok" => Some(serde_json::json!({ "Ok": raw.get("value")? })),
-        "err" | "cancelled" | "skipped" | "released" => Some(serde_json::json!({ "Err": raw })),
-        _ => None,
+/// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). The builder puts a
+/// stand-in here, and horsies puts the core's outcome JSON here before the later node runs
+/// (`{"kind": "ok" | "err" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own, not
+/// `NodeValue<NodeOutcome<..>>`: a `Result` reads only the `{"Ok": ..}` / `{"Err": ..}` form of serde, and a decoder
+/// that tries one form and then the other guesses.
+// v10 decision (lead 2026-12-17, (1)): the form of a node value comes from the type. Stub change: `WorkNode::outcome`
+// and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of `NodeValue<NodeOutcome<T, E, N>>`.
+#[derive(Debug, Clone)]
+pub struct NodeOutcomeValue<T, E, N = NodeEndReason> {
+    form: NodeOutcomeValueForm<T, E, N>,
+}
+
+#[derive(Debug, Clone)]
+enum NodeOutcomeValueForm<T, E, N> {
+    StandIn { builder_id: u64, step_seq: i32, of: PlaceholderOf },
+    Real(NodeOutcome<T, E, N>),
+}
+
+impl<T, E, N> NodeOutcomeValue<T, E, N> {
+    fn stand_in(builder_id: u64, step_seq: i32) -> NodeOutcomeValue<T, E, N> {
+        NodeOutcomeValue { form: NodeOutcomeValueForm::StandIn { builder_id, step_seq, of: PlaceholderOf::Outcome } }
+    }
+
+    /// The real outcome, in the body of the later node. A stand-in has no outcome: using it outside a node input is a
+    /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
+    pub fn into_inner(self) -> NodeOutcome<T, E, N> {
+        match self.form {
+            NodeOutcomeValueForm::Real(outcome) => outcome,
+            NodeOutcomeValueForm::StandIn { .. } => crate::link::defect(
+                "NodeOutcomeValue::into_inner".to_owned(),
+                "NODE_VALUE_USED_OUTSIDE_INPUT: a stand-in of a node outcome has no outcome; it is only for a field of a node input"
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+/// A stand-in writes the marker that the graph build reads back; a real outcome writes as the core's outcome JSON.
+impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Serialize
+    for NodeOutcomeValue<T, E, N>
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.form {
+            NodeOutcomeValueForm::Real(Ok(value)) => {
+                serde_json::json!({ "kind": "ok", "value": value }).serialize(serializer)
+            }
+            NodeOutcomeValueForm::Real(Err(error)) => error.serialize(serializer),
+            NodeOutcomeValueForm::StandIn { builder_id, step_seq, of } => {
+                let marker = OutcomePlaceholderMarker { builder_id: *builder_id, step_seq: *step_seq, of: *of };
+                serde_json::json!({ OUTCOME_PLACEHOLDER_KEY: marker }).serialize(serializer)
+            }
+        }
+    }
+}
+
+/// Reads the core's outcome JSON. A `kind` that the core does not write is refused.
+impl<'de, T: serde::de::DeserializeOwned, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire>
+    serde::Deserialize<'de> for NodeOutcomeValue<T, E, N>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        let kind = raw.get("kind").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let outcome = match kind.as_deref() {
+            Some("ok") => {
+                let value = raw.get("value").cloned().ok_or_else(|| D::Error::custom("an `ok` outcome has no `value`"))?;
+                Ok(serde_json::from_value::<T>(value).map_err(D::Error::custom)?)
+            }
+            Some("err" | "cancelled" | "skipped" | "released") => {
+                Err(serde_json::from_value::<StepError<E, N>>(raw).map_err(D::Error::custom)?)
+            }
+            Some(other) => return Err(D::Error::custom(format!("the node outcome has the unknown kind `{other}`"))),
+            None => return Err(D::Error::custom("the node outcome has no `kind`")),
+        };
+        Ok(NodeOutcomeValue { form: NodeOutcomeValueForm::Real(outcome) })
     }
 }
 
@@ -122,8 +174,8 @@ impl<T, E, N> WorkNode<T, E, N> {
         NodeValue::stand_in(self.builder_id, self.step_seq, PlaceholderOf::Value)
     }
     /// A stand-in for the node's outcome, only for a field of another node's input.
-    pub fn outcome(&self) -> NodeValue<NodeOutcome<T, E, N>> {
-        NodeValue::stand_in(self.builder_id, self.step_seq, PlaceholderOf::Outcome)
+    pub fn outcome(&self) -> NodeOutcomeValue<T, E, N> {
+        NodeOutcomeValue::stand_in(self.builder_id, self.step_seq)
     }
 }
 
@@ -316,7 +368,7 @@ impl QuorumOf {
 }
 
 /// Stand-ins for the outcomes of `nodes`, in order, only for a field of another node's input.
-pub fn outcomes_of<T, E, N>(nodes: &[WorkNode<T, E, N>]) -> Vec<NodeValue<NodeOutcome<T, E, N>>> {
+pub fn outcomes_of<T, E, N>(nodes: &[WorkNode<T, E, N>]) -> Vec<NodeOutcomeValue<T, E, N>> {
     nodes.iter().map(WorkNode::outcome).collect()
 }
 
@@ -516,7 +568,7 @@ mod node_value_tests {
         }
     }
 
-    type Outcome = NodeValue<NodeOutcome<u32, Declined>>;
+    type Outcome = NodeOutcomeValue<u32, Declined>;
 
     fn read(text: &str) -> Result<Outcome, serde_json::Error> {
         serde_json::from_str::<Outcome>(text)
@@ -569,14 +621,23 @@ mod node_value_tests {
     fn a_node_value_of_an_outcome_refuses_an_object_that_is_no_outcome() {
         register_error::<Declined>();
         let refused = read(r#"{"kind":"unknown"}"#).expect_err("refused");
-        assert!(refused.to_string().contains("kind") || !refused.to_string().is_empty());
+        assert!(refused.to_string().contains("unknown kind"), "{refused}");
+        let refused = read(r#"{"Ok":7}"#).expect_err("the serde form of Result is no outcome");
+        assert!(refused.to_string().contains("no `kind`"), "{refused}");
+    }
+
+    #[test]
+    fn a_node_value_of_a_value_never_reads_an_outcome_form() {
+        // A value that does not read as `T` is refused; it is not read again in another form.
+        let refused = serde_json::from_str::<NodeValue<u32>>(r#"{"kind":"ok","value":7}"#).expect_err("refused");
+        assert!(!refused.to_string().is_empty());
     }
 
     #[test]
     fn a_real_outcome_writes_and_reads_back_as_the_same_outcome() {
         register_error::<Declined>();
         let error = Declined::CardDeclined { reason: "no funds".into() };
-        let written = serde_json::to_string(&NodeValue { form: NodeValueForm::Real(Err::<u32, StepError<Declined, NodeEndReason>>(StepError::Failed(error.clone()))) })
+        let written = serde_json::to_string(&Outcome { form: NodeOutcomeValueForm::Real(Err(StepError::Failed(error.clone()))) })
             .expect("writes");
         match read(&written).expect("reads").into_inner() {
             Err(StepError::Failed(found)) => assert_eq!(found, error),
