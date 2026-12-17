@@ -265,6 +265,31 @@ pub enum ContractDefect {
     RelayedCallFailedInParent,
 }
 
+/// Why the core cannot say that the transaction of the caller is aborted
+/// after a failed call: what the abort statement gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AbortNotConfirmed {
+    /// The abort statement could not be built.
+    StatementNotBuilt,
+    /// The abort statement ran to its end: the transaction is still open.
+    StatementSucceeded,
+    /// The driver failed the statement with no answer of the server (no
+    /// SQLSTATE, a malformed one, or an error of the driver itself): the
+    /// transaction may be open.
+    NoServerAnswer,
+}
+
+impl AbortNotConfirmed {
+    /// The words of the cause, for the text of the defect. Pure.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::StatementNotBuilt => "the abort statement could not be built",
+            Self::StatementSucceeded => "the abort statement ran to its end",
+            Self::NoServerAnswer => "the abort statement got no answer of the server",
+        }
+    }
+}
+
 /// A programmer defect or a failure that no catalog names. Never returned:
 /// raised as a panic payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,6 +350,10 @@ pub enum DefectCause {
     TestRuntimeRecoveryFailed,
     /// The core panicked with a payload that is not a horsies defect.
     CorePanicked { message: BoundedText },
+    /// A failed call in the caller's transaction could not be made to leave
+    /// the transaction able only to roll back: the commit of the caller could
+    /// store a half.
+    CallerTransactionNotAborted { cause: AbortNotConfirmed },
 }
 
 /// The catalog of the defect causes, as the variant names of [`DefectCause`].
@@ -380,6 +409,9 @@ pub enum DefectCauseCode {
     TestRuntimeRecoveryFailed,
     /// The core panicked with a payload that is not a horsies defect.
     CorePanicked,
+    /// A failed call in the caller's transaction could not be made to leave
+    /// the transaction able only to roll back.
+    CallerTransactionNotAborted,
 }
 
 impl DefectCause {
@@ -414,6 +446,9 @@ impl DefectCause {
             Self::HostCallbackTimedOut => DefectCauseCode::HostCallbackTimedOut,
             Self::TestRuntimeRecoveryFailed => DefectCauseCode::TestRuntimeRecoveryFailed,
             Self::CorePanicked { .. } => DefectCauseCode::CorePanicked,
+            Self::CallerTransactionNotAborted { .. } => {
+                DefectCauseCode::CallerTransactionNotAborted
+            }
         }
     }
 
@@ -444,6 +479,7 @@ impl DefectCause {
             Self::HostCallbackTimedOut => "a host callback did not return within its bound".to_owned(),
             Self::TestRuntimeRecoveryFailed => "the test runtime could not recover after a crash".to_owned(),
             Self::CorePanicked { message } => format!("the core panicked with a payload that is not a horsies defect: {}", message.as_str()),
+            Self::CallerTransactionNotAborted { cause } => format!("a failed call in the caller's transaction could not leave the transaction able only to roll back: {}", cause.words()),
         }
     }
 }

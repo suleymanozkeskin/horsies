@@ -21,7 +21,7 @@ use super::statements::{
     CHILDREN_OF, LIVE_TASK_RUNS, NOT_COMPLETED_WORKFLOW_RUNS, STEPS_OF, TASK_RERUNS, TASK_RUNS,
     WORKFLOW_RERUNS, WORKFLOW_RUNS,
 };
-use super::summary::{decode_summary, RunState, RunSummary};
+use super::summary::{decode_summary, RunForm, RunState, RunSummary};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::FeedPositionText;
@@ -648,6 +648,8 @@ async fn quarantined(
         .into_iter()
         .map(|run| RunSummary {
             subject: RunSubject::WorkflowRun(run.run.workflow_run_id),
+            form: RunForm::of_workflow(run.form),
+            pause_reason: run.pause_reason,
             retention_class_id: run.run.retention_class_id,
             name: run.workflow_name,
             workflow_version: Some(run.version),

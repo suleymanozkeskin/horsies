@@ -10,7 +10,7 @@ use std::sync::Arc;
 use horsies_core::check::{check_client, ClientInputs, InvalidConfig};
 use horsies_core::client::{CancellationToken, ClientCore, ClientFamily, WorkerChoice};
 use horsies_core::host::{child_command, AppCode};
-use horsies_core::operations::wire::families::reads::MaxWaitRefused;
+use horsies_core::operations::wire::scalars::LengthRefused;
 use horsies_core::operations::wire::scalars::{IntegerOutsideRange, UserJsonRefused};
 use horsies_core::refusal::Refusal;
 use horsies_core::testing::TestRuntimeError;
@@ -49,7 +49,7 @@ pub enum LifeFailure {
     #[error("a user value of a call is refused at its constructor: {0}")]
     UserValue(#[from] UserJsonRefused),
     #[error("the bound of a wait is refused at its constructor: {0}")]
-    Wait(#[from] MaxWaitRefused),
+    Wait(#[from] LengthRefused),
 }
 
 impl LifeFailure {

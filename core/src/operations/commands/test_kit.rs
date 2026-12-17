@@ -125,7 +125,7 @@ impl TestFaultHooks for LostReplyHooks {
         match armed.iter().position(|candidate| *candidate == call) {
             Some(index) => {
                 armed.remove(index);
-                LostReplyArm::Armed
+                LostReplyArm::ArmedForNextTry
             }
             None => LostReplyArm::NotArmed,
         }

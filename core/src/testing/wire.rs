@@ -1,5 +1,6 @@
 //! The wire form of the test runtime operations that a binding calls:
-//! `clock_advance`, `clock_now`, `crash_at`, `lose_next_reply`, `step`,
+//! `clock_advance`, `clock_now`, `crash_at`, `lose_next_reply`,
+//! `lose_reply_until_give_up`, `step`,
 //! `run_until_idle` and `lose_worker`.
 //!
 //! The form is the one of the client operations: JSON metadata
@@ -13,7 +14,7 @@
 //!   Unix epoch;
 //! - `step`: whether a step ran (a boolean);
 //! - `run_until_idle`: the step count (an integer);
-//! - `crash_at`, `lose_next_reply`, `lose_worker`: `null`.
+//! - `crash_at`, `lose_next_reply`, `lose_reply_until_give_up`, `lose_worker`: `null`.
 //!
 //! A request member outside its bound is a defect of the client library
 //! (`CallShapeRefused`), except `by` of `clock_advance`, whose zero is the
@@ -59,6 +60,7 @@ pub enum TestOperation {
     ClockNow,
     CrashAt,
     LoseNextReply,
+    LoseReplyUntilGiveUp,
     Step,
     RunUntilIdle,
     LoseWorker,
@@ -66,11 +68,12 @@ pub enum TestOperation {
 
 impl TestOperation {
     /// Every operation, in the order of the v9 test runtime.
-    pub const ALL: [TestOperation; 7] = [
+    pub const ALL: [TestOperation; 8] = [
         TestOperation::ClockAdvance,
         TestOperation::ClockNow,
         TestOperation::CrashAt,
         TestOperation::LoseNextReply,
+        TestOperation::LoseReplyUntilGiveUp,
         TestOperation::Step,
         TestOperation::RunUntilIdle,
         TestOperation::LoseWorker,
@@ -83,6 +86,7 @@ impl TestOperation {
             TestOperation::ClockNow => "clock_now",
             TestOperation::CrashAt => "crash_at",
             TestOperation::LoseNextReply => "lose_next_reply",
+            TestOperation::LoseReplyUntilGiveUp => "lose_reply_until_give_up",
             TestOperation::Step => "step",
             TestOperation::RunUntilIdle => "run_until_idle",
             TestOperation::LoseWorker => "lose_worker",
@@ -214,6 +218,15 @@ impl TestRuntime {
                     raise_read(read_or_raise(args.member("call")).shape(ShapeCause::VariantUnknown))
                 };
                 self.lose_next_reply(call);
+                Ok(answered(Value::Null))
+            }
+            TestOperation::LoseReplyUntilGiveUp => {
+                read_or_raise(args.only_members(&["call"]));
+                let text = text_of(args, "call");
+                let Some(call) = call_of_text(text) else {
+                    raise_read(read_or_raise(args.member("call")).shape(ShapeCause::VariantUnknown))
+                };
+                self.lose_reply_until_give_up(call);
                 Ok(answered(Value::Null))
             }
             TestOperation::Step => {

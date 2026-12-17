@@ -67,6 +67,7 @@ static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
                    coalesce(tn.name, wf.name) AS name, v.version AS version, \
                    coalesce(t.sent_at, w.started_at) AS sent_at, q.state AS task_live_state, \
                    e.outcome AS task_end_outcome, w.state AS wf_state, \
+                   wf.form AS form, w.pause_reason AS pause_reason, \
                    w.quarantine_reason AS q_reason, w.quarantine_event_seq AS q_event_seq, \
                    w.quarantined_at AS q_at, w.quarantine_detail AS q_detail, \
                    d.key_digest AS key_digest \

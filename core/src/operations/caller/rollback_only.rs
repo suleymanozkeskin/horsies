@@ -28,7 +28,9 @@ use crate::core::history::rerun::{
     SqlStateOf,
 };
 use crate::db::{TypedStatement, IN_FAILED_SQL_TRANSACTION};
-use crate::refusal::RefusalSubject;
+use crate::refusal::{
+    AbortNotConfirmed, DefectCause, DefectSubject, HorsiesDefect, RefusalSubject,
+};
 
 /// The statement that fails on purpose.
 const ABORT_STATEMENT: TypedStatement =
@@ -43,7 +45,9 @@ const ABORT_COLUMNS: &[CallerColumn] = &[CallerColumn {
 /// The SQLSTATE of the division by zero that the statement raises.
 const DIVISION_BY_ZERO: &str = "22012";
 
-/// Where the caller's transaction is after the failed call.
+/// Where the caller's transaction is after the failed call. Every variant
+/// is a confirmed abort: a transaction that is not confirmed is the defect
+/// `CallerTransactionNotAborted`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RollbackOnly {
     /// The statement failed with a division by zero: the transaction is
@@ -52,11 +56,12 @@ pub(crate) enum RollbackOnly {
     /// The transaction was aborted before: the failed call was a statement
     /// error of PostgreSQL.
     AbortedBefore,
+    /// The server answered the statement with another error. PostgreSQL
+    /// aborts a transaction block on any server error.
+    AbortedByServerError(SqlStateOf),
     /// The connection of the transaction is gone: the server rolls the
     /// transaction back.
     ConnectionGone,
-    /// The core cannot say that the transaction is aborted.
-    NotConfirmed(NotConfirmed),
 }
 
 /// Why the abort of the caller's transaction is not confirmed.
@@ -66,26 +71,37 @@ pub(crate) enum NotConfirmed {
     StatementNotBuilt(CallerStatementRefused),
     /// The statement gave a result: the transaction is still open.
     StatementSucceeded,
-    /// The driver failed the statement and its SQLSTATE is neither of the two
-    /// that prove the aborted state, so the transaction may be open.
-    OtherDriverFailure(SqlStateOf),
+    /// The driver failed the statement and the server gave no answer that
+    /// proves the aborted state: the transaction may be open.
+    NoServerAnswer(SqlStateOf),
+}
+
+impl NotConfirmed {
+    /// The cause of the defect that this raises. Pure.
+    const fn defect_cause(&self) -> AbortNotConfirmed {
+        match self {
+            Self::StatementNotBuilt(_) => AbortNotConfirmed::StatementNotBuilt,
+            Self::StatementSucceeded => AbortNotConfirmed::StatementSucceeded,
+            Self::NoServerAnswer(_) => AbortNotConfirmed::NoServerAnswer,
+        }
+    }
 }
 
 /// What the driver error of the abort statement says about the transaction.
-/// Pure.
-fn rollback_only_of(state: SqlStateOf) -> RollbackOnly {
+/// Any server error confirms the abort; an error with no server answer does
+/// not. Pure.
+fn rollback_only_of(state: SqlStateOf) -> Result<RollbackOnly, NotConfirmed> {
     match state {
-        SqlStateOf::Database(code) => match code.as_str() {
+        SqlStateOf::Database(code) => Ok(match code.as_str() {
             DIVISION_BY_ZERO => RollbackOnly::AbortedByStatement,
             IN_FAILED_SQL_TRANSACTION => RollbackOnly::AbortedBefore,
-            _ => RollbackOnly::NotConfirmed(NotConfirmed::OtherDriverFailure(state)),
-        },
-        SqlStateOf::ConnectionLost => RollbackOnly::ConnectionGone,
-        SqlStateOf::DatabaseCodeAbsent
-        | SqlStateOf::DatabaseCodeMalformed
-        | SqlStateOf::NotADatabaseError => {
-            RollbackOnly::NotConfirmed(NotConfirmed::OtherDriverFailure(state))
+            _ => RollbackOnly::AbortedByServerError(state),
+        }),
+        SqlStateOf::ConnectionLost => Ok(RollbackOnly::ConnectionGone),
+        SqlStateOf::DatabaseCodeAbsent | SqlStateOf::DatabaseCodeMalformed => {
+            Ok(RollbackOnly::AbortedByServerError(state))
         }
+        SqlStateOf::NotADatabaseError => Err(NotConfirmed::NoServerAnswer(state)),
     }
 }
 
@@ -93,38 +109,45 @@ fn rollback_only_of(state: SqlStateOf) -> RollbackOnly {
 /// The call's own refusal stays the answer; this only changes the state of
 /// the transaction. It commits nothing and rolls nothing back.
 ///
-/// An outcome that is not confirmed is logged as an error with the subject
-/// and the cause: the transaction may be able to commit.
+/// Errors: [`NotConfirmed`] when the statement was not built, gave a result,
+/// or failed with no answer of the server: the transaction may be able to
+/// commit.
 pub(crate) async fn make_rollback_only<T: CallerTransaction>(
     caller: &mut T,
-    subject: &RefusalSubject,
-) -> RollbackOnly {
-    let statement = match CallerStatement::new(&ABORT_STATEMENT, Vec::new(), ABORT_COLUMNS) {
-        Ok(statement) => statement,
-        Err(refused) => {
-            return log_unconfirmed(subject, NotConfirmed::StatementNotBuilt(refused));
-        }
-    };
+) -> Result<RollbackOnly, NotConfirmed> {
+    let statement = CallerStatement::new(&ABORT_STATEMENT, Vec::new(), ABORT_COLUMNS)
+        .map_err(NotConfirmed::StatementNotBuilt)?;
     match caller.run(&statement).await {
-        Ok(_result) => log_unconfirmed(subject, NotConfirmed::StatementSucceeded),
-        Err(error) => match rollback_only_of(T::sql_state(&error)) {
-            RollbackOnly::NotConfirmed(cause) => log_unconfirmed(subject, cause),
-            RollbackOnly::AbortedByStatement => RollbackOnly::AbortedByStatement,
-            RollbackOnly::AbortedBefore => RollbackOnly::AbortedBefore,
-            RollbackOnly::ConnectionGone => RollbackOnly::ConnectionGone,
-        },
+        Ok(_result) => Err(NotConfirmed::StatementSucceeded),
+        Err(error) => rollback_only_of(T::sql_state(&error)),
     }
 }
 
-/// Logs a transaction that the core could not abort, and answers it.
-fn log_unconfirmed(subject: &RefusalSubject, cause: NotConfirmed) -> RollbackOnly {
-    tracing::error!(
-        call = ?subject.call,
-        target = ?subject.target,
-        cause = ?cause,
-        "the caller transaction of a failed call is not confirmed as rollback only"
-    );
-    RollbackOnly::NotConfirmed(cause)
+/// Makes the caller's transaction able only to roll back after the call at
+/// `subject` failed, or raises the defect `CallerTransactionNotAborted` with
+/// the call as its subject.
+pub(crate) async fn end_failed_call<T: CallerTransaction>(
+    caller: &mut T,
+    subject: &RefusalSubject,
+) -> RollbackOnly {
+    match make_rollback_only(caller).await {
+        Ok(confirmed) => confirmed,
+        Err(unconfirmed) => {
+            tracing::error!(
+                call = ?subject.call,
+                target = ?subject.target,
+                cause = ?unconfirmed,
+                "the caller transaction of a failed call is not confirmed as rollback only"
+            );
+            HorsiesDefect {
+                subject: DefectSubject::Call(subject.call),
+                cause: DefectCause::CallerTransactionNotAborted {
+                    cause: unconfirmed.defect_cause(),
+                },
+            }
+            .raise()
+        }
+    }
 }
 
 #[cfg(test)]

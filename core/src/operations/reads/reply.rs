@@ -34,7 +34,7 @@ pub struct WaitReply {
 }
 
 /// The refusals of `wait_reply`: the receiver was dropped by retention, the
-/// reply value is erased, `max_wait` is zero, or the database could not serve
+/// reply value is erased, `max_wait` is out of range, or the database could not serve
 /// the call.
 const WAIT_REPLY_REFUSALS: &[RefusalCode] = refusal_set![
     TRANSIENT_CODES,

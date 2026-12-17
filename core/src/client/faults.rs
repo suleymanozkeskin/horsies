@@ -62,8 +62,12 @@ pub enum CrashOr<A> {
 pub enum LostReplyArm {
     /// No lost reply is armed for the call.
     NotArmed,
-    /// A lost reply was armed for the call and is taken: it fires now.
-    Armed,
+    /// A lost reply for the next reply of the call was armed and is taken:
+    /// it fires now, once.
+    ArmedForNextTry,
+    /// A lost reply for every reply of the call until it gives up is armed:
+    /// it fires now and stays armed until the call ends.
+    ArmedUntilGiveUp,
 }
 
 /// Why a test runtime could not recover after a crash.
@@ -88,6 +92,13 @@ pub trait TestFaultHooks: sealed::Sealed + Send + Sync {
 
     /// Takes the lost reply armed for `call`, if one is armed.
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm;
+
+    /// Ends the lost reply of every try that was armed for `call`: the call
+    /// ended. An arm for the next reply only is gone by then. The default
+    /// holds none.
+    fn end_of_call(&self, call: CallName) {
+        let _ = call;
+    }
 
     /// Recovers the runtime as a new worker would, after a crash at `point`.
     fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_>;
@@ -120,6 +131,15 @@ impl fmt::Debug for FaultSeam {
 }
 
 impl FaultSeam {
+    /// Ends the lost reply of every try that was armed for `call`; nothing on
+    /// a production client.
+    pub fn end_of_call(&self, call: CallName) {
+        match self {
+            Self::Production => {}
+            Self::TestRuntime(hooks) => hooks.end_of_call(call),
+        }
+    }
+
     /// Takes the lost reply armed for `call`: never armed on a production
     /// client.
     pub fn take_lost_reply(&self, call: CallName) -> LostReplyArm {

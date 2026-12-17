@@ -18,7 +18,8 @@ use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
+    CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope,
+    HostLoopOnThread,
     LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
@@ -504,6 +505,7 @@ async fn a_call_with_its_own_bound_shorter_than_the_connect_answers_pool_wait_ti
             ProbeWait,
             CallForm::Async,
             ConnectWait::UpTo(Duration::from_millis(300)),
+            CallGiveUp::AppDefault,
         )
         .await
         .expect_err("the connect is slower than the bound");

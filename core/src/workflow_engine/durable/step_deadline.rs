@@ -75,7 +75,8 @@ pub(crate) fn resolve_step_deadline(
 
 /// The run deadline of a child workflow due at `due_at`. A named deadline on
 /// the call replaces the child version's run deadline (earlier or later); with
-/// `OfVersion`, the child takes the version's run deadline. Errors: a named
+/// `OfVersion`, the child takes the version's run deadline; with `NoDeadline`,
+/// it has none. Errors: a named
 /// deadline at or before `due_at`
 /// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
 pub(crate) fn resolve_child_deadline(
@@ -85,6 +86,7 @@ pub(crate) fn resolve_child_deadline(
 ) -> Result<Option<DateTime<Utc>>, InvalidDurableCall> {
     let instant = match deadline {
         WorkflowStartDeadline::OfVersion => return Ok(version_deadline.instant_after(due_at)),
+        WorkflowStartDeadline::NoDeadline => return Ok(None),
         WorkflowStartDeadline::At(instant) => Some(instant),
         WorkflowStartDeadline::AfterDue(duration) => ChronoDuration::from_std(duration)
             .ok()

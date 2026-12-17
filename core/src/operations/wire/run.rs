@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use crate::check::CheckedClient;
 use crate::client::{
-    AttemptAppFacts, AttemptHandle, CallForm, CallerTransaction, ClientCore, ConnectWait,
-    Connected, IdClock,
+    AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ClientCore,
+    ConnectWait, Connected, GiveUpAfter, IdClock,
 };
 use crate::operations::list::{caller_operation_of, client_operation_of};
 use crate::operations::prepare::refusal_at_prepare;
@@ -123,9 +123,10 @@ impl<'a> WireHost<'a> {
         operation: O,
         form: CallForm,
         wait: ConnectWait,
+        give_up: CallGiveUp,
     ) -> Result<O::Answer, Refusal> {
         match self {
-            WireHost::App(core) => core.run_waiting(operation, form, wait).await,
+            WireHost::App(core) => core.run_waiting(operation, form, wait, give_up).await,
             WireHost::Attempt { handle, .. } => operation.run_in_attempt(handle).await,
         }
     }
@@ -138,6 +139,8 @@ pub(crate) struct WireRequest<'a> {
     pub(crate) args: &'a Value,
     pub(crate) area: ValueArea<'a>,
     pub(crate) form: CallForm,
+    /// The bound that the call names for itself. An attempt's call has none.
+    pub(crate) give_up: CallGiveUp,
 }
 
 /// What one wire call in the caller's transaction carries into an operation.
@@ -247,7 +250,10 @@ pub(crate) async fn run_one<O: WireOperation>(
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let wait = O::connect_wait(&request);
     let operation = build_operation::<O>(call.host, request, call.form, wait).await?;
-    let answer = call.host.run(operation, call.form, wait).await?;
+    let answer = call
+        .host
+        .run(operation, call.form, wait, call.give_up)
+        .await?;
     Ok(encode_answer(&answer))
 }
 
@@ -435,21 +441,62 @@ pub(crate) fn parse_meta(meta: &[u8], maximum: usize) -> Meta {
     }
 }
 
+/// The member of the metadata of an app call that names the bound of the
+/// call, in whole microseconds.
+const GIVE_UP_AFTER_MEMBER: &str = "give_up_after";
+
 impl Meta {
     /// The members `op` and `args`. A metadata of another shape raises the
     /// defect `CallShapeRefused`.
     pub(crate) fn op_and_args(&self) -> (&str, &Value) {
-        let area = ValueArea::new(&[]);
-        let root = Reader::root(&self.document, area);
-        let op_args = (|| -> Result<(&str, &Value), ReadFailure> {
-            root.only_members(&["op", "args"])?;
+        let (op, args) = self.read_shape(&["op", "args"], |root| {
             let op = root.member("op")?;
             let text = op.text()?;
             let args = root.member("args")?;
             Ok((text, args.json()))
-        })();
-        match op_args {
-            Ok(pair) => pair,
+        });
+        (op, args)
+    }
+
+    /// The members `op` and `args`, and the bound that the call names for
+    /// itself (`give_up_after`, whole microseconds; missing or `null`: the
+    /// bound of the app). A metadata of another shape raises the defect
+    /// `CallShapeRefused`.
+    pub(crate) fn op_args_and_give_up(&self) -> (&str, &Value, CallGiveUp) {
+        let (op, args, give_up) =
+            self.read_shape(&["op", "args", GIVE_UP_AFTER_MEMBER], |root| {
+                let op = root.member("op")?;
+                let text = op.text()?;
+                let args = root.member("args")?;
+                let give_up = match root.optional_member(GIVE_UP_AFTER_MEMBER)? {
+                    None => CallGiveUp::AppDefault,
+                    Some(member) => match member.length_micros()? {
+                        Ok(micros) => CallGiveUp::Own(GiveUpAfter::from_micros(micros)),
+                        Err(_negative) => {
+                            return Err(member.shape(ShapeCause::IntegerOutsideWireRange))
+                        }
+                    },
+                };
+                Ok((text, args.json(), give_up))
+            });
+        (op, args, give_up)
+    }
+
+    /// Reads the members that `known` lists with `read`. A shape that does
+    /// not fit raises the defect `CallShapeRefused`.
+    fn read_shape<'a, T>(
+        &'a self,
+        known: &[&str],
+        read: impl FnOnce(&Reader<'a>) -> Result<T, ReadFailure>,
+    ) -> T {
+        let area = ValueArea::new(&[]);
+        let root = Reader::root(&self.document, area);
+        let read_all = || -> Result<T, ReadFailure> {
+            root.only_members(known)?;
+            read(&root)
+        };
+        match read_all() {
+            Ok(read) => read,
             Err(ReadFailure::Shape(shape)) => raise_shape(
                 None,
                 &ShapeRefused {
@@ -500,12 +547,13 @@ impl ClientCore {
     /// with a [`HorsiesDefect`] payload.
     pub async fn run_wire(&self, call: WireCall, form: CallForm) -> WireReply {
         let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
-        let (op, args) = meta.op_and_args();
+        let (op, args, give_up) = meta.op_args_and_give_up();
         let request = WireRequest {
             host: WireHost::App(self),
             args,
             area: ValueArea::new(&call.values),
             form,
+            give_up,
         };
         let result = match client_operation_of(op) {
             Some(name) => name.run(request).await,

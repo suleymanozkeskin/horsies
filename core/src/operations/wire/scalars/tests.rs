@@ -109,11 +109,13 @@ fn a_hand_built_user_value_that_is_not_json_is_refused_with_input_refused() {
 
 #[test]
 fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
-    let wait = MaxWait::new(Duration::ZERO).expect_err("a wait of zero");
-    assert_eq!(wait.invalid_call(), InvalidCallCode::DurationOutOfRange);
-    let read = read_refusal::<MaxWait>(&json!(0));
-    assert_eq!(read.code, wait.invalid_call());
-    assert_eq!(read.detail, format!("args: {wait}"));
+    let wait = MaxWait::new(Duration::from_nanos(1_500)).expect_err("a part below a microsecond");
+    assert_eq!(
+        wait.invalid_call(),
+        InvalidCallCode::DurationNotWholeMicroseconds
+    );
+    let read = read_refusal::<MaxWait>(&json!(-1));
+    assert_eq!(read.code, InvalidCallCode::DurationOutOfRange);
     let page = PageSize::new(0).expect_err("a page of 0 items");
     assert_eq!(page.invalid_call(), InvalidCallCode::CountOutOfRange);
     let after = OutputStartWire::after(1, -1).expect_err("a negative position");

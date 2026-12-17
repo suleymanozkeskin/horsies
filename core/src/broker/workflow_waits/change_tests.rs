@@ -514,9 +514,7 @@ async fn a_change_wait_answers_the_absence_of_a_run_and_refuses_a_zero_limit() {
     let zero = state_request(absent, ChangeAfter::NotSeenYet, Duration::ZERO);
     assert!(matches!(
         wait_now(&h, zero).await,
-        Err(ChangeWaitError::InvalidLimit(
-            WaitLimitRefused::ZeroDuration
-        ))
+        Ok(ChangeWaitOutcome::Absent { workflow_run_id, .. }) if workflow_run_id == absent
     ));
     h.teardown().await;
 }

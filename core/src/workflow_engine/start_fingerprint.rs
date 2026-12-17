@@ -44,6 +44,7 @@ pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem
             out.push(2);
             out.extend_from_slice(&duration.as_micros().to_be_bytes());
         }
+        WorkflowStartDeadline::NoDeadline => out.push(3),
     }
     match &item.declared_run_limit {
         None => out.push(0),

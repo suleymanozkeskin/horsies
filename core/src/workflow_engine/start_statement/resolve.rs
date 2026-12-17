@@ -44,6 +44,8 @@ pub(super) enum TimingDeadline {
     At(DateTime<Utc>),
     /// The run takes its version's run deadline after its due time.
     OfVersion,
+    /// The item chose no deadline: the run has none.
+    NoDeadline,
 }
 
 /// The deadline of a started run: the start's own deadline when it names one,
@@ -57,6 +59,7 @@ pub(super) fn run_deadline_of(
     match start {
         TimingDeadline::At(instant) => Some(instant),
         TimingDeadline::OfVersion => version.instant_after(due_at),
+        TimingDeadline::NoDeadline => None,
     }
 }
 
@@ -266,6 +269,7 @@ fn deadline_of(
     };
     match item.deadline {
         WorkflowStartDeadline::OfVersion => Ok(TimingDeadline::OfVersion),
+        WorkflowStartDeadline::NoDeadline => Ok(TimingDeadline::NoDeadline),
         WorkflowStartDeadline::At(instant) => match instant <= due_at {
             true => Err(not_after(instant)),
             false => Ok(TimingDeadline::At(instant)),

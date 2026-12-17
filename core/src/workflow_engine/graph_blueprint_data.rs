@@ -274,6 +274,7 @@ enum TaskDeadlineData {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 enum ChildDeadlineData {
     OfVersion,
+    NoDeadline,
     At { instant: DateTime<Utc> },
     AfterDue { micros: u64 },
 }
@@ -633,6 +634,7 @@ impl ChildDeadlineData {
     fn into_deadline(self) -> WorkflowStartDeadline {
         match self {
             Self::OfVersion => WorkflowStartDeadline::OfVersion,
+            Self::NoDeadline => WorkflowStartDeadline::NoDeadline,
             Self::At { instant } => WorkflowStartDeadline::At(instant),
             Self::AfterDue { micros } => {
                 WorkflowStartDeadline::AfterDue(Duration::from_micros(micros))
