@@ -169,7 +169,9 @@ macro_rules! reason_set {
 
 mod blocking_forms;
 mod bodies;
+mod calls;
 mod checks;
+mod child;
 mod client;
 mod compile;
 mod code_sets;
@@ -185,6 +187,7 @@ mod outcomes;
 mod reasons;
 mod refusal_map;
 mod registry;
+mod run_ops;
 mod runs;
 mod testing;
 mod wire;
@@ -220,7 +223,11 @@ pub(crate) mod sealed {
 
     /// The parts of a start call. The trait is unnameable outside the crate.
     pub trait StartCallData {
+        /// The ref type of the run that the call starts.
+        type RunOf: crate::RunRef;
         fn start_parts(&self) -> StartParts<'_>;
+        /// The ref of the run `id` of this call, with the readers of its types.
+        fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
     }
 
     pub trait LimitSource<In> {

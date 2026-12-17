@@ -7,12 +7,17 @@
 //! `Err(reason)`: `Client::create`, `serve`, `horsies::check`. The blocking client is [`crate::blocking::Client`].
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
+
+use crate::link::Link;
+use crate::registry::{CallSpecs, Registry};
 
 use crate::definitions::{
     Cap, DefinitionRef, Definitions, HorsiesError, Once, PublishedValue, Schedule, SignalCall, StartCall, TaskCall,
     Value,
 };
+use crate::run_ops::{RepeatOps, RunOps};
 use crate::outcomes::{
     EncodedWorkflowRunRef, DeferredSendKeyed, DeferredSendBatchKeyed, DeferredStartKeyed, DeferredStartBatchKeyed,
     DeferredRerunKeyed, HeldCall,
@@ -1166,7 +1171,7 @@ impl RunFilter {
 /// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
 #[derive(Debug, Clone)]
 pub struct Schedules {
-    client: (),
+    shared: Arc<ClientShared>,
 }
 
 impl Schedules {
@@ -1218,7 +1223,7 @@ impl Schedules {
 /// Queues at run time.
 #[derive(Debug, Clone)]
 pub struct Queues {
-    client: (),
+    shared: Arc<ClientShared>,
 }
 
 impl Queues {
@@ -1251,7 +1256,7 @@ pub enum LimitKey<'a> {
 /// Run limits at run time.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    client: (),
+    shared: Arc<ClientShared>,
 }
 
 impl Limits {
@@ -1282,7 +1287,7 @@ impl Limits {
 /// The event feed: every run event in transaction order, for registered readers.
 #[derive(Debug, Clone)]
 pub struct Feed {
-    client: (),
+    shared: Arc<ClientShared>,
 }
 
 impl Feed {
@@ -1322,7 +1327,7 @@ impl WebUi {
 /// Operator, monitoring and deploy calls.
 #[derive(Debug, Clone)]
 pub struct Ops {
-    client: (),
+    shared: Arc<ClientShared>,
 }
 
 impl Ops {
@@ -1380,6 +1385,7 @@ impl Ops {
 // "above 0".
 #[derive(Debug)]
 pub struct Client {
+    pub(crate) shared: Arc<ClientShared>,
     schedules: Schedules,
     queues: Queues,
     limits: Limits,
@@ -1387,21 +1393,113 @@ pub struct Client {
     ops: Ops,
 }
 
+/// What a client and its sub-surfaces share: the link to the core, the definitions and the host state.
+pub(crate) struct ClientShared {
+    pub(crate) link: Link,
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) specs: Arc<CallSpecs>,
+    pub(crate) host: Arc<HostState>,
+    /// The bound that a call of this client repairs a lost reply within (`None`: the default of the core).
+    // WAITS FOR CORE (in-call repair and `give_up_after`): the core takes no bound yet, so the value is kept here.
+    pub(crate) give_up_after: Option<Duration>,
+}
+
+impl std::fmt::Debug for ClientShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientShared")
+    }
+}
+
+/// The state of the host that all clients made by `with_give_up_after` share.
+pub(crate) struct HostState {
+    pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
+    notice_handlers: std::sync::Mutex<horsies_core::host::EventHandlerSet>,
+    pending_child: std::sync::Mutex<Option<crate::child::PendingChild>>,
+}
+
+impl HostState {
+    fn new(pending_child: Option<crate::child::PendingChild>) -> HostState {
+        HostState {
+            notice_counter: std::sync::atomic::AtomicUsize::new(0),
+            notice_handlers: std::sync::Mutex::new(horsies_core::host::EventHandlerSet::new()),
+            pending_child: std::sync::Mutex::new(pending_child),
+        }
+    }
+
+    pub(crate) fn take_pending_child(&self) -> Option<crate::child::PendingChild> {
+        self.pending_child.lock().unwrap_or_else(|poison| poison.into_inner()).take()
+    }
+
+    pub(crate) fn take_notice_handlers(&self) -> horsies_core::host::EventHandlerSet {
+        let mut guard = self.notice_handlers.lock().unwrap_or_else(|poison| poison.into_inner());
+        std::mem::replace(&mut *guard, horsies_core::host::EventHandlerSet::new())
+    }
+
+    pub(crate) fn with_notice_handlers<R>(&self, body: impl FnOnce(&mut horsies_core::host::EventHandlerSet) -> R) -> R {
+        let mut guard = self.notice_handlers.lock().unwrap_or_else(|poison| poison.into_inner());
+        body(&mut guard)
+    }
+
+    pub(crate) fn serve_started(&self) -> bool {
+        self.pending_child.lock().unwrap_or_else(|poison| poison.into_inner()).is_none()
+    }
+}
+
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        unimplemented!("API v10 design crate")
+        Client::create_in_form(definitions, &config, horsies_core::client::CallForm::Async)
+    }
+    /// The client of `definitions` and `config`, whose calls have the form `form`.
+    pub(crate) fn create_in_form(
+        definitions: Definitions,
+        config: &Config,
+        form: horsies_core::client::CallForm,
+    ) -> Result<Client, InvalidConfig> {
+        let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
+        let checked = crate::checks::check_config(definitions.registry(), config)?;
+        let core = Arc::new(horsies_core::client::ClientCore::create(checked));
+        let registry = Arc::new(definitions.into_registry());
+        let specs = registry.call_specs();
+        Ok(Client::over(Arc::new(ClientShared {
+            link: Link::new(core, form),
+            registry,
+            specs,
+            host: Arc::new(HostState::new(pending_child)),
+            give_up_after: None,
+        })))
+    }
+
+    /// The client over `shared`, with its sub-surfaces.
+    pub(crate) fn over(shared: Arc<ClientShared>) -> Client {
+        Client {
+            schedules: Schedules { shared: Arc::clone(&shared) },
+            queues: Queues { shared: Arc::clone(&shared) },
+            limits: Limits { shared: Arc::clone(&shared) },
+            feed: Feed { shared: Arc::clone(&shared) },
+            ops: Ops { shared: Arc::clone(&shared) },
+            shared,
+        }
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
     /// cannot wait for I/O).
     pub async fn close(self) {
-        unimplemented!("API v10 design crate")
+        let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }
     /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
     // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        unimplemented!("API v10 design crate")
+        if bound.is_zero() {
+            crate::link::defect("with_give_up_after".to_owned(), "the bound is above 0".to_owned());
+        }
+        Client::over(Arc::new(ClientShared {
+            link: self.shared.link.clone(),
+            registry: Arc::clone(&self.shared.registry),
+            specs: Arc::clone(&self.shared.specs),
+            host: Arc::clone(&self.shared.host),
+            give_up_after: Some(bound),
+        }))
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -1423,7 +1521,7 @@ impl Client {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::send(self, call).await
     }
     /// Sends one task run guarded by an idempotency key.
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -1431,25 +1529,25 @@ impl Client {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::send_keyed(self, call, key).await
     }
     /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::send_batch(self, calls).await
     }
     /// Sends 1 to 1,000 keyed task runs of one task in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::send_batch_keyed(self, items).await
     }
     /// Starts one workflow run (a durable function or a graph).
     pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::start(self, call).await
     }
     /// Starts one workflow run guarded by an idempotency key.
     pub async fn start_keyed<S: StartCall>(
@@ -1457,18 +1555,18 @@ impl Client {
         call: S,
         key: Once,
     ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::start_keyed(self, call, key).await
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::start_batch(self, calls).await
     }
     /// Starts 1 to 1,000 keyed runs of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::start_batch_keyed(self, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1476,7 +1574,7 @@ impl Client {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::signal(self, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1485,11 +1583,11 @@ impl Client {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::signal_or_start(self, call, key, signal).await
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
     pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<Rerun<R>, RerunError<R, R::RerunReason>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::rerun(self, source, reason).await
     }
     pub async fn rerun_keyed<R: RunRef>(
         &self,
@@ -1497,12 +1595,12 @@ impl Client {
         key: Once,
         reason: &str,
     ) -> Result<KeyedRerun<R>, RerunError<R, R::KeyedRerunReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::rerun_keyed(self, source, key, reason).await
     }
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
     /// makes the same request now.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        unimplemented!("API v10 design crate")
+        maybe.repeat_with(self).await
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
@@ -1716,7 +1814,7 @@ impl Client {
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
     /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
     pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
-        unimplemented!("API v10 design crate")
+        crate::calls::serve(self).await
     }
 }
 

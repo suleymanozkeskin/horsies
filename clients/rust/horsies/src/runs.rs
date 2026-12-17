@@ -225,7 +225,7 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
 
 /// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`],
 /// [`DurableRunRef`] and [`GraphRunRef`] only.
-pub trait RunRef: Sealed + Clone + fmt::Debug {
+pub trait RunRef: Sealed + crate::run_ops::RunOps + Clone + fmt::Debug + Send + Sync {
     type Id: fmt::Display + fmt::Debug + Clone;
     type Input;
     type Output;
@@ -248,11 +248,11 @@ pub trait RunRef: Sealed + Clone + fmt::Debug {
     /// The reasons of a `cancel` of a durable body (recorded).
     type RecordedCancelReason: Reason;
     /// The reasons of `NotRerun`: `TaskRerunReason` or `WorkflowRerunReason`.
-    type RerunReason: Reason;
+    type RerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `NotRerun` of a keyed rerun: `KeyedTaskRerunReason` or `KeyedWorkflowRerunReason`.
-    type KeyedRerunReason: Reason;
+    type KeyedRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `NotRerun` of a `repeat` of a lost rerun.
-    type RepeatRerunReason: Reason;
+    type RepeatRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of an unkeyed rerun in a caller transaction (written in it).
     type TransactionRerunReason: Reason;
     /// The reasons of `ChangeOf::end` of this run (a task run can run inside a wake-up).
@@ -528,6 +528,21 @@ impl<In, T, E> TaskRunRef<In, T, E> {
     pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
         self.codec
     }
+
+    pub(crate) fn run_id(&self) -> RunId {
+        RunId::Task(self.id.clone())
+    }
+
+    /// A ref of the same task, with the same readers, for the task run `id`. A workflow run id is a defect.
+    pub(crate) fn with_run_id(&self, id: &RunId) -> TaskRunRef<In, T, E> {
+        match id {
+            RunId::Task(id) => TaskRunRef { id: id.clone(), task_name: self.task_name.clone(), codec: self.codec, types: PhantomData },
+            RunId::Workflow(id) => crate::link::defect(
+                "run ref".to_owned(),
+                format!("the workflow run {id} was given to a ref of the task {}", self.task_name),
+            ),
+        }
+    }
 }
 
 impl<In, T, E> TaskRunRef<In, T, E> {
@@ -557,6 +572,27 @@ impl<In, T, E> DurableRunRef<In, T, E> {
     pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
         self.codec
     }
+
+    pub(crate) fn run_id(&self) -> RunId {
+        RunId::Workflow(self.id.clone())
+    }
+
+    /// A ref of the same durable function, with the same readers, for the workflow run `id`.
+    pub(crate) fn with_run_id(&self, id: &RunId) -> DurableRunRef<In, T, E> {
+        match id {
+            RunId::Workflow(id) => DurableRunRef {
+                id: id.clone(),
+                workflow_name: self.workflow_name.clone(),
+                workflow_version: self.workflow_version,
+                codec: self.codec,
+                types: PhantomData,
+            },
+            RunId::Task(id) => crate::link::defect(
+                "run ref".to_owned(),
+                format!("the task run {id} was given to a ref of the workflow {}", self.workflow_name),
+            ),
+        }
+    }
 }
 
 impl<In, T, E> DurableRunRef<In, T, E> {
@@ -581,6 +617,27 @@ impl<In, T> GraphRunRef<In, T> {
 
     pub(crate) fn codec(&self) -> RefCodec<In, T, NoError> {
         self.codec
+    }
+
+    pub(crate) fn run_id(&self) -> RunId {
+        RunId::Workflow(self.id.clone())
+    }
+
+    /// A ref of the same graph, with the same readers, for the workflow run `id`.
+    pub(crate) fn with_run_id(&self, id: &RunId) -> GraphRunRef<In, T> {
+        match id {
+            RunId::Workflow(id) => GraphRunRef {
+                id: id.clone(),
+                workflow_name: self.workflow_name.clone(),
+                workflow_version: self.workflow_version,
+                codec: self.codec,
+                types: PhantomData,
+            },
+            RunId::Task(id) => crate::link::defect(
+                "run ref".to_owned(),
+                format!("the task run {id} was given to a ref of the workflow {}", self.workflow_name),
+            ),
+        }
     }
 }
 
