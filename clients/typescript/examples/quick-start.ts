@@ -2,7 +2,6 @@ import {
   Definitions,
   defineTask,
   Duration,
-  Execution,
   h,
   Horsies,
   implement,
@@ -16,11 +15,10 @@ const defaultQueue = Queue("default", { priority: 50 });
 
 export const greetTask = defineTask({
   name: "greet",
-  signature: {
-    input: h.object({ name: h.string() }),
-    output: h.object({ message: h.string() }),
-  },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  input: h.object({ name: h.string() }),
+  output: h.object({ message: h.string() }),
+  execution: "SHARED_ASYNC",
+  queue: defaultQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),

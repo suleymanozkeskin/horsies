@@ -274,13 +274,13 @@ export interface NativeNoticeAnswer {
 }
 
 export interface NativeHostCallbacks {
-  readonly taskBody?: ((callId: bigint, arg: NativeTaskInvocation) => void) | null;
-  readonly dbStepBody?: ((callId: bigint, arg: NativeDbStepInvocation) => void) | null;
-  readonly durableBody?: ((callId: bigint, arg: NativeDurableInvocation) => void) | null;
-  readonly graphBuilder?: ((callId: bigint, arg: NativeGraphInvocation) => void) | null;
-  readonly childStartHook?: ((callId: bigint, arg: NativeChildHookInvocation) => void) | null;
-  readonly valueCodec?: ((callId: bigint, arg: NativeCodecArg) => void) | null;
-  readonly typeCheck?: ((callId: bigint, arg: NativeTypeCheckArg) => void) | null;
+  readonly taskBody?: (callId: bigint, arg: NativeTaskInvocation) => void;
+  readonly dbStepBody?: (callId: bigint, arg: NativeDbStepInvocation) => void;
+  readonly durableBody?: (callId: bigint, arg: NativeDurableInvocation) => void;
+  readonly graphBuilder?: (callId: bigint, arg: NativeGraphInvocation) => void;
+  readonly childStartHook?: (callId: bigint, arg: NativeChildHookInvocation) => void;
+  readonly valueCodec?: (callId: bigint, arg: NativeCodecArg) => void;
+  readonly typeCheck?: (callId: bigint, arg: NativeTypeCheckArg) => void;
 }
 
 export interface NativeCoreAttempt {

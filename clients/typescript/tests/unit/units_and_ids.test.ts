@@ -8,10 +8,9 @@ import {
   defineDurableFunction,
   defineTask,
   Duration,
-  Execution,
   FeedPosition,
   h,
-  OutcomeUnknown,
+  parseLostCall,
   PageCursor,
   QuarantineId,
   Queue,
@@ -20,9 +19,9 @@ import {
   TaskRunId,
   TaskRunRef,
   WorkerId,
-  WorkflowExecution,
   WorkflowRunId,
-  WorkflowRunRef,
+  DurableRunRef,
+  GraphRunRef,
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
 import {
@@ -57,34 +56,35 @@ describe("Duration unit constructors and validation", () => {
     const hr = Duration.hours(1);
     const day = Duration.days(7);
 
-    assert.equal(zero.milliseconds, 0);
-    assert.equal(ms.milliseconds, 250);
-    assert.equal(sec.milliseconds, 5_000);
-    assert.equal(halfSec.milliseconds, 1_500);
-    assert.equal(min.milliseconds, 120_000);
-    assert.equal(hr.milliseconds, 3_600_000);
-    assert.equal(day.milliseconds, 604_800_000);
+    assert.equal(zero.microseconds, 0);
+    assert.equal(ms.microseconds, 250_000);
+    assert.equal(sec.microseconds, 5_000_000);
+    assert.equal(halfSec.microseconds, 1_500_000);
+    assert.equal(min.microseconds, 120_000_000);
+    assert.equal(hr.microseconds, 3_600_000_000);
+    assert.equal(day.microseconds, 604_800_000_000);
     assert.ok(Object.isFrozen(sec));
 
-    assert.equal(durationToMicros(sec), 5_000_000);
-    assert.equal(durationFromMicros(42_999).milliseconds, 42.999);
-    assert.equal(durationToMicros(durationFromMicros(42_999)), 42_999);
+    assert.equal(durationToMicros(sec, "input"), 5_000_000);
+    assert.equal(durationFromMicros(42_999).microseconds, 42_999);
+    assert.equal(durationToMicros(durationFromMicros(42_999), "input"), 42_999);
   });
 
   it("holds a length with a part below one millisecond as whole microseconds", () => {
-    assert.equal(durationToMicros(Duration.milliseconds(1.5)), 1_500);
-    assert.equal(durationToMicros(Duration.milliseconds(0.1)), 100);
-    assert.equal(Duration.milliseconds(1.5).milliseconds, 1.5);
+    assert.equal(durationToMicros(Duration.milliseconds(1.5), "input"), 1_500);
+    assert.equal(durationToMicros(Duration.milliseconds(0.1), "input"), 100);
+    assert.equal(Duration.milliseconds(1.5).microseconds, 1_500);
   });
 
   it("answers a part below one microsecond with DURATION_NOT_WHOLE_MICROSECONDS, not a RangeError", () => {
     const fine = Duration.milliseconds(0.0005);
 
     assert.throws(
-      () => durationToMicros(fine),
+      () => durationToMicros(fine, "input"),
       (error: Error) =>
         error instanceof DurationNotWholeMicroseconds &&
         error.code === "DURATION_NOT_WHOLE_MICROSECONDS" &&
+        error.field === "input" &&
         !(error instanceof RangeError),
     );
   });
@@ -100,13 +100,16 @@ describe("Duration unit constructors and validation", () => {
   });
 
   it("builds a length with a part below one microsecond without a RangeError", () => {
+    assert.doesNotThrow(() => Duration.microseconds(1.5));
+    assert.doesNotThrow(() => Duration.microseconds(-0.25));
     assert.doesNotThrow(() => Duration.milliseconds(-0.0005));
     assert.doesNotThrow(() => Duration.seconds(0.0000005));
+    assert.equal(Duration.microseconds(7).microseconds, 7);
   });
 
   it("rejects values outside safe integer microsecond range with RangeError", () => {
-    assert.throws(() => Duration.milliseconds(Number.MAX_SAFE_INTEGER), RangeError);
-    assert.throws(() => Duration.milliseconds(-Number.MAX_SAFE_INTEGER), RangeError);
+    assert.throws(() => Duration.microseconds(Number.MAX_SAFE_INTEGER + 1), RangeError);
+    assert.throws(() => Duration.microseconds(-(Number.MAX_SAFE_INTEGER + 1)), RangeError);
     assert.throws(() => Duration.days(1e12), RangeError);
   });
 
@@ -114,8 +117,8 @@ describe("Duration unit constructors and validation", () => {
     const negMs = Duration.milliseconds(-1);
     const negSec = Duration.seconds(-5);
 
-    assert.equal(negMs.milliseconds, -1);
-    assert.equal(negSec.milliseconds, -5_000);
+    assert.equal(negMs.microseconds, -1_000);
+    assert.equal(negSec.microseconds, -5_000_000);
   });
 });
 
@@ -170,40 +173,42 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.ok(formattedTaskRunId.startsWith("tr_"));
     const parsed = TaskRunId.parse(formattedTaskRunId);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.kind, "TASK_RUN_ID");
     assert.equal(parsed.value.toText(), formattedTaskRunId);
 
     const malformed = TaskRunId.parse("tr_not_valid!!!");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.kind, "INVALID_CALL");
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.kind, "INVALID_CALL");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = TaskRunId.parse(formattedWorkflowRunId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.kind, "INVALID_CALL");
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.kind, "INVALID_CALL");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips WorkflowRunId and rejects malformed or wrong-kind text", () => {
     assert.ok(formattedWorkflowRunId.startsWith("wr_"));
     const parsed = WorkflowRunId.parse(formattedWorkflowRunId);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.kind, "WORKFLOW_RUN_ID");
     assert.equal(parsed.value.toText(), formattedWorkflowRunId);
 
     const malformed = WorkflowRunId.parse("not-a-workflow-id");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = WorkflowRunId.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips QuarantineId (with and without workflow run) and rejects malformed/wrong kind", () => {
@@ -212,41 +217,41 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     const p1 = QuarantineId.parse(formattedQuarantineId);
 
-    assert.equal(p1.ok, true);
+    assert.equal(p1.kind, "OK");
     assert.equal(p1.value.toText(), formattedQuarantineId);
 
     const p2 = QuarantineId.parse(formattedQuarantineIdNoRun);
 
-    assert.equal(p2.ok, true);
+    assert.equal(p2.kind, "OK");
     assert.equal(p2.value.toText(), formattedQuarantineIdNoRun);
 
     const malformed = QuarantineId.parse("qr_bad");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = QuarantineId.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips WorkerId and rejects malformed or wrong-kind text", () => {
     assert.ok(formattedWorkerId.startsWith("wk_"));
     const parsed = WorkerId.parse(formattedWorkerId);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.toText(), formattedWorkerId);
 
     const malformed = WorkerId.parse("wk_!!!");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = WorkerId.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips FeedPosition (EVENT and END_OF_GROUP) and rejects malformed/wrong kind", () => {
@@ -255,103 +260,103 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     const p1 = FeedPosition.parse(formattedFeedPosEvent);
 
-    assert.equal(p1.ok, true);
+    assert.equal(p1.kind, "OK");
     assert.equal(p1.value.toText(), formattedFeedPosEvent);
 
     const p2 = FeedPosition.parse(formattedFeedPosEnd);
 
-    assert.equal(p2.ok, true);
+    assert.equal(p2.kind, "OK");
     assert.equal(p2.value.toText(), formattedFeedPosEnd);
 
     const malformed = FeedPosition.parse("fp_corrupt");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = FeedPosition.parse(formattedWorkerId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips ChangeToken and rejects malformed or wrong-kind text", () => {
     const parsed = ChangeToken.parse(sampleChangeToken);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.toText(), sampleChangeToken);
 
     const malformed = ChangeToken.parse("ct_broken");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = ChangeToken.parse(samplePageCursor);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips PageCursor and rejects malformed or wrong-kind text", () => {
     const parsed = PageCursor.parse(samplePageCursor);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.toText(), samplePageCursor);
 
     const malformed = PageCursor.parse("pc_broken");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = PageCursor.parse(sampleChangeToken);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips DeferredCall and rejects malformed or wrong-kind text", () => {
     const parsed = DeferredCall.parse(sampleDeferredCall);
 
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.value.kind, "DEFERRED_CALL");
+    assert.equal(parsed.kind, "OK");
+    assert.throws(() => parsed.value.kind, /names no verb/);
     assert.equal(parsed.value.toText(), sampleDeferredCall);
 
     const malformed = DeferredCall.parse("dc_broken");
 
-    assert.equal(malformed.ok, false);
-    assert.equal(malformed.code, "TEXT_FORM_MALFORMED");
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = DeferredCall.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
-  it("round-trips OutcomeUnknown.parse and typed parseLostSend / parseLostStart subtag checks", () => {
-    const parsed = OutcomeUnknown.parse(sampleOutcomeUnknownTaskSend);
+  it("round-trips parseLostCall and typed parseLostSend / parseLostStart subtag checks", () => {
+    const parsed = parseLostCall(sampleOutcomeUnknownTaskSend);
 
-    assert.equal(parsed.ok, true);
-    assert.equal(parsed.value.kind, "OUTCOME_UNKNOWN");
-    assert.equal(parsed.value.retry, "ONLY_AS_REPEAT");
+    assert.equal(parsed.kind, "OK");
+    assert.equal(parsed.value.kind, "MAYBE_SENT");
+    assert.equal(parsed.value.reason.retry, "ONLY_AS_REPEAT");
     assert.equal(parsed.value.toText(), sampleOutcomeUnknownTaskSend);
 
-    const badSubtag = OutcomeUnknown.parse(
+    const badSubtag = parseLostCall(
       encodeOpaqueTextForm("ou_", 2, 9, Uint8Array.from([99])),
     );
 
-    assert.equal(badSubtag.ok, false);
-    assert.equal(badSubtag.code, "TEXT_FORM_MALFORMED");
+    assert.equal(badSubtag.kind, "ERR");
+    assert.equal(badSubtag.error.code, "TEXT_FORM_MALFORMED");
 
-    const wrongKind = OutcomeUnknown.parse(formattedTaskRunId);
+    const wrongKind = parseLostCall(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
-    assert.equal(wrongKind.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
 
     const queue = Queue("default", { priority: 1 });
 
     const taskDef = defineTask({
       name: "demo_task",
-      signature: { input: h.none(), output: h.none() },
-      execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
       timeout: Duration.seconds(30),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -360,46 +365,50 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     const wfDef = defineDurableFunction({
       name: "demo_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(queue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", queue: queue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
 
     const lostSendOk = taskDef.parseLostSend(sampleOutcomeUnknownTaskSend);
 
-    assert.equal(lostSendOk.ok, true);
+    assert.equal(lostSendOk.kind, "OK");
     assert.equal(lostSendOk.value.toText(), sampleOutcomeUnknownTaskSend);
 
     const lostSendWrongSubtag = taskDef.parseLostSend(sampleOutcomeUnknownWorkflowStart);
 
-    assert.equal(lostSendWrongSubtag.ok, false);
-    assert.equal(lostSendWrongSubtag.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(lostSendWrongSubtag.kind, "ERR");
+    assert.equal(lostSendWrongSubtag.error.code, "TEXT_OF_ANOTHER_KIND");
 
     const lostStartOk = wfDef.parseLostStart(sampleOutcomeUnknownWorkflowStart);
 
-    assert.equal(lostStartOk.ok, true);
+    assert.equal(lostStartOk.kind, "OK");
     assert.equal(lostStartOk.value.toText(), sampleOutcomeUnknownWorkflowStart);
 
     const lostStartWrongSubtag = wfDef.parseLostStart(sampleOutcomeUnknownTaskSend);
 
-    assert.equal(lostStartWrongSubtag.ok, false);
-    assert.equal(lostStartWrongSubtag.code, "TEXT_OF_ANOTHER_KIND");
+    assert.equal(lostStartWrongSubtag.kind, "ERR");
+    assert.equal(lostStartWrongSubtag.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("constructs untyped and typed TaskRunRef / WorkflowRunRef from parsed IDs", () => {
     const taskId = TaskRunId.parse(formattedTaskRunId);
     const wfId = WorkflowRunId.parse(formattedWorkflowRunId);
 
-    assert.equal(taskId.ok, true);
-    assert.equal(wfId.ok, true);
+    assert.equal(taskId.kind, "OK");
+    assert.equal(wfId.kind, "OK");
 
     const untypedTaskRef = TaskRunRef.ofId(taskId.value);
 
     assert.equal(untypedTaskRef.id.toText(), formattedTaskRunId);
     assert.equal(untypedTaskRef.taskName, "");
 
-    const untypedWfRef = WorkflowRunRef.ofId(wfId.value);
+    const untypedWfRef = DurableRunRef.ofId(wfId.value);
+    const untypedGraphRef = GraphRunRef.ofId(wfId.value);
+
+    assert.equal(untypedWfRef.form, "DURABLE_FUNCTION");
+    assert.equal(untypedGraphRef.form, "GRAPH");
 
     assert.equal(untypedWfRef.id.toText(), formattedWorkflowRunId);
     assert.equal(untypedWfRef.workflowName, "");
@@ -409,8 +418,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     const taskDef = defineTask({
       name: "ref_task",
-      signature: { input: h.string(), output: h.int() },
-      execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+      input: h.string(), output: h.int(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(1),
@@ -419,8 +428,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     const wfDef = defineDurableFunction({
       name: "ref_wf",
       version: 3,
-      signature: { input: h.string(), output: h.int() },
-      execution: WorkflowExecution.sharedAsync(queue),
+      input: h.string(), output: h.int(),
+      execution: "SHARED_ASYNC", queue: queue,
       deadline: Duration.minutes(5),
       retention: Retention.days(1),
     });

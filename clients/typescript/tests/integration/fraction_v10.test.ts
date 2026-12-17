@@ -1,0 +1,160 @@
+// A length of time with a part below one microsecond is refused as the `InvalidCall` outcome of the call, in every
+// call family that takes one: the caller transaction, a durable body (`ctx`), the schedules and the feed.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { Client } from "pg";
+
+import {
+  Definitions,
+  Duration,
+  Queue,
+  SchedulePattern,
+  TestRuntime,
+  defineDurableFunction,
+  defineTask,
+  h,
+  implement,
+  ok,
+} from "horsies";
+
+import { assertOk } from "../support/outcomes.ts";
+import { withTempDatabase } from "../support/pg.ts";
+
+const QUEUE = Queue("fraction_q", { priority: 50 });
+const FRACTION = Duration.microseconds(0.5);
+
+const work = defineTask({
+  name: "fraction_work",
+  input: h.object({ tag: h.string() }),
+  output: h.object({ tag: h.string() }),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  queue: QUEUE,
+});
+
+const sender = defineDurableFunction({
+  name: "fraction_sender",
+  version: 1,
+  input: h.object({ tag: h.string() }),
+  output: h.object({ sendKind: h.string(), sendCode: h.string(), sendField: h.string() }),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+  queue: QUEUE,
+});
+
+const DEFINITIONS = Definitions({
+  tasks: [implement(work, async (_attempt, input) => ok({ tag: input.tag }))],
+  workflows: [
+    implement(sender, async (ctx, input) => {
+      const sent = await ctx.send(work, { tag: input.tag }, { delay: FRACTION });
+
+      return ok({
+        sendKind: sent.kind,
+        sendCode: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? sent.reason.code : "",
+        sendField: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? sent.reason.field : "",
+      });
+    }),
+  ],
+});
+
+async function withRuntime(label: string, body: (rt: TestRuntime, dbUrl: string) => Promise<void>): Promise<void> {
+  await withTempDatabase(label, async (dbUrl) => {
+    const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url: dbUrl }));
+
+    try {
+      await body(rt, dbUrl);
+    } finally {
+      await rt.close();
+    }
+  });
+}
+
+describe("a length with a part below one microsecond, in the other call families", () => {
+  test("a caller transaction call answers NOT_SENT with InvalidCall", async () => {
+    await withRuntime("fraction_tx", async (rt, dbUrl) => {
+      const pg = new Client({ connectionString: dbUrl });
+      await pg.connect();
+
+      try {
+        let sendField = "no InvalidCall";
+
+        const committed = await rt.app.inTransaction(pg, async (tx) => {
+          const sent = await tx.send(work, { tag: "a" }, { delay: FRACTION });
+
+          if (sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL") {
+            sendField = sent.reason.field;
+          }
+
+          return sent;
+        });
+
+        assert.equal(committed.kind, "ROLLED_BACK");
+        assert.equal(sendField, "delay");
+      } finally {
+        await pg.end();
+      }
+    });
+  });
+
+  test("a durable body call answers NOT_SENT with InvalidCall", async () => {
+    await withRuntime("fraction_ctx", async (rt) => {
+      const started = assertOk(await rt.app.start(sender, { tag: "x" }));
+
+      assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+
+      const out = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
+
+      assert.deepEqual(out, { sendKind: "NOT_SENT", sendCode: "DURATION_NOT_WHOLE_MICROSECONDS", sendField: "delay" });
+    });
+  });
+
+  test("schedules.create and feed.register and feed.read answer InvalidCall", async () => {
+    await withRuntime("fraction_subs", async (rt) => {
+      const created = await rt.app.schedules.create({
+        name: "frac",
+        target: work,
+        input: { tag: "a" },
+        pattern: SchedulePattern.hourly({ minute: 0 }),
+        timezone: "UTC",
+        catchUp: 1,
+        reason: "fraction",
+        deadlineAfter: FRACTION,
+      });
+
+      assert.equal(created.kind, "NOT_CREATED");
+
+      if (created.kind === "NOT_CREATED") {
+        assert.equal(created.reason.kind, "INVALID_CALL");
+        assert.equal(created.reason.field, "deadlineAfter");
+      }
+
+      const position = await rt.app.feed.currentPosition();
+
+      assert.equal(position.kind, "FOUND");
+
+      if (position.kind !== "FOUND") {
+        return;
+      }
+
+      const registered = await rt.app.feed.register("r", { start: position.value, maxLag: FRACTION });
+
+      assert.equal(registered.kind, "NOT_REGISTERED");
+
+      if (registered.kind === "NOT_REGISTERED") {
+        assert.equal(registered.reason.kind, "INVALID_CALL");
+        assert.equal(registered.reason.field, "maxLag");
+      }
+
+      const read = await rt.app.feed.read("r", { after: position.value, maxWait: FRACTION });
+
+      assert.equal(read.kind, "NOT_READ");
+
+      if (read.kind === "NOT_READ") {
+        assert.equal(read.reason.kind, "INVALID_CALL");
+        assert.equal(read.reason.field, "maxWait");
+      }
+    });
+  });
+});

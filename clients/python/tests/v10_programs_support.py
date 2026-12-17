@@ -1,10 +1,10 @@
-"""In-memory fake outside clients and safe import harness for the six frozen v9 programs.
+"""In-memory fake outside clients and safe import harness for the six frozen v10 programs.
 
-The frozen programs under `api/v9/programs/` declare outside service clients as typed
+The frozen programs under `api/v10/programs/` declare outside service clients as typed
 module attributes without runtime implementations (`mailer: MailerClient`, etc.) and read
 `os.environ["DATABASE_URL"]` at `app.py` import time. This helper attaches deterministic
 in-memory fakes before importing each program's tasks/workflows/app without modifying any
-file under `api/v9/`.
+file under `api/v10/`.
 """
 
 from __future__ import annotations
@@ -15,21 +15,21 @@ import pathlib
 import sys
 from typing import Any
 
-V9_PROGRAMS_PY = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/programs/python'
+V10_PROGRAMS_PY = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python'
 )
-V9_ACME_SRC = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/programs/acme-billing/python/src'
+V10_ACME_SRC = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python/acme_billing/src'
 )
-V9_ACME_TESTS = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/programs/acme-billing/python/tests'
+V10_ACME_TESTS = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/programs/python/acme_billing/tests'
 )
 
 
-def ensure_v9_program_paths(*, database_url: str | None = None) -> None:
-    """Add frozen v9 program source trees to `sys.path`, disable bytecode writes, and seed `DATABASE_URL`."""
+def ensure_v10_program_paths(*, database_url: str | None = None) -> None:
+    """Add frozen v10 program source trees to `sys.path`, disable bytecode writes, and seed `DATABASE_URL`."""
     sys.dont_write_bytecode = True
-    for p in (V9_PROGRAMS_PY, V9_ACME_SRC, V9_ACME_TESTS):
+    for p in (V10_PROGRAMS_PY, V10_ACME_SRC, V10_ACME_TESTS):
         s = str(p)
         if s not in sys.path:
             sys.path.insert(0, s)
@@ -221,8 +221,8 @@ class FakeLedgerClient:
 
 
 def install_all_fake_clients(*, database_url: str | None = None) -> dict[str, Any]:
-    """Attach fake outside clients to every frozen v9 program `clients` module before task imports."""
-    ensure_v9_program_paths(database_url=database_url)
+    """Attach fake outside clients to every frozen v10 program `clients` module before task imports."""
+    ensure_v10_program_paths(database_url=database_url)
 
     qs_clients = importlib.import_module('quick_start.clients')
     if not hasattr(qs_clients, 'mailer'):

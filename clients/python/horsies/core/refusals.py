@@ -1,4 +1,4 @@
-"""Exhaustive decoder from core wire refusal records to v9 Refusal subclasses."""
+"""Decoder from core wire refusal records to v10 reasons, and to the wire answers that are outcomes in v10."""
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
@@ -6,31 +6,33 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from horsies._catalog.wire_common import RefusalRecord, WireDecodeError, decode_refusal_record
-from horsies._results import (
+from horsies._outcomes import Ok
+from horsies._reasons import (
     ApplyRefused,
-    AttemptLostClaim,
+    BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
+    CallerTransactionCode,
     CallerTransactionFailed,
     CallName,
     CancelRefusedTaskRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    DeployCode,
     DeployError,
     FeedGap,
     FeedPositionAheadOfReader,
     FeedReaderNotRegistered,
     FireTimeTakenByAnotherRun,
     GraphNotBuiltYet,
-    GraphRunRefusesEndRequest,
     HorsiesDefect,
     IdRangeClosed,
-    InlineStepHasNoOutput,
     InvalidCall,
-    KeyConflict,
+    InvalidCallCode,
     KeyRunEndedInsideWindow,
     KeyRunEndedKeyKeptForever,
     KeyRunEnding,
@@ -38,31 +40,24 @@ from horsies._results import (
     NameKind,
     NewSegmentWithOpenSteps,
     NotQuarantined,
-    Ok,
     OutcomeUnknowable,
-    OutcomeUnknown,
-    OutcomeUnknownCallAgain,
-    OutputAfterLimit,
     QuarantineNotCurrent,
-    Refusal,
-    RefusalCode,
-    RefusalSubject,
-    SchemaVersions,
+    Reason,
+    ReasonSubject,
     RepeatRefusedFirstCallNotCommitted,
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
+    RetryCondition,
     RunAlreadyEnded,
     RunDroppedByRetention,
-    RunEndKind,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
-    ScheduleNameTaken,
     ScheduleOwnedByCode,
     ScheduleWasRemoved,
-    SignalAlreadyReplied,
+    SchemaVersions,
     SignalBufferFull,
     SignalDedupKeyConflict,
     SignalRefusedWorkflowRunEnding,
@@ -71,11 +66,11 @@ from horsies._results import (
     StepNotRecordedYet,
     TaskRunIsStepOfWorkflowRun,
     TokenOfAnotherRun,
+    TransientCode,
     TransientError,
     ValueErased,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
-    VersionMoveOfGraphRun,
     WaitTargetRunsInsideWakeUp,
     WorkerAlreadyDeclaredDead,
     WorkerNotFound,
@@ -83,34 +78,73 @@ from horsies._results import (
 from horsies._runs import (
     FeedPosition,
     QuarantineId,
+    RunEndKind,
     TaskRunId,
     TaskRunStateCode,
     WorkflowRunId,
     WorkflowRunStateCode,
 )
 
+
+@dataclass(frozen=True)
+class KeyConflictWire:
+    """The key names a run made from another request (an outcome in v10, never a reason)."""
+
+    existing: TaskRunId | WorkflowRunId
+    subject: ReasonSubject
+    detail: str
+
+
+@dataclass(frozen=True)
+class ScheduleNameTakenWire:
+    """A schedule with this name exists with other settings (an outcome in v10, never a reason)."""
+
+    subject: ReasonSubject
+    detail: str
+
+
+@dataclass(frozen=True)
+class LostWriteWire:
+    """The reply of a write was lost. `text` is the stored form ('' when the call has none: a call to repeat by itself)."""
+
+    new_runs: tuple[TaskRunId | WorkflowRunId, ...]
+    text: str
+    retry: Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
+    subject: ReasonSubject
+    detail: str
+    decoder: Callable[[object, bool], Any] | None
+
+
+@dataclass(frozen=True)
+class NoV10ReasonWire:
+    """A wire refusal class that the v10 API has no reason for (its failure is recorded by the core, or the type system
+    forbids the call). `refusal_class` names it; the call that can meet it decides."""
+
+    refusal_class: str
+    subject: ReasonSubject
+    detail: str
+
+
+type WireRefusal = Reason | KeyConflictWire | ScheduleNameTakenWire | LostWriteWire | NoV10ReasonWire
+
+if TYPE_CHECKING:
+    from horsies._codes import ApplyRefusedDeploy, ApplyRefusedInvalid
+
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
-type _NoPayloadBuilder = Callable[[RefusalSubject, str], Refusal]
+type _NoPayloadBuilder = Callable[[ReasonSubject, str], Reason]
 
 _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
-    'GraphRunRefusesEndRequest': lambda s, d: GraphRunRefusesEndRequest(subject=s, detail=d),
-    'ScheduleNameTaken': lambda s, d: ScheduleNameTaken(subject=s, detail=d),
     'RunNotFound': lambda s, d: RunNotFound(subject=s, detail=d),
     'RunDroppedByRetention': lambda s, d: RunDroppedByRetention(subject=s, detail=d),
     'SignalRefusedWorkflowRunEnding': lambda s, d: SignalRefusedWorkflowRunEnding(subject=s, detail=d),
-    'AttemptLostClaim': lambda s, d: AttemptLostClaim(subject=s, detail=d),
-    'OutputAfterLimit': lambda s, d: OutputAfterLimit(subject=s, detail=d),
-    'InlineStepHasNoOutput': lambda s, d: InlineStepHasNoOutput(subject=s, detail=d),
     'ScheduleWasRemoved': lambda s, d: ScheduleWasRemoved(subject=s, detail=d),
     'RepeatRefusedFirstCallNotCommitted': lambda s, d: RepeatRefusedFirstCallNotCommitted(subject=s, detail=d),
     'RunNotFoundMayStillCommit': lambda s, d: RunNotFoundMayStillCommit(subject=s, detail=d),
     'CancelRefusedTaskRunning': lambda s, d: CancelRefusedTaskRunning(subject=s, detail=d),
-    'OutcomeUnknownCallAgain': lambda s, d: OutcomeUnknownCallAgain(subject=s, detail=d),
     'TokenOfAnotherRun': lambda s, d: TokenOfAnotherRun(subject=s, detail=d),
     'WaitTargetRunsInsideWakeUp': lambda s, d: WaitTargetRunsInsideWakeUp(subject=s, detail=d),
     'CommandOnOwnRun': lambda s, d: CommandOnOwnRun(subject=s, detail=d),
-    'VersionMoveOfGraphRun': lambda s, d: VersionMoveOfGraphRun(subject=s, detail=d),
     'VersionMoveChangesRunLimit': lambda s, d: VersionMoveChangesRunLimit(subject=s, detail=d),
     'FeedPositionAheadOfReader': lambda s, d: FeedPositionAheadOfReader(subject=s, detail=d),
     'ScheduleOwnedByCode': lambda s, d: ScheduleOwnedByCode(subject=s, detail=d),
@@ -126,13 +160,24 @@ _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
     'FeedReaderNotRegistered': lambda s, d: FeedReaderNotRegistered(subject=s, detail=d),
 }
 
+_NO_V10_REASON_CLASSES: Final[frozenset[str]] = frozenset(
+    {
+        'GraphRunRefusesEndRequest',
+        'AttemptLostClaim',
+        'OutputAfterLimit',
+        'InlineStepHasNoOutput',
+        'VersionMoveOfGraphRun',
+        'SignalAlreadyReplied',
+    }
+)
+
 
 def decode_refusal(
     meta: bytes,
     *,
-    lost_decoder: Callable[[object], Any] | None = None,
-) -> Refusal:
-    """Decode a wire refusal metadata record into its concrete v9 `Refusal` subclass."""
+    lost_decoder: Callable[[object, bool], Any] | None = None,
+) -> WireRefusal:
+    """Decode a wire refusal metadata record into a v10 reason, or into the wire answer that is an outcome in v10."""
     try:
         rec = decode_refusal_record(meta)
         return decode_refusal_from_record(rec, lost_decoder=lost_decoder)
@@ -140,26 +185,46 @@ def decode_refusal(
         raise HorsiesDefect('wire.refusal', f'malformed core refusal record: {err}') from err
 
 
+def _code_of[C: (TransientCode, DeployCode, InvalidCallCode)](catalog: type[C], text: str, rec_class: str) -> C:
+    try:
+        return catalog(text)
+    except ValueError as err:
+        raise WireDecodeError(f'{rec_class} code {text!r} is not in the {catalog.__name__} catalog') from err
+
+
 def decode_refusal_from_record(
     rec: RefusalRecord,
     *,
-    lost_decoder: Callable[[object], Any] | None = None,
-) -> Refusal:
-    """Convert a parsed `RefusalRecord` into the exact v9 refusal object."""
+    lost_decoder: Callable[[object, bool], Any] | None = None,
+) -> WireRefusal:
+    """Convert a parsed `RefusalRecord` into the exact v10 reason object or wire answer."""
     subject = _decode_subject(rec.call, rec.target)
     detail = rec.detail
     cls_name = rec.refusal_class
 
     if cls_name == 'Transient':
-        return TransientError(code=cast('Any', RefusalCode(rec.code)), subject=subject, detail=detail)
+        return TransientError(code=_code_of(TransientCode, rec.code, cls_name), subject=subject, detail=detail)
     if cls_name == 'Deploy':
-        return DeployError(code=cast('Any', RefusalCode(rec.code)), subject=subject, detail=detail)
+        return DeployError(code=_code_of(DeployCode, rec.code, cls_name), subject=subject, detail=detail)
     if cls_name == 'InvalidCall':
         return InvalidCall(
-            code=cast('Any', RefusalCode(rec.code)),
+            code=_code_of(InvalidCallCode, rec.code, cls_name),
             field=rec.field or '',
             subject=subject,
             detail=detail,
+        )
+    if cls_name in _NO_V10_REASON_CLASSES:
+        return NoV10ReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
+    if cls_name == 'ScheduleNameTaken':
+        return ScheduleNameTakenWire(subject=subject, detail=detail)
+    if cls_name == 'OutcomeUnknownCallAgain':
+        return LostWriteWire(
+            new_runs=(),
+            text='',
+            retry=RetryCondition.SAME_CALL_AGAIN,
+            subject=subject,
+            detail=detail,
+            decoder=None,
         )
     simple = _NO_PAYLOAD_CLASSES.get(cls_name)
     if simple is not None:
@@ -170,13 +235,13 @@ def decode_refusal_from_record(
 def _decode_payload_refusal(
     cls_name: str,
     payload: Mapping[str, object],
-    subject: RefusalSubject,
+    subject: ReasonSubject,
     detail: str,
     *,
-    lost_decoder: Callable[[object], Any] | None,
-) -> Refusal:
+    lost_decoder: Callable[[object, bool], Any] | None,
+) -> WireRefusal:
     if cls_name == 'KeyConflict':
-        return KeyConflict(existing=_parse_run_id(payload['existing']), subject=subject, detail=detail)
+        return KeyConflictWire(existing=_parse_run_id(payload['existing']), subject=subject, detail=detail)
     if cls_name == 'RunOfAnotherDefinition':
         return RunOfAnotherDefinition(found=_parse_named_target(payload['found']), subject=subject, detail=detail)
     if cls_name == 'TaskRunIsStepOfWorkflowRun':
@@ -199,7 +264,11 @@ def _decode_payload_refusal(
     if cls_name == 'StepLimitReached':
         return StepLimitReached(steps=_req_int(payload['steps']), subject=subject, detail=detail)
     if cls_name == 'ApplyRefused':
-        return ApplyRefused(cause=_parse_apply_cause(payload['cause'], subject, detail), subject=subject, detail=detail)
+        return ApplyRefused(
+            cause=cast('DeployError[ApplyRefusedDeploy] | InvalidCall[ApplyRefusedInvalid]', _parse_apply_cause(payload['cause'], subject, detail)),
+            subject=subject,
+            detail=detail,
+        )
     if cls_name == 'OutcomeUnknown':
         return _decode_outcome_unknown(payload['lost_call'], subject, detail, lost_decoder=lost_decoder)
     if cls_name == 'OutcomeUnknowable':
@@ -210,9 +279,9 @@ def _decode_payload_refusal(
 def _decode_payload_refusal_part2(
     cls_name: str,
     payload: Mapping[str, object],
-    subject: RefusalSubject,
+    subject: ReasonSubject,
     detail: str,
-) -> Refusal:
+) -> Reason:
     if cls_name == 'CallerTransactionFailed':
         return CallerTransactionFailed(cause=_parse_caller_cause(payload['cause']), subject=subject, detail=detail)
     if cls_name == 'RerunSourceIsChild':
@@ -224,12 +293,7 @@ def _decode_payload_refusal_part2(
     if cls_name == 'FireTimeTakenByAnotherRun':
         return FireTimeTakenByAnotherRun(run=_parse_run_id(payload['run']), subject=subject, detail=detail)
     if cls_name == 'BatchItemRefused':
-        return BatchItemRefused(
-            item=_req_int(payload['item']),
-            cause=_parse_batch_cause(payload['cause'], subject, detail),
-            subject=subject,
-            detail=detail,
-        )
+        return _parse_batch_item_refusal(_req_int(payload['item']), payload['cause'], subject, detail)
     if cls_name == 'BatchItemRunLimitFull':
         return BatchItemRunLimitFull(
             item=_req_int(payload['item']),
@@ -243,8 +307,6 @@ def _decode_payload_refusal_part2(
         return FeedGap(lowest_position=_parse_feed_gap_pos(payload['lowest_position']), subject=subject, detail=detail)
     if cls_name == 'WorkerAlreadyDeclaredDead':
         return WorkerAlreadyDeclaredDead(dead_at=_parse_micros_dt(payload['dead_at']), subject=subject, detail=detail)
-    if cls_name == 'SignalAlreadyReplied':
-        return SignalAlreadyReplied(replied_at=_parse_micros_dt(payload['replied_at']), subject=subject, detail=detail)
     if cls_name == 'KeyRunEnding':
         return KeyRunEnding(run=_parse_wf_id(payload['run']), subject=subject, detail=detail)
     if cls_name == 'KeyRunEndedInsideWindow':
@@ -259,17 +321,17 @@ def _decode_payload_refusal_part2(
     raise WireDecodeError(f'unknown refusal class {cls_name!r}')
 
 
-def _decode_subject(call_text: str, raw_target: dict[str, object] | None) -> RefusalSubject:
+def _decode_subject(call_text: str, raw_target: dict[str, object] | None) -> ReasonSubject:
     call = CallName(call_text)
     if raw_target is None:
-        return RefusalSubject(call=call, target=None)
+        return ReasonSubject(call=call, target=None)
     kind = _req_str(raw_target.get('kind'))
     if kind == 'run':
-        return RefusalSubject(call=call, target=_parse_run_id(raw_target['run']))
+        return ReasonSubject(call=call, target=_parse_run_id(raw_target['run']))
     if kind == 'named':
-        return RefusalSubject(call=call, target=_parse_named_target(raw_target['named']))
+        return ReasonSubject(call=call, target=_parse_named_target(raw_target['named']))
     if kind == 'schema_versions':
-        return RefusalSubject(call=call, target=_parse_schema_versions(raw_target))
+        return ReasonSubject(call=call, target=_parse_schema_versions(raw_target))
     raise WireDecodeError(f'unknown refusal subject target kind {kind!r}')
 
 
@@ -317,49 +379,78 @@ def _parse_state_code(raw: object) -> TaskRunStateCode | WorkflowRunStateCode:
     raise WireDecodeError(f'unknown state run_kind {run_kind!r}')
 
 
-def _parse_apply_cause(raw: object, subject: RefusalSubject, detail: str) -> DeployError | InvalidCall:
+def _parse_apply_cause(raw: object, subject: ReasonSubject, detail: str) -> DeployError | InvalidCall:
     d = _req_dict(raw)
     cls_name = _req_str(d.get('class'))
-    code = RefusalCode(_req_str(d.get('code')))
+    code_text = _req_str(d.get('code'))
     if cls_name == 'Deploy':
-        return DeployError(code=cast('Any', code), subject=subject, detail=detail)
+        return DeployError(code=_code_of(DeployCode, code_text, 'ApplyRefused'), subject=subject, detail=detail)
     if cls_name == 'InvalidCall':
-        return InvalidCall(code=cast('Any', code), field=_req_str(d.get('field')), subject=subject, detail=detail)
+        return InvalidCall(
+            code=_code_of(InvalidCallCode, code_text, 'ApplyRefused'),
+            field=_req_str(d.get('field')),
+            subject=subject,
+            detail=detail,
+        )
     raise WireDecodeError(f'unknown apply cause class {cls_name!r}')
 
 
-def _parse_batch_cause(raw: object, subject: RefusalSubject, detail: str) -> KeyConflict | InvalidCall:
+def _parse_batch_item_refusal(item: int, raw: object, subject: ReasonSubject, detail: str) -> Reason:
     d = _req_dict(raw)
     cls_name = _req_str(d.get('class'))
     if cls_name == 'KeyConflict':
-        return KeyConflict(existing=_parse_run_id(d['existing']), subject=subject, detail=detail)
+        return BatchItemKeyConflict(item=item, existing=_parse_run_id(d['existing']), subject=subject, detail=detail)
     if cls_name == 'InvalidCall':
-        code = RefusalCode(_req_str(d.get('code')))
-        return InvalidCall(code=cast('Any', code), field=_req_str(d.get('field')), subject=subject, detail=detail)
+        cause = InvalidCall(
+            code=_code_of(InvalidCallCode, _req_str(d.get('code')), 'BatchItemRefused'),
+            field=_req_str(d.get('field')),
+            subject=subject,
+            detail=detail,
+        )
+        return BatchItemRefused(item=item, cause=cause, subject=subject, detail=detail)
     raise WireDecodeError(f'unknown batch cause class {cls_name!r}')
 
 
-def _parse_caller_cause(raw: object) -> Any:
-    d = _req_dict(raw)
-    return RefusalCode(_req_str(d.get('code')))
+def _parse_caller_cause(raw: object) -> TransientCode | DeployCode | CallerTransactionCode:
+    text = _req_str(_req_dict(raw).get('code'))
+    if text == CallerTransactionCode.TRANSACTION_ALREADY_ABORTED.value:
+        return CallerTransactionCode.TRANSACTION_ALREADY_ABORTED
+    try:
+        return TransientCode(text)
+    except ValueError:
+        return _code_of(DeployCode, text, 'CallerTransactionFailed')
+
+
+def _lost_call_retry(
+    raw: object,
+) -> Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]:
+    """The retry value of a lost reply by the keying that the core gives: `KEYED` makes the same call again safe,
+    `UNKEYED` only a repeat."""
+    match raw:
+        case 'KEYED':
+            return RetryCondition.SAME_CALL_AGAIN
+        case 'UNKEYED':
+            return RetryCondition.ONLY_AS_REPEAT
+        case _:
+            raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
 
 
 def _decode_outcome_unknown(
     raw: object,
-    subject: RefusalSubject,
+    subject: ReasonSubject,
     detail: str,
     *,
-    lost_decoder: Callable[[object], Any] | None,
-) -> OutcomeUnknown[Any, Any]:
+    lost_decoder: Callable[[object, bool], Any] | None,
+) -> LostWriteWire:
     d = _req_dict(raw)
     runs_raw = d.get('new_runs')
     if not isinstance(runs_raw, list):
         raise WireDecodeError('lost_call.new_runs must be list')
     new_runs = tuple(_parse_run_id(item) for item in cast('list[object]', runs_raw))
-    text = _req_str(d.get('text'))
-    return OutcomeUnknown(
+    return LostWriteWire(
         new_runs=new_runs,
-        text=text,
+        text=_req_str(d.get('text')),
+        retry=_lost_call_retry(d.get('keying')),
         subject=subject,
         detail=detail,
         decoder=lost_decoder,

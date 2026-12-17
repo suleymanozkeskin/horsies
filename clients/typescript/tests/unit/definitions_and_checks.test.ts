@@ -13,11 +13,11 @@ import {
   definePublishedValue,
   defineSignal,
   defineTask,
+  SUPPORTED_EXECUTION_KINDS,
   Definitions,
   Duration,
   EndHook,
   EndRequest,
-  Execution,
   h,
   HorsiesDefect,
   implement,
@@ -31,7 +31,6 @@ import {
   RunLimit,
   Schedule,
   SchedulePattern,
-  WorkflowExecution,
 } from "../../horsies/src/index.ts";
 
 const defaultQueue = Queue("default", { priority: 1 });
@@ -42,12 +41,10 @@ const Transient = defineError("UPSTREAM_BUSY", h.object({ retryAfterSec: h.int()
 function makeBaseTask(name = "base_task") {
   const def = defineTask({
     name,
-    signature: {
-      input: h.object({ id: h.string() }),
+    input: h.object({ id: h.string() }),
       output: h.object({ done: h.bool() }),
       errors: [NotFound, Transient] as const,
-    },
-    execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+    execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
     timeout: Duration.seconds(30),
     retry: Retry.fixed({
       maxAttempts: 3,
@@ -64,7 +61,7 @@ function makeBaseTask(name = "base_task") {
 }
 
 describe("definition constructors and SchedulePattern.fireTimes", () => {
-  it("constructs Cap, Queue, Retention, Execution, WorkflowExecution, Retry, Deadline, Once, RunLimit, Signal, PublishedValue, EndRequest, Patch, and EndHook", () => {
+  it("constructs Cap, Queue, Retention, execution words, Retry, Deadline, Once, RunLimit, Signal, PublishedValue, EndRequest, Patch, and EndHook", () => {
     assert.ok(Object.isFrozen(Cap.UNLIMITED));
     const capped = Cap.atMost(10);
 
@@ -76,26 +73,41 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     assert.ok(Object.isFrozen(Retention.days(30)));
     assert.ok(Object.isFrozen(Retention.forever()));
 
-    const execAsync = Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) });
-    const execThread = Execution.sharedThread(defaultQueue);
+    const execTasks = [
+      defineTask({
+        name: "exec_async",
+        input: h.none(),
+        output: h.none(),
+        execution: "SHARED_ASYNC",
+        cancelGrace: Duration.seconds(5),
+        queue: defaultQueue,
+        timeout: Duration.seconds(30),
+      }),
+      defineTask({
+        name: "exec_thread",
+        input: h.none(),
+        output: h.none(),
+        execution: "SHARED_THREAD",
+        queue: defaultQueue,
+        timeout: Duration.seconds(30),
+      }),
+      defineTask({
+        name: "exec_isolated",
+        input: h.none(),
+        output: h.none(),
+        execution: "ISOLATED",
+        cancelGrace: Duration.seconds(10),
+        onStopRequest: "KILL_AFTER_GRACE",
+        queue: slowQueue,
+        timeout: Duration.seconds(30),
+      }),
+    ];
 
-    const execIso = Execution.isolated(slowQueue, {
-      cancelGrace: Duration.seconds(10),
-      onStopRequest: "KILL_AFTER_GRACE",
-    });
-
-    assert.equal(execAsync.kind, "SHARED_ASYNC");
-    assert.equal(execAsync.queue.name, "default");
-    assert.equal(execThread.kind, "SHARED_THREAD");
-    assert.equal(execIso.kind, "ISOLATED");
-
-    const wfAsync = WorkflowExecution.sharedAsync(defaultQueue);
-    const wfThread = WorkflowExecution.sharedThread(defaultQueue);
-    const wfIso = WorkflowExecution.isolated(slowQueue);
-
-    assert.equal(wfAsync.kind, "SHARED_ASYNC");
-    assert.equal(wfThread.kind, "SHARED_THREAD");
-    assert.equal(wfIso.kind, "ISOLATED");
+    assert.deepEqual(
+      execTasks.map((task) => task.kind),
+      ["TASK", "TASK", "TASK"],
+    );
+    assert.deepEqual([...SUPPORTED_EXECUTION_KINDS].sort(), ["ISOLATED", "SHARED_ASYNC"]);
 
     assert.ok(Object.isFrozen(Retry.none()));
     assert.ok(
@@ -173,8 +185,8 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
 
     const hookTarget = defineTask({
       name: "hook_target",
-      signature: { input: h.stepEndHookInput(baseTask), output: h.none() },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.stepEndHookInput(baseTask), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -183,8 +195,8 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     const hookWfTarget = defineDurableFunction({
       name: "hook_wf_target",
       version: 1,
-      signature: { input: h.stepEndHookInput(baseTask), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.stepEndHookInput(baseTask), output: h.none(),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
@@ -198,7 +210,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
 
     const dbStepDef = defineDatabaseStepTask({
       name: "write_audit",
-      signature: { input: h.object({ id: h.string() }), output: h.none() },
+      input: h.object({ id: h.string() }), output: h.none(),
       timeout: Duration.seconds(5),
     });
 
@@ -207,8 +219,8 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     const durableDef = defineDurableFunction({
       name: "order_flow",
       version: 1,
-      signature: { input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }) },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
       waitsOn: [taskDef],
@@ -219,8 +231,8 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     const graphDef = defineGraph({
       name: "order_graph",
       version: 1,
-      signature: { input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }) },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
       waitsOn: [taskDef],
@@ -288,7 +300,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 10,
     });
 
-    assert.equal(intervalRes.ok, true);
+    assert.equal(intervalRes.kind, "OK");
     assert.equal(intervalRes.value.length, 4);
 
     const hourlyRes = SchedulePattern.hourly({ minute: 30 }).fireTimes({
@@ -298,7 +310,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 10,
     });
 
-    assert.equal(hourlyRes.ok, true);
+    assert.equal(hourlyRes.kind, "OK");
     assert.equal(hourlyRes.value.length, 3);
     assert.equal(hourlyRes.value[0]?.toISOString(), "2026-06-01T00:30:00.000Z");
 
@@ -309,7 +321,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 10,
     });
 
-    assert.equal(dailyRes.ok, true);
+    assert.equal(dailyRes.kind, "OK");
     assert.equal(dailyRes.value.length, 3);
 
     const weeklyRes = SchedulePattern.weekly({
@@ -323,7 +335,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 10,
     });
 
-    assert.equal(weeklyRes.ok, true);
+    assert.equal(weeklyRes.kind, "OK");
     assert.equal(weeklyRes.value.length, 4);
 
     const monthlyRes = SchedulePattern.monthly({ day: 5, hour: 12, minute: 0 }).fireTimes({
@@ -333,7 +345,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 10,
     });
 
-    assert.equal(monthlyRes.ok, true);
+    assert.equal(monthlyRes.kind, "OK");
     assert.equal(monthlyRes.value.length, 3);
 
     const cronRes = SchedulePattern.cron("0 */12 * * *").fireTimes({
@@ -343,7 +355,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 10,
     });
 
-    assert.equal(cronRes.ok, true);
+    assert.equal(cronRes.kind, "OK");
     assert.equal(cronRes.value.length, 2);
   });
 
@@ -358,8 +370,8 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 5,
     });
 
-    assert.equal(badTz.ok, false);
-    assert.equal(badTz.kind, "INVALID_CALL");
+    assert.equal(badTz.kind, "ERR");
+    assert.equal(badTz.error.kind, "INVALID_CALL");
 
     const badCron = SchedulePattern.cron("not a valid cron").fireTimes({
       timezone: "UTC",
@@ -368,9 +380,9 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 5,
     });
 
-    assert.equal(badCron.ok, false);
-    assert.equal(badCron.kind, "INVALID_CALL");
-    assert.equal(badCron.code, "TEXT_FORM_MALFORMED");
+    assert.equal(badCron.kind, "ERR");
+    assert.equal(badCron.error.kind, "INVALID_CALL");
+    assert.equal(badCron.error.code, "TEXT_FORM_MALFORMED");
 
     const invertedRange = SchedulePattern.hourly({ minute: 0 }).fireTimes({
       timezone: "UTC",
@@ -379,8 +391,8 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 5,
     });
 
-    assert.equal(invertedRange.ok, false);
-    assert.equal(invertedRange.kind, "INVALID_CALL");
+    assert.equal(invertedRange.kind, "ERR");
+    assert.equal(invertedRange.error.kind, "INVALID_CALL");
 
     const zeroLimit = SchedulePattern.hourly({ minute: 0 }).fireTimes({
       timezone: "UTC",
@@ -389,9 +401,9 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
       limit: 0,
     });
 
-    assert.equal(zeroLimit.ok, false);
-    assert.equal(zeroLimit.kind, "INVALID_CALL");
-    assert.equal(zeroLimit.code, "COUNT_OUT_OF_RANGE");
+    assert.equal(zeroLimit.kind, "ERR");
+    assert.equal(zeroLimit.error.kind, "INVALID_CALL");
+    assert.equal(zeroLimit.error.code, "COUNT_OUT_OF_RANGE");
   });
 });
 
@@ -409,12 +421,10 @@ describe("check(definitions) static verification", () => {
 
     const workerTask = defineTask({
       name: "process_order",
-      signature: {
-        input: h.object({ tenantId: h.string(), orderId: h.string() }),
+      input: h.object({ tenantId: h.string(), orderId: h.string() }),
         output: h.object({ ok: h.bool() }),
         errors: [Transient] as const,
-      },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(30),
       retry: Retry.exponential({
         maxAttempts: 3,
@@ -433,14 +443,14 @@ describe("check(definitions) static verification", () => {
 
     const dbStep = defineDatabaseStepTask({
       name: "record_ledger",
-      signature: { input: h.object({ orderId: h.string() }), output: h.none() },
+      input: h.object({ orderId: h.string() }), output: h.none(),
       timeout: Duration.seconds(5),
     });
 
     const hookTask = defineTask({
       name: "on_wf_end",
-      signature: { input: h.object({ orderId: h.string() }), output: h.none() },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.object({ orderId: h.string() }), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -449,11 +459,9 @@ describe("check(definitions) static verification", () => {
     const durableWf = defineDurableFunction({
       name: "checkout_durable",
       version: 1,
-      signature: {
-        input: h.object({ tenantId: h.string(), orderId: h.string() }),
+      input: h.object({ tenantId: h.string(), orderId: h.string() }),
         output: h.object({ ok: h.bool() }),
-      },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
       signals: [sig],
@@ -465,11 +473,9 @@ describe("check(definitions) static verification", () => {
     const graphWf = defineGraph({
       name: "checkout_graph",
       version: 1,
-      signature: {
-        input: h.object({ tenantId: h.string(), orderId: h.string() }),
+      input: h.object({ tenantId: h.string(), orderId: h.string() }),
         output: h.object({ ok: h.bool() }),
-      },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
       waitsOn: [workerTask],
@@ -506,7 +512,7 @@ describe("check(definitions) static verification", () => {
 
     const res = check(defs);
 
-    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.problems));
+    assert.equal(res.kind, "OK", res.kind === "OK" ? "" : JSON.stringify(res.error.problems));
     assert.ok(res.value.definitions > 0);
     assert.equal(res.value.buildersRun, 1);
   });
@@ -516,16 +522,16 @@ describe("check(definitions) static verification", () => {
     const t2 = makeBaseTask("dup_task");
     const res = check(Definitions({ tasks: [t1.impl, t2.impl] }));
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "TASK_NAME_REPEATED"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "TASK_NAME_REPEATED"));
   });
 
   it("reports WORKFLOW_VERSION_LISTED_TWICE when the same workflow version is listed twice", () => {
     const wf1 = defineDurableFunction({
       name: "dup_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
@@ -533,8 +539,8 @@ describe("check(definitions) static verification", () => {
     const wf2 = defineDurableFunction({
       name: "dup_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
@@ -548,30 +554,30 @@ describe("check(definitions) static verification", () => {
       }),
     );
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "WORKFLOW_VERSION_LISTED_TWICE"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "WORKFLOW_VERSION_LISTED_TWICE"));
   });
 
   it("reports NAME_INVALID for an empty or over-long task identifier name", () => {
     const emptyName = makeBaseTask("");
     const resEmpty = check(Definitions({ tasks: [emptyName.impl] }));
 
-    assert.equal(resEmpty.ok, false);
-    assert.ok(resEmpty.problems.some((p) => p.code === "NAME_INVALID"));
+    assert.equal(resEmpty.kind, "ERR");
+    assert.ok(resEmpty.error.problems.some((p) => p.code === "NAME_INVALID"));
 
     const tooLongName = makeBaseTask("x".repeat(300));
     const resLong = check(Definitions({ tasks: [tooLongName.impl] }));
 
-    assert.equal(resLong.ok, false);
-    assert.ok(resLong.problems.some((p) => p.code === "NAME_INVALID"));
+    assert.equal(resLong.kind, "ERR");
+    assert.ok(resLong.error.problems.some((p) => p.code === "NAME_INVALID"));
   });
 
   it("reports DURATION_NOT_ABOVE_ZERO for a non-positive workflow deadline or run-limit placeReuseDelay", () => {
     const zeroDeadlineWf = defineDurableFunction({
       name: "zero_deadline_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.milliseconds(0),
       retention: Retention.days(7),
     });
@@ -580,8 +586,8 @@ describe("check(definitions) static verification", () => {
       Definitions({ workflows: [implement(zeroDeadlineWf, async () => ok(null))] }),
     );
 
-    assert.equal(resWf.ok, false);
-    assert.ok(resWf.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO"));
+    assert.equal(resWf.kind, "ERR");
+    assert.ok(resWf.error.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO"));
 
     const zeroReuseLimit = RunLimit("zero_reuse_limit", {
       initialMaxOpen: 2,
@@ -591,8 +597,8 @@ describe("check(definitions) static verification", () => {
 
     const limitedTask = defineTask({
       name: "zero_reuse_task",
-      signature: { input: h.none(), output: h.none() },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -601,15 +607,15 @@ describe("check(definitions) static verification", () => {
 
     const resLimit = check(Definitions({ tasks: [implement(limitedTask, async () => ok(null))] }));
 
-    assert.equal(resLimit.ok, false);
-    assert.ok(resLimit.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO"));
+    assert.equal(resLimit.kind, "ERR");
+    assert.ok(resLimit.error.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO"));
   });
 
   it("reports RETRY_POLICY_HAS_NO_CODES for a retry policy with empty on list", () => {
     const badRetry = defineTask({
       name: "empty_retry_codes",
-      signature: { input: h.none(), output: h.none() },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: [] }),
       retention: Retention.days(7),
@@ -617,8 +623,8 @@ describe("check(definitions) static verification", () => {
 
     const res = check(Definitions({ tasks: [implement(badRetry, async () => ok(null))] }));
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "RETRY_POLICY_HAS_NO_CODES"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "RETRY_POLICY_HAS_NO_CODES"));
   });
 
   it("reports VALUE_OUT_OF_BOUND for invalid runLimit initialMaxOpen, signal bufferLimit, and schedule catchUp", () => {
@@ -626,8 +632,8 @@ describe("check(definitions) static verification", () => {
 
     const badLimitTask = defineTask({
       name: "bad_limit_task",
-      signature: { input: h.none(), output: h.none() },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -636,8 +642,8 @@ describe("check(definitions) static verification", () => {
 
     const resLimit = check(Definitions({ tasks: [implement(badLimitTask, async () => ok(null))] }));
 
-    assert.equal(resLimit.ok, false);
-    assert.ok(resLimit.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+    assert.equal(resLimit.kind, "ERR");
+    assert.ok(resLimit.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
 
     const { def, impl } = makeBaseTask("zero_catchup_target");
 
@@ -652,8 +658,8 @@ describe("check(definitions) static verification", () => {
 
     const resCatchUp = check(Definitions({ tasks: [impl], schedules: [badCatchUp] }));
 
-    assert.equal(resCatchUp.ok, false);
-    assert.ok(resCatchUp.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+    assert.equal(resCatchUp.kind, "ERR");
+    assert.ok(resCatchUp.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
   });
 
   it("reports RETRY_CODE_NOT_DECLARED_BY_TASK when retrying an undeclared error", () => {
@@ -661,8 +667,8 @@ describe("check(definitions) static verification", () => {
 
     const taskDef = defineTask({
       name: "undeclared_retry_err",
-      signature: { input: h.none(), output: h.none(), errors: [NotFound] as const },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.none(), output: h.none(), errors: [NotFound] as const,
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       // SAFETY: intentionally passing an undeclared error to exercise static check.
       retry: Retry.fixed({
@@ -675,8 +681,8 @@ describe("check(definitions) static verification", () => {
 
     const res = check(Definitions({ tasks: [implement(taskDef, async () => ok(null))] }));
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "RETRY_CODE_NOT_DECLARED_BY_TASK"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "RETRY_CODE_NOT_DECLARED_BY_TASK"));
   });
 
   it("rejects an invalid schedule cron expression and empty schedule timezone", () => {
@@ -707,8 +713,8 @@ describe("check(definitions) static verification", () => {
 
     const resTz = check(Definitions({ tasks: [impl], schedules: [emptyTz] }));
 
-    assert.equal(resTz.ok, false);
-    assert.ok(resTz.problems.some((p) => p.code === "NAME_INVALID"));
+    assert.equal(resTz.kind, "ERR");
+    assert.ok(resTz.error.problems.some((p) => p.code === "NAME_INVALID"));
   });
 
   it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when graph build throws on checkInputs", () => {
@@ -717,8 +723,8 @@ describe("check(definitions) static verification", () => {
     const badGraph = defineGraph({
       name: "throwing_graph",
       version: 1,
-      signature: { input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }) },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
@@ -737,10 +743,10 @@ describe("check(definitions) static verification", () => {
       }),
     );
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"));
     assert.deepEqual(
-      res.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.subject),
+      res.error.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.subject.text),
       ["workflow throwing_graph version 1 check input 0"],
     );
     void taskDef;
@@ -752,8 +758,8 @@ describe("check(definitions) static verification", () => {
     const graph = defineGraph({
       name: "unencodable_graph",
       version: 1,
-      signature: { input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }) },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
@@ -773,9 +779,9 @@ describe("check(definitions) static verification", () => {
       }),
     );
 
-    assert.equal(res.ok, false);
+    assert.equal(res.kind, "ERR");
     assert.deepEqual(
-      res.problems.map((p) => [p.code, p.subject]),
+      res.error.problems.map((p) => [p.code, p.subject.text]),
       [["GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "workflow unencodable_graph version 1 check input 0"]],
     );
   });
@@ -785,8 +791,8 @@ describe("check(definitions) static verification", () => {
 
     const limitedTask = defineTask({
       name: "limited_task",
-      signature: { input: h.none(), output: h.none() },
-      execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -796,8 +802,8 @@ describe("check(definitions) static verification", () => {
     const limitedWf = defineDurableFunction({
       name: "limited_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
       runLimit: sharedLimit,
@@ -811,8 +817,8 @@ describe("check(definitions) static verification", () => {
       }),
     );
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "RUN_LIMIT_WAIT_CYCLE"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "RUN_LIMIT_WAIT_CYCLE"));
   });
 
   it("reports LIMITED_WORKFLOW_WITHOUT_DEADLINE when a workflow has a WAIT run limit and deadline: null", () => {
@@ -821,8 +827,8 @@ describe("check(definitions) static verification", () => {
     const unlimitedDeadlineWf = defineDurableFunction({
       name: "no_deadline_limited_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
       deadline: null,
       retention: Retention.days(7),
       runLimit: waitLimit,
@@ -834,29 +840,29 @@ describe("check(definitions) static verification", () => {
       }),
     );
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "LIMITED_WORKFLOW_WITHOUT_DEADLINE"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "LIMITED_WORKFLOW_WITHOUT_DEADLINE"));
   });
 
   it("reports EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT for WorkflowExecution.sharedThread and EXECUTION_MODE_BODY_KIND_MISMATCH for Execution.sharedThread", () => {
     const threadWf = defineDurableFunction({
       name: "thread_wf",
       version: 1,
-      signature: { input: h.none(), output: h.none() },
-      execution: WorkflowExecution.sharedThread(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_THREAD", queue: defaultQueue,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
 
     const resWf = check(Definitions({ workflows: [implement(threadWf, async () => ok(null))] }));
 
-    assert.equal(resWf.ok, false);
-    assert.ok(resWf.problems.some((p) => p.code === "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"));
+    assert.equal(resWf.kind, "ERR");
+    assert.ok(resWf.error.problems.some((p) => p.code === "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"));
 
     const threadTask = defineTask({
       name: "thread_task",
-      signature: { input: h.none(), output: h.none() },
-      execution: Execution.sharedThread(defaultQueue),
+      input: h.none(), output: h.none(),
+      execution: "SHARED_THREAD", queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -864,8 +870,8 @@ describe("check(definitions) static verification", () => {
 
     const resTask = check(Definitions({ tasks: [implement(threadTask, async () => ok(null))] }));
 
-    assert.equal(resTask.ok, false);
-    assert.ok(resTask.problems.some((p) => p.code === "EXECUTION_MODE_BODY_KIND_MISMATCH"));
+    assert.equal(resTask.kind, "ERR");
+    assert.ok(resTask.error.problems.some((p) => p.code === "EXECUTION_MODE_BODY_KIND_MISMATCH"));
   });
 
   it("reports SCHEDULE_NAME_REPEATED when two schedules have the same name", () => {
@@ -891,7 +897,7 @@ describe("check(definitions) static verification", () => {
 
     const res = check(Definitions({ tasks: [impl], schedules: [s1, s2] }));
 
-    assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "SCHEDULE_NAME_REPEATED"));
+    assert.equal(res.kind, "ERR");
+    assert.ok(res.error.problems.some((p) => p.code === "SCHEDULE_NAME_REPEATED"));
   });
 });

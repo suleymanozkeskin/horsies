@@ -1,39 +1,31 @@
-// A user's switch statements over the kinds of a read refusal. Each line that ends with an `expect` comment gets the
+// A user's switch statements over the kinds of a send outcome. Each line that ends with an `expect` comment gets the
 // report of that rule and message id; no other line gets a report (tests/typescript-7-project.test.ts).
 
-import type { ReadRefusal } from "horsies";
+import type { SendOutcome } from "horsies";
 
-/** A switch that misses the kinds of `ReadRefusal` other than `TRANSIENT_ERROR` and `RUN_NOT_FOUND`. */
-export function retryableOf(error: ReadRefusal): boolean {
-  switch (error.kind) { // expect: @typescript-eslint/switch-exhaustiveness-check switchIsNotExhaustive
-    case "TRANSIENT_ERROR":
+/** A switch that misses the kinds of `SendOutcome` other than `SENT` and `NOT_SENT`. */
+export function sentOf(outcome: SendOutcome): boolean {
+  switch (outcome.kind) { // expect: @typescript-eslint/switch-exhaustiveness-check switchIsNotExhaustive
+    case "SENT":
       return true;
-    case "RUN_NOT_FOUND":
+    case "NOT_SENT":
       return false;
     default:
       return false;
   }
 }
 
-/** A switch with a case for each kind of `ReadRefusal`, and a `never` check. */
-export function readRefusalText(error: ReadRefusal): string {
-  switch (error.kind) {
-    case "RUN_NOT_FOUND":
-      return `no run: ${error.detail}`;
-    case "RUN_DROPPED_BY_RETENTION":
-      return `dropped by retention: ${error.detail}`;
-    case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
-      return `may still commit: ${error.detail}`;
-    case "RUN_OF_ANOTHER_DEFINITION":
-      return `wrong definition: ${error.found.name}`;
-    case "INVALID_CALL":
-      return `invalid call on ${error.field}: ${error.detail}`;
-    case "DEPLOY_ERROR":
-      return `deploy error ${error.code}: ${error.detail}`;
-    case "TRANSIENT_ERROR":
-      return `transient error ${error.code}: ${error.detail}`;
+/** A switch with a case for each kind of `SendOutcome`, and a `never` check. */
+export function sendText(outcome: SendOutcome): string {
+  switch (outcome.kind) {
+    case "SENT":
+      return "sent";
+    case "NOT_SENT":
+      return `not sent: ${outcome.reason.detail}`;
+    case "MAYBE_SENT":
+      return `maybe sent: ${outcome.reason.retry}`;
     default: {
-      const unreachable: never = error;
+      const unreachable: never = outcome;
 
       return unreachable;
     }
