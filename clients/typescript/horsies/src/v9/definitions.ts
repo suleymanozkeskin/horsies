@@ -19,6 +19,7 @@ import type {
   ScheduleDeclaration,
   AnySignal,
   BuiltInCode,
+  RetryableBuiltInCode,
   Cap as CapType,
   CapApi,
   defineDatabaseStepTaskApi,
@@ -390,19 +391,19 @@ export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefin
 function retryFixed(options: {
   readonly maxAttempts: number;
   readonly delay: Duration;
-  readonly on: readonly BuiltInCode[];
+  readonly on: readonly RetryableBuiltInCode[];
   readonly jitterPct?: number | undefined;
 }): RetryType<never>;
 function retryFixed<X extends AnyErrorDefinition>(options: {
   readonly maxAttempts: number;
   readonly delay: Duration;
-  readonly on: readonly (X | BuiltInCode)[];
+  readonly on: readonly (X | RetryableBuiltInCode)[];
   readonly jitterPct?: number | undefined;
 }): RetryType<X>;
 function retryFixed<X extends AnyErrorDefinition = never>(options: {
   readonly maxAttempts: number;
   readonly delay: Duration;
-  readonly on: readonly (X | BuiltInCode)[];
+  readonly on: readonly (X | RetryableBuiltInCode)[];
   readonly jitterPct?: number | undefined;
 }): RetryType<X> {
   const r: RetryInternal<X> = {
@@ -422,21 +423,21 @@ function retryExponential(options: {
   readonly base: Duration;
   readonly maxDelay: Duration;
   readonly jitterPct: number;
-  readonly on: readonly BuiltInCode[];
+  readonly on: readonly RetryableBuiltInCode[];
 }): RetryType<never>;
 function retryExponential<X extends AnyErrorDefinition>(options: {
   readonly maxAttempts: number;
   readonly base: Duration;
   readonly maxDelay: Duration;
   readonly jitterPct: number;
-  readonly on: readonly (X | BuiltInCode)[];
+  readonly on: readonly (X | RetryableBuiltInCode)[];
 }): RetryType<X>;
 function retryExponential<X extends AnyErrorDefinition = never>(options: {
   readonly maxAttempts: number;
   readonly base: Duration;
   readonly maxDelay: Duration;
   readonly jitterPct: number;
-  readonly on: readonly (X | BuiltInCode)[];
+  readonly on: readonly (X | RetryableBuiltInCode)[];
 }): RetryType<X> {
   const r: RetryInternal<X> = {
     [brand]: "Retry",
@@ -686,7 +687,7 @@ export function parseLostWrite(
 ): Ok<{ readonly kind: string; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
   const parsed = parseLostCallTextForm(text, expectedSubtag);
 
-  if (!parsed.ok) {
+  if (parsed.kind !== "OK") {
     return parsed;
   }
 

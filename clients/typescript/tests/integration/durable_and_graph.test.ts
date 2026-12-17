@@ -323,13 +323,13 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         // The started child with CANCEL should now be CANCELLED
         const cancelSteps = assertOk(await rt.app.steps(pCancel.run, { pageSize: 20 }));
         const cancelledChildStep = cancelSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        // The core records the step of a child that the parent ended with CANCEL as FAILED; the run of the child ended CANCELLED.
-        assert.ok(cancelledChildStep !== undefined && cancelledChildStep.kind === "CHILD" && cancelledChildStep.state === "FAILED");
+        // The step of a child that the parent ended with CANCEL has the end CANCELLED, and its state word is derived from that end.
+        assert.ok(cancelledChildStep !== undefined && cancelledChildStep.kind === "CHILD" && cancelledChildStep.state === "ENDED");
         assert.equal(cancelledChildStep.end, "CANCELLED");
-        assert.equal(cancelledChildStep.text, "ENDED FAILED CANCELLED");
-        assert.ok(cancelledChildStep.run !== undefined);
-        assert.equal(cancelledChildStep.run.kind, "WORKFLOW_RUN_ID");
-        const cancelledChildRef = slowChild.ref(cancelledChildStep.run);
+        assert.equal(cancelledChildStep.text, "ENDED CANCELLED CANCELLED");
+        assert.equal(cancelledChildStep.run.kind, "RUN");
+        assert.equal(cancelledChildStep.run.run.kind, "WORKFLOW_RUN_ID");
+        const cancelledChildRef = slowChild.ref(cancelledChildStep.run.run);
         const cancelledChildOut = await rt.app.wait(cancelledChildRef, { maxWait: Duration.seconds(5) });
         assert.equal(cancelledChildOut.kind, "NOT_COMPLETED");
         assert.equal(cancelledChildOut.kind === "NOT_COMPLETED" ? cancelledChildOut.reason.kind : undefined, "CANCELLED");
@@ -656,7 +656,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           });
 
           // The body runs again after the wait below; the refusal of the first run is the one that counts.
-          firstOpenStepsRefusal ??= refusedSeg.ok ? "UNEXPECTED_OK" : refusedSeg.error.kind;
+          firstOpenStepsRefusal ??= refusedSeg.kind === "OK" ? "UNEXPECTED_OK" : refusedSeg.error.kind;
           const refusalKind = firstOpenStepsRefusal;
 
           // A run that ends with an open step is quarantined; wait for the step first.
@@ -683,7 +683,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             checkOpenRefusal: false,
           });
 
-          if (seg.ok) {
+          if (seg.kind === "OK") {
             return seg.value;
           }
         }
@@ -1315,7 +1315,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const featSteps = assertOk(await rt.app.steps(rFeat.run, { pageSize: 20 }));
         const waitApprovalStep = featSteps.items.find((s) => s.node === "wait_approval");
         assert.ok(waitApprovalStep !== undefined, "expected wait_approval step");
-        assert.equal(waitApprovalStep.state, "SUCCEEDED");
+        assert.equal(waitApprovalStep.state, "ENDED");
+        assert.match(waitApprovalStep.text, /^ENDED SUCCEEDED /);
 
         // Verify step end hook & run end hook both started and executed
         const stepHooksStarted = assertOk(await rt.app.endHooks(rFeat.run, { node: "pub_step" }));
@@ -1339,7 +1340,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const sigToSteps = assertOk(await rt.app.steps(rSigTo.run, { pageSize: 20 }));
         const waitSigStep = sigToSteps.items.find((s) => s.node === "wait_sig_to");
         assert.ok(waitSigStep !== undefined);
-        assert.equal(waitSigStep.state, "FAILED");
+        assert.equal(waitSigStep.state, "ENDED");
+        assert.match(waitSigStep.text, /^ENDED FAILED /);
       } finally {
         await rt.close();
       }
@@ -1657,14 +1659,14 @@ const created = Horsies.create(defs, {
     selfStopAfter: Duration.seconds(10),
   },
 });
-if (!created.ok) {
-  process.stderr.write("create failed: " + JSON.stringify(created.problems) + "\\n");
+if (created.kind !== "OK") {
+  process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
 const app = created.value;
 const stopped = await app.serve();
 await app.close();
-if (!stopped.ok) {
+if (stopped.kind !== "OK") {
   process.stderr.write("serve failed: " + JSON.stringify(stopped) + "\\n");
   process.exit(3);
 }

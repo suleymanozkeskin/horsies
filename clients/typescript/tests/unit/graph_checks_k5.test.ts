@@ -182,14 +182,12 @@ describe("check reports the builder mistakes and the nesting", () => {
       }),
     );
 
-    assert.equal(result.ok, false);
+    assert.equal(result.kind, "ERR");
 
-    if (!result.ok) {
-      const problem = result.error.problems.find((p) => p.code === "NODE_OF_ANOTHER_BUILDER");
+    const problem = result.error.problems.find((p) => p.code === "NODE_OF_ANOTHER_BUILDER");
 
-      assert.ok(problem !== undefined);
-      assert.equal(JSON.stringify(problem.subject).includes("k5_identity_graph"), true);
-    }
+    assert.ok(problem !== undefined);
+    assert.equal(JSON.stringify(problem.subject).includes("k5_identity_graph"), true);
   });
 
   it("check names CHILD_NESTING_CANNOT_END for two graphs that start each other with no wait", () => {
@@ -220,11 +218,9 @@ describe("check reports the builder mistakes and the nesting", () => {
       }),
     );
 
-    assert.equal(result.ok, false);
+    assert.equal(result.kind, "ERR");
 
-    if (!result.ok) {
-      assert.equal(result.error.problems.some((p) => p.code === "CHILD_NESTING_CANNOT_END"), true);
-    }
+    assert.equal(result.error.problems.some((p) => p.code === "CHILD_NESTING_CANNOT_END"), true);
   });
 
   it("check names no nesting problem for a child that has an end", () => {
@@ -255,7 +251,7 @@ describe("check reports the builder mistakes and the nesting", () => {
       }),
     );
 
-    const problems = result.ok ? [] : result.error.problems;
+    const problems = result.kind === "OK" ? [] : result.error.problems;
 
     assert.equal(problems.some((p) => p.code === "CHILD_NESTING_CANNOT_END"), false);
   });

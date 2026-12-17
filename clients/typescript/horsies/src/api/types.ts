@@ -47,12 +47,10 @@ export type DurationApi = {
 
 /** The call worked. */
 export interface Ok<T> extends Outcome<"OK"> {
-  readonly ok: true;
   readonly value: T;
 }
 /** The call failed, or a body ends with a declared error. */
 export interface Err<E> extends Outcome<"ERR"> {
-  readonly ok: false;
   readonly error: E;
 }
 
@@ -213,7 +211,9 @@ export type InvalidCallCode =
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
  * retryable attempt codes; the `DEADLINE_PASSED_*` codes are attempt history and never retried.
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
- * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls. */
+ * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
+ * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
+ * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`). */
 export type BuiltInCode =
   | "UNHANDLED_EXCEPTION"
   | "RETURN_TYPE_MISMATCH"
@@ -241,11 +241,12 @@ export type BuiltInCode =
   | "CHILD_DEPTH_LIMIT_REACHED"
   | "SIGNAL_WAIT_TIMED_OUT"
   | "UNHANDLED_FAILED_OUTCOME"
-  | "FAILED_OUTCOME_RETURNED";
+  | "FAILED_OUTCOME_RETURNED"
+  | "UNHANDLED_MAYBE_OUTCOME";
 
 /** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
-export type PROCESS_LOSS_CODESApi = readonly BuiltInCode[];
+export type PROCESS_LOSS_CODESApi = readonly RetryableBuiltInCode[];
 
 
 /** Why a workflow run failed when its code returned no declared error. */
@@ -1195,29 +1196,48 @@ export type StepKind =
   | "RECORDED_COMMAND";
 
 /** A step of a workflow run that has not ended (`number` is 1-based). `node`: the node id of a graph step. `run`: the
- * task run or child run of the step. */
+ * run of the step, or the statement that it has none or has not made it yet. */
 export interface StepOpen {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
   readonly state: "PENDING" | "READY" | "STARTED";
-  readonly run?: TaskRunId | WorkflowRunId | undefined;
+  readonly run: OpenStepRun;
   readonly recordedAt: Date;
   /** The text form: `OPEN` and the state (`OPEN STARTED`). */
   readonly text: string;
 }
-/** A step whose run ended, with its end. `state` tells it from the other `StepFacts`: `StepFacts` is discriminated by
- * `state` because `kind` is the kind of the step. `run` is absent for a step with no run of its own (for example a
- * sleep). */
+/** The step made a run: `run` is its task run or child workflow run. */
+export interface StepHasRun {
+  readonly kind: "RUN";
+  readonly run: TaskRunId | WorkflowRunId;
+}
+/** The step has no run: its kind never makes one (a sleep step), or its call was refused. */
+export interface StepHasNoRun {
+  readonly kind: "NO_RUN";
+}
+/** The step has not made its run yet. */
+export interface StepRunNotMadeYet {
+  readonly kind: "NOT_MADE_YET";
+}
+/** The run of an ended step: the run that it made, or the statement that the step has no run. */
+export type StepRun = StepHasRun | StepHasNoRun;
+/** The run of an open step: the run that it made, the statement that the step has no run, or the statement that
+ * the run is not made yet. */
+export type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet;
+/** A step whose run ended. `state` is the one value `"ENDED"`: it tells this step from the other `StepFacts` (`StepFacts`
+ * is discriminated by `state` because `kind` is the kind of the step). `end` is the only statement of how it ended: the
+ * state word of the step is derived from it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is
+ * `FAILED`). */
 export interface StepEnded {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
-  readonly state: "SUCCEEDED" | "FAILED" | "CANCELLED";
-  readonly run?: TaskRunId | WorkflowRunId | undefined;
+  readonly state: "ENDED";
+  readonly run: StepRun;
   readonly recordedAt: Date;
   readonly end: RunEndKind;
-  /** The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`). */
+  /** The text form: `ENDED`, the state word derived from the end, and the end (`ENDED SUCCEEDED COMPLETED`). */
   readonly text: string;
 }
 /** A step that never ran: it has no run and no end. */
@@ -2939,20 +2959,23 @@ export type CheckLiveOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChe
 
 // ── what a body returns ──────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The failures of the calls of `attempt.app` and of the reads of an attempt. A task body can return one: the attempt
- * fails with `FAILED_OUTCOME_RETURNED`, and that call is its cause. v10 decision: the `MAYBE_…` outcomes are in it too
- * (the model: "a body can return the failed outcome of any of its calls"; the typing-test stub had them). */
+/** The failures of the calls of `attempt.app` and of the reads of an attempt that the next attempt can safely repeat. A
+ * task body can return one: the attempt fails with `FAILED_OUTCOME_RETURNED`, and that call is its cause. Those are
+ * the `NOT_…` outcomes (nothing was written) and the `MAYBE_…` outcome of a KEYED call (`LostReply<"SAME_CALL_AGAIN">`:
+ * the same call again is safe). The `MAYBE_…` outcome of an unkeyed call (`LostReply<"ONLY_AS_REPEAT">`: a repeat
+ * would write twice) is not in it, so returning one is a type error. A body that never looks at a Maybe ends with
+ * `UNHANDLED_MAYBE_OUTCOME`. v10 decision (owner 2026-12-17, the Maybe decision, point 2). */
 export type AttemptCallFailure =
   | NotSent
-  | MaybeSent<AnyTaskRunRef, MaybeReason, unknown>
-  | MaybeBatchSent<AnyTaskRunRef, MaybeReason, unknown>
+  | MaybeSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeBatchSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotStarted
-  | MaybeStarted<AnyWorkflowRunRef, MaybeReason, unknown>
-  | MaybeBatchStarted<AnyWorkflowRunRef, MaybeReason, unknown>
+  | MaybeStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeBatchStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaled
-  | MaybeSignaled<unknown, MaybeReason, unknown>
+  | MaybeSignaled<unknown, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaledOrStarted
-  | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, MaybeReason>
+  | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, LostReply<"SAME_CALL_AGAIN">>
   | NotApplied
   | MaybeApplied
   | NotRead;
@@ -3140,8 +3163,14 @@ export type ReservedKind = OutcomeKind | ReturnValueKind | Reason["kind"] | RunE
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
 export type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
 
+/** The built-in codes that a retry policy can name: every `BuiltInCode` but `UNHANDLED_MAYBE_OUTCOME`. The forgotten
+ * Maybe may be the Maybe of an unkeyed call, and a retry could write twice, so the type refuses the code (and
+ * `create` refuses it too, as `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, for a policy that the type did not see). */
+export type RetryableBuiltInCode = Exclude<BuiltInCode, "UNHANDLED_MAYBE_OUTCOME">;
+
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
- * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed). */
+ * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
+ * `on` takes a `RetryableBuiltInCode`). */
 export interface Retry<X extends AnyErrorDefinition> {
   readonly [brand]: "Retry";
   readonly [phantom]?: X;
@@ -3164,10 +3193,10 @@ export interface FixedRetry<On> {
   readonly jitterPct?: number | undefined;
 }
 export type RetryApi = {
-  exponential(options: ExponentialRetry<readonly BuiltInCode[]>): Retry<never>;
-  exponential<X extends AnyErrorDefinition>(options: ExponentialRetry<readonly (X | BuiltInCode)[]>): Retry<X>;
-  fixed(options: FixedRetry<readonly BuiltInCode[]>): Retry<never>;
-  fixed<X extends AnyErrorDefinition>(options: FixedRetry<readonly (X | BuiltInCode)[]>): Retry<X>;
+  exponential(options: ExponentialRetry<readonly RetryableBuiltInCode[]>): Retry<never>;
+  exponential<X extends AnyErrorDefinition>(options: ExponentialRetry<readonly (X | RetryableBuiltInCode)[]>): Retry<X>;
+  fixed(options: FixedRetry<readonly RetryableBuiltInCode[]>): Retry<never>;
+  fixed<X extends AnyErrorDefinition>(options: FixedRetry<readonly (X | RetryableBuiltInCode)[]>): Retry<X>;
   /** No retry: at most one attempt. The default. */
   none(): Retry<never>;
 };
@@ -4488,6 +4517,7 @@ export type CheckProblemCode =
   | "TYPE_CANNOT_CROSS_WIRE"
   | "RETRY_CODE_NOT_DECLARED_BY_TASK"
   | "RETRY_CODE_NAMED_TWICE"
+  | "RETRY_ON_UNHANDLED_MAYBE_OUTCOME"
   | "VALUE_OUT_OF_BOUND"
   | "DURATION_NOT_WHOLE_MICROSECONDS"
   | "NAME_INVALID"
@@ -6908,7 +6938,7 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 
 // profile task_run_end
 export type TaskRunEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "RETURN_TYPE_MISMATCH"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -6924,7 +6954,7 @@ export type TaskRunEndReason =
 
 // profile step_end
 export type StepEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "RETURN_TYPE_MISMATCH"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -6940,7 +6970,7 @@ export type StepEndReason = SystemFailure<StepEndFailure> | Cancelled<StepEndCan
 
 // profile workflow_run_end
 export type WorkflowRunEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
 export type WorkflowRunEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
   | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
@@ -6953,7 +6983,7 @@ export type WorkflowRunEndReason =
 
 // profile child_end
 export type ChildEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
   | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED";
 export type ChildEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
@@ -6967,7 +6997,7 @@ export type ChildEndReason =
 
 // profile node_end
 export type NodeEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "RETURN_TYPE_MISMATCH"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"

@@ -1,17 +1,21 @@
 // The end-of-body rule of API v10: what a body that returned says about the failed outcomes of its calls.
 //
 // 1. A body that returns the failed outcome of one of its calls ends failed with `FAILED_OUTCOME_RETURNED`.
-// 2. Else a failed outcome that the body never looked at ends it failed with `UNHANDLED_FAILED_OUTCOME`.
-// 3. Else the body ended as it chose.
+// 2. Else a Maybe outcome that the body never looked at ends it failed with `UNHANDLED_MAYBE_OUTCOME`. The Maybe wins
+//    over a certain failure that nobody looked at: a retry policy may name `UNHANDLED_FAILED_OUTCOME`, and the write
+//    of the Maybe may have happened.
+// 3. Else a certain failed outcome that the body never looked at ends it failed with `UNHANDLED_FAILED_OUTCOME`.
+// 4. Else the body ended as it chose.
 // `ignore(outcome)` marks an outcome as looked at.
 
-import { FAILED_OUTCOME_KINDS } from "../api/outcomes.ts";
+import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS } from "../api/outcomes.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 
 /** What the end of a body says. */
 export type BodyEndVerdict =
   | { readonly kind: "CLEAN" }
   | { readonly kind: "RETURNED_FAILED_OUTCOME"; readonly outcomeKind: string; readonly call: string }
+  | { readonly kind: "UNLOOKED_MAYBE_OUTCOME"; readonly first: UnlookedOutcome; readonly count: number }
   | { readonly kind: "UNLOOKED_FAILED_OUTCOME"; readonly first: UnlookedOutcome; readonly count: number };
 
 function isReason(value: unknown): value is { readonly kind: string; readonly subject?: { readonly call?: string } } {
@@ -66,6 +70,13 @@ export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVer
   }
 
   const unlooked = ledger.unlooked();
+  const unlookedMaybes = unlooked.filter((outcome) => MAYBE_OUTCOME_KINDS.has(outcome.kind));
+  const firstMaybe = unlookedMaybes[0];
+
+  if (firstMaybe !== undefined) {
+    return { kind: "UNLOOKED_MAYBE_OUTCOME", first: firstMaybe, count: unlookedMaybes.length };
+  }
+
   const first = unlooked[0];
 
   if (first !== undefined) {
@@ -76,11 +87,15 @@ export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVer
 }
 
 /** The text of the unhandled answer for a verdict that is not clean. The core names these codes in its catalog; until
- * then the code is the start of the message. */
+ * then the code is the start of the message. WAITS FOR CORE: `UNHANDLED_MAYBE_OUTCOME` is not in the core catalog yet
+ * (it is the same interim path as `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED`); when it is, the run ends
+ * with the code itself, and this text names the code only as the cause. */
 export function failureTextOf(verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" }>): string {
   switch (verdict.kind) {
     case "RETURNED_FAILED_OUTCOME":
       return `FAILED_OUTCOME_RETURNED: the body returned ${verdict.outcomeKind} of ${verdict.call}`;
+    case "UNLOOKED_MAYBE_OUTCOME":
+      return `UNHANDLED_MAYBE_OUTCOME: ${verdict.first.kind} of ${verdict.first.subject} was never looked at (${verdict.count} in all); the write may have happened`;
     case "UNLOOKED_FAILED_OUTCOME":
       return `UNHANDLED_FAILED_OUTCOME: ${verdict.first.kind} of ${verdict.first.subject} was never looked at (${verdict.count} in all)`;
   }

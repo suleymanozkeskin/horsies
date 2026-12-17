@@ -7,7 +7,7 @@ import type { RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_c
 import { makeErr, makeOk } from "../api/outcomes.ts";
 import { brand } from "./types.ts";
 import type {
-  BuiltInCode,
+  RetryableBuiltInCode,
   CallName,
   DeployCode,
   DeployError,
@@ -104,7 +104,7 @@ export function err<E>(error: E): Err<E> {
   return makeErr(error, undefined, "err");
 }
 
-export const PROCESS_LOSS_CODES: readonly BuiltInCode[] = CORE_PROCESS_LOSS_CODES;
+export const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[] = CORE_PROCESS_LOSS_CODES;
 
 /** Factory for building an `InvalidCall` reason directly from TypeScript pure checks. */
 export function makeInvalidCall(

@@ -264,6 +264,8 @@ class BuiltInCode(StrEnum):
     'The body returned while a failed outcome of one of its calls was never looked at. No retry takes it unless `Retry.on` lists it.'
     FAILED_OUTCOME_RETURNED = 'FAILED_OUTCOME_RETURNED'
     'The body returned the failed outcome of one of its calls; `detail` names the call. No retry takes it unless `Retry.on` lists it.'
+    UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
+    'The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).'
 
 class WorkflowFailureCause(StrEnum):
     """Why a workflow run failed when its code returned no declared error."""
@@ -1473,6 +1475,7 @@ class CheckProblemCode(StrEnum):
     TYPE_CANNOT_CROSS_WIRE = 'TYPE_CANNOT_CROSS_WIRE'
     RETRY_CODE_NOT_DECLARED_BY_TASK = 'RETRY_CODE_NOT_DECLARED_BY_TASK'
     RETRY_CODE_NAMED_TWICE = 'RETRY_CODE_NAMED_TWICE'
+    RETRY_ON_UNHANDLED_MAYBE_OUTCOME = 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME'
     VALUE_OUT_OF_BOUND = 'VALUE_OUT_OF_BOUND'
     DURATION_NOT_WHOLE_MICROSECONDS = 'DURATION_NOT_WHOLE_MICROSECONDS'
     NAME_INVALID = 'NAME_INVALID'

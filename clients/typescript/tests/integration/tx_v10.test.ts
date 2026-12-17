@@ -67,7 +67,7 @@ const DEFINITIONS = Definitions({
   workflows: [implement(FLOW, async (_ctx, input) => ok({ out: input.tag }))],
 });
 
-function unwrap<T>(result: { readonly ok: boolean; readonly kind: string; readonly value?: T }): T {
+function unwrap<T>(result: { readonly kind: string; readonly value?: T }): T {
   assert.equal(result.kind, "OK", JSON.stringify(result));
 
   // SAFETY: the kind is "OK", so the value is there.

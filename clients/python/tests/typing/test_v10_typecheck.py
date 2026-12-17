@@ -79,6 +79,9 @@ def test_v10_strict_pyright_on_the_package_and_the_programs(tmp_path: pathlib.Pa
     assert programs.returncode == 0, f'v10 pyright failed:\n{programs.stdout}\n{programs.stderr}'
 
 
+# A run read on a step kind that has no run (V31) and on a step whose run is not made yet (V32).
+_STEP_RUN_NEGATIVE_CASES = frozenset({'V31', 'V32'})
+
 _NEGATIVE_MARK = re.compile(r'  # pyright: ignore\[([A-Za-z, ]+)\]  # NEG (\w+): (.*)$')
 
 
@@ -111,8 +114,58 @@ def test_v10_negative_cases_are_refused_by_the_real_client(tmp_path: pathlib.Pat
     not_refused = [case_id for number, (case_id, rules) in cases.items() if not rules <= found.get(number, set())]
     unmarked = sorted(number for number in found if number not in cases)
     assert len(cases) >= 80, f'expected at least 80 negative cases, found {len(cases)}'
+    case_ids = {case_id for case_id, _ in cases.values()}
+    assert _STEP_RUN_NEGATIVE_CASES <= case_ids, f'missing negative cases: {sorted(_STEP_RUN_NEGATIVE_CASES - case_ids)}'
     assert not_refused == [], f'cases that the client does not refuse: {not_refused}'
     assert unmarked == [], f'lines with an error and no mark: {unmarked}'
+
+
+_RETURNED_MAYBE_PROBE = """\
+# pyright: reportUnusedImport=false
+from datetime import timedelta
+
+import horsies
+from horsies import AsyncAttempt, Execution, KeyConflict, MaybeSent, NotSent, Ok, Sent, TaskResult
+from fixtures import KEY, In, Out, pay
+
+
+@horsies.task("probe", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+async def probe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
+    match await attempt.app.{send}:
+        case {sent}:
+            return Ok(Out(id="sent"))
+        case NotSent() as not_sent:
+            return not_sent
+        case MaybeSent() as maybe:
+            return maybe
+"""
+
+
+def _pyright_errors_of_probe(tmp_path: pathlib.Path, source: str) -> list[dict[str, object]]:
+    pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
+    probe = tmp_path / 'returned_maybe_probe.py'
+    probe.write_text(source, encoding='utf-8')
+    result = subprocess.run(
+        [str(pyright_bin), '-p', str(_pyright_config(tmp_path)), '--outputjson', str(probe)],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    diagnostics: list[dict[str, object]] = json.loads(result.stdout)['generalDiagnostics']
+    return [item for item in diagnostics if item['severity'] == 'error']
+
+
+def test_v29_a_task_body_that_returns_the_maybe_of_an_unkeyed_send_is_refused(tmp_path: pathlib.Path) -> None:
+    """The next attempt of a task that returned an unkeyed Maybe would send twice: the result type excludes it."""
+    errors = _pyright_errors_of_probe(tmp_path, _RETURNED_MAYBE_PROBE.format(send='send(pay, input)', sent='Sent()'))
+    assert [item.get('rule') for item in errors] == ['reportReturnType'], errors
+
+
+def test_v30_a_task_body_that_returns_the_maybe_of_a_keyed_send_is_accepted(tmp_path: pathlib.Path) -> None:
+    """The Maybe of a keyed send is safe to repeat (the same call again), so a task body may return it."""
+    errors = _pyright_errors_of_probe(tmp_path, _RETURNED_MAYBE_PROBE.format(send='send_keyed(pay, input, key=KEY)', sent='Sent() | KeyConflict()'))
+    assert errors == []
 
 
 @pytest.mark.parametrize(

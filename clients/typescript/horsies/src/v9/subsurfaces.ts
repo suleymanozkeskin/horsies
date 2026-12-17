@@ -247,7 +247,7 @@ export function isTaskRunRefValue(
 export function parseFeedPositionTrusted(text: string): FeedPosition {
   const parsed = FeedPositionValue.parse(text);
 
-  if (parsed.ok) {
+  if (parsed.kind === "OK") {
     return parsed.value;
   }
 
@@ -257,7 +257,7 @@ export function parseFeedPositionTrusted(text: string): FeedPosition {
 export function parseWorkerIdTrusted(text: string): WorkerId {
   const parsed = WorkerIdValue.parse(text);
 
-  if (parsed.ok) {
+  if (parsed.kind === "OK") {
     return parsed.value;
   }
 

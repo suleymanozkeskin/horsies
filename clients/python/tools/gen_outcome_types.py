@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
 
-from horsies._outcome_support import FailedOutcomeKind, record_looked_at
+from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, record_looked_at
 from horsies._reasons import HorsiesDefect
 """
 
@@ -139,7 +139,8 @@ def render_data_class(cls: ast.ClassDef) -> str:
     bases = ''
     meta = ''
     if cls.name in FAILURE_NAMES:
-        meta = 'metaclass=FailedOutcomeKind'
+        # The stubs name every Maybe outcome `Maybe...`; a Maybe outcome that a body forgets ends the run with its own code.
+        meta = 'metaclass=MaybeOutcomeKind' if cls.name.startswith('Maybe') else 'metaclass=FailedOutcomeKind'
     header = f'class {cls.name}{type_params_text(cls)}'
     if meta:
         header += f'({meta})'

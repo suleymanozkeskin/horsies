@@ -585,6 +585,7 @@ const KNOWN_WF_FAILURE_CODES: ReadonlySet<string> = new Set([
   "SIGNAL_WAIT_TIMED_OUT",
   "UNHANDLED_FAILED_OUTCOME",
   "FAILED_OUTCOME_RETURNED",
+  "UNHANDLED_MAYBE_OUTCOME",
 ]);
 
 function isKnownBuiltInOrWfFailureCode(code: string): boolean {
