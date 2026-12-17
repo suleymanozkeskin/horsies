@@ -440,9 +440,6 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::PublishedValueNotDeclared => {
             horsies_core::catalog::InvalidCallCode::PublishedValueNotDeclared
         }
-        InvalidCallCode::CallerTransactionNotOpen => {
-            horsies_core::catalog::InvalidCallCode::CallerTransactionNotOpen
-        }
         InvalidCallCode::NotAFireTimeOfPattern => {
             horsies_core::catalog::InvalidCallCode::NotAFireTimeOfPattern
         }
@@ -461,19 +458,11 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::DurationOverMaximum => {
             horsies_core::catalog::InvalidCallCode::DurationOverMaximum
         }
-        InvalidCallCode::TimeZonePresent => horsies_core::catalog::InvalidCallCode::TimeZonePresent,
-        InvalidCallCode::TextOfAnotherList => {
-            horsies_core::catalog::InvalidCallCode::TextOfAnotherList
-        }
         InvalidCallCode::StepOfAnotherDefinition => {
             horsies_core::catalog::InvalidCallCode::StepOfAnotherDefinition
         }
         InvalidCallCode::NodeIdOnDurableFunctionRun => {
             horsies_core::catalog::InvalidCallCode::NodeIdOnDurableFunctionRun
-        }
-        InvalidCallCode::NoNodeNamed => horsies_core::catalog::InvalidCallCode::NoNodeNamed,
-        InvalidCallCode::GraphBuildRefused => {
-            horsies_core::catalog::InvalidCallCode::GraphBuildRefused
         }
         InvalidCallCode::AppDatabaseNotInConfig => {
             horsies_core::catalog::InvalidCallCode::AppDatabaseNotInConfig
@@ -570,9 +559,6 @@ pub(crate) fn invalid_call_code_of_core(
         horsies_core::catalog::InvalidCallCode::PublishedValueNotDeclared => {
             InvalidCallCode::PublishedValueNotDeclared
         }
-        horsies_core::catalog::InvalidCallCode::CallerTransactionNotOpen => {
-            InvalidCallCode::CallerTransactionNotOpen
-        }
         horsies_core::catalog::InvalidCallCode::NotAFireTimeOfPattern => {
             InvalidCallCode::NotAFireTimeOfPattern
         }
@@ -591,19 +577,11 @@ pub(crate) fn invalid_call_code_of_core(
         horsies_core::catalog::InvalidCallCode::DurationOverMaximum => {
             InvalidCallCode::DurationOverMaximum
         }
-        horsies_core::catalog::InvalidCallCode::TimeZonePresent => InvalidCallCode::TimeZonePresent,
-        horsies_core::catalog::InvalidCallCode::TextOfAnotherList => {
-            InvalidCallCode::TextOfAnotherList
-        }
         horsies_core::catalog::InvalidCallCode::StepOfAnotherDefinition => {
             InvalidCallCode::StepOfAnotherDefinition
         }
         horsies_core::catalog::InvalidCallCode::NodeIdOnDurableFunctionRun => {
             InvalidCallCode::NodeIdOnDurableFunctionRun
-        }
-        horsies_core::catalog::InvalidCallCode::NoNodeNamed => InvalidCallCode::NoNodeNamed,
-        horsies_core::catalog::InvalidCallCode::GraphBuildRefused => {
-            InvalidCallCode::GraphBuildRefused
         }
         horsies_core::catalog::InvalidCallCode::AppDatabaseNotInConfig => {
             InvalidCallCode::AppDatabaseNotInConfig
@@ -1796,6 +1774,10 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ServerConnectionLimitUnreadable => {
             horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable
         }
+        CheckProblemCode::OutcomeDiscardedWithoutIgnore => horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore,
+        CheckProblemCode::DeclaredErrorIsFinal => horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal,
+        CheckProblemCode::CancelGraceOnBlockingSharedTask => horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask,
+        CheckProblemCode::WorkerHasNoSeatForTaskMode => horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode,
     }
 }
 
@@ -2182,6 +2164,10 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable => {
             CheckProblemCode::ServerConnectionLimitUnreadable
         }
+        horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore => CheckProblemCode::OutcomeDiscardedWithoutIgnore,
+        horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
+        horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask => CheckProblemCode::CancelGraceOnBlockingSharedTask,
+        horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckProblemCode::WorkerHasNoSeatForTaskMode,
     }
 }
 

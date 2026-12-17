@@ -384,11 +384,17 @@ pub fn create_test_runtime<'env>(
     url: String,
     wake_up_crash_limit: Option<u32>,
 ) -> napi::Result<Object<'env>> {
-    let parsed = (|| -> Result<TestRuntimeInputs, String> {
-        let bundle = parse_definitions_bundle_json(&definitions_bundle_json)?;
+    let parsed = (|| -> Result<TestRuntimeInputs, NativeThrown> {
+        let defect = |rule: String| NativeThrown::ClientDefect {
+            subject: "create_test_runtime".to_owned(),
+            rule,
+        };
+        let bundle = parse_definitions_bundle_json(&definitions_bundle_json)
+            .map_err(|refused| refused.defect_of("create_test_runtime"))?;
         let registered = RegisteredHostCallbacks::from_napi(callbacks)
-            .map_err(|e| format!("failed to register host callbacks: {e}"))?;
-        let code_parts = build_app_code_parts(&code_manifest_json, &registered)?;
+            .map_err(|e| defect(format!("failed to register host callbacks: {e}")))?;
+        let code_parts =
+            build_app_code_parts(&code_manifest_json, &registered).map_err(defect)?;
         Ok(TestRuntimeInputs {
             family: ClientFamily::TypeScript,
             definitions: bundle.definitions,
@@ -414,14 +420,11 @@ pub fn create_test_runtime<'env>(
                 convert_create_outcome(result)
             },
         ),
-        Err(rule) => {
+        Err(thrown) => {
             let (deferred, promise) = env.create_deferred()?;
             resolve(
                 deferred,
-                Envelope::<NativeTestRuntimeCreateOutcome>::Thrown(NativeThrown::ClientDefect {
-                    subject: "create_test_runtime".to_owned(),
-                    rule,
-                }),
+                Envelope::<NativeTestRuntimeCreateOutcome>::Thrown(thrown),
             );
             Ok(promise)
         }

@@ -15,7 +15,7 @@ use std::time::Duration;
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
-    ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
+    ClientCheckCodeRefused, ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
     TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
@@ -29,10 +29,12 @@ use horsies_core::definitions::{
     WorkflowVersionDeclaration,
 };
 use horsies_core::host::parse_graph_blueprint_data;
+use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use crate::defect::defect_py_err;
 use crate::parse_config::{
     micros_duration, opt_dict, opt_str, opt_u64, req_dict, req_item, req_list, req_str, req_u32,
     req_u64,
@@ -162,16 +164,38 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
     Ok(out)
 }
 
-/// Parse the host-produced `ClientCheckProblem` list. A code that is not a
-/// client check code is refused.
+/// The `HorsiesDefect` of a host problem whose code is not a client check
+/// code: the package built a problem that only the core finds, which is a
+/// defect of the package and never an error of the app. The cause names the
+/// entry and the refusal.
+fn host_problem_code_defect(
+    py: Python<'_>,
+    index: usize,
+    refused: &ClientCheckCodeRefused,
+) -> PyErr {
+    defect_py_err(
+        py,
+        &HorsiesDefect {
+            subject: DefectSubject::Component(CoreComponent::ClientHandle),
+            cause: DefectCause::CallShapeRefused {
+                path: WirePath::new(&format!("host_problems[{index}].code: {refused}")),
+            },
+        },
+    )
+}
+
+/// Parse the host-produced `ClientCheckProblem` list.
+///
+/// Errors: a `HorsiesDefect` for a code that is not a client check code; a
+/// `ValueError` for an entry that is not shaped as the wire form.
 pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<ClientCheckProblem>> {
     let mut out = Vec::with_capacity(list.len());
-    for item in list.iter() {
+    for (index, item) in list.iter().enumerate() {
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("host_problem entry must be dict"))?;
         let code = ClientCheckCode::from_wire_text(&req_str(d, "code")?)
-            .map_err(|refused| PyValueError::new_err(format!("host problem: {refused}")))?;
+            .map_err(|refused| host_problem_code_defect(list.py(), index, &refused))?;
         let subject = parse_check_subject(&req_dict(d, "subject")?)?;
         let detail = req_str(d, "detail")?;
         out.push(ClientCheckProblem::new(code, subject, &detail));

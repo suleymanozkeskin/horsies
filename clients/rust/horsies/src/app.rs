@@ -2513,6 +2513,10 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `ConnectionsAboveServerLimit` cannot be checked.
     ServerConnectionLimitUnreadable,
+    OutcomeDiscardedWithoutIgnore,
+    DeclaredErrorIsFinal,
+    CancelGraceOnBlockingSharedTask,
+    WorkerHasNoSeatForTaskMode,
 }
 
 impl CheckProblemCode {

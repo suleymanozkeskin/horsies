@@ -514,9 +514,6 @@ class RefusalCode(Enum):
     PUBLISHED_VALUE_NOT_DECLARED = 'PUBLISHED_VALUE_NOT_DECLARED'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
-    CALLER_TRANSACTION_NOT_OPEN = 'CALLER_TRANSACTION_NOT_OPEN'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
     NOT_A_FIRE_TIME_OF_PATTERN = 'NOT_A_FIRE_TIME_OF_PATTERN'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
@@ -535,22 +532,10 @@ class RefusalCode(Enum):
     DURATION_OVER_MAXIMUM = 'DURATION_OVER_MAXIMUM'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
-    TIME_ZONE_PRESENT = 'TIME_ZONE_PRESENT'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
-    TEXT_OF_ANOTHER_LIST = 'TEXT_OF_ANOTHER_LIST'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
     STEP_OF_ANOTHER_DEFINITION = 'STEP_OF_ANOTHER_DEFINITION'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
     NODE_ID_ON_DURABLE_FUNCTION_RUN = 'NODE_ID_ON_DURABLE_FUNCTION_RUN'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
-    NO_NODE_NAMED = 'NO_NODE_NAMED'
-    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
-
-    GRAPH_BUILD_REFUSED = 'GRAPH_BUILD_REFUSED'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
     APP_DATABASE_NOT_IN_CONFIG = 'APP_DATABASE_NOT_IN_CONFIG'
@@ -1252,6 +1237,18 @@ class CheckProblemCode(Enum):
 
     SERVER_CONNECTION_LIMIT_UNREADABLE = 'SERVER_CONNECTION_LIMIT_UNREADABLE'
     """Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked."""
+
+    OUTCOME_DISCARDED_WITHOUT_IGNORE = 'OUTCOME_DISCARDED_WITHOUT_IGNORE'
+    """A task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`)."""
+
+    DECLARED_ERROR_IS_FINAL = 'DECLARED_ERROR_IS_FINAL'
+    """A declared error class is final, so the copy of a run cannot subclass it (Python)."""
+
+    CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = 'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK'
+    """A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled."""
+
+    WORKER_HAS_NO_SEAT_FOR_TASK_MODE = 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE'
+    """The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it."""
 
 
 class ClientFamily(Enum):

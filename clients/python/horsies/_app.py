@@ -176,6 +176,7 @@ from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner
 from horsies.core.compile import (
     compile_check_inputs,
     compile_client_inputs,
+    decode_config_problems,
     decode_invalid_config,
 )
 from horsies.core.events_conv import decode_feed_event_raw
@@ -771,6 +772,7 @@ class LiveCheckProblems:
 class CheckPassed:
     definitions: int
     builders_run: int
+    findings: tuple[ConfigProblem, ...] = ()
 
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | InvalidConfig:
@@ -778,10 +780,12 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | InvalidConfig:
     inputs = compile_check_inputs(definitions)
     raw = _core.check_definitions(inputs)
     if raw.get('ok'):
+        raw_findings = cast('list[dict[str, str]]', raw.get('findings', []))
         return Ok(
             CheckPassed(
                 definitions=int(cast('int', raw['definitions'])),
                 builders_run=int(cast('int', raw['builders_run'])),
+                findings=decode_config_problems(raw_findings),
             )
         )
     return decode_invalid_config(raw.get('problems', []))

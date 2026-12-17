@@ -887,6 +887,21 @@ def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     }
 
 
+def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
+    from horsies._app import ConfigProblem
+
+    items = cast('list[dict[str, str]]', raw_problems)
+    return tuple(
+        ConfigProblem(
+            code=CheckProblemCode(p['code']),
+            severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
+            subject=p['subject'],
+            detail=p['detail'],
+        )
+        for p in items
+    )
+
+
 def decode_invalid_config(raw_problems: object) -> InvalidConfig:
     from horsies._app import ConfigProblem, InvalidConfig
 
