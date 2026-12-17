@@ -1196,29 +1196,48 @@ export type StepKind =
   | "RECORDED_COMMAND";
 
 /** A step of a workflow run that has not ended (`number` is 1-based). `node`: the node id of a graph step. `run`: the
- * task run or child run of the step. */
+ * run of the step, or the statement that it has none or has not made it yet. */
 export interface StepOpen {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
   readonly state: "PENDING" | "READY" | "STARTED";
-  readonly run?: TaskRunId | WorkflowRunId | undefined;
+  readonly run: OpenStepRun;
   readonly recordedAt: Date;
   /** The text form: `OPEN` and the state (`OPEN STARTED`). */
   readonly text: string;
 }
-/** A step whose run ended, with its end. `state` tells it from the other `StepFacts`: `StepFacts` is discriminated by
- * `state` because `kind` is the kind of the step. `run` is absent for a step with no run of its own (for example a
- * sleep). */
+/** The step made a run: `run` is its task run or child workflow run. */
+export interface StepHasRun {
+  readonly kind: "RUN";
+  readonly run: TaskRunId | WorkflowRunId;
+}
+/** The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused). */
+export interface StepHasNoRun {
+  readonly kind: "NO_RUN";
+}
+/** The step has not made its run yet. */
+export interface StepRunNotMadeYet {
+  readonly kind: "NOT_MADE_YET";
+}
+/** The run of an ended step: the run that it made, or the statement that the step has no run. */
+export type StepRun = StepHasRun | StepHasNoRun;
+/** The run of an open step: the run that it made, the statement that the step has no run, or the statement that
+ * the run is not made yet. */
+export type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet;
+/** A step whose run ended. `state` is the one value `"ENDED"`: it tells this step from the other `StepFacts` (`StepFacts`
+ * is discriminated by `state` because `kind` is the kind of the step). `end` is the only statement of how it ended: the
+ * state word of the step is derived from it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is
+ * `FAILED`). */
 export interface StepEnded {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
-  readonly state: "SUCCEEDED" | "FAILED" | "CANCELLED";
-  readonly run?: TaskRunId | WorkflowRunId | undefined;
+  readonly state: "ENDED";
+  readonly run: StepRun;
   readonly recordedAt: Date;
   readonly end: RunEndKind;
-  /** The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`). */
+  /** The text form: `ENDED`, the state word derived from the end, and the end (`ENDED SUCCEEDED COMPLETED`). */
   readonly text: string;
 }
 /** A step that never ran: it has no run and no end. */

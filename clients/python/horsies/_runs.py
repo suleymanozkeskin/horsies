@@ -1045,6 +1045,16 @@ class StepStateCode(Enum):
     RELEASED = 'RELEASED'
 
 
+def _state_word_of_end(end: RunEndKind) -> StepStateCode:
+    match end:
+        case RunEndKind.COMPLETED:
+            return StepStateCode.SUCCEEDED
+        case RunEndKind.CANCELLED:
+            return StepStateCode.CANCELLED
+        case RunEndKind.FAILED | RunEndKind.DEADLINE_PASSED:
+            return StepStateCode.FAILED
+
+
 @final
 @dataclass(frozen=True)
 class StepOpen:
@@ -1054,7 +1064,7 @@ class StepOpen:
     node: str | None
     kind: StepKind
     state: Literal[StepStateCode.PENDING, StepStateCode.READY, StepStateCode.STARTED]
-    run: TaskRunId | WorkflowRunId | None
+    run: OpenStepRun
     recorded_at: datetime
 
     def __str__(self) -> str:
@@ -1064,20 +1074,47 @@ class StepOpen:
 
 @final
 @dataclass(frozen=True)
+class StepHasRun:
+    """The step made a run: `run` is its task run or child workflow run."""
+
+    run: TaskRunId | WorkflowRunId
+
+
+@final
+@dataclass(frozen=True)
+class StepHasNoRun:
+    """The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused)."""
+
+
+@final
+@dataclass(frozen=True)
+class StepRunNotMadeYet:
+    """The step has not made its run yet."""
+
+
+type StepRun = StepHasRun | StepHasNoRun
+"""The run of an ended step: the run that it made, or the statement that the step has no run."""
+
+type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet
+"""The run of an open step: the run that it made, the statement that the step has no run, or the statement that the run is not made yet."""
+
+
+@final
+@dataclass(frozen=True)
 class StepEnded:
-    """A step whose run ended, with its end (`run` is `None` for a step with no run of its own, such as a sleep)."""
+    """A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from
+    it (`COMPLETED` is `SUCCEEDED`, `CANCELLED` is `CANCELLED`, every other end is `FAILED`)."""
 
     number: int
     node: str | None
     kind: StepKind
-    state: Literal[StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.CANCELLED]
-    run: TaskRunId | WorkflowRunId | None
+    run: StepRun
     recorded_at: datetime
     end: RunEndKind
 
     def __str__(self) -> str:
-        """The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`)."""
-        return f'ENDED {self.state.value} {self.end.value}'
+        """The text form: `ENDED`, the state word derived from the end, and the end (`ENDED SUCCEEDED COMPLETED`)."""
+        return f'ENDED {_state_word_of_end(self.end).value} {self.end.value}'
 
 
 @final

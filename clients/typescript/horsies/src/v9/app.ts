@@ -92,9 +92,7 @@ import type {
   CallAnswerAnsAppliedOutcome,
   RepeatAnsRepaired,
   ReadAttemptsAnsAttemptsItem,
-  ReadStepAns,
   ReadStepAnsOutcome,
-  ReadStepsAnsItemsItem,
   ReadTaskStateAns,
   SendTaskBatchReqItemsItem,
   SendTaskReqItemDeadline,
@@ -189,6 +187,7 @@ import {
   specWithPlan,
 } from "../api/write_outcomes.ts";
 import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
+import { decodeStepFacts } from "./step_run.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import {
   checkSchemaBytes,
@@ -426,9 +425,13 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
   );
 
   if (outcome.ok) {
+    if (outcome.definitions === undefined || outcome.definitions === null || outcome.buildersRun === undefined || outcome.buildersRun === null) {
+      throw new HorsiesDefect("app.check", "core fact missing: a passed check names no definition count or builder count");
+    }
+
     return ok({
-      definitions: outcome.definitions ?? 0,
-      buildersRun: outcome.buildersRun ?? 0,
+      definitions: outcome.definitions,
+      buildersRun: outcome.buildersRun,
     });
   }
 
@@ -1369,15 +1372,19 @@ function decodeTaskWaitEnd(
   }
 
   if (end.outcome === "CANCELLED") {
-    const cause = end.cause.kind === "cancel" ? end.cause.cause : "TASK_RUN_CANCELLED_BY_OPERATOR";
+    if (end.cause.kind !== "cancel") {
+      throw new HorsiesDefect("app.wait", `core fact missing: the cancelled task run ${end.taskRunId} has no cancel cause`);
+    }
 
-    return endedWith("CANCELLED", cause, "the task run was cancelled", endedAt, "WAIT", ledger);
+    return endedWith("CANCELLED", end.cause.cause, "the task run was cancelled", endedAt, "WAIT", ledger);
   }
 
   if (end.outcome === "DEADLINE_PASSED") {
-    const cause = end.cause.kind === "deadline" ? end.cause.cause : "DEADLINE_PASSED_BEFORE_ATTEMPT";
+    if (end.cause.kind !== "deadline") {
+      throw new HorsiesDefect("app.wait", `core fact missing: the task run ${end.taskRunId} that passed its deadline has no deadline cause`);
+    }
 
-    return endedWith("DEADLINE_PASSED", cause, "the deadline of the task run passed", endedAt, "WAIT", ledger);
+    return endedWith("DEADLINE_PASSED", end.cause.cause, "the deadline of the task run passed", endedAt, "WAIT", ledger);
   }
 
   if (end.errorData !== null && end.errorData.kind === "erased") {
@@ -1394,7 +1401,7 @@ function decodeTaskWaitEnd(
     return endedWith("SYSTEM_FAILURE", end.cause.code, end.errorMessage ?? "", endedAt, "WAIT", ledger);
   }
 
-  return decodeDeclaredOrSystemErrorOutcome(end.errorCode ?? "UNHANDLED_EXCEPTION", end.errorMessage, dataBytes, declaredErrors, endedAt, isUntyped, "WAIT", ledger);
+  throw new HorsiesDefect("app.wait", `core fact missing: the failed task run ${end.taskRunId} has neither a declared error nor a built-in code`);
 }
 
 function decodeWorkflowWaitEnd(
@@ -1508,63 +1515,10 @@ function attemptEndText(end: AttemptCompleted | AttemptFailed | AttemptEndedByHo
   }
 }
 
-function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): StepFacts {
-  let run: TaskRunId | WorkflowRunId | undefined;
-
-  if (item.taskRunId !== null) {
-    run = makeTaskRunIdFromUuid(item.taskRunId);
-  } else if (item.childWorkflowRunId !== null) {
-    run = makeWorkflowRunIdFromUuid(item.childWorkflowRunId);
-  } else if (item.targetWorkflowRunId !== null) {
-    run = makeWorkflowRunIdFromUuid(item.targetWorkflowRunId);
-  }
-
-  const common = {
-    number: item.stepSeq,
-    ...(item.nodeId !== null ? { node: item.nodeId } : {}),
-    kind: item.kind,
-    recordedAt: microsToDate(item.recordedAt),
-  };
-
-  switch (item.state) {
-    case "PENDING":
-    case "READY":
-    case "STARTED":
-      return { ...common, state: item.state, ...(run !== undefined ? { run } : {}), text: `OPEN ${item.state}` };
-    case "SUCCEEDED":
-    case "FAILED":
-    case "CANCELLED":
-      if (item.end === null) {
-        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end`);
-      }
-
-      return {
-        ...common,
-        state: item.state,
-        ...(run !== undefined ? { run } : {}),
-        end: item.end,
-        text: `ENDED ${item.state} ${item.end}`,
-      };
-    case "SKIPPED":
-      return { ...common, state: item.state, text: "SKIPPED" };
-    case "RELEASED":
-      if (item.childWorkflowRunId === null || item.endedAt === null) {
-        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in RELEASED and named no child run or release time`);
-      }
-
-      return {
-        ...common,
-        state: item.state,
-        child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
-        releasedAt: microsToDate(item.endedAt),
-        text: "RELEASED",
-      };
-  }
-}
-
 function decodeStepOutcome(
   out: ReadStepAnsOutcome | null,
-  endedAt: Date,
+  stepEndedAt: Date | null,
+  stepSeq: number,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   call: CallName,
@@ -1572,6 +1526,14 @@ function decodeStepOutcome(
   if (out === null) {
     return { erased: false, outcome: undefined };
   }
+
+  const endedAtOfStep = (): Date => {
+    if (stepEndedAt === null) {
+      throw new HorsiesDefect("app.step", `core fact missing: step ${stepSeq} has an outcome that needs an end time, and no end time`);
+    }
+
+    return stepEndedAt;
+  };
 
   switch (out.kind) {
     case "succeeded":
@@ -1589,7 +1551,7 @@ function decodeStepOutcome(
 
       return {
         erased: false,
-        outcome: decodeDeclaredOrSystemErrorOutcome(out.code, out.message, dataBytes, declaredErrors, endedAt, false, call, undefined),
+        outcome: decodeDeclaredOrSystemErrorOutcome(out.code, out.message, dataBytes, declaredErrors, endedAtOfStep(), false, call, undefined),
       };
     }
 
@@ -1606,14 +1568,14 @@ function decodeStepOutcome(
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause = out.code.kind === "built_in" ? out.code.code : out.code.cause;
 
-      return { erased: false, outcome: endedWith("SYSTEM_FAILURE", code, out.message ?? "", endedAt, call, undefined) };
+      return { erased: false, outcome: endedWith("SYSTEM_FAILURE", code, out.message ?? "", endedAtOfStep(), call, undefined) };
     }
 
     case "cancelled":
-      return { erased: false, outcome: endedWith("CANCELLED", out.cause, "the step was cancelled", endedAt, call, undefined) };
+      return { erased: false, outcome: endedWith("CANCELLED", out.cause, "the step was cancelled", endedAtOfStep(), call, undefined) };
 
     case "deadline_passed":
-      return { erased: false, outcome: endedWith("DEADLINE_PASSED", out.cause, "the deadline of the step passed", endedAt, call, undefined) };
+      return { erased: false, outcome: endedWith("DEADLINE_PASSED", out.cause, "the deadline of the step passed", endedAtOfStep(), call, undefined) };
 
     case "end_join_not_met":
       return {
@@ -1627,7 +1589,7 @@ function decodeStepOutcome(
             detail: "every node ended and the completion join did not hold",
             notCompleted: out.notCompleted,
             total: out.total,
-            endedAt,
+            endedAt: endedAtOfStep(),
           },
           undefined,
         ),
@@ -3663,11 +3625,11 @@ export function createHorsiesApp(
 
       const ans = decodeReadStepAnswer(reply.meta, reply.values);
       const facts = decodeStepFacts(ans);
-      const endedAt = ans.endedAt !== null ? microsToDate(ans.endedAt) : new Date(0);
 
       const decoded = decodeStepOutcome(
         ans.outcome,
-        endedAt,
+        ans.endedAt === null ? null : microsToDate(ans.endedAt),
+        ans.stepSeq,
         defInternal._signature.output,
         defInternal._signature.errors ?? [],
         "STEP",
@@ -3948,7 +3910,11 @@ export function createHorsiesApp(
         const cause: WorkerStopCause =
           outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
 
-        const stoppedAt = microsToDate(Number(outcome.stoppedAtUs ?? 0n));
+        if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
+          throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+        }
+
+        const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
 
         return ok({ cause, stoppedAt });
       } finally {
