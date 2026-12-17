@@ -171,6 +171,7 @@ macro_rules! reason_set {
 }
 
 mod blocking_forms;
+mod change_waits;
 mod bodies;
 mod calls;
 mod caller_calls;

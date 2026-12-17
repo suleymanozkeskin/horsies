@@ -28,6 +28,7 @@ use crate::runs::{
     WorkflowRunState, StopCause,
 };
 use crate::durable_calls::{self, DurableInner, StartCallRunTypes, SuspendMode};
+use crate::registry::CallSpecs;
 use crate::sealed::Sealed;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -552,19 +553,14 @@ pub struct WaitMember<A> {
     decoder: WaitMemberDecoder<A>,
 }
 
-/// What a [`WaitMember`] waits for. A wait on a run's change (end, state, published value, reply) has its own variants.
-#[derive(Debug, Clone)]
-pub(crate) enum WaitMemberKind {
-    /// The next signal of this name, with this match key or with none.
-    Signal { name: &'static str, match_key: Option<String> },
-    /// The end request of the run.
-    EndRequest,
-}
+pub(crate) use crate::change_waits::WaitMemberKind;
 
 /// How a [`WaitMember`] reads its answer of the core, with no bound on `A`.
 enum WaitMemberDecoder<A> {
     Signal(fn(ReceivedSignal) -> A),
     EndRequest(fn(horsies_core::host::EndRequested) -> A),
+    /// A wait on the change of another run: it reads the answer through the kind of its member.
+    Change(fn(&WaitMemberKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A),
 }
 
 impl<A> fmt::Debug for WaitMemberDecoder<A> {
@@ -572,6 +568,7 @@ impl<A> fmt::Debug for WaitMemberDecoder<A> {
         match self {
             WaitMemberDecoder::Signal(_) => f.write_str("Signal"),
             WaitMemberDecoder::EndRequest(_) => f.write_str("EndRequest"),
+            WaitMemberDecoder::Change(_) => f.write_str("Change"),
         }
     }
 }
@@ -587,6 +584,14 @@ impl<P: Value, R> WaitMember<SignalReceived<P, R>> {
 }
 
 impl<A> WaitMember<A> {
+    /// A member that waits for a change of another run.
+    pub(crate) fn of_change(
+        kind: WaitMemberKind,
+        decode: fn(&WaitMemberKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A,
+    ) -> WaitMember<A> {
+        WaitMember { kind, decoder: WaitMemberDecoder::Change(decode) }
+    }
+
     /// The answer of a `wait_all_or_signal` whose early member came first, or the time bound that came first.
     fn decode_early(&self, answer: WaitAllAnswer) -> Result<A, TimeReached> {
         match (&self.decoder, answer) {
@@ -668,7 +673,7 @@ pub(crate) mod ops {
 
     pub trait AnyWaitMemberOps {
         type MemberAnswer;
-        fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall>;
+        fn to_wait_member_wire(&self, call: CallName, specs: &CallSpecs) -> Result<WaitMemberWire, InvalidCall>;
         fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::MemberAnswer;
         fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> Self::MemberAnswer;
     }
@@ -676,7 +681,7 @@ pub(crate) mod ops {
     pub trait WaitFirstMembersOps {
         type FirstAnswer;
         type AllTupleAnswers;
-        fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall>;
+        fn to_wait_wires(&self, call: CallName, specs: &CallSpecs) -> Result<Vec<WaitMemberWire>, InvalidCall>;
         fn decode_wait_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::FirstAnswer;
         fn decode_wait_all_tuple(&self, answers: Vec<WaitAllMemberAnswer>, codec: &dyn CoreValueCodec) -> Self::AllTupleAnswers;
     }
@@ -698,14 +703,15 @@ impl<A> Sealed for WaitMember<A> {}
 impl<A> ops::AnyWaitMemberOps for WaitMember<A> {
     type MemberAnswer = A;
 
-    fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall> {
-        durable_calls::wait_member_wire_of(call, &self.kind)
+    fn to_wait_member_wire(&self, call: CallName, specs: &CallSpecs) -> Result<WaitMemberWire, InvalidCall> {
+        durable_calls::wait_member_wire_of(call, specs, &self.kind)
     }
 
-    fn decode_first(&self, answer: WaitFirstAnswer, _codec: &dyn CoreValueCodec) -> A {
+    fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
         match (&self.decoder, answer) {
             (WaitMemberDecoder::Signal(decode), WaitFirstAnswer::SignalReceived { signal, .. }) => decode(signal),
             (WaitMemberDecoder::EndRequest(decode), WaitFirstAnswer::EndRequested { requested, .. }) => decode(requested),
+            (WaitMemberDecoder::Change(decode), WaitFirstAnswer::Changed { answer, .. }) => decode(&self.kind, answer, codec),
             (_, other) => crate::link::defect(
                 "wait_first".to_owned(),
                 format!("the answer {other:?} does not fit the kind of the member that came first"),
@@ -713,11 +719,14 @@ impl<A> ops::AnyWaitMemberOps for WaitMember<A> {
         }
     }
 
-    fn decode_all_item(&self, answer: WaitAllMemberAnswer, _codec: &dyn CoreValueCodec) -> A {
-        crate::link::defect(
-            "wait_all".to_owned(),
-            format!("a signal or end request member has no answer in a wait for all members: {answer:?}"),
-        )
+    fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
+        match (&self.decoder, answer) {
+            (WaitMemberDecoder::Change(decode), WaitAllMemberAnswer::Change(answer)) => decode(&self.kind, answer, codec),
+            (_, other) => crate::link::defect(
+                "wait_all".to_owned(),
+                format!("a signal or end request member has no answer in a wait for all members: {other:?}"),
+            ),
+        }
     }
 }
 impl<A> AnyWaitMember for WaitMember<A> {
@@ -728,7 +737,7 @@ impl<A> Sealed for Pending<A> {}
 impl<A> ops::AnyWaitMemberOps for Pending<A> {
     type MemberAnswer = A;
 
-    fn to_wait_member_wire(&self, _call: CallName) -> Result<WaitMemberWire, InvalidCall> {
+    fn to_wait_member_wire(&self, _call: CallName, _specs: &CallSpecs) -> Result<WaitMemberWire, InvalidCall> {
         Ok(durable_calls::pending_handle_wire(self))
     }
 
@@ -845,26 +854,48 @@ pub struct ChangeOf;
 impl ChangeOf {
     /// Waits for `run` to end.
     pub fn end<R: RunRef>(run: &R) -> WaitMember<Result<RunEndAnswer<R>, R::ChangeOfEndReason>> {
-        unimplemented!("API v10 design crate")
+        WaitMember::of_change(
+            WaitMemberKind::ChangeEnd { run: crate::recorded_calls::OtherRun::of(run) },
+            decode_change_end::<R>,
+        )
     }
     /// Answers a workflow run's state at once, with its change token. A task run has no state wait: wait for its end
     /// or a published value.
     pub fn state<W: WorkflowRef>(run: &W) -> WaitMember<Result<Seen<WorkflowRunState>, RecordedReadReason>> {
-        unimplemented!("API v10 design crate")
+        WaitMember::of_change(
+            WaitMemberKind::ChangeState {
+                run: crate::recorded_calls::OtherRun::of(run),
+                after: crate::change_waits::ChangeAfter::NotGiven,
+            },
+            crate::change_waits::decode_state::<RecordedReadReason>,
+        )
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<W: WorkflowRef>(
         run: &W,
         after: ChangeToken,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateAfterReason>> {
-        unimplemented!("API v10 design crate")
+        WaitMember::of_change(
+            WaitMemberKind::ChangeState {
+                run: crate::recorded_calls::OtherRun::of(run),
+                after: crate::change_waits::state_after_of(run.id(), &after),
+            },
+            crate::change_waits::decode_state::<ChangeOfStateAfterReason>,
+        )
     }
     /// Answers the latest published value at once if one exists, else waits for the first one.
     pub fn published<R: RunRef, V: Value>(
         run: &R,
         value: PublishedValue<V>,
     ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedReason>> {
-        unimplemented!("API v10 design crate")
+        WaitMember::of_change(
+            WaitMemberKind::ChangePublished {
+                run: crate::recorded_calls::OtherRun::of(run),
+                value_name: value.name(),
+                after: crate::change_waits::ChangeAfter::NotGiven,
+            },
+            crate::change_waits::decode_published::<V, ChangeOfPublishedReason>,
+        )
     }
     /// Waits for the next published value after `after`.
     pub fn published_after<R: RunRef, V: Value>(
@@ -872,12 +903,33 @@ impl ChangeOf {
         value: PublishedValue<V>,
         after: ChangeToken,
     ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
-        unimplemented!("API v10 design crate")
+        let target = crate::recorded_calls::OtherRun::of(run);
+        let after = crate::change_waits::published_after_of(target.id(), &after);
+        WaitMember::of_change(
+            WaitMemberKind::ChangePublished { run: target, value_name: value.name(), after },
+            crate::change_waits::decode_published::<V, ChangeOfPublishedAfterReason>,
+        )
     }
     /// Waits for the reply to a signal whose reply type crosses the wire.
     pub fn reply<R: Value>(signaled: &Signaled<R>) -> WaitMember<Result<ReplyAnswer<R>, ChangeOfReplyReason>> {
-        unimplemented!("API v10 design crate")
+        WaitMember::of_change(
+            WaitMemberKind::ChangeReply {
+                receiver: crate::recorded_calls::OtherRun::workflow_of_id(signaled.sent.receiver.workflow_run_id),
+                receiver_retention: signaled.receiver_retention,
+                dedup_digest: signaled.sent.dedup_digest,
+            },
+            crate::change_waits::decode_reply::<R>,
+        )
     }
+}
+
+/// The answer of `ChangeOf::end` for a run of kind `R`.
+fn decode_change_end<R: RunRef>(
+    kind: &WaitMemberKind,
+    answer: horsies_core::host::ChangeAnswer,
+    codec: &dyn CoreValueCodec,
+) -> Result<RunEndAnswer<R>, R::ChangeOfEndReason> {
+    R::change_end_decode(kind, answer, codec).map(RunEndAnswer::Ended)
 }
 
 /// The members of a `wait_first`, `wait_all_until` or `wait_all_or_signal`: a tuple of 1 to 8 members.
@@ -1003,8 +1055,8 @@ macro_rules! first_of {
             type FirstAnswer = $name<$($param::Answer),+>;
             type AllTupleAnswers = ($($param::Answer,)+);
 
-            fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
-                Ok(vec![$(self.$idx.to_wait_member_wire(call)?,)+])
+            fn to_wait_wires(&self, call: CallName, specs: &CallSpecs) -> Result<Vec<WaitMemberWire>, InvalidCall> {
+                Ok(vec![$(self.$idx.to_wait_member_wire(call, specs)?,)+])
             }
 
             fn decode_wait_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::FirstAnswer {
@@ -1476,7 +1528,7 @@ impl WorkflowContext {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, RecordedSignalReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::signal(&self.inner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1485,17 +1537,17 @@ impl WorkflowContext {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::signal_or_start(&self.inner, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::state(&self.inner, run).await
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::published(&self.inner, run, value).await
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
     /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
@@ -1505,13 +1557,13 @@ impl WorkflowContext {
     /// Sends the reply to a received signal. A second reply to one signal is a defect (a panic with
     /// `HorsiesDefect`).
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::reply(&self.inner, received, value).await;
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
     pub async fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
         let wires = members
-            .to_wait_wires(CallName::Wait)
+            .to_wait_wires(CallName::Wait, &self.inner.specs)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let answer = durable_calls::run_wait_first(&self.inner, wires, crate::sealed::BoundSource::to_bound(&until)).await;
         members.decode_wait_first(answer, self.inner.codec.as_ref())
@@ -1527,7 +1579,7 @@ impl WorkflowContext {
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
     pub async fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> {
         let wires = members
-            .to_wait_wires(CallName::Wait)
+            .to_wait_wires(CallName::Wait, &self.inner.specs)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
         match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
@@ -1547,7 +1599,7 @@ impl WorkflowContext {
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
         let wires = members
-            .to_wait_wires(CallName::Wait)
+            .to_wait_wires(CallName::Wait, &self.inner.specs)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
@@ -1656,21 +1708,21 @@ impl WorkflowContext {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, R::RecordedCancelReason> {
-        unimplemented!("API v10 design crate")
+        R::recorded_cancel::<R::RecordedCancelReason>(&self.inner, run, how, reason).await
     }
     pub async fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::pause(&self.inner, &crate::recorded_calls::OtherRun::of(run), reason).await
     }
     pub async fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::resume(&self.inner, &crate::recorded_calls::OtherRun::of(run), reason).await
     }
     pub async fn unblock<W: WorkflowRef>(
         &self,
@@ -1678,7 +1730,7 @@ impl WorkflowContext {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, RecordedUnblockReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::unblock(&self.inner, &crate::recorded_calls::OtherRun::of(run), quarantine, reason).await
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -1687,7 +1739,7 @@ impl WorkflowContext {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::fail(&self.inner, &crate::recorded_calls::OtherRun::of(run), running_steps, reason).await
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub async fn request_end<In, T, E>(
@@ -1696,7 +1748,7 @@ impl WorkflowContext {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestAnswer, RecordedRequestEndReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::request_end(&self.inner, &crate::recorded_calls::OtherRun::of_durable(run), window, reason).await
     }
     /// Moves an open durable-function run to `version` (checked by replay).
     pub async fn move_to_version<In, T, E>(
@@ -1705,7 +1757,7 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedVersionMoveReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::move_to_version(&self.inner, &crate::recorded_calls::OtherRun::of_durable(run), version, reason).await
     }
 }
 

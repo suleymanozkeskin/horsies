@@ -83,6 +83,8 @@ pub trait RunOps: Sized {
     type OpsState;
     type OpsHow: Send;
     type OpsCancel: FromAnyRefusal;
+    /// The reasons of `ChangeOf::end` of this kind of run.
+    type OpsChangeEnd: FromAnyRefusal;
     type OpsStep;
 
     /// The name of the definition that the ref names; empty for a ref made by `of_id`.
@@ -126,6 +128,21 @@ pub trait RunOps: Sized {
         how: Self::OpsHow,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<CommandApplied, CommandError<N>>>;
+    /// The answer of `ChangeOf::end` for this kind of run, read from the answer of the core.
+    fn change_end_decode(
+        kind: &crate::context::WaitMemberKind,
+        answer: horsies_core::host::ChangeAnswer,
+        codec: &dyn horsies_core::values::ValueCodec,
+    ) -> Result<Result<Self::OpsOut, StepError<Self::OpsFail, Self::OpsEnd>>, Self::OpsChangeEnd>;
+    /// A recorded cancel of the run from a durable body. `N` is the reason set of the recorded call.
+    fn recorded_cancel<'a, N: FromAnyRefusal + 'a>(
+        inner: &'a crate::durable_calls::DurableInner,
+        run: &'a Self,
+        how: Self::OpsHow,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, N>>;
+    /// The state of this kind of run from a recorded read. `Err`: the answer of the core is no state of this kind.
+    fn recorded_state_of(read: horsies_core::host::RecordedRead) -> Result<Self::OpsState, horsies_core::host::RecordedRead>;
     /// The outcome that a step of this kind of run has in a step read. `None`: the step has no outcome yet.
     fn step_outcome(
         step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
@@ -147,10 +164,12 @@ macro_rules! run_ops_impl {
         name: $name:ident,
         version: $version:expr,
         in: $in:ty, out: $out:ty, fail: $fail:ty, end: $end:ty, code: $code:ty, state: $state:ty,
-        how: $how:ty, cancel: $cancel:ty, step: $step:ty,
+        how: $how:ty, cancel: $cancel:ty, change_end: $change_end:ty, step: $step:ty,
         wait: $wait:expr, state_fn: $state_fn:expr, input: $input:expr,
         published: $published:expr, wait_published: $wait_published:expr, wait_published_after: $wait_after:expr,
-        cancel_fn: $cancel_fn:expr, step_outcome: $step_outcome:expr
+        cancel_fn: $cancel_fn:expr, step_outcome: $step_outcome:expr,
+        recorded_cancel_fn: $recorded_cancel_fn:expr, recorded_state: $recorded_state:expr,
+        change_end_fn: $change_end_fn:expr
     ) => {
         impl<$($param),*> RunOps for $ref<$($param),*> where $($bound)* {
             type OpsIn = $in;
@@ -161,6 +180,7 @@ macro_rules! run_ops_impl {
             type OpsState = $state;
             type OpsHow = $how;
             type OpsCancel = $cancel;
+            type OpsChangeEnd = $change_end;
             type OpsStep = $step;
 
             fn definition_name(&self) -> &str {
@@ -201,6 +221,25 @@ macro_rules! run_ops_impl {
                 -> BoxedCall<'a, Result<CommandApplied, CommandError<N>>> {
                 Box::pin($cancel_fn(shared, run.id(), run.$name(), how, reason))
             }
+            fn change_end_decode(
+                kind: &crate::context::WaitMemberKind,
+                answer: horsies_core::host::ChangeAnswer,
+                codec: &dyn horsies_core::values::ValueCodec,
+            ) -> Result<Result<$out, StepError<$fail, $end>>, $change_end> {
+                $change_end_fn(kind, answer, codec)
+            }
+            fn recorded_cancel<'a, N: FromAnyRefusal + 'a>(
+                inner: &'a crate::durable_calls::DurableInner,
+                run: &'a Self,
+                how: $how,
+                reason: &'a str,
+            ) -> BoxedCall<'a, Result<CommandApplied, N>> {
+                Box::pin(async move { $recorded_cancel_fn(inner, &crate::recorded_calls::OtherRun::of(run), how, reason).await })
+            }
+            fn recorded_state_of(read: horsies_core::host::RecordedRead)
+                -> Result<$state, horsies_core::host::RecordedRead> {
+                $recorded_state(read)
+            }
             fn step_outcome(step: &horsies_core::operations::reads::public_state::PublicWorkflowStep)
                 -> Result<Option<$step>, StepValueErased> {
                 $step_outcome(step)
@@ -215,11 +254,13 @@ run_ops_impl!(
     name: task_name,
     version: |_: &Self| None,
     in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunState,
-    how: CancelScope, cancel: TaskCancelReason, step: Result<T, StepError<E, NodeEndReason>>,
+    how: CancelScope, cancel: TaskCancelReason, change_end: ChangeOfTaskEndReason, step: Result<T, StepError<E, NodeEndReason>>,
     wait: reads::wait_task::<T, E>, state_fn: reads::state_task, input: reads::input_task::<In>,
     published: reads::published_task, wait_published: reads::wait_published_task,
     wait_published_after: reads::wait_published_task_after,
-    cancel_fn: commands::cancel_task, step_outcome: reads::task_step_outcome::<T, E>
+    cancel_fn: commands::cancel_task, step_outcome: reads::task_step_outcome::<T, E>,
+    recorded_cancel_fn: crate::recorded_calls::cancel_task, recorded_state: crate::recorded_calls::task_state_of,
+    change_end_fn: crate::change_waits::decode_end::<T, E, TaskRunEndReason, ChangeOfTaskEndReason>
 );
 
 run_ops_impl!(
@@ -228,11 +269,13 @@ run_ops_impl!(
     name: workflow_name,
     version: |this: &Self| Some(this.workflow_version()),
     in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
-    how: RunningSteps, cancel: WorkflowCommandReason, step: Result<T, StepError<E, ChildStepEndReason>>,
+    how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<E, ChildStepEndReason>>,
     wait: reads::wait_workflow::<T, E, DurableRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
     published: reads::published_workflow, wait_published: reads::wait_published_workflow,
     wait_published_after: reads::wait_published_workflow_after,
-    cancel_fn: commands::cancel_workflow, step_outcome: reads::durable_step_outcome::<T, E>
+    cancel_fn: commands::cancel_workflow, step_outcome: reads::durable_step_outcome::<T, E>,
+    recorded_cancel_fn: crate::recorded_calls::cancel_workflow, recorded_state: crate::recorded_calls::workflow_state_of,
+    change_end_fn: crate::change_waits::decode_end::<T, E, DurableRunEndReason, ChangeOfWorkflowEndReason>
 );
 
 run_ops_impl!(
@@ -241,11 +284,13 @@ run_ops_impl!(
     name: workflow_name,
     version: |this: &Self| Some(this.workflow_version()),
     in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
-    how: RunningSteps, cancel: WorkflowCommandReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
+    how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
     wait: reads::wait_workflow::<T, NoError, GraphRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
     published: reads::published_workflow, wait_published: reads::wait_published_workflow,
     wait_published_after: reads::wait_published_workflow_after,
-    cancel_fn: commands::cancel_workflow, step_outcome: reads::graph_step_outcome::<T>
+    cancel_fn: commands::cancel_workflow, step_outcome: reads::graph_step_outcome::<T>,
+    recorded_cancel_fn: crate::recorded_calls::cancel_workflow, recorded_state: crate::recorded_calls::workflow_state_of,
+    change_end_fn: crate::change_waits::decode_end::<T, NoError, GraphRunEndReason, ChangeOfWorkflowEndReason>
 );
 
 #[cfg(test)]
@@ -282,10 +327,7 @@ mod tests {
         _ref_of_any_origin: &R,
         step: &PublicWorkflowStep,
     ) -> Option<<R as RunRef>::StepOutcome> {
-        match R::step_outcome(step) {
-            Ok(outcome) => outcome,
-            Err(StepValueErased) => None,
-        }
+        R::step_outcome(step).unwrap_or_default()
     }
 
     #[test]

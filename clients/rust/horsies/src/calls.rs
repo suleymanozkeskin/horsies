@@ -303,8 +303,15 @@ fn signal_delivery_of(delivery: horsies_core::host::SignalDelivery) -> SignalDel
 }
 
 pub(crate) fn signaled_of<R>(answer: horsies_core::host::SignalSendAnswer) -> Signaled<R> {
+    signaled_with_retention(answer, horsies_core::operations::wire::families::sends::values::RetentionWire::Forever)
+}
+
+/// The answer of a signal send, with the retention of the receiving run (a reply wait names its leaves by it).
+pub(crate) fn signaled_with_retention<R>(
+    answer: horsies_core::host::SignalSendAnswer,
+    retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+) -> Signaled<R> {
     use horsies_core::host::SignalSendAnswer as Core;
-    let retention = horsies_core::operations::wire::families::sends::values::RetentionWire::Forever;
     match answer {
         Core::Accepted { delivery, buffered, sent, .. } => {
             let delivery = signal_delivery_of(delivery);

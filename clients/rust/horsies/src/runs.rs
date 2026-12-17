@@ -270,6 +270,7 @@ pub trait RunRef:
         OpsState = <Self as RunRef>::State,
         OpsHow = <Self as RunRef>::CancelHow,
         OpsCancel = <Self as RunRef>::CancelReason,
+        OpsChangeEnd = <Self as RunRef>::ChangeOfEndReason,
         OpsStep = <Self as RunRef>::StepOutcome,
     > + Clone
     + fmt::Debug
@@ -306,7 +307,7 @@ pub trait RunRef:
     /// The reasons of an unkeyed rerun in a caller transaction (written in it).
     type TransactionRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `ChangeOf::end` of this run (a task run can run inside a wake-up).
-    type ChangeOfEndReason: Reason;
+    type ChangeOfEndReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
     type StepOutcome;
     fn id(&self) -> &Self::Id;

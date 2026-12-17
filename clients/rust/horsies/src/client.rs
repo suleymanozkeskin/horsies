@@ -564,8 +564,8 @@ impl Config {
             sends_and_starts_allowed: true,
         }
     }
-    /// A write repeats a lost reply and retries a passing fault for at most this long (above 0), always with the same
-    /// run id. No call: 5 seconds.
+    /// A write repeats a lost reply and retries a passing fault for at most this long, always with the same run id.
+    /// Zero is one try. No call: 5 seconds.
     pub fn give_up_after(mut self, bound: Duration) -> Config {
         self.give_up_after = Some(bound);
         self
@@ -1623,12 +1623,9 @@ impl Client {
     pub async fn close(self) {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }
-    /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
+    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
-        if bound.is_zero() {
-            crate::link::defect("with_give_up_after".to_owned(), "the bound is above 0".to_owned());
-        }
         Client::over(Arc::new(ClientShared {
             link: self.shared.link.clone(),
             registry: Arc::clone(&self.shared.registry),

@@ -637,7 +637,7 @@ fn valid_full_worker_scheduler_and_app_database_config_creates_client() {
     assert_eq!(passed.definitions, 9);
     assert_eq!(passed.builders_run, 1);
 
-    let client = Client::create(defs, full_worker_config()).expect("full config should create");
+    let _client = Client::create(defs, full_worker_config()).expect("full config should create");
 }
 
 #[test]
@@ -1071,4 +1071,14 @@ fn run_limit_per_key_drops_closure_without_leaking() {
         2,
         "RunLimit closures must be dropped via Arc"
     );
+}
+
+#[test]
+fn a_zero_give_up_after_is_one_try_and_is_accepted_by_the_config_and_by_with_give_up_after() {
+    let defs = Definitions::new().task::<HighQueueTask>();
+    let client = Client::create(defs, Config::new(Database::new(UNUSED_DB)).give_up_after(Duration::ZERO))
+        .expect("a zero give_up_after is a valid config");
+    let one_try = client.with_give_up_after(Duration::ZERO);
+    let longer = one_try.with_give_up_after(Duration::from_secs(1));
+    drop((one_try, longer));
 }

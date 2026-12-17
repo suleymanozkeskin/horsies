@@ -500,6 +500,13 @@ impl GraphBuilderInner {
                 self.record_error("graph signal_wait cannot wait for the end request of a run");
                 (String::new(), None)
             }
+            WaitMemberKind::ChangeEnd { .. }
+            | WaitMemberKind::ChangeState { .. }
+            | WaitMemberKind::ChangePublished { .. }
+            | WaitMemberKind::ChangeReply { .. } => {
+                self.record_error("graph signal_wait cannot wait for the change of another run");
+                (String::new(), None)
+            }
         };
         let spec = GraphSignalWaitNodeSpec {
             signal_name,

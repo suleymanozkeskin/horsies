@@ -49,7 +49,7 @@ pub(crate) enum SuspendMode {
 }
 
 /// The state that the async context and the blocking context share.
-pub(crate) struct DurableInner {
+pub struct DurableInner {
     pub(crate) handle: DurableContextHandle,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) codec: Arc<dyn CoreValueCodec>,
@@ -713,7 +713,7 @@ fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, I
 }
 
 /// The wire form of a wait member.
-pub(crate) fn wait_member_wire_of(call: CallName, kind: &WaitMemberKind) -> Result<WaitMemberWire, InvalidCall> {
+pub(crate) fn wait_member_wire_of(call: CallName, specs: &CallSpecs, kind: &WaitMemberKind) -> Result<WaitMemberWire, InvalidCall> {
     match kind {
         WaitMemberKind::Signal { name, match_key } => Ok(WaitMemberWire::Signal {
             arrival: SignalArrivalWire::Declared {
@@ -722,6 +722,10 @@ pub(crate) fn wait_member_wire_of(call: CallName, kind: &WaitMemberKind) -> Resu
             },
         }),
         WaitMemberKind::EndRequest => Ok(WaitMemberWire::Signal { arrival: SignalArrivalWire::EndRequest {} }),
+        WaitMemberKind::ChangeEnd { .. }
+        | WaitMemberKind::ChangeState { .. }
+        | WaitMemberKind::ChangePublished { .. }
+        | WaitMemberKind::ChangeReply { .. } => crate::change_waits::change_member_wire_of(specs, call, kind),
     }
 }
 
@@ -733,6 +737,15 @@ pub(crate) fn early_signal_wire_of(call: CallName, kind: &WaitMemberKind) -> Res
             match_key: match_key_wire(call, match_key.clone())?,
         }),
         WaitMemberKind::EndRequest => Ok(SignalArrivalWire::EndRequest {}),
+        WaitMemberKind::ChangeEnd { .. }
+        | WaitMemberKind::ChangeState { .. }
+        | WaitMemberKind::ChangePublished { .. }
+        | WaitMemberKind::ChangeReply { .. } => Err(crate::wire::invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            "early",
+            "the early member of a wait is a signal or the end request".to_owned(),
+        )),
     }
 }
 
