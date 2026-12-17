@@ -67,6 +67,7 @@ fn attempt(status: TaskAttemptEntryStatus, populated: bool) -> PublicTaskAttempt
 fn the_attempts_of_a_task_run_read_back_as_written_for_each_status() {
     let statuses = [
         TaskAttemptEntryStatus::Live(any(2)),
+        TaskAttemptEntryStatus::ReleasedAtDrain,
         TaskAttemptEntryStatus::Superseded,
         TaskAttemptEntryStatus::Final(any(1)),
     ];

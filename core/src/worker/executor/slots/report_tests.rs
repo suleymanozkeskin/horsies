@@ -93,6 +93,7 @@ fn failure_of(claimed: &ClaimedTask, end: AttemptEnd, policy: &PayloadPolicy) ->
         other @ (ReadEnd::NotDispatched(_)
         | ReadEnd::Completed { .. }
         | ReadEnd::EndUnknown
+        | ReadEnd::ReleasedAtDrain
         | ReadEnd::Cancelled
         | ReadEnd::ClaimLost) => panic!("expected a failure, got {other:?}"),
     }

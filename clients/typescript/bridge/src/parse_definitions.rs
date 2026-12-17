@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckProblem, DurableBodyScan,
-    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
+    BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
+    ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
@@ -21,6 +22,44 @@ use horsies_core::definitions::{
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use serde::Deserialize;
+
+use crate::call::thrown::NativeThrown;
+
+/// Why a definitions bundle was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleRefused {
+    /// The text is not a bundle, or a value of it is outside its bound.
+    Malformed(String),
+    /// A host problem carries a code that is not a client check code: the
+    /// package built a problem that only the core finds. A defect of the
+    /// package, never an error of the app.
+    HostProblemCodeNotOfAClient {
+        index: usize,
+        refused: ClientCheckCodeRefused,
+    },
+}
+
+impl From<String> for BundleRefused {
+    fn from(rule: String) -> Self {
+        Self::Malformed(rule)
+    }
+}
+
+impl BundleRefused {
+    /// The defect that the refusal is, for the call `call`. Pure.
+    pub fn defect_of(self, call: &str) -> NativeThrown {
+        match self {
+            Self::Malformed(rule) => NativeThrown::ClientDefect {
+                subject: call.to_owned(),
+                rule,
+            },
+            Self::HostProblemCodeNotOfAClient { index, refused } => NativeThrown::ClientDefect {
+                subject: format!("{call}: host_problems[{index}].code"),
+                rule: refused.to_string(),
+            },
+        }
+    }
+}
 
 /// Full definitions bundle sent across N-API for `check`, `Horsies.create`,
 /// and `TestRuntime.create`.
@@ -297,7 +336,7 @@ pub struct HostProblemDto {
 }
 
 /// Parse a `DefinitionsBundleDto` JSON string into core structures.
-pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBundle, String> {
+pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBundle, BundleRefused> {
     let dto: DefinitionsBundleDto = serde_json::from_str(json)
         .map_err(|err| format!("invalid definitions bundle JSON: {err}"))?;
     let definitions = convert_app_definitions(dto.definitions)?;
@@ -329,7 +368,8 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
     let host_problems = dto
         .host_problems
         .into_iter()
-        .map(convert_host_problem)
+        .enumerate()
+        .map(|(index, problem)| convert_host_problem(index, problem))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ParsedDefinitionsBundle {
         definitions,
@@ -785,9 +825,12 @@ fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
     })
 }
 
-fn convert_host_problem(dto: HostProblemDto) -> Result<ClientCheckProblem, String> {
+fn convert_host_problem(
+    index: usize,
+    dto: HostProblemDto,
+) -> Result<ClientCheckProblem, BundleRefused> {
     let code = ClientCheckCode::from_wire_text(&dto.code)
-        .map_err(|refused| format!("host problem: {refused}"))?;
+        .map_err(|refused| BundleRefused::HostProblemCodeNotOfAClient { index, refused })?;
     let subject = match dto.subject {
         CheckSubjectDto::Task { name } => CheckSubject::Task { name },
         CheckSubjectDto::WorkflowVersion { name, version } => {
@@ -838,5 +881,50 @@ mod tests {
         let bundle = parse_definitions_bundle_json(json).expect("empty bundle parses");
         assert!(bundle.definitions.tasks.is_empty());
         assert!(bundle.blueprints.is_empty());
+    }
+
+    fn bundle_with_host_problem(code: &str) -> String {
+        format!(
+            r#"{{
+            "definitions": {{
+                "retention_classes": [], "error_codes": [], "run_limits": [], "tasks": [],
+                "workflows": [], "workflow_versions": [], "code_schedules": [],
+                "cluster_settings": {{
+                    "stored_value_limit": 1048576, "cluster_cap": null,
+                    "worker_snapshot_days": 7, "incident_record_days": 30,
+                    "request_record_days": 30, "batches_at_once": 100,
+                    "lock_entries_for_other_apps": 0
+                }}
+            }},
+            "host_problems": [
+                {{"code": "{code}", "subject": {{"kind": "PROGRAM"}}, "detail": "d"}}
+            ]
+        }}"#
+        )
+    }
+
+    #[test]
+    fn a_core_code_sent_as_a_host_problem_is_a_defect_of_the_package() {
+        let Err(refused) = parse_definitions_bundle_json(&bundle_with_host_problem("NAME_INVALID"))
+        else {
+            panic!("a core code is not a client check code");
+        };
+        assert!(matches!(
+            refused,
+            BundleRefused::HostProblemCodeNotOfAClient { index: 0, .. }
+        ));
+        let NativeThrown::ClientDefect { subject, rule } = refused.defect_of("check") else {
+            panic!("a core code in a host problem is a ClientDefect");
+        };
+        assert_eq!(subject, "check: host_problems[0].code");
+        assert!(rule.contains("NAME_INVALID"), "{rule}");
+    }
+
+    #[test]
+    fn a_client_code_sent_as_a_host_problem_is_kept() {
+        let bundle =
+            parse_definitions_bundle_json(&bundle_with_host_problem("DURABLE_BODY_READS_CLOCK"))
+                .expect("a client check code parses");
+        assert_eq!(bundle.host_problems.len(), 1);
     }
 }

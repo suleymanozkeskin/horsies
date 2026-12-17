@@ -129,7 +129,7 @@ mod tests {
     use crate::db::MAX_IDENTIFIER_BYTES;
 
     #[test]
-    fn all_thirteen_fact_tables_fit_postgres_identifier_limit_with_range_check() {
+    fn all_fourteen_fact_tables_fit_postgres_identifier_limit_with_range_check() {
         let lower = NaiveDate::from_ymd_opt(9999, 12, 30).unwrap();
         let upper = NaiveDate::from_ymd_opt(9999, 12, 31).unwrap();
         for spec in ALL_FACT_TABLES {

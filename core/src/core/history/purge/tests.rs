@@ -23,6 +23,7 @@ use super::test_fixture::{
     PASS_LIMIT, PAST_PERIOD_DAYS,
 };
 use super::{run_purge_pass, PurgeEnd, PurgeOptions, RangePurgeOutcome, SealOutcome};
+use crate::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::partition_maintenance::{close_eligible_ranges, drop_expired_ranges};
@@ -36,6 +37,7 @@ use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::names::TASK_FACT_TABLES;
 use crate::db::CorePool;
+use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
@@ -357,7 +359,7 @@ async fn send_plain_task(fx: &TaskSendFixture, class: i16) -> Uuid {
     }
 }
 
-/// The rows of the plain task runs `ids` over the five task fact tables.
+/// The rows of the plain task runs `ids` over the six task fact tables.
 async fn plain_rows_of(client: &Client, ids: &[Uuid]) -> i64 {
     let mut total = 0_i64;
     for spec in TASK_FACT_TABLES {
@@ -376,7 +378,7 @@ async fn plain_rows_of(client: &Client, ids: &[Uuid]) -> i64 {
 }
 
 /// The ended plain task runs of a pinned task-family leaf go with every row
-/// of the five task fact tables; a task run that still waits keeps the leaf
+/// of the six task fact tables; a task run that still waits keeps the leaf
 /// pinned and stays; one that ended inside its period stays.
 #[tokio::test]
 async fn plain_task_runs_of_a_pinned_leaf_purge_and_the_waiting_one_stays() {
@@ -408,6 +410,68 @@ async fn plain_task_runs_of_a_pinned_leaf_purge_and_the_waiting_one_stays() {
     let (state, purged) = range_of(&client, waiting, class).await;
     assert_eq!((state, purged), (5, true));
     assert_eq!(valid_purge_indexes(&client, class).await, 1);
+}
+
+/// A drain-release row goes with its run when the retention purge deletes that run.
+#[tokio::test]
+async fn a_drain_release_row_goes_with_its_run() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    let id = send_plain_task(&fx, class).await;
+    let generation: i64 = sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(id)
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("begin the attempt");
+    assert_eq!(
+        release_begun_attempt(
+            &fx.core,
+            StatementLog::Off,
+            id,
+            fx.ids.worker_id,
+            generation,
+            NoticeDrain::LeaveInOutbox,
+        )
+        .await
+        .expect("release the begun attempt"),
+        ReleaseBegunAttemptOutcome::Released
+    );
+    let before: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the release rows");
+    assert_eq!(before, 1);
+    fx.end_task_run_completed(id, class).await;
+    fx.advance_clock(Duration::from_secs(
+        u64::try_from(PAST_PERIOD_DAYS * DAY_SECONDS).expect("positive"),
+    ))
+    .await;
+    let _outcomes = purge_until_idle(&fx.core, &PurgeOptions::default()).await;
+    let after: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the release rows after the purge");
+    let runs: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the run");
+    assert_eq!((after, runs), (0, 0));
 }
 
 /// A workflow tree keeps its range open until every run of it ended: a parent

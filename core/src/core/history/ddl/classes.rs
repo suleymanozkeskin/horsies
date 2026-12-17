@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn all_thirteen_fact_tables_build_valid_class_partitions_up_to_i16_max() {
+    fn all_fourteen_fact_tables_build_valid_class_partitions_up_to_i16_max() {
         for spec in ALL_FACT_TABLES {
             let ident = class_partition_name(spec.table_name, i16::MAX).unwrap();
             assert!(

@@ -712,3 +712,15 @@ def test_core_stub_names_exactly_the_built_extension() -> None:
     }
     runtime_names = {name for name in dir(_core) if not name.startswith('__')}
     assert stub_names == runtime_names
+
+
+def test_a_core_code_sent_as_a_host_problem_is_a_defect_of_the_package() -> None:
+    """A host problem whose code only the core finds raises `HorsiesDefect`, not a plain `ValueError`."""
+    from horsies.core.compile import compile_check_inputs
+
+    inputs = compile_check_inputs(horsies.Definitions())
+    inputs['host_problems'] = [{'code': 'NAME_INVALID', 'subject': {'kind': 'PROGRAM'}, 'detail': 'd'}]
+    with pytest.raises(horsies.HorsiesDefect) as raised:
+        _core.check_definitions(inputs)
+    assert 'host_problems[0].code' in str(raised.value)
+    assert 'NAME_INVALID' in str(raised.value)

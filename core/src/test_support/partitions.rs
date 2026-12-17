@@ -1,8 +1,8 @@
-//! Partition coverage guards for test-code seeds into the 14 partitioned
+//! Partition coverage guards for test-code seeds into the 15 partitioned
 //! tables (`tests/partition_seed_guard.rs`).
 //!
 //! Any test function inserting or updating a non-clock key into one of the
-//! 5 task fact tables, 8 workflow fact tables, or `horsies_feed_events` goes
+//! 6 task fact tables, 8 workflow fact tables, or `horsies_feed_events` goes
 //! through [`covered_task_range`], [`covered_workflow_range`], or
 //! [`covered_feed_leaf`] so the covering aligned partition leaf is provisioned
 //! deterministically before the write.
@@ -17,7 +17,7 @@ use crate::core::history::partitions::catalog::{list_retention_classes, Retentio
 use crate::core::history::partitions::manager::{ensure_feed_leaves, ensure_range_covered};
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 
-/// Proof returned by [`covered_task_range`] that all 5 task fact tables have
+/// Proof returned by [`covered_task_range`] that all 6 task fact tables have
 /// an attached leaf covering `[lower_id, upper_id)` for `retention_class_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CoveredTaskRange {
@@ -31,8 +31,8 @@ pub(crate) struct CoveredTaskRange {
     pub leaf_days: u16,
 }
 
-/// Proof returned by [`covered_workflow_range`] that all 13 fact tables (the
-/// 8 workflow fact tables plus the 5 task fact tables for workflow-owned step
+/// Proof returned by [`covered_workflow_range`] that all 14 fact tables (the
+/// 8 workflow fact tables plus the 6 task fact tables for workflow-owned step
 /// and hook task runs) have an attached leaf covering `[lower_id, upper_id)`
 /// for `retention_class_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +75,7 @@ static FIND_FEED_LEAF_COVERING: TypedStatement = TypedStatement::new(
 );
 
 /// Ensures the aligned task-family partition range covering `at` exists across
-/// all 5 task fact tables for `retention_class_id` and is recorded in
+/// all 6 task fact tables for `retention_class_id` and is recorded in
 /// `horsies_partition_ranges`.
 pub(crate) async fn covered_task_range(
     pool: &CorePool,
@@ -135,7 +135,7 @@ pub(crate) async fn covered_task_range_for_date(
 }
 
 /// Ensures the aligned workflow-family partition range covering `at` exists
-/// across all 13 fact tables (8 workflow + 5 task) for `retention_class_id`
+/// across all 14 fact tables (8 workflow + 6 task) for `retention_class_id`
 /// and is recorded in `horsies_partition_ranges`.
 pub(crate) async fn covered_workflow_range(
     pool: &CorePool,

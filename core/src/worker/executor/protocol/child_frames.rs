@@ -51,6 +51,10 @@ pub enum RunEnd {
     Result(ResultEnvelopeText),
     /// The worker code of the child failed, not the task.
     WorkerFailure(FailureDetail),
+    /// The body returned at a worker drain: it saw the stop request of the
+    /// drain and left its attempt unfinished. The attempt goes back to the
+    /// queue with no retry used. No body travels.
+    StoppedAtDrain,
 }
 
 /// What the body of a task returned. The body ran, so it did not stop
@@ -59,6 +63,8 @@ pub enum RunEnd {
 pub enum BodyEnd {
     Result(ResultEnvelopeText),
     WorkerFailure(FailureDetail),
+    /// The body returned at a worker drain, as [`RunEnd::StoppedAtDrain`].
+    StoppedAtDrain,
 }
 
 impl From<BodyEnd> for RunEnd {
@@ -66,6 +72,7 @@ impl From<BodyEnd> for RunEnd {
         match end {
             BodyEnd::Result(envelope) => Self::Result(envelope),
             BodyEnd::WorkerFailure(detail) => Self::WorkerFailure(detail),
+            BodyEnd::StoppedAtDrain => Self::StoppedAtDrain,
         }
     }
 }
@@ -777,6 +784,7 @@ enum BootCauseWire {
 enum EndWire<'a> {
     Result,
     WorkerFailure { detail: &'a str },
+    StoppedAtDrain,
     TimedOut,
     Cancelled { body: &'static str },
 }
@@ -849,6 +857,7 @@ fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, FrameBody<'_>) {
             },
             NO_FRAME_BODY,
         ),
+        RunEnd::StoppedAtDrain => (EndWire::StoppedAtDrain, NO_FRAME_BODY),
     }
 }
 
@@ -861,6 +870,7 @@ fn body_end_wire(end: &BodyEnd) -> (EndWire<'_>, FrameBody<'_>) {
             },
             NO_FRAME_BODY,
         ),
+        BodyEnd::StoppedAtDrain => (EndWire::StoppedAtDrain, NO_FRAME_BODY),
     }
 }
 
@@ -1287,6 +1297,11 @@ fn decode_run_end(end: &Fields<'_>, body: Vec<u8>) -> Result<RunEnd, MalformedFr
             no_body("worker_failure", &body)?;
             Ok(RunEnd::WorkerFailure(end.bounded_text("detail")?))
         }
+        "stopped_at_drain" => {
+            end.only(&["kind"])?;
+            no_body("stopped_at_drain", &body)?;
+            Ok(RunEnd::StoppedAtDrain)
+        }
         other => Err(end.unknown_kind(other)),
     }
 }
@@ -1301,6 +1316,11 @@ fn decode_body_end(end: &Fields<'_>, body: Vec<u8>) -> Result<BodyEnd, Malformed
             end.only(&["kind", "detail"])?;
             no_body("worker_failure", &body)?;
             Ok(BodyEnd::WorkerFailure(end.bounded_text("detail")?))
+        }
+        "stopped_at_drain" => {
+            end.only(&["kind"])?;
+            no_body("stopped_at_drain", &body)?;
+            Ok(BodyEnd::StoppedAtDrain)
         }
         other => Err(end.unknown_kind(other)),
     }
@@ -1428,9 +1448,12 @@ fn decode_start_of(fields: &Fields<'_>, end: &RunEnd) -> Result<AttemptStart, Ma
             "started_at",
             "a run that ended with a result envelope reports its start",
         )),
-        (RunEnd::Result(_), AttemptStart::Reported { .. }) | (RunEnd::WorkerFailure(_), _) => {
-            Ok(started_at)
-        }
+        (RunEnd::StoppedAtDrain, AttemptStart::NotReported) => Err(fields.broken_rule(
+            "started_at",
+            "a run that stopped at a drain ran its body, so it reports its start",
+        )),
+        (RunEnd::Result(_) | RunEnd::StoppedAtDrain, AttemptStart::Reported { .. })
+        | (RunEnd::WorkerFailure(_), _) => Ok(started_at),
     }
 }
 

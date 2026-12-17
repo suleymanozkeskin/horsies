@@ -5,7 +5,8 @@
 //! Critical query-plan invariant:
 //! - Every by-id query against a partitioned task fact leaf table
 //!   (`horsies_task_runs_<leaf>`, `horsies_task_run_ends_<leaf>`,
-//!   `horsies_task_run_superseded_attempts_<leaf>`) names BOTH primary-key
+//!   `horsies_task_run_superseded_attempts_<leaf>`,
+//!   `horsies_attempt_drain_releases_<leaf>`) names BOTH primary-key
 //!   columns (`(id, retention_class_id)` or `(task_run_id, retention_class_id)`)
 //!   so `plan_cache_mode = force_generic_plan` always picks an index scan on an
 //!   unanalyzed leaf and never falls back to a sequential scan.
@@ -47,6 +48,7 @@ use crate::catalog::{
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, KEY_TEXT_PLAIN_MAXIMUM, LIVE_SCAN_MAXIMUM};
 use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
+use crate::core::history::reads::detail::place_drain_releases;
 use crate::core::history::reads::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, PageRequestError,
     RangeAbsenceObservation, RunKeyText, RunQueue, TaskAbsenceReason, TaskAttemptEntryStatus,
@@ -326,6 +328,33 @@ pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
          LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = s.error_code_id \
          WHERE s.task_run_id = $1 AND s.retention_class_id = $2 \
          ORDER BY s.attempt ASC"
+    )
+}
+
+/// The most drain releases that the history read returns for one task run.
+///
+/// The claim counter of a queue row stops at 32,767 (`smallint`) and does not
+/// bound the releases: a run that a worker drain released more often than this
+/// has more rows than the read promises. The read fails closed instead of
+/// returning a long list.
+pub(crate) const MAX_DRAIN_RELEASES_PER_RUN: usize = 32_767;
+
+/// Builds the leaf-named drain-release query on
+/// `horsies_attempt_drain_releases_<leaf>`.
+/// Names `(task_run_id, retention_class_id)`, the prefix of
+/// `(task_run_id, retention_class_id, claim_generation)`.
+/// Returns at most `MAX_DRAIN_RELEASES_PER_RUN + 1` rows: the extra row shows
+/// that the bound was passed.
+pub(crate) fn build_drain_releases_by_id_sql(leaf_name: &str) -> String {
+    let limit = MAX_DRAIN_RELEASES_PER_RUN + 1;
+    format!(
+        "SELECT \
+             d.attempt, d.claims, d.worker_id, d.claim_generation, \
+             d.claimed_at, d.began_at, d.released_at \
+         FROM horsies.{leaf_name} d \
+         WHERE d.task_run_id = $1 AND d.retention_class_id = $2 \
+         ORDER BY d.attempt ASC, d.released_at ASC \
+         LIMIT {limit}"
     )
 }
 
@@ -1017,6 +1046,78 @@ fn decode_superseded_attempt_row(
         error_message: decode_col(row, STMT, "error_message")?,
         error_data,
     })
+}
+
+fn decode_drain_release_row(row: &Row) -> Result<TaskRunAttemptEntry, TaskReadError> {
+    const STMT: &str = "history_reads_drain_releases_by_id";
+    Ok(TaskRunAttemptEntry {
+        attempt: decode_col(row, STMT, "attempt")?,
+        status: TaskAttemptEntryStatus::ReleasedAtDrain,
+        claims: decode_col(row, STMT, "claims")?,
+        worker_id: Some(decode_col(row, STMT, "worker_id")?),
+        claim_generation: Some(decode_col(row, STMT, "claim_generation")?),
+        claimed_at: Some(decode_col(row, STMT, "claimed_at")?),
+        began_at: Some(decode_col(row, STMT, "began_at")?),
+        ended_at: Some(decode_col(row, STMT, "released_at")?),
+        retry_due_at: None,
+        ended_by: None,
+        ended_how: None,
+        exit_kind: None,
+        exit_value: None,
+        error_code_id: None,
+        error_code: None,
+        error_message: None,
+        cause: TaskRunEndCause::NoCause,
+        error_data: None,
+    })
+}
+
+/// The drain releases of one task run. `None` when the leaf is absent.
+async fn drain_release_rows_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    deadline: WorkDeadline,
+) -> Result<Option<Vec<TaskRunAttemptEntry>>, TaskReadError> {
+    let leaf = retention_leaf_name(
+        "horsies_attempt_drain_releases",
+        task_run_id,
+        class_id,
+        meta,
+    )?;
+    let sql = build_drain_releases_by_id_sql(&leaf);
+    match probe_leaf_with_savepoint(
+        tx,
+        log,
+        "history_reads_drain_releases_by_id",
+        &sql,
+        task_run_id,
+        class_id,
+        deadline,
+    )
+    .await?
+    {
+        LeafQueryOutcome::MissingLeaf => Ok(None),
+        LeafQueryOutcome::Rows(rows) => {
+            if rows.len() > MAX_DRAIN_RELEASES_PER_RUN {
+                return Err(TaskReadError::Broker(BrokerError::RowDecode(
+                    RowDecodeError::Shape {
+                        statement: "history_reads_drain_releases_by_id",
+                        reason: format!(
+                            "task run {task_run_id} has more than {MAX_DRAIN_RELEASES_PER_RUN} drain releases"
+                        ),
+                    },
+                )));
+            }
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in &rows {
+                entries.push(decode_drain_release_row(row)?);
+            }
+            Ok(Some(entries))
+        }
+    }
 }
 
 /// Locates a task run's retention class, its codec root and its tree facts
@@ -1779,10 +1880,13 @@ pub async fn read_task_run_end(
     }
 }
 
-/// Reads the ordered attempt history of a task run: all rows in
-/// `horsies_task_run_superseded_attempts_<leaf>` (`attempt ASC`) followed by
-/// either the live attempt (`horsies_attempt_queue`) or the final attempt
-/// recorded on `horsies_task_run_ends_<leaf>`.
+/// Reads the ordered attempt history of a task run. Drain releases of an
+/// attempt come first (`horsies_attempt_drain_releases_<leaf>`, attempt then
+/// release time). Then the superseded rows
+/// (`horsies_task_run_superseded_attempts_<leaf>`, `attempt ASC`), then either
+/// the live attempt (`horsies_attempt_queue`) or the final attempt on
+/// `horsies_task_run_ends_<leaf>`. A missing drain-release leaf is the same
+/// absence as a missing superseded leaf.
 pub async fn read_task_run_attempts(
     pool: &CorePool,
     log: StatementLog,
@@ -1979,6 +2083,28 @@ pub async fn read_task_run_attempts(
             }
         }
     }
+
+    let Some(drains) =
+        drain_release_rows_in(&mut tx, log, task_run_id, class_id, meta, deadline).await?
+    else {
+        missing_leaf_classes.insert(class_id);
+        roll_back(tx, deadline).await?;
+        let reason = classify_absent_task_run_on(
+            &mut conn,
+            log,
+            family,
+            task_run_id,
+            Some(class_id),
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        });
+    };
+    let attempts = place_drain_releases(drains, attempts);
 
     roll_back(tx, deadline).await?;
     Ok(TaskReadOutcome::Found(TaskAttemptsRead {

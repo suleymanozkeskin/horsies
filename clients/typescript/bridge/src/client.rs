@@ -169,11 +169,8 @@ pub fn create_core_client(
         };
         let bundle = match parse_definitions_bundle_json(&definitions_bundle_json) {
             Ok(b) => b,
-            Err(rule) => {
-                return Envelope::Thrown(NativeThrown::ClientDefect {
-                    subject: "create_core_client".to_owned(),
-                    rule,
-                });
+            Err(refused) => {
+                return Envelope::Thrown(refused.defect_of("create_core_client"));
             }
         };
         let inputs = ClientInputs {

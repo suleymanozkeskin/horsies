@@ -86,16 +86,21 @@ export function judgeBodyEnd(result: unknown, ledger: OutcomeLedger): BodyEndVer
   return { kind: "CLEAN" };
 }
 
-/** The text of the unhandled answer for a verdict that is not clean. The core names these codes in its catalog; until
- * then the code is the start of the message. WAITS FOR CORE: `UNHANDLED_MAYBE_OUTCOME` is not in the core catalog yet
- * (it is the same interim path as `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED`); when it is, the run ends
- * with the code itself, and this text names the code only as the cause. */
-export function failureTextOf(verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" }>): string {
+/** The bridge end of a Maybe outcome that nobody looked at. The core builds the code and the message. */
+export function unhandledMaybeOutcomeAnswer(
+  verdict: Extract<BodyEndVerdict, { readonly kind: "UNLOOKED_MAYBE_OUTCOME" }>,
+): { readonly kind: "UNHANDLED_MAYBE_OUTCOME"; readonly call: string; readonly outcome: string } {
+  return { kind: "UNHANDLED_MAYBE_OUTCOME", call: verdict.first.subject, outcome: verdict.first.kind };
+}
+
+/** The text of an unhandled answer for a certain failure or a returned failed outcome. The code is the start of the
+ * message. A Maybe outcome that nobody looked at is [`unhandledMaybeOutcomeAnswer`], not this text. */
+export function failureTextOf(
+  verdict: Exclude<BodyEndVerdict, { readonly kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>,
+): string {
   switch (verdict.kind) {
     case "RETURNED_FAILED_OUTCOME":
       return `FAILED_OUTCOME_RETURNED: the body returned ${verdict.outcomeKind} of ${verdict.call}`;
-    case "UNLOOKED_MAYBE_OUTCOME":
-      return `UNHANDLED_MAYBE_OUTCOME: ${verdict.first.kind} of ${verdict.first.subject} was never looked at (${verdict.count} in all); the write may have happened`;
     case "UNLOOKED_FAILED_OUTCOME":
       return `UNHANDLED_FAILED_OUTCOME: ${verdict.first.kind} of ${verdict.first.subject} was never looked at (${verdict.count} in all)`;
   }

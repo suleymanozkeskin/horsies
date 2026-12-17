@@ -527,6 +527,7 @@ pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
         RefusalCode::KeyConflict,
         RefusalCode::RunLimitFull,
         RefusalCode::BatchItemRefused,
+        RefusalCode::BatchItemKeyConflict,
         RefusalCode::BatchItemRunLimitFull,
         RefusalCode::RunNotFound,
         RefusalCode::RunDroppedByRetention,

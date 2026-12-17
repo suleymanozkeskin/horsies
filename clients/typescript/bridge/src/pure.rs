@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
-use crate::call::thrown::{Envelope, NativeThrown};
+use crate::call::thrown::Envelope;
 use crate::parse_config::parse_database_settings_json;
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
@@ -99,6 +99,8 @@ pub struct NativeCheckOutcome {
     pub ok: bool,
     pub definitions: Option<u32>,
     pub builders_run: Option<u32>,
+    /// The findings of a check that passed; none for a check that failed.
+    pub findings: Option<Vec<NativeCheckProblem>>,
     pub problems: Option<Vec<NativeCheckProblem>>,
 }
 
@@ -472,11 +474,8 @@ pub fn check_definitions_static(
     sync_call("check_definitions_static", || {
         let bundle = match parse_definitions_bundle_json(&definitions_bundle_json) {
             Ok(b) => b,
-            Err(rule) => {
-                return Envelope::Thrown(NativeThrown::ClientDefect {
-                    subject: "check_definitions_static".to_owned(),
-                    rule,
-                });
+            Err(refused) => {
+                return Envelope::Thrown(refused.defect_of("check_definitions_static"));
             }
         };
         let code = build_check_only_app_code(
@@ -499,12 +498,14 @@ pub fn check_definitions_static(
                 ok: true,
                 definitions: Some(passed.definitions),
                 builders_run: Some(passed.builders_run),
+                findings: Some(native_check_problems(&passed.findings)),
                 problems: None,
             }),
             Err(invalid) => Envelope::Value(NativeCheckOutcome {
                 ok: false,
                 definitions: None,
                 builders_run: None,
+                findings: None,
                 problems: Some(native_check_problems(invalid.problems.problems())),
             }),
         }

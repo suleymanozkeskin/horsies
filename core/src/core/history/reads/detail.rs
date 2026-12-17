@@ -324,11 +324,16 @@ pub enum TaskAttemptEntryStatus {
     Live(AttemptQueueState),
     /// Began and was superseded by a retry (`horsies_task_run_superseded_attempts`).
     Superseded,
+    /// Began, then the worker released it at a drain (`horsies_attempt_drain_releases`).
+    /// The attempt continues.
+    ReleasedAtDrain,
     /// Final attempt recorded on `horsies_task_run_ends`.
     Final(RunEndKind),
 }
 
-/// One attempt record in chronological `attempt ASC` order.
+/// One attempt record. A drain release of an attempt comes before the later
+/// entry of that same attempt. Drain rows of one attempt are in `released_at`
+/// order. Later entries are in `attempt ASC` order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRunAttemptEntry {
     pub attempt: i16,
@@ -363,6 +368,40 @@ pub enum TaskReadOutcome<T> {
     },
 }
 
+/// Puts each drain release before the later entry of the same attempt.
+///
+/// `drains` is ordered by attempt, then by release time. `attempts` is
+/// ordered by attempt. A drain whose attempt is higher than every later
+/// entry stays at the end. The function takes ownership of both lists.
+pub(crate) fn place_drain_releases(
+    drains: Vec<TaskRunAttemptEntry>,
+    attempts: Vec<TaskRunAttemptEntry>,
+) -> Vec<TaskRunAttemptEntry> {
+    let mut placed = Vec::with_capacity(drains.len() + attempts.len());
+    let mut drains = drains.into_iter();
+    let mut held = drains.next();
+    for entry in attempts {
+        loop {
+            match held {
+                Some(drain) if drain.attempt <= entry.attempt => {
+                    placed.push(drain);
+                    held = drains.next();
+                }
+                other => {
+                    held = other;
+                    break;
+                }
+            }
+        }
+        placed.push(entry);
+    }
+    if let Some(drain) = held {
+        placed.push(drain);
+    }
+    placed.extend(drains);
+    placed
+}
+
 impl<T> TaskReadOutcome<T> {
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> TaskReadOutcome<U> {
         match self {
@@ -375,5 +414,59 @@ impl<T> TaskReadOutcome<T> {
                 reason,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(attempt: i16, status: TaskAttemptEntryStatus) -> TaskRunAttemptEntry {
+        TaskRunAttemptEntry {
+            attempt,
+            status,
+            claims: 1,
+            worker_id: Some(1),
+            claim_generation: Some(i64::from(attempt)),
+            claimed_at: None,
+            began_at: None,
+            ended_at: None,
+            retry_due_at: None,
+            ended_by: None,
+            ended_how: None,
+            exit_kind: None,
+            exit_value: None,
+            error_code_id: None,
+            error_code: None,
+            error_message: None,
+            cause: TaskRunEndCause::NoCause,
+            error_data: None,
+        }
+    }
+
+    #[test]
+    fn a_drain_release_is_placed_before_the_later_entry_of_its_attempt() {
+        let drains = vec![
+            entry(1, TaskAttemptEntryStatus::ReleasedAtDrain),
+            entry(1, TaskAttemptEntryStatus::ReleasedAtDrain),
+            entry(2, TaskAttemptEntryStatus::ReleasedAtDrain),
+        ];
+        let attempts = vec![
+            entry(1, TaskAttemptEntryStatus::Superseded),
+            entry(2, TaskAttemptEntryStatus::Live(AttemptQueueState::Waiting)),
+        ];
+        let placed = place_drain_releases(drains, attempts);
+        let order: Vec<(i16, TaskAttemptEntryStatus)> =
+            placed.iter().map(|row| (row.attempt, row.status)).collect();
+        assert_eq!(
+            order,
+            vec![
+                (1, TaskAttemptEntryStatus::ReleasedAtDrain),
+                (1, TaskAttemptEntryStatus::ReleasedAtDrain),
+                (1, TaskAttemptEntryStatus::Superseded),
+                (2, TaskAttemptEntryStatus::ReleasedAtDrain),
+                (2, TaskAttemptEntryStatus::Live(AttemptQueueState::Waiting)),
+            ]
+        );
     }
 }

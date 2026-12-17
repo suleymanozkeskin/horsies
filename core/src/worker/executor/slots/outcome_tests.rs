@@ -15,11 +15,15 @@ use super::dispatch::{
 use super::outcome::OutcomeWriter;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::history_reads::read_task_run_attempts;
 use crate::catalog::{BuiltInCode, RunEndKind};
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::events::{AttemptStart, RunTrace};
+use crate::feed::event::TaskRunEndCause;
 use crate::telemetry::trace_carrier::StoredTraceId;
+use crate::test_support::partitions::covered_task_range;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::ResultEnvelopeText;
@@ -356,6 +360,446 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         .batcher()
         .close(std::time::Duration::from_secs(5))
         .await;
+}
+
+/// The columns of a released attempt: state, attempt, worker, generation,
+/// begun, claimed and lease.
+type ReleasedRow = (
+    i16,
+    i16,
+    Option<i32>,
+    Option<i64>,
+    Option<chrono::DateTime<Utc>>,
+    Option<chrono::DateTime<Utc>>,
+    Option<chrono::DateTime<Utc>>,
+);
+
+async fn drain_release_count(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+    sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap()
+}
+
+/// Begins a waiting attempt again: a new claim generation, the same attempt number.
+async fn begin_waiting_attempt(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+    sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', \
+             claims = claims + 1 \
+         WHERE task_run_id = $1 AND state = 1 \
+         RETURNING claim_generation",
+    )
+    .bind(task_run_id)
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the waiting attempt begins again")
+}
+
+async fn assert_drain_release_history(fx: &TaskSendFixture, task_run_id: Uuid) {
+    let TaskReadOutcome::Found(read) =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task_run_id, None, None, None)
+            .await
+            .expect("the attempts read")
+    else {
+        panic!("the task run has a history");
+    };
+    assert_eq!(read.attempts.len(), 1, "{:?}", read.attempts);
+    let entry = &read.attempts[0];
+    assert_eq!(entry.attempt, 1);
+    assert_eq!(entry.status, TaskAttemptEntryStatus::ReleasedAtDrain);
+    assert_eq!(entry.worker_id, Some(fx.ids.worker_id));
+    assert!(entry.began_at.is_some(), "the attempt began");
+    assert!(entry.ended_at.is_some(), "the worker released it");
+    assert_eq!(entry.cause, TaskRunEndCause::NoCause);
+    assert!(entry.ended_by.is_none());
+}
+
+/// A body that returned at a worker drain leaves its begun attempt unfinished.
+/// The writer releases the attempt to the queue: the same attempt number, no
+/// retry used (the run has a retry policy that names every code), no end row,
+/// and no worker on the row. The release writes one history row: the attempt
+/// began, and this worker released it. A second release of the waiting row
+/// writes nothing. A stop request that reached the row first is ended as a
+/// cancel and writes no drain-release row. A claim that is no longer this
+/// worker's is not held.
+#[tokio::test]
+async fn a_body_that_returned_at_a_drain_releases_its_begun_attempt_with_no_retry_used() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let retry_opts = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["TASK_TIMEOUT","UNHANDLED_EXCEPTION"]}}"#;
+    let drained = |task: &ClaimedTask| AttemptEnd::ReleasedAtDrain {
+        start: AttemptStart::Reported {
+            started_at: task.begun_at,
+        },
+    };
+
+    // 1. A begun attempt goes back to waiting; its attempt is the same one.
+    let task = make_claimed_task(&fx, 3, 3, Some(retry_opts)).await;
+    assert_eq!(
+        writer.settle(&task, drained(&task)).await,
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    let row: ReleasedRow = sql::query_as(
+        "SELECT state, attempt, worker_id, claim_generation, begun_at, claimed_at, lease_until \
+         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    let (state, attempt, worker, generation, begun, claimed, lease) = row;
+    assert_eq!((state, attempt), (1, 1), "waiting again, attempt 1");
+    assert_eq!((worker, generation), (None, None));
+    assert_eq!((begun, claimed, lease), (None, None, None));
+    let ends: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+    )
+    .bind(task.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    let superseded: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1",
+    )
+    .bind(task.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!((ends, superseded), (0, 0), "a release writes no end");
+    let releases: i64 = drain_release_count(&fx, task.task_id).await;
+    assert_eq!(releases, 1, "one drain release");
+    assert_drain_release_history(&fx, task.task_id).await;
+
+    // 2. The same release again finds the row waiting: not held, and no second row.
+    assert_eq!(
+        writer.settle(&task, drained(&task)).await,
+        Settlement::NotHeld
+    );
+    assert_eq!(drain_release_count(&fx, task.task_id).await, 1);
+
+    // 3. A stop request reached the row first: the run ends cancelled.
+    let stopped = make_claimed_task(&fx, 3, 3, None).await;
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 5, stop_cause = 3, \
+             stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+         WHERE task_run_id = $1",
+    )
+    .bind(stopped.task_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        writer.settle(&stopped, drained(&stopped)).await,
+        Settlement::RecordedByCancel
+    );
+    let outcome: i16 = sql::query_scalar(
+        "SELECT outcome FROM horsies.horsies_task_run_ends \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(stopped.task_id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunEndKind::Cancelled.to_db_code());
+    assert_eq!(drain_release_count(&fx, stopped.task_id).await, 0);
+
+    // 4. Another generation holds the claim: not held, the row stays begun.
+    let mut stale = make_claimed_task(&fx, 3, 3, None).await;
+    stale.claim_generation += 1_000_000;
+    assert_eq!(
+        writer.settle(&stale, drained(&stale)).await,
+        Settlement::NotHeld
+    );
+    let still: i16 =
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+            .bind(stale.task_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(still, 3);
+    assert_eq!(drain_release_count(&fx, stale.task_id).await, 0);
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
+/// The same attempt, released at two drains and then ended, reads as two release
+/// entries and then the end. Every entry has attempt number 1.
+#[tokio::test]
+async fn the_same_attempt_released_at_two_drains_then_ended_reads_two_releases_then_the_end() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let mut task = make_claimed_task(&fx, 3, 1, None).await;
+    let drained = |task: &ClaimedTask| AttemptEnd::ReleasedAtDrain {
+        start: AttemptStart::Reported {
+            started_at: task.begun_at,
+        },
+    };
+    assert_eq!(
+        writer.settle(&task, drained(&task)).await,
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    task.claim_generation = begin_waiting_attempt(&fx, task.task_id).await;
+    assert_eq!(
+        writer.settle(&task, drained(&task)).await,
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    task.claim_generation = begin_waiting_attempt(&fx, task.task_id).await;
+    assert_eq!(
+        writer
+            .settle(
+                &task,
+                AttemptEnd::Result {
+                    envelope: ResultEnvelopeText::new(
+                        r#"{"__h_task_result__":true,"ok":{"n":1},"err":null}"#.to_owned(),
+                    ),
+                    start: AttemptStart::Reported {
+                        started_at: task.begun_at,
+                    },
+                },
+            )
+            .await,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    let TaskReadOutcome::Found(read) =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None)
+            .await
+            .expect("the attempts read")
+    else {
+        panic!("the task run has a history");
+    };
+    assert_eq!(read.attempts.len(), 3, "{:?}", read.attempts);
+    assert!(read.attempts.iter().all(|entry| entry.attempt == 1));
+    assert_eq!(
+        read.attempts[0].status,
+        TaskAttemptEntryStatus::ReleasedAtDrain
+    );
+    assert_eq!(
+        read.attempts[1].status,
+        TaskAttemptEntryStatus::ReleasedAtDrain
+    );
+    assert!(matches!(
+        read.attempts[2].status,
+        TaskAttemptEntryStatus::Final(_)
+    ));
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
+/// A run with exactly the most drain releases reads in full. One release more
+/// fails the read closed and names the run.
+#[tokio::test]
+async fn a_run_with_more_drain_releases_than_the_bound_fails_the_attempts_read_closed() {
+    use crate::broker::history_reads::{TaskReadError, MAX_DRAIN_RELEASES_PER_RUN};
+
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let task = make_claimed_task(&fx, 3, 1, None).await;
+    // The copies below go into the leaf of the run's own retention class and day.
+    let covered = covered_task_range(&fx.core, fx.period_14d_class, Utc::now()).await;
+    assert_eq!(covered.retention_class_id, fx.period_14d_class);
+    assert_eq!(
+        writer
+            .settle(
+                &task,
+                AttemptEnd::ReleasedAtDrain {
+                    start: AttemptStart::Reported {
+                        started_at: task.begun_at,
+                    },
+                },
+            )
+            .await,
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    let copy_rows = |count: i64| {
+        let pool = &fx.pool;
+        let task_id = task.task_id;
+        async move {
+            sql::query(
+                "INSERT INTO horsies.horsies_attempt_drain_releases \
+                     (task_run_id, retention_class_id, attempt, claims, worker_id, \
+                      claim_generation, claimed_at, began_at, released_at) \
+                 SELECT d.task_run_id, d.retention_class_id, d.attempt, d.claims, d.worker_id, \
+                        d.claim_generation + g, d.claimed_at, d.began_at, d.released_at \
+                 FROM horsies.horsies_attempt_drain_releases d, generate_series(1, $2::bigint) g \
+                 WHERE d.task_run_id = $1 \
+                 ORDER BY d.claim_generation LIMIT $2",
+            )
+            .bind(task_id)
+            .bind(count)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    // The bound is held exactly: 1 written row + (bound - 1) copies.
+    let to_copy = i64::try_from(MAX_DRAIN_RELEASES_PER_RUN).unwrap() - 1;
+    copy_rows(to_copy).await;
+    assert_eq!(
+        drain_release_count(&fx, task.task_id).await,
+        i64::try_from(MAX_DRAIN_RELEASES_PER_RUN).unwrap()
+    );
+    let TaskReadOutcome::Found(read) =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None)
+            .await
+            .expect("the attempts read at the bound")
+    else {
+        panic!("the task run has a history");
+    };
+    assert_eq!(read.attempts.len(), MAX_DRAIN_RELEASES_PER_RUN);
+
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_drain_releases \
+             (task_run_id, retention_class_id, attempt, claims, worker_id, \
+              claim_generation, claimed_at, began_at, released_at) \
+         SELECT task_run_id, retention_class_id, attempt, claims, worker_id, \
+                max(claim_generation) OVER () + 1, claimed_at, began_at, released_at \
+         FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1 LIMIT 1",
+    )
+    .bind(task.task_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let past =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None).await;
+    match past {
+        Err(TaskReadError::Broker(cause)) => {
+            let text = cause.to_string();
+            assert!(text.contains("drain releases"), "{text}");
+            assert!(text.contains(&task.task_id.to_string()), "{text}");
+        }
+        other => panic!("the read must fail closed past the bound: {other:?}"),
+    }
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
+/// `horsies_release_begun_attempt` gives one answer for each state of the row
+/// it meets, and returns the permits of a released attempt.
+#[tokio::test]
+async fn the_release_of_a_begun_attempt_answers_each_state_of_its_row() {
+    use crate::broker::claims::{release_begun_attempt, ReleaseBegunAttemptOutcome};
+
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let release = |task_id: Uuid, generation: i64| {
+        let pool = &fx.core;
+        let worker = fx.ids.worker_id;
+        async move {
+            release_begun_attempt(
+                pool,
+                StatementLog::Off,
+                task_id,
+                worker,
+                generation,
+                NoticeDrain::LeaveInOutbox,
+            )
+            .await
+            .expect("the release statement answers")
+        }
+    };
+
+    let begun = make_claimed_task(&fx, 3, 1, None).await;
+    assert_eq!(
+        release(begun.task_id, begun.claim_generation + 1).await,
+        ReleaseBegunAttemptOutcome::LostClaim,
+        "another generation holds the claim"
+    );
+    assert_eq!(
+        release(begun.task_id, begun.claim_generation).await,
+        ReleaseBegunAttemptOutcome::Released
+    );
+    assert_eq!(drain_release_count(&fx, begun.task_id).await, 1);
+    assert_eq!(
+        release(begun.task_id, begun.claim_generation).await,
+        ReleaseBegunAttemptOutcome::LostClaim,
+        "a waiting row holds no claim of this generation"
+    );
+
+    let claimed_only = make_claimed_task(&fx, 2, 1, None).await;
+    assert_eq!(
+        release(claimed_only.task_id, claimed_only.claim_generation).await,
+        ReleaseBegunAttemptOutcome::SourceStateConflict,
+        "a claimed attempt is released by the claim release"
+    );
+    assert_eq!(drain_release_count(&fx, claimed_only.task_id).await, 0);
+
+    let stop_requested = make_claimed_task(&fx, 3, 1, None).await;
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 5, stop_cause = 3, \
+             stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+         WHERE task_run_id = $1",
+    )
+    .bind(stop_requested.task_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        release(stop_requested.task_id, stop_requested.claim_generation).await,
+        ReleaseBegunAttemptOutcome::StopRequested
+    );
+    let state: i16 =
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+            .bind(stop_requested.task_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(state, 5, "a stop request stays: its end is owed");
+    assert_eq!(drain_release_count(&fx, stop_requested.task_id).await, 0);
+
+    assert_eq!(
+        release(Uuid::new_v4(), 1).await,
+        ReleaseBegunAttemptOutcome::TaskAbsent
+    );
 }
 
 #[tokio::test]

@@ -71,6 +71,7 @@ export type {
   AttemptCancelled,
   AttemptEnded,
   AttemptOpen,
+  AttemptReleasedAtDrain,
   AttemptCompleted,
   AttemptEndedByHorsies,
   AttemptFacts,

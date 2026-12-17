@@ -201,6 +201,10 @@ pub enum BodyOutcome<'a> {
     /// The deadline of the run came before the end of the body: the run
     /// ends `TASK_TIMEOUT`, whatever the body returns later.
     TimedOut,
+    /// The body returned at a worker drain
+    /// ([`RawTaskResult::StopRequested`]): the worker releases its attempt to
+    /// the queue.
+    StoppedAtDrain,
     /// An operator cancelled the task before the end of the body: the task
     /// is `CANCELLED` (`TASK_CANCELLED`), whatever the body returns.
     Cancelled,
@@ -218,6 +222,7 @@ impl<'a> BodyOutcome<'a> {
             RawTaskResult::Err(error) => BodyOutcome::Failed {
                 error_code: &error.error_code,
             },
+            RawTaskResult::StopRequested => BodyOutcome::StoppedAtDrain,
         }
     }
 

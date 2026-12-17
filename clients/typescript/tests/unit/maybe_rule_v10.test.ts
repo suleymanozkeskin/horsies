@@ -20,7 +20,7 @@ import {
   Retry,
 } from "../../horsies/src/index.ts";
 import { FAILED_OUTCOME_KINDS, makeOutcome, MAYBE_OUTCOME_KINDS, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
+import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "../../horsies/src/v9/body_end.ts";
 import type { BodyEndVerdict } from "../../horsies/src/v9/body_end.ts";
 
 const REASON = {
@@ -36,8 +36,9 @@ const COMPLETED = { kind: "OK", value: 1 };
 
 function textOf(verdict: BodyEndVerdict): string {
   assert.notEqual(verdict.kind, "CLEAN");
+  assert.notEqual(verdict.kind, "UNLOOKED_MAYBE_OUTCOME");
 
-  return failureTextOf(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" }>);
+  return failureTextOf(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>);
 }
 
 describe("the looked-at ledger: a Maybe that nobody looked at", () => {
@@ -48,7 +49,14 @@ describe("the looked-at ledger: a Maybe that nobody looked at", () => {
     const verdict = judgeBodyEnd(COMPLETED, ledger);
 
     assert.equal(verdict.kind, "UNLOOKED_MAYBE_OUTCOME");
-    assert.match(textOf(verdict), /^UNHANDLED_MAYBE_OUTCOME: MAYBE_SENT of app\.send/);
+
+    if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
+      assert.deepEqual(unhandledMaybeOutcomeAnswer(verdict), {
+        kind: "UNHANDLED_MAYBE_OUTCOME",
+        call: "app.send",
+        outcome: "MAYBE_SENT",
+      });
+    }
   });
 
   it("wins over a certain failure that nobody looked at, whatever the order of the calls", () => {
@@ -72,7 +80,14 @@ describe("the looked-at ledger: a Maybe that nobody looked at", () => {
     makeOutcome("MAYBE_SENT", { reason: REASON }, ledger, "app.send");
     makeOutcome("MAYBE_APPLIED", { reason: REASON }, ledger, "app.cancel");
 
-    assert.match(textOf(judgeBodyEnd(COMPLETED, ledger)), /\(2 in all\)/);
+    const verdict = judgeBodyEnd(COMPLETED, ledger);
+
+    assert.equal(verdict.kind, "UNLOOKED_MAYBE_OUTCOME");
+
+    if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
+      assert.equal(verdict.count, 2);
+      assert.equal(verdict.first.kind, "MAYBE_SENT");
+    }
   });
 
   it("does not end the body when the body looked at it", () => {

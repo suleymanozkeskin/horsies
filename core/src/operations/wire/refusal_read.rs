@@ -194,6 +194,10 @@ fn run_payload_kind(class: &str, record: &Reader<'_>) -> Result<Option<RefusalKi
         "KeyRunEnding" => RefusalKind::KeyRunEnding {
             run: workflow_of(record, "run")?,
         },
+        "ChildStepReleased" => RefusalKind::ChildStepReleased {
+            child: workflow_of(record, "child")?,
+            released_at: instant_of(record, "released_at")?,
+        },
         "KeyRunEndedInsideWindow" => RefusalKind::KeyRunEndedInsideWindow {
             ended_run: workflow_of(record, "ended_run")?,
             window_ends_at: instant_of(record, "window_ends_at")?,
@@ -317,6 +321,10 @@ fn cause_payload_kind(
             item: batch_index_of(record)?,
             limit: name_of(record, "limit")?,
         },
+        "BatchItemKeyConflict" => RefusalKind::BatchItemKeyConflict {
+            item: batch_index_of(record)?,
+            existing: run_of(record, "existing")?,
+        },
         _ => return Ok(None),
     }))
 }
@@ -362,9 +370,6 @@ fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailur
 fn batch_cause_of(from: &Reader<'_>) -> Result<BatchItemCause, ReadFailure> {
     let class = from.member("class")?;
     match class.text()? {
-        "KeyConflict" => {
-            run_of(from, "existing").map(|existing| BatchItemCause::KeyConflict { existing })
-        }
         "InvalidCall" => {
             invalid_call_of(from).map(|(code, field)| BatchItemCause::InvalidCall { code, field })
         }

@@ -25,6 +25,7 @@ pub mod context_handle;
 pub mod hosted_steps;
 pub mod step_statements;
 pub mod unhandled_failed_outcome;
+pub mod unhandled_maybe_outcome;
 
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
@@ -65,6 +66,9 @@ pub use step_statements::{
 pub use unhandled_failed_outcome::{
     ReturnedFailedOutcome, UnhandledFailedOutcome, UnhandledFailedOutcomeName,
     UnhandledFailedOutcomeRefused,
+};
+pub use unhandled_maybe_outcome::{
+    UnhandledMaybeOutcome, UnhandledMaybeOutcomeName, UnhandledMaybeOutcomeRefused,
 };
 
 // The task bodies of an app: the registry that `AppCode` holds, the two body

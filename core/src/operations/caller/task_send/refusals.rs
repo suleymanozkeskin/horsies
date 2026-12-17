@@ -28,6 +28,7 @@ pub(crate) const SEND_IN_CALLER_REFUSALS: &[RefusalCode] = refusal_set![
 pub(crate) const SEND_BATCH_IN_CALLER_REFUSALS: &[RefusalCode] = refusal_set![
     &[
         RefusalCode::BatchItemRefused,
+        RefusalCode::BatchItemKeyConflict,
         RefusalCode::CallerTransactionFailed,
     ],
     INVALID_CALL_CODES,

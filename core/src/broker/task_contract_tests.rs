@@ -1992,10 +1992,7 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
     session_a.await.unwrap();
     pool_b.close();
 
-    assert!(matches!(
-        fire_out,
-        FireScheduleSlotOutcome::PausedSkipped { .. }
-    ));
+    assert!(matches!(fire_out, FireScheduleSlotOutcome::Paused { .. }));
     let runs: i64 = sql::query_scalar(
         "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1",
     )

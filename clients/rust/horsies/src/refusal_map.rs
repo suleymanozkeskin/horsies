@@ -390,6 +390,20 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
         RefusalKind::BatchItemRefused { item, cause } => {
             AnyRefusal::BatchItemRefused(batch_item_refused(item.get(), &cause, subject, detail))
         }
+        RefusalKind::BatchItemKeyConflict { item, existing } => {
+            // The v9 client reports the key conflict of an item inside
+            // `BatchItemRefused`; its own surface follows the model later.
+            AnyRefusal::BatchItemRefused(BatchItemRefused {
+                item: u32::from(item.get()),
+                cause: BatchItemCause::KeyConflict(KeyConflict {
+                    existing: run_id_of(existing),
+                    subject: subject.clone(),
+                    detail: detail.clone(),
+                }),
+                subject,
+                detail,
+            })
+        }
         RefusalKind::BatchItemRunLimitFull { item, limit } => {
             AnyRefusal::BatchItemRunLimitFull(BatchItemRunLimitFull {
                 item: u32::from(item.get()),
@@ -464,6 +478,12 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
         RefusalKind::FeedReaderNotRegistered => {
             AnyRefusal::FeedReaderNotRegistered(FeedReaderNotRegistered { subject, detail })
         }
+        // No call answers this reason: a released child step reaches the client as a step
+        // outcome, never as a refusal.
+        RefusalKind::ChildStepReleased { .. } => crate::link::defect(
+            format!("{:?}", subject.call),
+            format!("the core answered ChildStepReleased as a refusal: {detail}"),
+        ),
     }
 }
 
@@ -625,13 +645,6 @@ fn batch_item_refused(
     detail: String,
 ) -> BatchItemRefused {
     let cause = match cause {
-        core_refusal::BatchItemCause::KeyConflict { existing } => {
-            BatchItemCause::KeyConflict(KeyConflict {
-                existing: run_id_of(*existing),
-                subject: subject.clone(),
-                detail: detail.clone(),
-            })
-        }
         core_refusal::BatchItemCause::InvalidCall { code, field } => BatchItemCause::InvalidCall(
             invalid_call(*code, *field, subject.clone(), detail.clone()),
         ),

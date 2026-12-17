@@ -251,15 +251,15 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
 
     assert_eq!(report.classes_inspected, 6);
     // Class partitions created:
-    // 4 task classes * 5 tables = 20
-    // 2 workflow classes * 13 tables = 26
-    // Total = 46
-    assert_eq!(report.class_partitions_created, 46);
+    // 4 task classes * 6 tables = 24
+    // 2 workflow classes * 14 tables = 28
+    // Total = 52
+    assert_eq!(report.class_partitions_created, 52);
     // Period leaves attached (3 windows each: current + 2 lead leaves):
-    // 3 task period classes * 5 tables * 3 windows = 45
-    // 1 workflow period class * 13 tables * 3 windows = 39
-    // Total = 84
-    assert_eq!(report.leaves_attached, 84);
+    // 3 task period classes * 6 tables * 3 windows = 54
+    // 1 workflow period class * 14 tables * 3 windows = 42
+    // Total = 96
+    assert_eq!(report.leaves_attached, 96);
     // 4 period classes * 3 windows = 12 ranges
     assert_eq!(report.ranges_recorded, 12);
 
@@ -650,7 +650,7 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
 /// - After the reader commits, the next pass runs `DETACH FINALIZE` + `DROP TABLE`
 ///   across all leaves and preserves the `horsies_partition_ranges` row at
 ///   `state = 4` with `dropped_at` set.
-/// - Workflow range drop drops all 13 fact leaves cleanly.
+/// - Workflow range drop drops all 14 fact leaves cleanly.
 #[tokio::test]
 async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4() {
     let pool = crate::test_support::migrated_pool().await;
@@ -787,7 +787,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
             range_id: task_range.range_id,
             retention_class_id: 1,
             leaves_finalized: 1,
-            leaves_dropped: 5,
+            leaves_dropped: 6,
         }]
     );
 
@@ -824,7 +824,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         RangeAbsenceReason::LostToRetention
     );
 
-    // Expire workflow range and drop all 13 leaves.
+    // Expire workflow range and drop all 14 leaves.
     sql::query(
         "UPDATE horsies.horsies_partition_ranges \
          SET closed_at = horsies.horsies_now() - interval '2 days' \
@@ -843,7 +843,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         vec![RangeDropOutcome::Dropped {
             range_id: wf_range.range_id,
             retention_class_id: 3,
-            leaves_dropped: 13,
+            leaves_dropped: 14,
         }]
     );
     for spec in ALL_FACT_TABLES {
@@ -1060,7 +1060,7 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
     // Seed an expired closed range that unexpectedly still has a live attempt
     // in horsies_attempt_queue: drop must reopen it (state = 1, closed_at = NULL)
-    // and keep all 5 leaves intact.
+    // and keep all 6 leaves intact.
     let past = Utc::now() - ChronoDuration::days(6);
     let guarded_range = covered_task_range(&core, 1, past).await;
     sql::query(
@@ -1614,7 +1614,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
         vec![RangeDropOutcome::Dropped {
             range_id: newer.range_id,
             retention_class_id: 1,
-            leaves_dropped: 5,
+            leaves_dropped: 6,
         }],
         "the newer range detaches although the older leaf was pending"
     );

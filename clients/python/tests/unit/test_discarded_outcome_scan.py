@@ -1,4 +1,4 @@
-"""`scan_discarded_outcomes`: `_ = <call of horsies>` is a finding, `ignore(...)` and a looked-at outcome are not."""
+"""`scan_discarded_outcomes`: `_ = <call of horsies>` is a host problem, `ignore(...)` and a looked-at outcome are not."""
 
 from __future__ import annotations
 
@@ -45,22 +45,21 @@ async def _discards_a_context_call(ctx: AsyncWorkflowContext, x: int) -> Any:
     return Ok(x)
 
 
-def test_a_discarded_call_of_horsies_is_a_finding_with_its_line() -> None:
+def test_a_discarded_call_of_horsies_is_a_host_problem_with_its_line() -> None:
     findings = scan_discarded_outcomes(_discards_a_send, HostSubject('TASK', name='x'))
-    assert [f.code for f in findings] == ['OUTCOME_DISCARDED_WITHOUT_IGNORE']
-    assert findings[0].severity == 'FINDING'
-    assert str(findings[0].subject) == 'task x'
-    assert '_ = attempt.app.send(...)' in findings[0].detail
+    assert [f['code'] for f in findings] == ['OUTCOME_DISCARDED_WITHOUT_IGNORE']
+    assert findings[0]['subject'] == {'kind': 'TASK', 'name': 'x'}
+    assert '_ = attempt.app.send(...)' in str(findings[0]['detail'])
 
 
-def test_a_discarded_step_of_the_context_is_a_finding() -> None:
+def test_a_discarded_step_of_the_context_is_a_host_problem() -> None:
     assert len(scan_discarded_outcomes(_discards_a_context_call, HostSubject('WORKFLOW_VERSION', name='w', version=1))) == 1
 
 
-def test_ignore_and_a_looked_at_outcome_are_no_finding() -> None:
+def test_ignore_and_a_looked_at_outcome_are_no_problem() -> None:
     assert scan_discarded_outcomes(_ignores_a_send, HostSubject('TASK', name='s')) == []
     assert scan_discarded_outcomes(_looks_at_a_send, HostSubject('TASK', name='s')) == []
 
 
-def test_a_discarded_value_that_is_no_call_of_horsies_is_no_finding() -> None:
+def test_a_discarded_value_that_is_no_call_of_horsies_is_no_problem() -> None:
     assert scan_discarded_outcomes(_discards_a_plain_value, HostSubject('TASK', name='s')) == []

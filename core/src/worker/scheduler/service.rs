@@ -166,7 +166,8 @@ pub struct SchedulerTickReport {
     pub slots_fired: usize,
     pub slots_already_fired: usize,
     pub slots_refused: usize,
-    pub paused_schedules_skipped: usize,
+    /// Schedules that a pause reached between the scan and the fire.
+    pub paused_races: usize,
     pub not_due_races: usize,
     pub removed_races: usize,
     pub has_more_due: bool,
@@ -265,8 +266,8 @@ async fn fire_due_schedule_guarded<Fut>(
         Ok(Ok(FireScheduleSlotOutcome::NotDueYet { .. })) => {
             report.not_due_races += 1;
         }
-        Ok(Ok(FireScheduleSlotOutcome::PausedSkipped { .. })) => {
-            report.paused_schedules_skipped += 1;
+        Ok(Ok(FireScheduleSlotOutcome::Paused { .. })) => {
+            report.paused_races += 1;
         }
         Ok(Ok(FireScheduleSlotOutcome::Processed {
             slots,
