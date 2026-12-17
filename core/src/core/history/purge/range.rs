@@ -107,7 +107,7 @@ pub(super) struct RangeLeaves {
 }
 
 impl RangeLeaves {
-    /// The leaves of `range`: five for a task class, thirteen for a workflow
+    /// The leaves of `range`: six for a task class, fourteen for a workflow
     /// class.
     ///
     /// Errors: a leaf name that is not a valid identifier.

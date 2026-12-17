@@ -251,15 +251,15 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
 
     assert_eq!(report.classes_inspected, 6);
     // Class partitions created:
-    // 4 task classes * 5 tables = 20
-    // 2 workflow classes * 13 tables = 26
-    // Total = 46
-    assert_eq!(report.class_partitions_created, 46);
+    // 4 task classes * 6 tables = 24
+    // 2 workflow classes * 14 tables = 28
+    // Total = 52
+    assert_eq!(report.class_partitions_created, 52);
     // Period leaves attached (3 windows each: current + 2 lead leaves):
-    // 3 task period classes * 5 tables * 3 windows = 45
-    // 1 workflow period class * 13 tables * 3 windows = 39
-    // Total = 84
-    assert_eq!(report.leaves_attached, 84);
+    // 3 task period classes * 6 tables * 3 windows = 54
+    // 1 workflow period class * 14 tables * 3 windows = 42
+    // Total = 96
+    assert_eq!(report.leaves_attached, 96);
     // 4 period classes * 3 windows = 12 ranges
     assert_eq!(report.ranges_recorded, 12);
 
@@ -1060,7 +1060,7 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
     // Seed an expired closed range that unexpectedly still has a live attempt
     // in horsies_attempt_queue: drop must reopen it (state = 1, closed_at = NULL)
-    // and keep all 5 leaves intact.
+    // and keep all 6 leaves intact.
     let past = Utc::now() - ChronoDuration::days(6);
     let guarded_range = covered_task_range(&core, 1, past).await;
     sql::query(

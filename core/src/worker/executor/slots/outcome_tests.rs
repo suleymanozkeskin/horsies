@@ -620,6 +620,104 @@ async fn the_same_attempt_released_at_two_drains_then_ended_reads_two_releases_t
         .await;
 }
 
+/// A run with exactly the most drain releases reads in full. One release more
+/// fails the read closed and names the run.
+#[tokio::test]
+async fn a_run_with_more_drain_releases_than_the_bound_fails_the_attempts_read_closed() {
+    use crate::broker::history_reads::{TaskReadError, MAX_DRAIN_RELEASES_PER_RUN};
+
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = OutcomeWriter::new(
+        Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+            fx.pool.url(),
+            2,
+        )),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let task = make_claimed_task(&fx, 3, 1, None).await;
+    assert_eq!(
+        writer
+            .settle(
+                &task,
+                AttemptEnd::ReleasedAtDrain {
+                    start: AttemptStart::Reported {
+                        started_at: task.begun_at,
+                    },
+                },
+            )
+            .await,
+        Settlement::Written(WrittenEnd::ClaimReleased)
+    );
+    let copy_rows = |count: i64| {
+        let pool = &fx.pool;
+        let task_id = task.task_id;
+        async move {
+            sql::query(
+                "INSERT INTO horsies.horsies_attempt_drain_releases \
+                     (task_run_id, retention_class_id, attempt, claims, worker_id, \
+                      claim_generation, claimed_at, began_at, released_at) \
+                 SELECT d.task_run_id, d.retention_class_id, d.attempt, d.claims, d.worker_id, \
+                        d.claim_generation + g, d.claimed_at, d.began_at, d.released_at \
+                 FROM horsies.horsies_attempt_drain_releases d, generate_series(1, $2::bigint) g \
+                 WHERE d.task_run_id = $1 \
+                 ORDER BY d.claim_generation LIMIT $2",
+            )
+            .bind(task_id)
+            .bind(count)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    };
+    // The bound is held exactly: 1 written row + (bound - 1) copies.
+    let to_copy = i64::try_from(MAX_DRAIN_RELEASES_PER_RUN).unwrap() - 1;
+    copy_rows(to_copy).await;
+    assert_eq!(
+        drain_release_count(&fx, task.task_id).await,
+        i64::try_from(MAX_DRAIN_RELEASES_PER_RUN).unwrap()
+    );
+    let TaskReadOutcome::Found(read) =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None)
+            .await
+            .expect("the attempts read at the bound")
+    else {
+        panic!("the task run has a history");
+    };
+    assert_eq!(read.attempts.len(), MAX_DRAIN_RELEASES_PER_RUN);
+
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_drain_releases \
+             (task_run_id, retention_class_id, attempt, claims, worker_id, \
+              claim_generation, claimed_at, began_at, released_at) \
+         SELECT task_run_id, retention_class_id, attempt, claims, worker_id, \
+                max(claim_generation) OVER () + 1, claimed_at, began_at, released_at \
+         FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1 LIMIT 1",
+    )
+    .bind(task.task_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let past = read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None)
+        .await;
+    match past {
+        Err(TaskReadError::Broker(cause)) => {
+            let text = cause.to_string();
+            assert!(text.contains("drain releases"), "{text}");
+            assert!(text.contains(&task.task_id.to_string()), "{text}");
+        }
+        other => panic!("the read must fail closed past the bound: {other:?}"),
+    }
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
 /// `horsies_release_begun_attempt` gives one answer for each state of the row
 /// it meets, and returns the permits of a released attempt.
 #[tokio::test]

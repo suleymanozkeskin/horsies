@@ -331,18 +331,30 @@ pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
     )
 }
 
+/// The most drain releases that the history read returns for one task run.
+///
+/// The claim counter of a queue row stops at 32,767 (`smallint`) and does not
+/// bound the releases: a run that a worker drain released more often than this
+/// has more rows than the read promises. The read fails closed instead of
+/// returning a long list.
+pub(crate) const MAX_DRAIN_RELEASES_PER_RUN: usize = 32_767;
+
 /// Builds the leaf-named drain-release query on
 /// `horsies_attempt_drain_releases_<leaf>`.
 /// Names `(task_run_id, retention_class_id)`, the prefix of
 /// `(task_run_id, retention_class_id, claim_generation)`.
+/// Returns at most `MAX_DRAIN_RELEASES_PER_RUN + 1` rows: the extra row shows
+/// that the bound was passed.
 pub(crate) fn build_drain_releases_by_id_sql(leaf_name: &str) -> String {
+    let limit = MAX_DRAIN_RELEASES_PER_RUN + 1;
     format!(
         "SELECT \
              d.attempt, d.claims, d.worker_id, d.claim_generation, \
              d.claimed_at, d.began_at, d.released_at \
          FROM horsies.{leaf_name} d \
          WHERE d.task_run_id = $1 AND d.retention_class_id = $2 \
-         ORDER BY d.attempt ASC, d.released_at ASC"
+         ORDER BY d.attempt ASC, d.released_at ASC \
+         LIMIT {limit}"
     )
 }
 
@@ -1089,6 +1101,16 @@ async fn drain_release_rows_in(
     {
         LeafQueryOutcome::MissingLeaf => Ok(None),
         LeafQueryOutcome::Rows(rows) => {
+            if rows.len() > MAX_DRAIN_RELEASES_PER_RUN {
+                return Err(TaskReadError::Broker(BrokerError::RowDecode(
+                    RowDecodeError::Shape {
+                        statement: "history_reads_drain_releases_by_id",
+                        reason: format!(
+                            "task run {task_run_id} has more than {MAX_DRAIN_RELEASES_PER_RUN} drain releases"
+                        ),
+                    },
+                )));
+            }
             let mut entries = Vec::with_capacity(rows.len());
             for row in &rows {
                 entries.push(decode_drain_release_row(row)?);
