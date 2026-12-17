@@ -323,7 +323,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         // The started child with CANCEL should now be CANCELLED
         const cancelSteps = assertOk(await rt.app.steps(pCancel.run, { pageSize: 20 }));
         const cancelledChildStep = cancelSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        assert.ok(cancelledChildStep !== undefined && "run" in cancelledChildStep);
+        // The core records the step of a child that the parent ended with CANCEL as FAILED; the run of the child ended CANCELLED.
+        assert.ok(cancelledChildStep !== undefined && cancelledChildStep.kind === "CHILD" && cancelledChildStep.state === "FAILED");
+        assert.equal(cancelledChildStep.end, "CANCELLED");
+        assert.equal(cancelledChildStep.text, "ENDED FAILED CANCELLED");
         assert.ok(cancelledChildStep.run !== undefined);
         assert.equal(cancelledChildStep.run.kind, "WORKFLOW_RUN_ID");
         const cancelledChildRef = slowChild.ref(cancelledChildStep.run);
