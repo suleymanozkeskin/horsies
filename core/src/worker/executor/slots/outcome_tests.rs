@@ -23,6 +23,7 @@ use crate::core::history::reads::{TaskAttemptEntryStatus, TaskReadOutcome};
 use crate::events::{AttemptStart, RunTrace};
 use crate::feed::event::TaskRunEndCause;
 use crate::telemetry::trace_carrier::StoredTraceId;
+use crate::test_support::partitions::covered_task_range;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::ResultEnvelopeText;
@@ -640,6 +641,9 @@ async fn a_run_with_more_drain_releases_than_the_bound_fails_the_attempts_read_c
         crate::worker::held_ends::test_held_ends(),
     );
     let task = make_claimed_task(&fx, 3, 1, None).await;
+    // The copies below go into the leaf of the run's own retention class and day.
+    let covered = covered_task_range(&fx.core, fx.period_14d_class, Utc::now()).await;
+    assert_eq!(covered.retention_class_id, fx.period_14d_class);
     assert_eq!(
         writer
             .settle(
