@@ -133,7 +133,7 @@ fn a_frame_of_another_run_between_two_progress_frames_does_not_stop_the_merge() 
 fn a_frame_of_the_whole_child_between_two_progress_frames_does_not_stop_the_merge() {
     let loop_blocked = ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit: LoopCulprit::Unknown,
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     });
     let mut frames = queue_of(vec![progress(1, 10), loop_blocked.clone()]);

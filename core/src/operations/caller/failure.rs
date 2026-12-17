@@ -16,10 +16,10 @@
 
 use crate::catalog::TransientCode;
 use crate::core::history::rerun::SqlStateOf;
-use crate::db::{classify_transient_or_deploy, SqlStateClassification};
+use crate::db::{classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION};
 use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
-use crate::refusal::convert::database::defect;
+use crate::refusal::convert::database::{defect, transaction_already_aborted};
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind,
     RefusalOf, StoredWhat, UnclassifiedSqlState,
@@ -50,6 +50,9 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
             )
         }
     };
+    if sqlstate_text == Some(IN_FAILED_SQL_TRANSACTION) {
+        return transaction_already_aborted(detail);
+    }
     match classify_transient_or_deploy(sqlstate_text, true) {
         SqlStateClassification::Transient(code) => refused(CallerStatementCause::Transient(code)),
         SqlStateClassification::Deploy(code) => refused(CallerStatementCause::Deploy(code)),

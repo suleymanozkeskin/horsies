@@ -15,7 +15,7 @@ use super::isolated::{ProgressNotGrowing, RunClock};
 use super::scripted::{
     answer_of, boot, claimed_at, isolated_config, isolated_init, read_frame, reported,
     result_frame, run_cancelled, send, shell, start_isolated, start_isolated_with_live, started_at,
-    submit_isolated, task, timeout_ms, until, SPAWNER_STOP_WAIT, STATE_WAIT,
+    submit_isolated, task, timeout_micros, until, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
@@ -135,7 +135,7 @@ async fn a_deadline_after_the_latch_keeps_the_result() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
@@ -161,7 +161,7 @@ async fn a_run_with_no_latch_frame_ends_at_its_deadline() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
@@ -187,7 +187,7 @@ async fn a_frozen_end_path_past_the_progress_bound_is_a_timeout() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
@@ -198,7 +198,7 @@ async fn a_frozen_end_path_past_the_progress_bound_is_a_timeout() {
             cancel: TimeoutCancel::NoSignal,
             seen: TimeoutSeen::AtKill,
             ..
-        } => assert_eq!(timeout, timeout_ms(1_000)),
+        } => assert_eq!(timeout, timeout_micros(1_000_000)),
         other => panic!("a timeout at the kill, not {other:?}"),
     }
     stop_pool(pool, spawner).await;
@@ -223,7 +223,7 @@ async fn a_moving_end_path_lives_past_one_margin_after_its_latch() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 
@@ -249,7 +249,7 @@ async fn a_count_that_does_not_grow_takes_the_crash_path() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(30_000)),
+        IsolatedDeadline::After(timeout_micros(30_000_000)),
     ))
     .await;
 
@@ -267,7 +267,7 @@ fn cancelled_after_signal() -> AttemptEnd {
 }
 
 /// The deadline of the run in the cancel test: far past the test.
-const CANCEL_TEST_DEADLINE_MS: u64 = 30_000;
+const CANCEL_TEST_DEADLINE_MICROS: u64 = 30_000_000;
 
 /// Route the operator cancel of `task` once `run_one` moved the run clock of
 /// the run to the end-path state (it read the latch frame): order, not time.
@@ -328,7 +328,7 @@ async fn an_operator_cancel_during_the_end_path_ends_the_run_cancelled() {
     let receiver = submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(CANCEL_TEST_DEADLINE_MS)),
+        IsolatedDeadline::After(timeout_micros(CANCEL_TEST_DEADLINE_MICROS)),
     );
     route_cancel_after_the_latch(&live, &first, &clock_moved).await;
 

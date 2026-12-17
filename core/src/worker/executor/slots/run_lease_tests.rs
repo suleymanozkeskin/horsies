@@ -93,7 +93,11 @@ async fn the_shared_run_frame_carries_the_lease_of_its_registry() {
         shared_config(shell(&script), shared_async_init(1)),
         live,
     );
-    let answer = submit_shared(&pool, &job, super::scripted::async_work(60_000, 1_000));
+    let answer = submit_shared(
+        &pool,
+        &job,
+        super::scripted::async_work(60_000_000, 1_000_000),
+    );
     assert_eq!(answer_of(answer).await, reported(1));
     let _report = pool.stop(Duration::from_secs(5)).await;
     let _report = spawner.stop(SPAWNER_STOP_WAIT);

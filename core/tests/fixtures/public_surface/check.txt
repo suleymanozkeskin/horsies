@@ -1,10 +1,13 @@
 mod blueprint
 mod client
+mod client_problem
 mod inputs
 mod merge
 mod origin
 mod problem_code
 mod types
+use BODY_SCAN_DEPTH_MAXIMUM
+use BODY_SCAN_SOURCE_MAXIMUM_BYTES
 use BodyKind
 use BuiltBlueprint
 use CHECK_INPUT_LIST_MAXIMUM
@@ -16,8 +19,12 @@ use CheckPassed
 use CheckProblem
 use CheckProblemCode
 use CheckSeverity
+use CheckSubject
 use CheckText
 use CheckedClient
+use ClientCheckCode
+use ClientCheckCodeRefused
+use ClientCheckProblem
 use ClientInputs
 use DefinitionInputs
 use DurableBodyScan

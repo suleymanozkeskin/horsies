@@ -41,23 +41,23 @@ use crate::worker::executor::slots::scripted::TestDir;
 /// The stored options of the task that gets stuck: a thread seat cannot
 /// stop a body, so a body past its one-second timeout is stuck, and its
 /// child drains.
-const STUCK_AFTER_ONE_SECOND: &str = r#"{"timeout_ms": 1000}"#;
+const STUCK_AFTER_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
 
 /// The stored options of the neighbours and of the new tasks: a timeout far
 /// past every bound of the tests, so none of them is stuck.
-const NEIGHBOUR_TIMEOUT_OF_TWO_MINUTES: &str = r#"{"timeout_ms": 120000}"#;
+const NEIGHBOUR_TIMEOUT_OF_TWO_MINUTES: &str = r#"{"timeout_micros": 120000000}"#;
 
 /// The pause of a body that only the kill of its child ends.
-const PAUSE_PAST_EVERY_BOUND_MS: u64 = 60_000;
+const PAUSE_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 
 /// The pause of a new task on the replacement child.
-const SHORT_PAUSE_MS: u64 = 100;
+const SHORT_PAUSE_MICROS: u64 = 100_000;
 
 /// The longest wait for a count of the children of a test.
 const CHILDREN_WAIT: Duration = Duration::from_secs(30);
 
 /// A worker of one shared thread child of two seats that drains for at most
-/// `max_drain_time_ms`, with the stuck task and the neighbour task, on a new
+/// `max_drain_time_micros`, with the stuck task and the neighbour task, on a new
 /// database.
 struct DrainWorker {
     database: TestDatabase,
@@ -68,7 +68,7 @@ struct DrainWorker {
 }
 
 impl DrainWorker {
-    async fn start(max_drain_time_ms: u64) -> Self {
+    async fn start(max_drain_time_micros: u64) -> Self {
         let tasks = [
             (BLOCKING_TASK, ExecutionMode::SharedThread),
             (NEIGHBOUR_BLOCKING_TASK, ExecutionMode::SharedThread),
@@ -90,8 +90,8 @@ impl DrainWorker {
         let pid_directory = TestDir::new();
         let command = core_test_child_command(pid_directory.path());
         let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
-        document["profiles"]["one_isolated"]["shared_thread"]["max_drain_time_ms"] =
-            json!(max_drain_time_ms);
+        document["profiles"]["one_isolated"]["shared_thread"]["max_drain_time_micros"] =
+            json!(max_drain_time_micros);
         let worker = RunningWorker::start(parsed(&document), definitions);
         let class = registered_class(&database).await;
         let pool = session_core_pool_for_test_url(database.url(), 2);
@@ -104,19 +104,23 @@ impl DrainWorker {
         }
     }
 
-    /// Sends one task of `task_name` that pauses for `pause_ms`.
-    async fn send(&self, task_name: &str, pause_ms: u64) -> Uuid {
-        let input = json!({ "ms": pause_ms }).to_string();
+    /// Sends one task of `task_name` that pauses for `pause_micros`.
+    async fn send(&self, task_name: &str, pause_micros: u64) -> Uuid {
+        let input = json!({ "micros": pause_micros }).to_string();
         send_attempts_when_open(&self.pool, task_name, self.class, input.as_bytes(), 1).await
     }
 
-    /// Sends a neighbour that pauses for `neighbour_pause_ms` and waits for
+    /// Sends a neighbour that pauses for `neighbour_pause_micros` and waits for
     /// its begin, then sends the task that gets stuck: both run on the
     /// serving child, which drains once the stuck task passes its timeout.
-    async fn drain_a_child(&self, neighbour_pause_ms: u64) -> (Uuid, Uuid) {
-        let neighbour = self.send(NEIGHBOUR_BLOCKING_TASK, neighbour_pause_ms).await;
+    async fn drain_a_child(&self, neighbour_pause_micros: u64) -> (Uuid, Uuid) {
+        let neighbour = self
+            .send(NEIGHBOUR_BLOCKING_TASK, neighbour_pause_micros)
+            .await;
         until_begun(&self.database, neighbour).await;
-        let stuck = self.send(BLOCKING_TASK, PAUSE_PAST_EVERY_BOUND_MS).await;
+        let stuck = self
+            .send(BLOCKING_TASK, PAUSE_PAST_EVERY_BOUND_MICROS)
+            .await;
         until_begun(&self.database, stuck).await;
         (stuck, neighbour)
     }
@@ -186,10 +190,10 @@ fn held(record: &TaskRunEndRecord) -> Duration {
 /// The `max_drain_time` of the test whose neighbour ends by itself: far
 /// past the end of the neighbour, so the kill comes when only the stuck
 /// task remains.
-const DRAIN_PAST_THE_NEIGHBOUR_MS: u64 = 40_000;
+const DRAIN_PAST_THE_NEIGHBOUR_MICROS: u64 = 40_000_000;
 
 /// The pause of a neighbour that ends by itself while its child drains.
-const NEIGHBOUR_PAUSE_MS: u64 = 8_000;
+const NEIGHBOUR_PAUSE_MICROS: u64 = 8_000_000;
 
 /// A shared thread child whose task passes its timeout drains, and its
 /// slot boots a replacement child meanwhile: a task sent while the child
@@ -201,10 +205,12 @@ const NEIGHBOUR_PAUSE_MS: u64 = 8_000;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_sent_while_a_shared_child_drains_runs_on_its_replacement_before_the_drained_child_ends(
 ) {
-    let worker = DrainWorker::start(DRAIN_PAST_THE_NEIGHBOUR_MS).await;
-    let (stuck, neighbour) = worker.drain_a_child(NEIGHBOUR_PAUSE_MS).await;
+    let worker = DrainWorker::start(DRAIN_PAST_THE_NEIGHBOUR_MICROS).await;
+    let (stuck, neighbour) = worker.drain_a_child(NEIGHBOUR_PAUSE_MICROS).await;
     worker.until_children(2).await;
-    let new = worker.send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MS).await;
+    let new = worker
+        .send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MICROS)
+        .await;
 
     let new_end = ended_run(&worker.pool, new).await;
     assert_eq!(new_end.outcome, RunEndKind::Completed);
@@ -219,7 +225,7 @@ async fn a_task_sent_while_a_shared_child_drains_runs_on_its_replacement_before_
     assert!(neighbour_end.ended_at <= stuck_end.ended_at);
     assert_killed_with(&stuck_end, SeatEndCode::StuckChildKilled, "TASK_STUCK");
     assert!(
-        held(&stuck_end) < Duration::from_millis(DRAIN_PAST_THE_NEIGHBOUR_MS / 2),
+        held(&stuck_end) < Duration::from_micros(DRAIN_PAST_THE_NEIGHBOUR_MICROS / 2),
         "the kill came when only the stuck task remained: {:?}",
         held(&stuck_end)
     );
@@ -232,7 +238,7 @@ async fn a_task_sent_while_a_shared_child_drains_runs_on_its_replacement_before_
 
 /// The `max_drain_time` of the boot failure test: the neighbour still has
 /// time at it, so the kill at it ends the neighbour.
-const DRAIN_PAST_THE_REBOOT_MS: u64 = 8_000;
+const DRAIN_PAST_THE_REBOOT_MICROS: u64 = 8_000_000;
 
 /// The replacement of a draining shared child ends before it is ready: the
 /// slot boots it again by the boot rules (one counted attempt, a retry
@@ -245,15 +251,17 @@ const DRAIN_PAST_THE_REBOOT_MS: u64 = 8_000;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_that_fails_to_boot_while_its_slot_drains_is_booted_again_and_the_drain_goes_on(
 ) {
-    let worker = DrainWorker::start(DRAIN_PAST_THE_REBOOT_MS).await;
+    let worker = DrainWorker::start(DRAIN_PAST_THE_REBOOT_MICROS).await;
     fail_the_next_boot(worker.pid_directory.path());
-    let (stuck, neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MS).await;
+    let (stuck, neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MICROS).await;
     worker.until_children(3).await;
     assert!(
         !next_boot_still_fails(worker.pid_directory.path()),
         "the first replacement took the boot failure"
     );
-    let new = worker.send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MS).await;
+    let new = worker
+        .send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MICROS)
+        .await;
 
     let new_end = ended_run(&worker.pool, new).await;
     assert_eq!(new_end.outcome, RunEndKind::Completed);
@@ -267,7 +275,7 @@ async fn a_replacement_that_fails_to_boot_while_its_slot_drains_is_booted_again_
         "NEIGHBOUR_STUCK",
     );
     assert!(
-        held(&neighbour_end) >= Duration::from_millis(DRAIN_PAST_THE_REBOOT_MS),
+        held(&neighbour_end) >= Duration::from_micros(DRAIN_PAST_THE_REBOOT_MICROS),
         "the neighbour ended at the max drain time: {:?}",
         held(&neighbour_end)
     );
@@ -280,7 +288,7 @@ async fn a_replacement_that_fails_to_boot_while_its_slot_drains_is_booted_again_
 
 /// The `max_drain_time` of the test of two draining children: long enough
 /// that the second child drains while the first still does.
-const DRAIN_OF_TWO_CHILDREN_MS: u64 = 12_000;
+const DRAIN_OF_TWO_CHILDREN_MICROS: u64 = 12_000_000;
 
 /// The wait after the second stuck task began: past its timeout, so its
 /// child drains, and well before the kill of the first draining child.
@@ -294,10 +302,11 @@ const SECOND_DRAIN_SETTLES: Duration = Duration::from_secs(3);
 /// its stuck task (`TASK_STUCK`) and its neighbour (`NEIGHBOUR_STUCK`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_drains_while_another_child_of_its_slot_drains_starts_no_third_child() {
-    let worker = DrainWorker::start(DRAIN_OF_TWO_CHILDREN_MS).await;
-    let (first_stuck, first_neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MS).await;
+    let worker = DrainWorker::start(DRAIN_OF_TWO_CHILDREN_MICROS).await;
+    let (first_stuck, first_neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MICROS).await;
     worker.until_children(2).await;
-    let (second_stuck, second_neighbour) = worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MS).await;
+    let (second_stuck, second_neighbour) =
+        worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MICROS).await;
     let second_began = std::time::Instant::now();
     tokio::time::sleep(SECOND_DRAIN_SETTLES).await;
 
@@ -308,7 +317,7 @@ async fn a_child_that_drains_while_another_child_of_its_slot_drains_starts_no_th
     assert_eq!(worker.children(), 2, "no third child while both drain");
     worker.until_children(3).await;
     assert!(
-        second_began.elapsed() < Duration::from_millis(DRAIN_OF_TWO_CHILDREN_MS),
+        second_began.elapsed() < Duration::from_micros(DRAIN_OF_TWO_CHILDREN_MICROS),
         "the third child booted when the first drained child ended, before the second one's \
          kill: {:?}",
         second_began.elapsed()
@@ -326,7 +335,7 @@ async fn a_child_that_drains_while_another_child_of_its_slot_drains_starts_no_th
             "NEIGHBOUR_STUCK",
         );
         assert!(
-            held(&stuck_end) >= Duration::from_millis(DRAIN_OF_TWO_CHILDREN_MS),
+            held(&stuck_end) >= Duration::from_micros(DRAIN_OF_TWO_CHILDREN_MICROS),
             "each child was killed at its own max drain time: {:?}",
             held(&stuck_end)
         );

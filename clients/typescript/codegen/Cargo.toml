@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 horsies-core = { path = "../../../core", features = ["web"] }
+horsies-check-rules = { path = "../../../core/check-rules" }
 
 [lints]
 workspace = true

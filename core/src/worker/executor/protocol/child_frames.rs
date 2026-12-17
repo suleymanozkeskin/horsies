@@ -360,12 +360,12 @@ pub struct LeftoverStuckFrame {
     pub started_at: DateTime<Utc>,
 }
 
-/// The event loop of a shared async child has not turned for `blocked_ms`.
+/// The event loop of a shared async child has not turned for `blocked_micros`.
 /// The parent kills the child at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopBlockedFrame {
     pub culprit: LoopCulprit,
-    pub blocked_ms: u64,
+    pub blocked_micros: u64,
     pub location: BlockedWhere,
 }
 
@@ -699,7 +699,7 @@ enum ChildWire<'a> {
     },
     LoopBlocked {
         culprit: CulpritWire,
-        blocked_ms: u64,
+        blocked_micros: u64,
         #[serde(rename = "where")]
         location: &'a str,
     },
@@ -1104,7 +1104,7 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
         ChildFrame::LoopBlocked(blocked) => pack(
             &ChildWire::LoopBlocked {
                 culprit: culprit_wire(blocked.culprit),
-                blocked_ms: blocked.blocked_ms,
+                blocked_micros: blocked.blocked_micros,
                 location: blocked.location.as_str(),
             },
             NO_BODY,
@@ -1661,11 +1661,11 @@ fn decode_loop_blocked(
     fields: &Fields<'_>,
     body: &[u8],
 ) -> Result<LoopBlockedFrame, MalformedFrame> {
-    fields.only(&["kind", "culprit", "blocked_ms", "where"])?;
+    fields.only(&["kind", "culprit", "blocked_micros", "where"])?;
     no_body("loop_blocked", body)?;
     Ok(LoopBlockedFrame {
         culprit: decode_culprit(&fields.object("culprit")?)?,
-        blocked_ms: fields.whole("blocked_ms")?,
+        blocked_micros: fields.whole("blocked_micros")?,
         location: fields.bounded_text("where")?,
     })
 }

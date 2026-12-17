@@ -39,23 +39,24 @@ fn expected(domain: &[RefusalCode]) -> HashSet<RefusalCode> {
 }
 
 #[test]
-fn the_refusals_of_an_output_write_are_the_v9_union_of_attempt_output_write() {
-    let domain = [
-        RefusalCode::AttemptLostClaim,
-        RefusalCode::OutputAfterLimit,
-        RefusalCode::InlineStepHasNoOutput,
-        RefusalCode::OutcomeUnknownCallAgain,
-    ];
-    assert_eq!(as_set(WriteOutput::REFUSALS), expected(&domain));
+fn the_refusals_of_an_output_write_are_the_invalid_call_class_only() {
+    let invalid: HashSet<RefusalCode> = InvalidCallCode::ALL
+        .iter()
+        .copied()
+        .map(RefusalCode::from)
+        .collect();
+    assert_eq!(as_set(WriteOutput::REFUSALS), invalid);
 }
 
 #[test]
-fn the_refusals_of_a_publish_are_the_v9_union_of_attempt_publish() {
-    let domain = [
-        RefusalCode::AttemptLostClaim,
-        RefusalCode::OutcomeUnknownCallAgain,
-    ];
-    assert_eq!(as_set(PublishFromAttempt::REFUSALS), expected(&domain));
+fn the_refusals_of_a_publish_are_the_invalid_call_and_deploy_classes() {
+    let mut expected: HashSet<RefusalCode> = InvalidCallCode::ALL
+        .iter()
+        .copied()
+        .map(RefusalCode::from)
+        .collect();
+    expected.extend(DeployCode::ALL.iter().copied().map(RefusalCode::from));
+    assert_eq!(as_set(PublishFromAttempt::REFUSALS), expected);
 }
 
 #[test]

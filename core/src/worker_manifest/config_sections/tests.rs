@@ -18,6 +18,17 @@ macro_rules! bound_of {
     };
 }
 
+/// The bound of the manifest length `$length` (microseconds), as a refusal
+/// gives it.
+macro_rules! bound_of_micros {
+    ($length:path) => {
+        (
+            $length(BoundedU64::SMALLEST).0.get(),
+            $length(BoundedU64::LARGEST).0.get(),
+        )
+    };
+}
+
 /// The manifest of the core's test fixture: the profile `batch` with every
 /// kind of setting, and a value of its own in every section.
 fn fixture() -> wire::WorkerManifest {
@@ -87,7 +98,7 @@ fn each_profile_of_the_config_is_its_manifest_profile() {
         "seats": 4,
         "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": true},
-        "max_drain_time_ms": 15_000,
+        "max_drain_time_micros": 15_000_000,
         "database_step_connections": 2
     });
     other["pool"] = json!({"max_size": {"kind": "CONNECTIONS", "connections": 5}});
@@ -151,8 +162,8 @@ fn a_zero_drain_timeout_is_refused_with_the_manifest_bound() {
                 name: "web".to_owned(),
                 field: "drain_timeout".to_owned(),
             },
-            min: wire::MIN_DRAIN_TIMEOUT_MS,
-            max: wire::MAX_DRAIN_TIMEOUT_MS,
+            min: wire::MIN_DRAIN_TIMEOUT_MICROS,
+            max: wire::MAX_DRAIN_TIMEOUT_MICROS,
             refused: RefusedValue::OutsideBound,
         }),
     );
@@ -186,14 +197,14 @@ fn the_claim_section_has_the_queues_and_the_claim_values_of_the_config() {
     config.queue_mode = QueueMode::Custom;
     config.custom_queues = Some(vec![queue("high", 1, Some(3)), queue("low", 100, None)]);
     config.prefetch_buffer = 0;
-    config.claim_lease_ms = None;
-    config.max_claim_renew_age_ms = 180_000;
+    config.claim_lease_micros = None;
+    config.max_claim_renew_age_micros = 180_000_000;
     config.cluster_wide_cap = crate::core::config::ClusterCapSetting::ClusterCap { tasks: 20 };
     assert_eq!(sections(&config).claim, fixture().claim);
 }
 
 /// The default queue mode is the one queue `default`; no lease is the
-/// worker's default lease and a lease is its milliseconds; no cap is no
+/// worker's default lease and a lease is its microseconds; no cap is no
 /// limit.
 #[test]
 fn the_default_queue_and_no_lease_or_cap_are_variants_of_their_own() {
@@ -202,11 +213,11 @@ fn the_default_queue_and_no_lease_or_cap_are_variants_of_their_own() {
     assert_eq!(claim.queues, wire::Queues::Default);
     assert_eq!(claim.claim_lease, wire::ClaimLease::WorkerDefault);
     assert_eq!(claim.cluster_wide_cap, wire::ClusterWideCap::NoLimit);
-    config.claim_lease_ms = Some(30_000);
-    let wire::ClaimLease::Milliseconds { ms } = sections(&config).claim.claim_lease else {
-        panic!("a lease of the config is a lease of milliseconds");
+    config.claim_lease_micros = Some(30_000_000);
+    let wire::ClaimLease::Microseconds { micros } = sections(&config).claim.claim_lease else {
+        panic!("a lease of the config is a lease of microseconds");
     };
-    assert_eq!(ms.0.get(), 30_000);
+    assert_eq!(micros.0.get(), 30_000_000);
 }
 
 /// Every field of the recovery section comes from its config field.
@@ -255,10 +266,10 @@ fn the_payload_section_is_the_config_and_no_threshold_is_no_limit() {
 }
 
 #[test]
-fn a_drain_timeout_is_rounded_up_to_whole_milliseconds() {
-    let timeout = DrainTimeout::try_from(std::time::Duration::from_micros(1_500))
-        .expect("1.5 ms is a drain timeout");
-    assert_eq!(drain_timeout_ms(timeout).get(), 2);
+fn a_drain_timeout_is_rounded_up_to_whole_microseconds() {
+    let timeout = DrainTimeout::try_from(std::time::Duration::from_nanos(1_500))
+        .expect("1.5 us is a drain timeout");
+    assert_eq!(drain_timeout_micros(timeout).get(), 2);
 }
 
 /// The change of one case of the bound test below.
@@ -296,16 +307,16 @@ fn claim_cases() -> Vec<BoundCase> {
             bound_of!(wire::ClaimCount),
         ),
         (
-            Box::new(|config: &mut AppConfig| config.claim_lease_ms = Some(0)),
-            ConfigField::ClaimLeaseMs,
-            "claim_lease_ms",
-            bound_of!(wire::Milliseconds),
+            Box::new(|config: &mut AppConfig| config.claim_lease_micros = Some(0)),
+            ConfigField::ClaimLeaseMicros,
+            "claim_lease_micros",
+            bound_of_micros!(wire::Microseconds),
         ),
         (
-            Box::new(|config: &mut AppConfig| config.max_claim_renew_age_ms = 0),
-            ConfigField::MaxClaimRenewAgeMs,
-            "max_claim_renew_age_ms",
-            bound_of!(wire::Milliseconds),
+            Box::new(|config: &mut AppConfig| config.max_claim_renew_age_micros = 0),
+            ConfigField::MaxClaimRenewAgeMicros,
+            "max_claim_renew_age_micros",
+            bound_of_micros!(wire::Microseconds),
         ),
         (
             Box::new(|config: &mut AppConfig| {
@@ -350,34 +361,34 @@ fn claim_cases() -> Vec<BoundCase> {
 fn recovery_limit_cases() -> Vec<BoundCase> {
     vec![
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.beat_interval_ms = 0),
-            RecoveryField::BeatIntervalMs,
-            "recovery.beat_interval_ms",
-            bound_of!(wire::BeatIntervalMs),
+            Box::new(|config: &mut AppConfig| config.recovery.beat_interval_micros = 0),
+            RecoveryField::BeatIntervalMicros,
+            "recovery.beat_interval_micros",
+            bound_of_micros!(wire::BeatIntervalMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.self_stop_after_ms = 0),
-            RecoveryField::SelfStopAfterMs,
-            "recovery.self_stop_after_ms",
-            bound_of!(wire::SelfStopAfterMs),
+            Box::new(|config: &mut AppConfig| config.recovery.self_stop_after_micros = 0),
+            RecoveryField::SelfStopAfterMicros,
+            "recovery.self_stop_after_micros",
+            bound_of_micros!(wire::SelfStopAfterMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.liveness_margin_ms = 0),
-            RecoveryField::LivenessMarginMs,
-            "recovery.liveness_margin_ms",
-            bound_of!(wire::LivenessMarginMs),
+            Box::new(|config: &mut AppConfig| config.recovery.liveness_margin_micros = 0),
+            RecoveryField::LivenessMarginMicros,
+            "recovery.liveness_margin_micros",
+            bound_of_micros!(wire::LivenessMarginMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.claim_lease_ms = 0),
-            RecoveryField::ClaimLeaseMs,
-            "recovery.claim_lease_ms",
-            bound_of!(wire::ClaimLeaseMs),
+            Box::new(|config: &mut AppConfig| config.recovery.claim_lease_micros = 0),
+            RecoveryField::ClaimLeaseMicros,
+            "recovery.claim_lease_micros",
+            bound_of_micros!(wire::ClaimLeaseMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.shutdown_wait_limit_ms = 0),
-            RecoveryField::ShutdownWaitLimitMs,
-            "recovery.shutdown_wait_limit_ms",
-            bound_of!(wire::ShutdownWaitLimitMs),
+            Box::new(|config: &mut AppConfig| config.recovery.shutdown_wait_limit_micros = 0),
+            RecoveryField::ShutdownWaitLimitMicros,
+            "recovery.shutdown_wait_limit_micros",
+            bound_of_micros!(wire::ShutdownWaitLimitMicros),
         ),
         recovery_case(
             Box::new(|config: &mut AppConfig| config.recovery.wake_up_crash_limit = Some(0)),
@@ -392,36 +403,36 @@ fn recovery_limit_cases() -> Vec<BoundCase> {
 fn recovery_interval_cases() -> Vec<BoundCase> {
     vec![
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.wake_up_time_limit_ms = 0),
-            RecoveryField::WakeUpTimeLimitMs,
-            "recovery.wake_up_time_limit_ms",
-            bound_of!(wire::WakeUpTimeLimitMs),
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_time_limit_micros = 0),
+            RecoveryField::WakeUpTimeLimitMicros,
+            "recovery.wake_up_time_limit_micros",
+            bound_of_micros!(wire::WakeUpTimeLimitMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.wake_up_time_slice_ms = 0),
-            RecoveryField::WakeUpTimeSliceMs,
-            "recovery.wake_up_time_slice_ms",
-            bound_of!(wire::WakeUpTimeSliceMs),
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_time_slice_micros = 0),
+            RecoveryField::WakeUpTimeSliceMicros,
+            "recovery.wake_up_time_slice_micros",
+            bound_of_micros!(wire::WakeUpTimeSliceMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.wake_up_linger_ms = u64::MAX),
-            RecoveryField::WakeUpLingerMs,
-            "recovery.wake_up_linger_ms",
-            bound_of!(wire::WakeUpLingerMs),
+            Box::new(|config: &mut AppConfig| config.recovery.wake_up_linger_micros = u64::MAX),
+            RecoveryField::WakeUpLingerMicros,
+            "recovery.wake_up_linger_micros",
+            bound_of_micros!(wire::WakeUpLingerMicros),
         ),
         recovery_case(
-            Box::new(|config: &mut AppConfig| config.recovery.check_interval_ms = 0),
-            RecoveryField::CheckIntervalMs,
-            "recovery.check_interval_ms",
-            bound_of!(wire::CheckIntervalMs),
+            Box::new(|config: &mut AppConfig| config.recovery.check_interval_micros = 0),
+            RecoveryField::CheckIntervalMicros,
+            "recovery.check_interval_micros",
+            bound_of_micros!(wire::CheckIntervalMicros),
         ),
         recovery_case(
             Box::new(|config: &mut AppConfig| {
-                config.recovery.worker_state_snapshot_interval_ms = 0;
+                config.recovery.worker_state_snapshot_interval_micros = 0;
             }),
-            RecoveryField::WorkerStateSnapshotIntervalMs,
-            "recovery.worker_state_snapshot_interval_ms",
-            bound_of!(wire::SnapshotIntervalMs),
+            RecoveryField::WorkerStateSnapshotIntervalMicros,
+            "recovery.worker_state_snapshot_interval_micros",
+            bound_of_micros!(wire::SnapshotIntervalMicros),
         ),
     ]
 }
@@ -559,7 +570,7 @@ fn the_first_value_outside_its_bound_is_refused() {
     };
     let mut config = config();
     config.payload.warn_bytes = Some(0);
-    config.recovery.check_interval_ms = 0;
+    config.recovery.check_interval_micros = 0;
     config.queue_mode = QueueMode::Custom;
     config.custom_queues = Some(vec![queue("a", 0, None), queue("b", 0, None)]);
     config.prefetch_buffer = u32::MAX;
@@ -575,7 +586,7 @@ fn the_first_value_outside_its_bound_is_refused() {
     config.custom_queues = None;
     assert_eq!(
         first(&config),
-        ConfigField::Recovery(RecoveryField::CheckIntervalMs)
+        ConfigField::Recovery(RecoveryField::CheckIntervalMicros)
     );
     config.recovery = RecoveryConfig::default();
     let not_whole_days = Some(chrono::Duration::hours(36));

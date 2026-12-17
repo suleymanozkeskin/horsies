@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, ended, idle_child, input, isolated_config,
     isolated_init, printf_bytes, process_ended, read_frame, reported, result_frame, send, serving,
-    shell, start_isolated, submit_isolated, take_init, task, ticket, tickets, timeout_ms, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated, submit_isolated, take_init, task, ticket, tickets, timeout_micros,
+    until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -652,7 +652,13 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
 
     let receivers: Vec<_> = tasks
         .iter()
-        .map(|task| submit_isolated(&pool, task, IsolatedDeadline::After(timeout_ms(1_000))))
+        .map(|task| {
+            submit_isolated(
+                &pool,
+                task,
+                IsolatedDeadline::After(timeout_micros(1_000_000)),
+            )
+        })
         .collect();
 
     for ((receiver, fate), value) in receivers.into_iter().zip(fates).zip(1_u32..) {
@@ -663,7 +669,7 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
             Fate::Hang => assert_eq!(
                 end,
                 AttemptEnd::TimedOut {
-                    timeout: timeout_ms(1_000),
+                    timeout: timeout_micros(1_000_000),
                     retry: RetryPlacement::SameClass,
                     cancel: TimeoutCancel::NoSignal,
                     seen: crate::worker::executor::slots::TimeoutSeen::AtKill,

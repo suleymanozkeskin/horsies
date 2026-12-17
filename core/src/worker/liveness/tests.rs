@@ -156,9 +156,9 @@ fn compute_seat_occupant_lease_tracks_remaining_monotonic_budget() {
         None
     );
 
-    let wire = seat_occupant_run_lease_ms(sent + Duration::from_secs(10), sent, self_stop);
-    assert_eq!(wire.get(), 110_000);
-    let expired = seat_occupant_run_lease_ms(sent + Duration::from_secs(125), sent, self_stop);
+    let wire = seat_occupant_run_lease_micros(sent + Duration::from_secs(10), sent, self_stop);
+    assert_eq!(wire.get(), 110_000_000);
+    let expired = seat_occupant_run_lease_micros(sent + Duration::from_secs(125), sent, self_stop);
     assert_eq!(expired.get(), 0);
 }
 

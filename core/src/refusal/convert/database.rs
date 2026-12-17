@@ -27,6 +27,7 @@ use crate::core::history::rerun::SqlStateCode;
 use crate::db::{
     classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure, NotSentCause,
     PoolingCheckFailure, SqlStateClassification, StatementFailure, UnknownOutcomeCause,
+    IN_FAILED_SQL_TRANSACTION,
 };
 use crate::operations::{CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::ProcessRuntimeRefusal;
@@ -201,6 +202,13 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
         (StatementAccess::ReadOnly | StatementAccess::CallerTransaction, _)
         | (StatementAccess::Writes, false) => {}
     }
+    // A statement of the caller's transaction that meets an aborted
+    // transaction: the caller's own statement or an earlier call aborted it.
+    if site.access == StatementAccess::CallerTransaction
+        && sqlstate == Some(IN_FAILED_SQL_TRANSACTION)
+    {
+        return transaction_already_aborted(detail);
+    }
     // Every remaining case reads the SQLSTATE as the answer of a read: a write
     // that may have written has returned above.
     match classify_transient_or_deploy(sqlstate, true) {
@@ -209,6 +217,18 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
         SqlStateClassification::OutcomeUnknown => outcome_unknown(site, detail),
         SqlStateClassification::Unrecognized => unrecognized(sqlstate),
     }
+}
+
+/// The refusal of a call that meets a caller transaction that is aborted
+/// already. The call changed nothing; the caller's transaction can only roll
+/// back. Pure.
+pub(crate) fn transaction_already_aborted(detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::TransactionAlreadyAborted,
+        },
+        detail,
+    )
 }
 
 /// A transient refusal at `site`.

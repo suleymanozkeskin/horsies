@@ -195,7 +195,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
         .settle(
             &t_loop,
             AttemptEnd::TimedOut {
-                timeout: crate::worker::executor::protocol::TaskTimeoutMs::new(1_000)
+                timeout: crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000)
                     .expect("a timeout of one second"),
                 retry: RetryPlacement::Isolated,
                 cancel: TimeoutCancel::NoSignal,

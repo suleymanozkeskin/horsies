@@ -117,8 +117,8 @@ pub(crate) fn worker_problems(
 
 fn recovery_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &mut Found) {
     let recovery = &manifest.recovery;
-    let beat = recovery.beat_interval_ms.0.get();
-    let self_stop = recovery.self_stop_after_ms.0.get();
+    let beat = recovery.beat_interval_micros.0.get();
+    let self_stop = recovery.self_stop_after_micros.0.get();
     if self_stop <= beat {
         found.add(
             CheckProblemCode::SelfStopNotAboveBeatInterval,
@@ -141,9 +141,9 @@ fn recovery_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &m
         (WakeUpCrashLimitChoice::NotSet, true) => return,
         (WakeUpCrashLimitChoice::Limit { .. }, _) => {}
     }
-    let slice = recovery.wake_up_time_slice_ms.0.get();
-    let linger = recovery.wake_up_linger_ms.0.get();
-    let limit = recovery.wake_up_time_limit_ms.0.get();
+    let slice = recovery.wake_up_time_slice_micros.0.get();
+    let linger = recovery.wake_up_linger_micros.0.get();
+    let limit = recovery.wake_up_time_limit_micros.0.get();
     if slice.saturating_add(linger) >= limit {
         found.add(
             CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit,

@@ -14,7 +14,7 @@
 //!
 //! Layout of the stored options (Python's): a JSON object whose
 //! `retry_policy` key holds the policy, with `retry_for` inside it, and
-//! whose `timeout_ms` key holds the timeout. Other keys of the object are not
+//! whose `timeout_micros` key holds the timeout. Other keys of the object are not
 //! read here.
 //!
 //! Does no I/O and logs nothing.
@@ -27,16 +27,17 @@ use serde_json::value::RawValue;
 mod stored_policy;
 
 use crate::core::codec::python_loads::{check_python_loads, PythonType};
+use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
 use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
 
-/// The smallest stored `timeout_ms` (Python `MIN_TASK_TIMEOUT_MS`).
-pub const MIN_TASK_TIMEOUT_MS: u64 = 1_000;
-/// The largest stored `timeout_ms`, about 49.7 days (Python `MAX_TASK_TIMEOUT_MS`).
-pub const MAX_TASK_TIMEOUT_MS: u64 = 4_294_967_295;
-/// The smallest stored `cancel_grace_ms` (Python `MIN_CANCEL_GRACE_MS`).
-pub const MIN_CANCEL_GRACE_MS: u64 = 1;
-/// The largest stored `cancel_grace_ms` (64-bit signed millisecond width).
-pub const MAX_CANCEL_GRACE_MS: u64 = i64::MAX as u64;
+/// The smallest stored `timeout_micros`: one second.
+pub const MIN_TASK_TIMEOUT_MICROS: u64 = 1_000_000;
+/// The largest stored `timeout_micros`: 4,294,967,295 ms, about 49.7 days.
+pub const MAX_TASK_TIMEOUT_MICROS: u64 = 4_294_967_295_000;
+/// The smallest stored `cancel_grace_micros`: one microsecond.
+pub const MIN_CANCEL_GRACE_MICROS: u64 = 1;
+/// The largest stored `cancel_grace_micros` (64-bit signed microsecond width).
+pub const MAX_CANCEL_GRACE_MICROS: u64 = i64::MAX as u64;
 /// The most retries one task can have (Python `MAX_RETRY_ATTEMPTS`).
 pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
 /// The smallest retry interval in microseconds (1 second).
@@ -76,15 +77,15 @@ pub enum StoredOptions {
 /// The timeout a readable row stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredTimeout {
-    /// No `timeout_ms` key, or `null`.
+    /// No `timeout_micros` key, or `null`.
     NoTimeout,
-    /// A `timeout_ms` from [`MIN_TASK_TIMEOUT_MS`] to [`MAX_TASK_TIMEOUT_MS`].
+    /// A `timeout_micros` from [`MIN_TASK_TIMEOUT_MICROS`] to [`MAX_TASK_TIMEOUT_MICROS`].
     Limit(Duration),
-    /// A `timeout_ms` that is not an int inside the bounds.
+    /// A `timeout_micros` that is not an int inside the bounds.
     Invalid(TimeoutRefusal),
 }
 
-/// Why a stored `timeout_ms` cannot be used (Python `_timeout_value`).
+/// Why a stored `timeout_micros` cannot be used (Python `_timeout_value`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutRefusal {
     /// The value is of this Python type, not an int.
@@ -101,16 +102,16 @@ pub enum TimeoutRefusal {
 /// operator cancel; the route refuses a grace outside the bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredCancelGrace {
-    /// No `cancel_grace_ms` key, or `null`.
+    /// No `cancel_grace_micros` key, or `null`.
     NotStored,
-    /// A `cancel_grace_ms` from [`MIN_CANCEL_GRACE_MS`] to
-    /// [`MAX_CANCEL_GRACE_MS`].
+    /// A `cancel_grace_micros` from [`MIN_CANCEL_GRACE_MICROS`] to
+    /// [`MAX_CANCEL_GRACE_MICROS`].
     Grace(Duration),
-    /// A `cancel_grace_ms` that is not an int inside the bounds.
+    /// A `cancel_grace_micros` that is not an int inside the bounds.
     Invalid(GraceRefusal),
 }
 
-/// Why a stored `cancel_grace_ms` cannot be used (Python
+/// Why a stored `cancel_grace_micros` cannot be used (Python
 /// `shared_async_grace_error`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraceRefusal {
@@ -228,8 +229,8 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
     match options_members(text) {
         Err(reason) => StoredOptions::Unreadable { reason },
         Ok(options) => StoredOptions::Readable {
-            timeout: read_timeout(options.get("timeout_ms")),
-            cancel_grace: read_cancel_grace(options.get("cancel_grace_ms")),
+            timeout: read_timeout(options.get("timeout_micros")),
+            cancel_grace: read_cancel_grace(options.get("cancel_grace_micros")),
             // The text reads as a JSON object: the precondition of the read.
             retry: stored_retry(stored_policy::read_retry_policy(text)),
         },
@@ -245,8 +246,12 @@ fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
         Err(refusal) => Err(format!(
             "stored task_options do not parse: JSON parse failed: {refusal}"
         )),
-        Ok(PythonType::Dict) => Ok(serde_json::from_str(text)
-            .expect("a text that reads as a JSON object parses with its members kept raw")),
+        Ok(PythonType::Dict) => {
+            let members: RawMembers<'_> = serde_json::from_str(text)
+                .expect("a text that reads as a JSON object parses with its members kept raw");
+            refuse_millisecond_keys(&members)?;
+            Ok(members)
+        }
         Ok(
             other @ (PythonType::NoneType
             | PythonType::Bool
@@ -259,6 +264,20 @@ fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
             other.python_name()
         )),
     }
+}
+
+/// Refuse a stored options text that holds a key of a length in whole
+/// milliseconds ([`MILLISECOND_OPTION_KEYS`]): options store lengths in whole
+/// microseconds, and a text of the old key is not read as microseconds.
+fn refuse_millisecond_keys(members: &RawMembers<'_>) -> Result<(), String> {
+    for (old_key, new_key) in MILLISECOND_OPTION_KEYS {
+        if members.get(old_key).is_some() {
+            return Err(format!(
+                "stored task_options hold {old_key}: lengths are whole microseconds, use {new_key}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A stored member that the rule wants as an int, as Python's `json.loads`
@@ -287,7 +306,7 @@ fn stored_int(raw: Option<&RawValue>) -> StoredInt {
     }
 }
 
-/// Check the stored `timeout_ms` against the rule that wrote it (Python
+/// Check the stored `timeout_micros` against the rule that wrote it (Python
 /// `_timeout_value`). An int of any size is compared with the bounds.
 fn read_timeout(raw: Option<&RawValue>) -> StoredTimeout {
     match stored_int(raw) {
@@ -296,18 +315,20 @@ fn read_timeout(raw: Option<&RawValue>) -> StoredTimeout {
             StoredTimeout::Invalid(TimeoutRefusal::NotAnInteger { found })
         }
         StoredInt::Int(JsonInt::Negative) => StoredTimeout::Invalid(TimeoutRefusal::BelowMinimum),
-        StoredInt::Int(JsonInt::Natural(ms)) if ms < MIN_TASK_TIMEOUT_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros < MIN_TASK_TIMEOUT_MICROS => {
             StoredTimeout::Invalid(TimeoutRefusal::BelowMinimum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) if ms > MAX_TASK_TIMEOUT_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros > MAX_TASK_TIMEOUT_MICROS => {
             StoredTimeout::Invalid(TimeoutRefusal::AboveMaximum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) => StoredTimeout::Limit(Duration::from_millis(ms)),
+        StoredInt::Int(JsonInt::Natural(micros)) => {
+            StoredTimeout::Limit(Duration::from_micros(micros))
+        }
         StoredInt::Int(JsonInt::AboveU64) => StoredTimeout::Invalid(TimeoutRefusal::AboveMaximum),
     }
 }
 
-/// Check the stored `cancel_grace_ms` against the enqueue rule of a
+/// Check the stored `cancel_grace_micros` against the enqueue rule of a
 /// `SHARED_ASYNC` or an `ISOLATED` row (Python `shared_async_grace_error`).
 /// An int of any size is compared with the bounds.
 fn read_cancel_grace(raw: Option<&RawValue>) -> StoredCancelGrace {
@@ -317,13 +338,15 @@ fn read_cancel_grace(raw: Option<&RawValue>) -> StoredCancelGrace {
             StoredCancelGrace::Invalid(GraceRefusal::NotAnInteger { found })
         }
         StoredInt::Int(JsonInt::Negative) => StoredCancelGrace::Invalid(GraceRefusal::BelowMinimum),
-        StoredInt::Int(JsonInt::Natural(ms)) if ms < MIN_CANCEL_GRACE_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros < MIN_CANCEL_GRACE_MICROS => {
             StoredCancelGrace::Invalid(GraceRefusal::BelowMinimum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) if ms > MAX_CANCEL_GRACE_MS => {
+        StoredInt::Int(JsonInt::Natural(micros)) if micros > MAX_CANCEL_GRACE_MICROS => {
             StoredCancelGrace::Invalid(GraceRefusal::AboveMaximum)
         }
-        StoredInt::Int(JsonInt::Natural(ms)) => StoredCancelGrace::Grace(Duration::from_millis(ms)),
+        StoredInt::Int(JsonInt::Natural(micros)) => {
+            StoredCancelGrace::Grace(Duration::from_micros(micros))
+        }
         StoredInt::Int(JsonInt::AboveU64) => StoredCancelGrace::Invalid(GraceRefusal::AboveMaximum),
     }
 }
@@ -333,18 +356,18 @@ pub fn grace_refusal_message(refusal: GraceRefusal) -> String {
     match refusal {
         GraceRefusal::NotAnInteger {
             found: NotAnInt::Bool,
-        } => "stored cancel_grace_ms is a bool, not an int".to_owned(),
+        } => "stored cancel_grace_micros is a bool, not an int".to_owned(),
         GraceRefusal::NotAnInteger {
             found: found @ (NotAnInt::Float | NotAnInt::Str | NotAnInt::List | NotAnInt::Dict),
         } => format!(
-            "stored cancel_grace_ms is a JSON {}, not an int",
+            "stored cancel_grace_micros is a JSON {}, not an int",
             found.python_name()
         ),
         GraceRefusal::BelowMinimum => {
-            format!("stored cancel_grace_ms is below {MIN_CANCEL_GRACE_MS} ms")
+            format!("stored cancel_grace_micros is below {MIN_CANCEL_GRACE_MICROS} microseconds")
         }
         GraceRefusal::AboveMaximum => {
-            format!("stored cancel_grace_ms is above {MAX_CANCEL_GRACE_MS} ms")
+            format!("stored cancel_grace_micros is above {MAX_CANCEL_GRACE_MICROS} microseconds")
         }
     }
 }
@@ -405,10 +428,10 @@ pub fn stored_max_retries(task_options: Option<&str>) -> Result<i32, RetryLimitR
     }
 }
 
-/// Judge the `timeout_ms` of the options text of a new send with the rule
+/// Judge the `timeout_micros` of the options text of a new send with the rule
 /// of the dispatch ([`read_stored_options`] reads it with the same
-/// function): no options, no `timeout_ms` and `null` pass; an int from
-/// [`MIN_TASK_TIMEOUT_MS`] to [`MAX_TASK_TIMEOUT_MS`] passes; any other
+/// function): no options, no `timeout_micros` and `null` pass; an int from
+/// [`MIN_TASK_TIMEOUT_MICROS`] to [`MAX_TASK_TIMEOUT_MICROS`] passes; any other
 /// value is the refusal that the dispatch gives.
 ///
 /// A text that is not a JSON object passes here: the send refuses it
@@ -423,7 +446,7 @@ pub fn check_stored_timeout(task_options: Option<&str>) -> Result<(), TimeoutRef
     let Ok(members) = options_members(text) else {
         return Ok(());
     };
-    match read_timeout(members.get("timeout_ms")) {
+    match read_timeout(members.get("timeout_micros")) {
         StoredTimeout::Invalid(refusal) => Err(refusal),
         StoredTimeout::NoTimeout | StoredTimeout::Limit(_) => Ok(()),
     }
@@ -479,13 +502,13 @@ impl StoredOptions {
 pub fn timeout_refusal_message(refusal: TimeoutRefusal) -> String {
     match refusal {
         TimeoutRefusal::NotAnInteger { found } => {
-            format!("stored timeout_ms is a {}, not an int", found.python_name())
+            format!("stored timeout_micros is a {}, not an int", found.python_name())
         }
         TimeoutRefusal::BelowMinimum => {
-            format!("stored timeout_ms is below {MIN_TASK_TIMEOUT_MS} ms")
+            format!("stored timeout_micros is below {MIN_TASK_TIMEOUT_MICROS} microseconds")
         }
         TimeoutRefusal::AboveMaximum => format!(
-            "stored timeout_ms is above the limit of {MAX_TASK_TIMEOUT_MS} ms (about 49.7 days)"
+            "stored timeout_micros is above the limit of {MAX_TASK_TIMEOUT_MICROS} microseconds (about 49.7 days)"
         ),
     }
 }

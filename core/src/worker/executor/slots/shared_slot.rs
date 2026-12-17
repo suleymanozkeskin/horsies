@@ -1351,9 +1351,9 @@ async fn on_frame(
                 task_id = %run.task_id,
                 attempt = log.map(|log| log.attempt.get()),
                 trace_id = log.and_then(|log| log.trace_id.log_field()),
-                timeout_ms = timeout.get(),
+                timeout_micros = timeout.get(),
                 pid,
-                "a task reached its timeout_ms",
+                "a task reached its timeout_micros",
             );
             let before = generation.service;
             generation.service.close_at_deadline(pool.kind, run);
@@ -1415,7 +1415,7 @@ async fn on_frame(
                     generation.service.close_for_stop(CloseReason::LoopBlocked);
                     tracing::error!(
                         pid,
-                        blocked_ms = blocked.blocked_ms,
+                        blocked_micros = blocked.blocked_micros,
                         holder = ?holder,
                         location = %blocked.location,
                         tasks = generation.runs.count(),
@@ -1827,7 +1827,7 @@ fn trigger_of_shared_exit(
             let (culprit, cause) = match kill {
                 ChildKill::BlockedLoop {
                     holder,
-                    blocked_ms,
+                    blocked_micros,
                     location,
                 } => {
                     let culprit = match holder {
@@ -1838,7 +1838,7 @@ fn trigger_of_shared_exit(
                     (
                         culprit,
                         Some(super::child_exit::BlockedLoopCause {
-                            blocked_ms: *blocked_ms,
+                            blocked_micros: *blocked_micros,
                             location: location.clone(),
                         }),
                     )
@@ -2151,7 +2151,7 @@ mod replace_reason_tests {
         let workflow_run_id = uuid::Uuid::from_u128(500);
         let kill = |holder| ChildKill::BlockedLoop {
             holder,
-            blocked_ms: 5_200,
+            blocked_micros: 5_200_000,
             location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
         };
         let culprit_and_cause = |holder| match trigger_of_shared_exit(
@@ -2164,7 +2164,7 @@ mod replace_reason_tests {
         };
 
         let expected_cause = Some(super::super::child_exit::BlockedLoopCause {
-            blocked_ms: 5_200,
+            blocked_micros: 5_200_000,
             location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
         });
         assert_eq!(

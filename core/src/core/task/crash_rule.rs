@@ -156,9 +156,9 @@ mod tests {
             good_until: None,
             retry_for,
             retry_policy,
-            timeout_ms: None,
+            timeout_micros: None,
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         }
     }
 

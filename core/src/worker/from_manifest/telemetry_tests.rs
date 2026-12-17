@@ -145,7 +145,7 @@ async fn a_failed_snapshot_write_is_logged_and_the_next_interval_writes_again() 
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
     let mut document = worker_document_on(database.url(), &command);
-    document["recovery"]["worker_state_snapshot_interval_ms"] = json!(1_000);
+    document["recovery"]["worker_state_snapshot_interval_micros"] = json!(1_000_000);
     let capture = crate::test_support::LogCapture::new();
     let guard = capture.set_default();
     let worker = RunningWorker::start(parsed(&document), definitions());

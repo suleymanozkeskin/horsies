@@ -19,17 +19,17 @@ use super::shared_stop::*;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMs, CancelledBody, ChildAfterFrame, DispatchNumber,
+    BlockedWhere, BodyEnd, CancelGraceMicros, CancelledBody, ChildAfterFrame, DispatchNumber,
     EndProgressFrame, EndWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, ProcessId,
     ResultEnvelopeText, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    StuckWork, TaskTimeoutMs,
+    StuckWork, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Reception, ReceptionState,
 };
 
-const TIMEOUT_MS: u64 = 1_000;
-const GRACE_MS: u64 = 500;
+const TIMEOUT_MICROS: u64 = 1_000_000;
+const GRACE_MICROS: u64 = 500_000;
 const OPERATOR: StopCause = StopCause::OperatorCancel;
 const LOST: StopCause = StopCause::ClaimLost;
 
@@ -71,21 +71,24 @@ fn progress(dispatch: u64, count: u64) -> EndProgressFrame {
 
 fn async_work() -> RunWork {
     RunWork::AsyncTask {
-        timeout: TaskTimeoutMs::new(TIMEOUT_MS).unwrap(),
-        grace: CancelGraceMs::new(GRACE_MS).unwrap(),
+        timeout: TaskTimeoutMicros::new(TIMEOUT_MICROS).unwrap(),
+        grace: CancelGraceMicros::new(GRACE_MICROS).unwrap(),
     }
 }
 
 fn thread_work() -> RunWork {
     RunWork::ThreadTask {
-        timeout: TaskTimeoutMs::new(TIMEOUT_MS).unwrap(),
+        timeout: TaskTimeoutMicros::new(TIMEOUT_MICROS).unwrap(),
     }
 }
 
 /// The two kinds of run with task code, each with its end-path window.
 fn kinds() -> [(RunWork, Duration); 2] {
     [
-        (async_work(), ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN),
+        (
+            async_work(),
+            Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN,
+        ),
         (thread_work(), SHARED_BACKSTOP_MARGIN),
     ]
 }
@@ -682,7 +685,7 @@ fn timed_out_isolated(work: RunWork) -> AttemptEnd {
         }
     };
     AttemptEnd::TimedOut {
-        timeout: TaskTimeoutMs::new(TIMEOUT_MS).unwrap(),
+        timeout: TaskTimeoutMicros::new(TIMEOUT_MICROS).unwrap(),
         retry: RetryPlacement::Isolated,
         cancel,
         seen: TimeoutSeen::AtKill,
@@ -692,7 +695,7 @@ fn timed_out_isolated(work: RunWork) -> AttemptEnd {
 fn blocked_kill(holder: RunRef) -> ChildKill {
     ChildKill::BlockedLoop {
         holder: LoopHolder::Run(holder),
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     }
 }
@@ -737,7 +740,7 @@ fn a_named_backstop_kill_stays_and_a_blocked_loop_report_replaces_it() {
 
     let blocked = crate::worker::executor::protocol::LoopBlockedFrame {
         culprit: crate::worker::executor::protocol::LoopCulprit::Run(run_ref(1)),
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     };
     assert_eq!(
@@ -983,7 +986,7 @@ fn a_re_arm_a_reported_due_step_and_a_new_backstop_clear_the_hold() {
             next_check: now + ms(500),
         },
     };
-    let window = ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN;
+    let window = Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN;
     assert_eq!(
         held.rearmed(FirstRearm::NoEarlierThan(window), now),
         first(now + window)
@@ -1192,7 +1195,10 @@ fn back_to_back_large_frames_hold_a_due_backstop_for_the_first_frame_and_one_gap
 #[test]
 fn a_progress_frame_between_two_large_frames_saves_the_run() {
     let t0 = base();
-    let (work, window) = (async_work(), ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN);
+    let (work, window) = (
+        async_work(),
+        Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN,
+    );
     let mut runs = runs_of(1, vec![seat(1, work, t0, end_path(10))]);
     let first_ends = t0 + secs(8);
     let mut backstop = first(t0);
@@ -1225,7 +1231,7 @@ fn a_progress_frame_between_two_large_frames_saves_the_run() {
 #[test]
 fn a_cancel_during_the_end_path_with_16_seats_gives_the_child_its_window_to_report() {
     let t0 = base();
-    let window = ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN;
+    let window = Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN;
     let mut entries = vec![seat(1, async_work(), t0, end_path(50))];
     for dispatch in 2..=16 {
         entries.push(seat(dispatch, async_work(), t0, RunStopReport::NotReported));
@@ -1262,7 +1268,7 @@ fn a_cancel_during_the_end_path_with_16_seats_gives_the_child_its_window_to_repo
 #[test]
 fn a_cancel_during_a_hold_for_a_large_frame_gives_the_child_its_window_to_report() {
     let t0 = base();
-    let window = ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN;
+    let window = Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN;
     let mut runs = runs_of(
         16,
         (1..=16)
@@ -1321,7 +1327,7 @@ fn a_cancel_during_a_hold_for_a_large_frame_gives_the_child_its_window_to_report
 fn the_end_path_window_is_the_cancel_grace_and_the_margin_for_async_and_the_margin_for_thread() {
     assert_eq!(
         FirstRearm::end_path_window(async_work()),
-        FirstRearm::NoEarlierThan(ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN)
+        FirstRearm::NoEarlierThan(Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN)
     );
     assert_eq!(
         FirstRearm::end_path_window(thread_work()),

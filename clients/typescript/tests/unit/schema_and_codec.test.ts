@@ -272,6 +272,23 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       assert.equal(skipped.reason.retry, "NEVER");
     }
 
+    const released = fromWireJsonValue(outcomeSchema, {
+      kind: "released",
+      code: "CHILD_STEP_RELEASED",
+      node_id: "child_step",
+      step_seq: 2,
+      child_run: "01a280de-3852-7000-9c5d-fc8707f5100c",
+      released_at: "2026-06-15T10:06:00.000006Z",
+    });
+
+    assert.equal(released.kind, "NOT_COMPLETED");
+
+    // SAFETY: the node outcome type of a plain node omits the reason of a released child step; the wire gives it.
+    const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Date } }).reason;
+
+    assert.equal(releasedReason.kind, "CHILD_STEP_RELEASED");
+    assert.equal(releasedReason.releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
       cancel_cause: "CANCELLED_BY_OPERATOR",

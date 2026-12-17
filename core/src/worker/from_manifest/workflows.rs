@@ -24,7 +24,7 @@ use crate::broker::registries::{ExecutionMode, RegisteredIds};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::workflow_engine::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MS};
+use crate::workflow_engine::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 
 /// The wake-up policy of a worker of `definitions` with the recovery
 /// settings `recovery`: none when the definitions hold no workflow version.
@@ -42,10 +42,10 @@ pub(super) fn wake_up_policy_of(
         (0, _) => Ok(None),
         (_, None) => Err(WakeUpPolicyRefused::CrashLimitNotSet { versions }),
         (_, Some(limit)) => WakeUpPolicy::new(
-            Duration::from_millis(recovery.wake_up_time_limit_ms),
-            Duration::from_millis(recovery.wake_up_time_slice_ms),
-            Duration::from_millis(recovery.wake_up_linger_ms),
-            Duration::from_millis(DEFAULT_WAKE_UP_CANCEL_GRACE_MS),
+            Duration::from_micros(recovery.wake_up_time_limit_micros),
+            Duration::from_micros(recovery.wake_up_time_slice_micros),
+            Duration::from_micros(recovery.wake_up_linger_micros),
+            Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
             crash_limit_of(limit),
         )
         .map(Some)

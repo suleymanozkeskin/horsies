@@ -14,10 +14,10 @@ use super::seat_runs::*;
 use super::shared_stop::*;
 use super::RetryPlacement;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMs, ChildAfterFrame, DispatchNumber, LeftoverCancelFrame,
+    BlockedWhere, BodyEnd, CancelGraceMicros, ChildAfterFrame, DispatchNumber, LeftoverCancelFrame,
     LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, ProcessId, ResultEnvelopeText,
     RssMb, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
-    TaskTimeoutMs,
+    TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
@@ -30,14 +30,14 @@ fn run_ref(dispatch: u64) -> RunRef {
     }
 }
 
-fn timeout() -> TaskTimeoutMs {
-    TaskTimeoutMs::new(1_000).unwrap()
+fn timeout() -> TaskTimeoutMicros {
+    TaskTimeoutMicros::new(1_000_000).unwrap()
 }
 
 fn async_work() -> RunWork {
     RunWork::AsyncTask {
         timeout: timeout(),
-        grace: CancelGraceMs::new(500).unwrap(),
+        grace: CancelGraceMicros::new(500_000).unwrap(),
     }
 }
 
@@ -108,7 +108,7 @@ fn seen(cause: LossCause) -> SeenLoss {
 fn blocked_kill(holder: LoopHolder) -> ChildKill {
     ChildKill::BlockedLoop {
         holder,
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     }
 }
@@ -303,7 +303,7 @@ fn a_blocked_loop_names_its_holder_once() {
     let mut runs = runs_with(2, vec![seat(1, async_work(), now)]);
     let frame = |culprit| LoopBlockedFrame {
         culprit,
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     };
     let other_task = RunRef {
@@ -348,7 +348,7 @@ fn a_blocked_loop_names_the_wake_up_that_held_it() {
             dispatch: DispatchNumber::new(9).expect("a dispatch number"),
             workflow_run_id,
         },
-        blocked_ms: 5_200,
+        blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     };
 

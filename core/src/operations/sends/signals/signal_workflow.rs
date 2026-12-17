@@ -18,8 +18,8 @@ use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIEN
 use crate::operations::sends::signals::convert::SignalWorkflowError;
 use crate::operations::sends::signals::refused_run::read_refused_run_facts;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
-    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf,
@@ -28,8 +28,8 @@ use crate::refusal::{
 use crate::refusal_set;
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::workflow_engine::signals::{
-    prepare_signal, PreparedSignal, SignalRefusal, SignalSendAnswer, SignalSendError,
-    SignalSendRequest, SignalSender,
+    prepare_signal, PreparedSignal, SignalDedupOrigin, SignalRefusal, SignalSendAnswer,
+    SignalSendError, SignalSendRequest, SignalSender,
 };
 
 /// One signal to one workflow run (v9 `signal`; Python `app.signal`,
@@ -140,7 +140,16 @@ pub(crate) fn lost_call_of(prepared: &PreparedSignal) -> Result<LostCallRecord, 
     let text = LostCallText::new(text).map_err(|error| too_large(&error.to_string()))?;
     let no_new_runs =
         BoundedRunIds::new(Vec::new()).map_err(|error| too_large(&error.to_string()))?;
-    Ok(LostCallRecord::new(CallName::Signal, no_new_runs, text))
+    let keying = match prepared.dedup_origin() {
+        SignalDedupOrigin::CallerKey => LostCallKeying::Keyed,
+        SignalDedupOrigin::RequestId => LostCallKeying::Unkeyed,
+    };
+    Ok(LostCallRecord::new(
+        CallName::Signal,
+        no_new_runs,
+        text,
+        keying,
+    ))
 }
 
 impl sealed::Sealed for SignalWorkflow {}
@@ -157,7 +166,7 @@ impl CoreOperation for SignalWorkflow {
             RefusalCode::RunNotFoundMayStillCommit,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::SignalRefusedWorkflowRunEnding,
-            RefusalCode::SignalRefusedWorkflowRunEnded,
+            RefusalCode::RunAlreadyEnded,
             RefusalCode::SignalBufferFull,
             RefusalCode::SignalDedupKeyConflict,
             RefusalCode::OutcomeUnknown,
@@ -218,16 +227,17 @@ async fn send(
     };
     match sent {
         Ok(answer) => Ok(answer),
-        Err(SignalSendError::Refused(SignalRefusal::RunEnded)) => {
-            let facts = read_refused_run_facts(pools.main(), log, codec, prepared.target())
+        Err(SignalSendError::Refused(SignalRefusal::RunEnded { .. })) => {
+            let facts = read_refused_run_facts(pools.main(), log, prepared.target())
                 .await
                 .map_err(SignalWorkflowError::RefusedRunUnread)?;
-            Err(SignalWorkflowError::RunEnded {
-                run_key: facts.run_key,
-            })
+            match facts.run_end() {
+                Some((end, ended_at)) => Err(SignalWorkflowError::RunEnded { end, ended_at }),
+                None => Err(SignalWorkflowError::RunEndedButStoredNotEnded { state: facts.state }),
+            }
         }
         Err(SignalSendError::Refused(SignalRefusal::RunOfAnotherDefinition)) => {
-            let facts = read_refused_run_facts(pools.main(), log, codec, prepared.target())
+            let facts = read_refused_run_facts(pools.main(), log, prepared.target())
                 .await
                 .map_err(SignalWorkflowError::RefusedRunUnread)?;
             let found = RegisteredName::new(facts.workflow_name)

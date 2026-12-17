@@ -105,7 +105,7 @@ async fn world() -> World {
 /// Queues `rows` task sends in one caller transaction; answers their command
 /// ids in queue order (ascending, minted one millisecond apart).
 async fn queue_rows(w: &World, rows: usize) -> Vec<Uuid> {
-    let base_ms = w.fx.db_now().await.timestamp_millis();
+    let base_micros = w.fx.db_now().await.timestamp_millis();
     let app = &w.relays[0].app;
     let deadline = app.caller_work_deadline();
     let statement = &w.outbox.statements().fetch_first_page;
@@ -124,7 +124,7 @@ async fn queue_rows(w: &World, rows: usize) -> Vec<Uuid> {
             w.fx.period_14d_class,
             format!("{{\"row\":{row}}}").into_bytes(),
         );
-        let id = mint_task_id_at(base_ms + offset).expect("a task run id");
+        let id = mint_task_id_at(base_micros + offset).expect("a task run id");
         item.task_run_id = Some(id);
         let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a send");
         let _call = outbox_send_in_tx(&mut tx, StatementLog::Off, &w.outbox, &prepared, deadline)

@@ -50,7 +50,7 @@ use crate::operations::wire::read::{ReadWire, Reader, ValueArea};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::args_merge::EndJoinNotMetDetail;
 use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, EndFailure, ObservedFact, TaskEndOutcome,
+    ChangeMemberRefusal, EndFailure, ObservedFact, TaskEndFailure, TaskEndOutcome,
 };
 use crate::workflow_engine::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
 use crate::workflow_engine::durable::waits::ChangeAnswer;
@@ -156,7 +156,7 @@ pub(crate) enum StoredObservedFact {
         ended_at: DateTime<Utc>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
-        failure: Option<EndFailure>,
+        failure: Option<TaskEndFailure>,
         stored_result: Option<Vec<u8>>,
     },
     TaskPublished {
@@ -770,6 +770,7 @@ enum ObservedFactMeta {
         cancel_cause: Option<Value>,
         deadline_cause: Option<Value>,
         failure: Option<EndFailure>,
+        error_data_slot: Option<u8>,
         result_slot: Option<u8>,
     },
     TaskPublished {
@@ -1159,6 +1160,14 @@ fn pack_ended_observed_fact<'a>(
             stored_result,
         } => {
             let (cancel_cause, deadline_cause) = pack_opt_causes(*cancel_cause, *deadline_cause)?;
+            let error_data_slot = pack_opt_slot(
+                slots,
+                failure
+                    .as_ref()
+                    .and_then(|failure| failure.stored_error_data.as_deref()),
+                STORED_WRAPPER_MAXIMUM,
+                "task ended error data",
+            )?;
             let result_slot = pack_opt_slot(
                 slots,
                 stored_result.as_deref(),
@@ -1170,7 +1179,8 @@ fn pack_ended_observed_fact<'a>(
                 ended_at_micros: ended_at.timestamp_micros(),
                 cancel_cause,
                 deadline_cause,
-                failure: failure.clone(),
+                failure: failure.as_ref().map(|failure| failure.failure.clone()),
+                error_data_slot,
                 result_slot,
             })
         }
@@ -1223,6 +1233,34 @@ fn pack_observed_fact<'a>(
     }
 }
 
+/// The failure of a stored task end: its code and message from the metadata,
+/// its error data from its slot. Pure.
+///
+/// Errors: error data of a task end that has no failure, or a missing slot.
+fn unpack_task_failure(
+    outcome: TaskEndOutcome,
+    failure: Option<EndFailure>,
+    error_data_slot: Option<u8>,
+    slots: &[&[u8]],
+) -> Result<Option<TaskEndFailure>, String> {
+    let stored_error_data = unpack_opt_slot(
+        slots,
+        error_data_slot,
+        STORED_WRAPPER_MAXIMUM,
+        "task ended error data",
+    )?;
+    match (failure, stored_error_data) {
+        (Some(failure), stored_error_data) => Ok(Some(TaskEndFailure {
+            failure,
+            stored_error_data,
+        })),
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(format!(
+            "the stored task end with the outcome {outcome:?} holds error data without a failure"
+        )),
+    }
+}
+
 fn unpack_ended_observed_fact(
     meta: ObservedFactMeta,
     slots: &[&[u8]],
@@ -1265,6 +1303,7 @@ fn unpack_ended_observed_fact(
             cancel_cause,
             deadline_cause,
             failure,
+            error_data_slot,
             result_slot,
         } => {
             let (cancel_cause, deadline_cause) =
@@ -1274,6 +1313,7 @@ fn unpack_ended_observed_fact(
                     "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
                 ));
             }
+            let failure = unpack_task_failure(outcome, failure, error_data_slot, slots)?;
             Ok(StoredObservedFact::TaskEnded {
                 outcome,
                 ended_at: micros_to_utc(ended_at_micros)?,
@@ -1834,6 +1874,33 @@ mod pure_tests {
             StoredRecordedRead::decode(&live_bytes).expect("decode live task"),
             live_read
         );
+    }
+
+    #[test]
+    fn a_failed_task_end_keeps_its_error_data_through_the_journal() {
+        let failed = |stored_error_data: Option<Vec<u8>>| {
+            StoredChangeAnswer::Observed(StoredObservedFact::TaskEnded {
+                outcome: TaskEndOutcome::Failed,
+                ended_at: ts(9_000_000),
+                cancel_cause: None,
+                deadline_cause: None,
+                failure: Some(TaskEndFailure {
+                    failure: EndFailure {
+                        code: "MY_ERROR".to_owned(),
+                        message: crate::workflow_engine::change_waiters::FailureMessage::NotGiven,
+                    },
+                    stored_error_data,
+                }),
+                stored_result: None,
+            })
+        };
+        for answer in [failed(Some(b"\x00{\"why\":1}".to_vec())), failed(None)] {
+            let bytes = answer.encode_member_answer().expect("encode");
+            assert_eq!(
+                StoredChangeAnswer::decode_member_answer(&bytes).expect("decode"),
+                answer
+            );
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::{
-    BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMs,
+    BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMicros,
 };
 use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::Admission;
@@ -391,11 +391,11 @@ pub fn duration_to_run_lease(lease: Option<Duration>) -> RunLease {
     let Some(duration) = lease else {
         return RunLease::NotEnforced;
     };
-    let ms = u64::try_from(duration.as_millis())
+    let micros = u64::try_from(duration.as_micros())
         .unwrap_or(u64::MAX)
         .max(1);
-    match RunLeaseMs::new(ms) {
-        Some(remaining_ms) => RunLease::Until { remaining_ms },
+    match RunLeaseMicros::new(micros) {
+        Some(remaining_micros) => RunLease::Until { remaining_micros },
         None => RunLease::NotEnforced,
     }
 }

@@ -9,7 +9,7 @@ import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
-import { Duration as DurationValue, durationToMicros, durationToMs } from "./units.ts";
+import { Duration as DurationValue, durationToMicros } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
@@ -1018,8 +1018,8 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    const ms = durationToMs(every);
-    const seconds = Math.trunc(ms / 1_000);
+    const micros = durationToMicros(every);
+    const seconds = Math.trunc(micros / 1_000_000);
 
     return makeSchedulePattern({ kind: "interval", every: formatIso8601Seconds(seconds) });
   },

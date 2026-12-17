@@ -118,10 +118,8 @@ fn the_nesting_walk_depth_is_the_depth_that_a_run_can_reach() {
 fn the_codes_with_a_host_language_fact_are_client_rules() {
     for code in [
         CheckProblemCode::ChildNestingCannotEnd,
-        CheckProblemCode::SignalPayloadIsEndRequest,
-        CheckProblemCode::SignalReplyOnGraph,
-        CheckProblemCode::InlineStepHasDeadline,
-        CheckProblemCode::InlineStepHasPriority,
+        CheckProblemCode::PanicStrategyIsAbort,
+        CheckProblemCode::BodySourceNotAvailable,
     ] {
         assert_eq!(code.origin(), CheckOrigin::Client, "{code:?}");
     }
@@ -131,10 +129,10 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 134);
+    assert_eq!(all.len(), 131);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
     assert_eq!(count(CheckOrigin::CoreStatic), 72);
-    assert_eq!(count(CheckOrigin::Client), 31);
+    assert_eq!(count(CheckOrigin::Client), 28);
     // 27 live codes of the first design and the 4 codes of the live check that were added.
     assert_eq!(count(CheckOrigin::Live), 31);
     assert_eq!(
@@ -144,7 +142,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 134);
+    assert_eq!(wire.len(), 131);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {
@@ -154,7 +152,7 @@ fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {
 #[test]
 fn merged_problems_have_one_order_whatever_the_order_of_the_host_problems() {
     let core = vec![host_problem(CheckProblemCode::NameInvalid, "b")];
-    let first = host_problem(CheckProblemCode::NodeInputTypeMismatch, "x");
+    let first = host_problem(CheckProblemCode::NodeValueUsedOutsideInput, "x");
     let second = host_problem(CheckProblemCode::AppImportRaised, "y");
     let one = merge_problems(core.clone(), vec![first.clone(), second.clone()]);
     let other = merge_problems(core, vec![second, first]);
@@ -180,4 +178,128 @@ fn a_check_problem_code_gives_its_text_in_a_const_context() {
     for code in CheckProblemCode::VARIANTS {
         assert_eq!(code.as_text(), CodeEnum::wire_value(code));
     }
+}
+
+#[test]
+fn the_client_check_codes_are_the_codes_with_the_client_origin() {
+    use crate::catalog::CodeEnum;
+    let mut from_origin: Vec<&str> = CheckProblemCode::VARIANTS
+        .iter()
+        .filter(|code| code.origin() == CheckOrigin::Client)
+        .map(|code| code.as_text())
+        .collect();
+    let mut from_type: Vec<&str> = ClientCheckCode::ALL
+        .iter()
+        .map(|code| code.code().as_text())
+        .collect();
+    from_origin.sort_unstable();
+    from_type.sort_unstable();
+    assert_eq!(from_type, from_origin);
+}
+
+#[test]
+fn a_wire_text_of_a_core_code_or_of_no_code_is_not_a_client_check_code() {
+    assert_eq!(
+        ClientCheckCode::from_wire_text("DURABLE_BODY_READS_CLOCK"),
+        Ok(ClientCheckCode::DurableBodyReadsClock)
+    );
+    assert_eq!(
+        ClientCheckCode::from_wire_text("NAME_INVALID"),
+        Err(ClientCheckCodeRefused::ProducedByTheCore {
+            code: CheckProblemCode::NameInvalid
+        })
+    );
+    assert_eq!(
+        ClientCheckCode::from_wire_text("NODE_INPUT_TYPE_MISMATCH"),
+        Err(ClientCheckCodeRefused::UnknownCode {
+            text: "NODE_INPUT_TYPE_MISMATCH".to_owned()
+        })
+    );
+}
+
+#[test]
+fn each_subject_has_one_rendering() {
+    let named = |name: &str| name.to_owned();
+    assert_eq!(
+        CheckSubject::Task {
+            name: named("send")
+        }
+        .rendered(),
+        "task send"
+    );
+    assert_eq!(
+        CheckSubject::WorkflowVersion {
+            name: named("bill"),
+            version: 3
+        }
+        .rendered(),
+        "workflow bill version 3"
+    );
+    assert_eq!(
+        CheckSubject::CheckInput {
+            name: named("bill"),
+            version: 3,
+            index: 1
+        }
+        .rendered(),
+        "workflow bill version 3 check input 1"
+    );
+    assert_eq!(
+        CheckSubject::Schedule {
+            name: named("nightly")
+        }
+        .rendered(),
+        "schedule nightly"
+    );
+    assert_eq!(
+        CheckSubject::AppModule { name: named("app") }.rendered(),
+        "app module app"
+    );
+    assert_eq!(CheckSubject::Program.rendered(), "program");
+}
+
+#[test]
+fn a_client_problem_is_listed_with_the_severity_of_its_code() {
+    let blocking = ClientCheckProblem::new(
+        ClientCheckCode::DurableBodyReadsClock,
+        CheckSubject::WorkflowVersion {
+            name: "w".to_owned(),
+            version: 1,
+        },
+        "calls now()",
+    )
+    .listed();
+    assert_eq!(blocking.severity, CheckSeverity::Problem);
+    assert_eq!(blocking.subject.as_str(), "workflow w version 1");
+    let finding = ClientCheckProblem::new(
+        ClientCheckCode::BodySourceNotAvailable,
+        CheckSubject::WorkflowVersion {
+            name: "w".to_owned(),
+            version: 1,
+        },
+        "no source",
+    )
+    .listed();
+    assert_eq!(finding.severity, CheckSeverity::Finding);
+}
+
+#[test]
+fn the_body_scan_bounds_are_the_named_values() {
+    assert_eq!(BODY_SCAN_SOURCE_MAXIMUM_BYTES, 1_048_576);
+    assert_eq!(BODY_SCAN_DEPTH_MAXIMUM, 256);
+}
+
+#[test]
+fn the_rule_table_holds_a_rule_for_each_client_check_code_and_for_no_other() {
+    let mut in_table: Vec<&str> = horsies_check_rules::RULES
+        .iter()
+        .map(|rule| rule.code)
+        .collect();
+    let mut in_type: Vec<&str> = ClientCheckCode::ALL
+        .iter()
+        .map(|code| code.code().as_text())
+        .collect();
+    in_table.sort_unstable();
+    in_type.sort_unstable();
+    assert_eq!(in_table, in_type);
 }

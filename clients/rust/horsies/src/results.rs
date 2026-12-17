@@ -11,7 +11,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::runs::{
-    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunKey, TaskRunId, TaskRunStateCode,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode,
     WorkflowRunId, WorkflowRunStateCode,
 };
 
@@ -268,7 +268,6 @@ pub enum RefusalCode {
     RunDroppedByRetention,
     RunAlreadyEnded,
     SignalRefusedWorkflowRunEnding,
-    SignalRefusedWorkflowRunEnded,
     AttemptLostClaim,
     OutputAfterLimit,
     InlineStepHasNoOutput,
@@ -301,6 +300,7 @@ pub enum RefusalCode {
     OutcomeUnknownCallAgain,
     OutcomeUnknowable,
     CallerTransactionFailed,
+    TransactionAlreadyAborted,
     OutcomeUnknown,
 }
 
@@ -490,6 +490,9 @@ impl std::fmt::Display for RunStateCode {
 pub enum CallerStatementCause {
     Transient(TransientCode),
     Deploy(DeployCode),
+    /// The caller's transaction was aborted before the call: by an earlier failed call or by a
+    /// failed statement of the caller.
+    TransactionAlreadyAborted,
 }
 
 /// Why a deferred call's apply was refused outside domain refusals: deployment problem or call validation.
@@ -735,15 +738,6 @@ pub struct RunAlreadyEnded {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SignalRefusedWorkflowRunEnding {
-    pub subject: RefusalSubject,
-    pub detail: String,
-}
-
-/// The run has ended; `run_key` is its idempotency key (`None`: none; `RunKey::Erased`: its codec key was destroyed).
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct SignalRefusedWorkflowRunEnded {
-    pub run_key: Option<RunKey>,
     pub subject: RefusalSubject,
     pub detail: String,
 }
@@ -1197,7 +1191,6 @@ refusal_table!(
     RunDroppedByRetention => Never,
     RunAlreadyEnded => Never,
     SignalRefusedWorkflowRunEnding => Never,
-    SignalRefusedWorkflowRunEnded => Never,
     AttemptLostClaim => Never,
     OutputAfterLimit => Never,
     InlineStepHasNoOutput => Never,

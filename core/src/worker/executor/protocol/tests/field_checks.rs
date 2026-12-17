@@ -201,8 +201,8 @@ fn the_child_decoder_refuses_a_parent_frame() {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             work: SharedWork::AsyncTask {
-                timeout_ms: TaskTimeoutMs::new(30_000).unwrap(),
-                cancel_grace_ms: CancelGraceMs::new(5_000).unwrap(),
+                timeout_micros: TaskTimeoutMicros::new(30_000_000).unwrap(),
+                cancel_grace_micros: CancelGraceMicros::new(5_000_000).unwrap(),
             },
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
@@ -263,7 +263,7 @@ fn every_stuck_report_field_is_checked() {
 fn every_blocked_loop_field_is_checked() {
     let frame = child_bytes(&ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit: LoopCulprit::Unknown,
-        blocked_ms: 5000,
+        blocked_micros: 5000000,
         location: BlockedWhere::new("x".to_owned()).unwrap(),
     }));
     assert_each_change_refused(
@@ -276,8 +276,8 @@ fn every_blocked_loop_field_is_checked() {
             ),
             ("culprit", Some(json!({"kind": "run", "dispatch": 3}))),
             ("culprit", Some(json!({"kind": "other"}))),
-            ("blocked_ms", Some(json!(-1))),
-            ("blocked_ms", Some(json!(1.5))),
+            ("blocked_micros", Some(json!(-1))),
+            ("blocked_micros", Some(json!(1.5))),
             (
                 "where",
                 Some(json!("x".repeat(MAX_BLOCKED_WHERE_CHARS + 1))),

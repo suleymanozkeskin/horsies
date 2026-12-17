@@ -156,14 +156,8 @@ describe("reasons of the wire", () => {
     assert.equal(reason.kind, "BATCH_ITEM_KEY_CONFLICT");
   });
 
-  it("the old signal-to-ended-run code decodes to RUN_ALREADY_ENDED", () => {
-    const reason = refusalFromRecord(record({ code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED" }));
-
-    assert.equal(reason.kind, "RUN_ALREADY_ENDED");
-  });
-
   it("an ended-run answer without the end facts throws a defect that names the missing fact when read", () => {
-    const reason = refusalFromRecord(record({ code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED" }));
+    const reason = refusalFromRecord(record({ code: "RUN_ALREADY_ENDED" }));
 
     assert.equal(reason.kind, "RUN_ALREADY_ENDED");
 

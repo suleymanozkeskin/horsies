@@ -37,6 +37,7 @@ from horsies import (
     Attempt,
     BuiltInCode,
     CallName,
+    CallerTransactionFailed,
     CheckPassed,
     CheckProblemCode,
     ChildProcessExitKind,
@@ -72,10 +73,12 @@ from horsies import (
     ReplayReport,
     RunEndHookInput,
     RunEndKind,
+    RetryCondition,
     RunLimit,
     Schedule,
     SchedulePattern,
     SentByCaller,
+    StartItem,
     StateChangeCause,
     StopCause,
     StoppedAtStopRequest,
@@ -651,17 +654,41 @@ async def test_v9_test_app_all_functions(db_url: str, monkeypatch: pytest.Monkey
         graph_msg = await mod.request_end_of_a_graph_run(rt.app, graph_started.value.run)
         assert graph_msg == 'use cancel with LET_RUNNING_STEPS_FINISH'
 
-        # Caller transaction helpers with a real psycopg AsyncConnection.
-        # Pass `rt.app` (no `ledger` outbox DB configured) to `caller_transaction` so `outbox.send`
-        # refuses cleanly with `InvalidCall` before executing SQL on `conn`, leaving `conn`'s transaction
-        # healthy for `tx.start(...)` + `app.call_answer(...)` + `DeferredCall.parse(...)`.
+        # Caller transaction helpers with a real psycopg AsyncConnection, each in its own transaction.
+        # A refused call leaves the caller's transaction able only to roll back, so a later call in the
+        # same transaction answers `CallerTransactionFailed`. `caller_transaction` refuses `outbox.send`
+        # (no `ledger` outbox DB configured), so it runs alone.
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 await mod.caller_transaction_transient(rt.app, conn, data)
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
                 await mod.reruns_in_a_transaction(rt.app, conn, task_run, wf_run)
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 await mod.caller_transaction(rt.app, conn, data)
+
+
+@pytest.mark.asyncio
+async def test_v9_a_call_after_a_refused_call_in_a_caller_transaction_is_caller_transaction_failed(
+    db_url: str,
+) -> None:
+    """The refused call aborts the caller's transaction; the next call names that as its cause."""
+    fixtures = _import_v9_test_module('fixtures')
+    valid_defs, order_valid, _, _ = _build_runnable_definitions(fixtures)
+    data = fixtures.In(customer='alice', amount=100)
+    created = await horsies.TestRuntime.create(valid_defs, url=db_url)
+    assert isinstance(created, Ok), created
+    async with created.value as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
+                refused_first = await rt.app.transaction(conn, database='ledger').send(fixtures.pay, data)
+                assert isinstance(refused_first, InvalidCall), refused_first
+                refused_second = await rt.app.transaction(conn).start_batch(order_valid, [StartItem(data)])
+                assert isinstance(refused_second, CallerTransactionFailed), refused_second
+                assert refused_second.cause == RefusalCode.TRANSACTION_ALREADY_ABORTED
+                assert refused_second.code == RefusalCode.CALLER_TRANSACTION_FAILED
+                assert refused_second.retry == RetryCondition.AFTER_CALLER_TRANSACTION_RESTART
 
 
 def test_v9_test_blocking_all_functions(db_url: str, monkeypatch: pytest.MonkeyPatch) -> None:

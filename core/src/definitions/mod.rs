@@ -27,7 +27,7 @@ pub use crate::worker::from_manifest::AppDefinitions;
 // The task options that a client declares, the stored options that
 // `TaskOptionsSpec::of_declared` makes of them, and their refusals.
 pub use crate::core::task::declared_options::{
-    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds, DeclaredOptionRefusal,
+    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredOptionRefusal,
     DeclaredRetry, DeclaredTaskOptions, RetryCodeScope,
 };
 pub use crate::core::task::error::CodeTextRefusal;

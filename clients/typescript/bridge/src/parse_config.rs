@@ -11,7 +11,7 @@ use horsies_core::client::{
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
     ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, RelayPollEveryMs, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
+    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
     SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
     WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
@@ -64,7 +64,7 @@ pub enum RelayWakeDto {
     #[serde(rename = "LISTEN_ON_SESSION_URL")]
     ListenOnSessionUrl { session_url: String },
     #[serde(rename = "POLL")]
-    Poll { every_ms: u64 },
+    Poll { every_micros: u64 },
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,6 +196,7 @@ fn convert_client_config(
         codec,
         sends_and_starts,
         process_exit: ProcessExit::Standard,
+        give_up_after: horsies_core::client::GiveUpAfter::default(),
     })
 }
 
@@ -236,10 +237,12 @@ fn convert_app_databases(
                             session_url: core_database_url(&session_url),
                         }
                     }
-                    RelayWakeDto::Poll { every_ms } => {
-                        let parsed = RelayPollEveryMs::try_from(every_ms)
-                            .map_err(|err| format!("relay poll every_ms: {err}"))?;
-                        RelayWakeManifest::Poll { every_ms: parsed }
+                    RelayWakeDto::Poll { every_micros } => {
+                        let parsed = RelayPollEveryMicros::try_from(every_micros)
+                            .map_err(|err| format!("relay poll every_micros: {err}"))?;
+                        RelayWakeManifest::Poll {
+                            every_micros: parsed,
+                        }
                     }
                 };
                 AppDatabaseManifest::Separate {

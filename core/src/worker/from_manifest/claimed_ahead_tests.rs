@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::exit_tests::{count_of, send_tasks, until_count};
 use super::fresh_child_tests::{
-    claim_of_the_retry_when_claimed, wait_past_the_lease_end, SHORT_CLAIM_LEASE_MS,
+    claim_of_the_retry_when_claimed, wait_past_the_lease_end, SHORT_CLAIM_LEASE_MICROS,
 };
 use super::serve_tests::RunningWorker;
 use super::tests::{
@@ -69,8 +69,8 @@ fn one_isolated_child_claiming_three() -> serde_json::Value {
 enum ClaimLease {
     /// The default of the manifest.
     Default,
-    /// This many milliseconds.
-    Milliseconds(u64),
+    /// This many microseconds.
+    Microseconds(u64),
 }
 
 /// The manifest of a worker of one isolated child on `url`, with the
@@ -86,8 +86,8 @@ fn manifest_of(url: &str, command: &ChildCommand, claim_lease: ClaimLease) -> Wo
     document["claim"]["prefetch_buffer"] = json!(2);
     match claim_lease {
         ClaimLease::Default => {}
-        ClaimLease::Milliseconds(ms) => {
-            document["claim"]["claim_lease"] = json!({"kind": "MILLISECONDS", "ms": ms});
+        ClaimLease::Microseconds(micros) => {
+            document["claim"]["claim_lease"] = json!({"kind": "MICROSECONDS", "micros": micros});
         }
     }
     parsed(&document)
@@ -250,7 +250,7 @@ async fn a_claim_ahead_attempt_waits_claimed_and_its_dispatch_phase_covers_the_w
 async fn the_claim_renewal_keeps_the_claim_of_an_attempt_that_waits_for_a_seat() {
     let fixture = AheadFixture::start(
         child_holding_its_first_run,
-        ClaimLease::Milliseconds(SHORT_CLAIM_LEASE_MS),
+        ClaimLease::Microseconds(SHORT_CLAIM_LEASE_MICROS),
     )
     .await;
     fixture.until_one_runs_and_two_wait().await;

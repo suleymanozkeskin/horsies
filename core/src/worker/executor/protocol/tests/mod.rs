@@ -7,6 +7,7 @@ mod held_blocks;
 mod python_vectors;
 mod version_eight;
 mod version_eleven;
+mod version_fifteen;
 mod version_five;
 mod version_four;
 mod version_fourteen;
@@ -27,7 +28,8 @@ use self::python_vectors::*;
 use super::*;
 use crate::core::codec::StrictJsonError;
 use crate::core::config::socket::{
-    KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig, TcpUserTimeoutMs,
+    KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
+    TcpUserTimeoutMicros,
 };
 use crate::core::config::{PostgresConfig, PostgresConfigError};
 use crate::core::task::error::OutcomeCode;
@@ -278,18 +280,24 @@ fn loop_blocked_frames_have_the_python_bytes() {
     assert_child_bytes(
         &ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit: LoopCulprit::Run(run_ref(4, T4)),
-            blocked_ms: 5012,
+            blocked_micros: 5012000,
             location: BlockedWhere::new("app.py:12 in spin".to_owned()).unwrap(),
         }),
-        &hex(PY_LOOP_BLOCKED_BY_RUN),
+        &framed(
+            r#"{"kind":"loop_blocked","culprit":{"kind":"run","dispatch":4,"task_id":"0190f5a2-7b1c-7d3e-8f00-000000000004"},"blocked_micros":5012000,"where":"app.py:12 in spin"}"#,
+            b"",
+        ),
     );
     assert_child_bytes(
         &ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit: LoopCulprit::Unknown,
-            blocked_ms: 0,
+            blocked_micros: 0,
             location: BlockedWhere::new(String::new()).unwrap(),
         }),
-        &hex(PY_LOOP_BLOCKED_UNKNOWN),
+        &framed(
+            r#"{"kind":"loop_blocked","culprit":{"kind":"unknown"},"blocked_micros":0,"where":""}"#,
+            b"",
+        ),
     );
 }
 
@@ -300,7 +308,7 @@ fn a_loop_blocked_frame_names_the_wake_up_that_held_the_loop() {
             dispatch: DispatchNumber::new(6).unwrap(),
             workflow_run_id: task_id(T4),
         },
-        blocked_ms: 5012,
+        blocked_micros: 5012000,
         location: BlockedWhere::new("wake-up body".to_owned()).unwrap(),
     });
     let bytes = encode_child_frame(&frame).unwrap().to_bytes();
@@ -316,10 +324,13 @@ fn text_is_escaped_as_python_escapes_it() {
     assert_child_bytes(
         &ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit: LoopCulprit::Unknown,
-            blocked_ms: 1,
+            blocked_micros: 1000,
             location: BlockedWhere::new("\u{e4}\u{f6} \"q\"\n".to_owned()).unwrap(),
         }),
-        &hex(PY_LOOP_BLOCKED_ESCAPED_TEXT),
+        &framed(
+            r#"{"kind":"loop_blocked","culprit":{"kind":"unknown"},"blocked_micros":1000,"where":"äö \"q\"\n"}"#,
+            b"",
+        ),
     );
 }
 
@@ -459,7 +470,7 @@ fn the_init_frame_of_a_host_child() {
                 r#""database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
+                r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
                 r#""check":true}},"#,
@@ -496,8 +507,10 @@ fn the_init_frame_of_a_python_child() {
                 seats: AsyncSeats::new(100).unwrap(),
                 pool: pool(),
                 executor_threads: ExecutorThreads::new(32).unwrap(),
-                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
-                    .expect("15 s is a drain time"),
+                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+                    15_000_000,
+                )
+                .expect("15 s is a drain time"),
                 database_step_connections:
                     crate::worker::executor::protocol::DatabaseStepConnections::new(0)
                         .expect("0 is a database step pool size"),
@@ -512,10 +525,10 @@ fn the_init_frame_of_a_python_child() {
                 r#""log_level":"warning","database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
+                r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","child_kind":{"kind":"shared_async","#,
                 r#""seats":100,"pool":{"min_size":0,"max_size":1,"check":true},"#,
-                r#""executor_threads":32,"max_drain_time_ms":15000,"#,
+                r#""executor_threads":32,"max_drain_time_micros":15000000,"#,
                 r#""database_step_connections":0},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,
             ),
@@ -541,7 +554,7 @@ fn shared_thread_init(recycle_above: MemoryLimit) -> ParentFrame {
         child_kind: ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: pool(),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
                 crate::worker::executor::protocol::DatabaseStepConnections::new(0)
@@ -565,10 +578,10 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
                 r#""database":{{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{{"tcp_keepalives":{{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
-                r#""milliseconds":30000}},"server_sessions":{{"kind":"kept"}}}}}},"#,
+                r#""microseconds":30000000}},"server_sessions":{{"kind":"kept"}}}}}},"#,
                 r#""process_name":"horsies-child","child_kind":{{"kind":"shared_thread","#,
                 r#""seats":4,"pool":{{"min_size":0,"max_size":1,"check":true}}"#,
-                r#"{limit},"max_drain_time_ms":15000,"#,
+                r#"{limit},"max_drain_time_micros":15000000,"#,
                 r#""database_step_connections":0}},"#,
                 r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}}"#,
             ),
@@ -680,7 +693,7 @@ fn the_init_frame_carries_keepalive_values_and_a_user_timeout() {
             probes: KeepaliveProbes::try_from(5_u32).unwrap(),
         },
         tcp_user_timeout: TcpUserTimeoutConfig::After {
-            milliseconds: TcpUserTimeoutMs::try_from(1500_u32).unwrap(),
+            microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).unwrap(),
         },
         server_sessions: ServerSessions::Kept,
     };
@@ -692,7 +705,7 @@ fn the_init_frame_carries_keepalive_values_and_a_user_timeout() {
         text.contains(concat!(
             r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":45,"#,
             r#""interval_seconds":7,"probes":5},"tcp_user_timeout":{"kind":"after","#,
-            r#""milliseconds":1500},"server_sessions":{"kind":"kept"}}"#,
+            r#""microseconds":1500000},"server_sessions":{"kind":"kept"}}"#,
         )),
         "{text}"
     );
@@ -732,12 +745,12 @@ fn a_keepalive_value_outside_its_bounds_is_refused() {
             r#"{"tcp_keepalives":{"kind":"on","idle_seconds":32768,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}}"#,
         ),
         (
-            "database.connection.tcp_user_timeout.milliseconds",
-            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","milliseconds":0},"server_sessions":{"kind":"kept"}}"#,
+            "database.connection.tcp_user_timeout.microseconds",
+            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","microseconds":0},"server_sessions":{"kind":"kept"}}"#,
         ),
         (
-            "database.connection.tcp_user_timeout.milliseconds",
-            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","milliseconds":4294967296},"server_sessions":{"kind":"kept"}}"#,
+            "database.connection.tcp_user_timeout.microseconds",
+            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","microseconds":2147483647001},"server_sessions":{"kind":"kept"}}"#,
         ),
     ] {
         assert_eq!(
@@ -867,7 +880,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(
-                    RefusalReason::new("timeout_ms is below 1000".to_owned()).unwrap(),
+                    RefusalReason::new("timeout_micros is below 1000".to_owned()).unwrap(),
                 )),
                 trace: crate::events::RunTrace::NoCarrier,
                 input: TaskInputText::new("null".to_owned()),
@@ -881,7 +894,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
                 r#""work":{"kind":"refusal","#,
-                r#""refusal":{"kind":"value_invalid","reason":"timeout_ms is below 1000"}},"#,
+                r#""refusal":{"kind":"value_invalid","reason":"timeout_micros is below 1000"}},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"null",
@@ -928,29 +941,32 @@ fn the_shared_run_frame_carries_the_seat_work() {
     };
     assert_parent_bytes(
         &frame(SharedWork::AsyncTask {
-            timeout_ms: TaskTimeoutMs::new(30_000).unwrap(),
-            cancel_grace_ms: CancelGraceMs::new(1_000).unwrap(),
+            timeout_micros: TaskTimeoutMicros::new(30_000_000).unwrap(),
+            cancel_grace_micros: CancelGraceMicros::new(1_000_000).unwrap(),
         }),
         &framed(
-            &meta(r#"{"kind":"task","timeout_ms":30000,"cancel_grace_ms":1000}"#),
+            &meta(r#"{"kind":"task","timeout_micros":30000000,"cancel_grace_micros":1000000}"#),
             b"{}",
         ),
     );
     assert_parent_bytes(
         &frame(SharedWork::ThreadTask {
-            timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+            timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
         }),
-        &framed(&meta(r#"{"kind":"thread_task","timeout_ms":5000}"#), b"{}"),
+        &framed(
+            &meta(r#"{"kind":"thread_task","timeout_micros":5000000}"#),
+            b"{}",
+        ),
     );
     assert_parent_bytes(
         &frame(SharedWork::Refusal(
             StoredOptionsRefusal::CancelGraceInvalid(
-                RefusalReason::new("no cancel_grace_ms".to_owned()).unwrap(),
+                RefusalReason::new("no cancel_grace_micros".to_owned()).unwrap(),
             ),
         )),
         &framed(
             &meta(
-                r#"{"kind":"refusal","refusal":{"kind":"grace_invalid","reason":"no cancel_grace_ms"}}"#,
+                r#"{"kind":"refusal","refusal":{"kind":"grace_invalid","reason":"no cancel_grace_micros"}}"#,
             ),
             b"{}",
         ),
@@ -1330,7 +1346,7 @@ fn a_field_outside_the_frame_is_refused() {
 #[test]
 fn a_nested_field_is_named_with_its_path() {
     let meta = format!(
-        r#"{{"kind":"loop_blocked","culprit":{{"kind":"run","dispatch":0,"task_id":"{T1}"}},"blocked_ms":1,"where":""}}"#
+        r#"{{"kind":"loop_blocked","culprit":{{"kind":"run","dispatch":0,"task_id":"{T1}"}},"blocked_micros":1000,"where":""}}"#
     );
     assert_eq!(
         malformed_child(&framed(&meta, b"")),
@@ -1456,12 +1472,12 @@ fn a_stuck_report_names_live_work() {
 #[test]
 fn seat_work_outside_its_bounds_is_refused() {
     let meta = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":1,"claim_generation":7,"begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{{"rerun_epoch":null,"origin":{{"kind":"sent_by_caller"}},"root_origin":{{"kind":"sent_by_caller"}}}},"work":{{"kind":"task","timeout_micros":999000,"cancel_grace_micros":1000000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, b"{}")),
         MalformedFrame::OutOfBounds {
-            field: "work.timeout_ms".to_owned(),
+            field: "work.timeout_micros".to_owned(),
         },
     );
 }
@@ -1580,16 +1596,16 @@ fn value_types_hold_their_bounds() {
     assert!(DispatchNumber::new(0).is_none());
     assert!(RssMb::new(f64::NAN).is_none());
     assert!(RssMb::new(-0.5).is_none());
-    assert!(TaskTimeoutMs::new(999).is_none());
-    assert!(TaskTimeoutMs::new(4_294_967_295).is_some());
-    assert!(TaskTimeoutMs::new(4_294_967_296).is_none());
-    assert!(CancelGraceMs::new(0).is_none());
-    assert!(CancelGraceMs::new(1).is_some());
-    assert!(CancelGraceMs::new(4_294_967_295).is_some());
-    assert!(CancelGraceMs::new(4_294_967_296).is_some());
-    assert!(CancelGraceMs::new(5_184_000_000).is_some());
-    assert!(CancelGraceMs::new(i64::MAX as u64).is_some());
-    assert!(CancelGraceMs::new((i64::MAX as u64) + 1).is_none());
+    assert!(TaskTimeoutMicros::new(999_999).is_none());
+    assert!(TaskTimeoutMicros::new(4_294_967_295_000).is_some());
+    assert!(TaskTimeoutMicros::new(4_294_967_295_001).is_none());
+    assert!(CancelGraceMicros::new(0).is_none());
+    assert!(CancelGraceMicros::new(1).is_some());
+    assert!(CancelGraceMicros::new(4_294_967_295).is_some());
+    assert!(CancelGraceMicros::new(4_294_967_296).is_some());
+    assert!(CancelGraceMicros::new(5_184_000_000).is_some());
+    assert!(CancelGraceMicros::new(i64::MAX as u64).is_some());
+    assert!(CancelGraceMicros::new((i64::MAX as u64) + 1).is_none());
     assert!(AsyncSeats::new(1_001).is_none());
     assert!(ThreadSeats::new(257).is_none());
     assert!(PoolMinSize::new(0).is_some());

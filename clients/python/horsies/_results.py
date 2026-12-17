@@ -165,6 +165,10 @@ type _DeployCode = Literal[
     RefusalCode.APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED,
     RefusalCode.LISTENER_SUBSCRIPTION_LIMIT_REACHED,
 ]
+
+type _CallerStatementCause = (
+    _TransientCode | _DeployCode | Literal[RefusalCode.TRANSACTION_ALREADY_ABORTED]
+)
 type _InvalidCallCode = Literal[
     RefusalCode.INPUT_REFUSED,
     RefusalCode.PAYLOAD_REFUSED,
@@ -648,33 +652,6 @@ class SignalRefusedWorkflowRunEnding(_RetryNever):
 
 
 @final
-class SignalRefusedWorkflowRunEnded(_RetryNever):
-    """The workflow run has ended."""
-
-    __slots__ = ('_run_key',)
-    _run_key: str | ValueErased | None
-
-    def __init__(
-        self, *, run_key: str | ValueErased | None, subject: RefusalSubject, detail: str
-    ) -> None:
-        super().__init__(
-            code=RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED,
-            retry=RetryCondition.NEVER,
-            subject=subject,
-            detail=detail,
-        )
-        self._run_key = run_key
-
-    @property
-    def run_key(self) -> str | ValueErased | None:
-        return self._run_key
-
-    @property
-    def code(self) -> Literal[RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED]:
-        return RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED
-
-
-@final
 class AttemptLostClaim(_RetryNever):
     """This attempt no longer holds its task run."""
 
@@ -1102,10 +1079,10 @@ class CallerTransactionFailed(_RetryAfterCallerTransactionRestart):
     """A statement failed on the caller's connection, aborting the caller's transaction."""
 
     __slots__ = ('_cause',)
-    _cause: _TransientCode | _DeployCode
+    _cause: _CallerStatementCause
 
     def __init__(
-        self, *, cause: _TransientCode | _DeployCode, subject: RefusalSubject, detail: str
+        self, *, cause: _CallerStatementCause, subject: RefusalSubject, detail: str
     ) -> None:
         super().__init__(
             code=RefusalCode.CALLER_TRANSACTION_FAILED,
@@ -1116,7 +1093,7 @@ class CallerTransactionFailed(_RetryAfterCallerTransactionRestart):
         self._cause = cause
 
     @property
-    def cause(self) -> _TransientCode | _DeployCode:
+    def cause(self) -> _CallerStatementCause:
         return self._cause
 
     @property

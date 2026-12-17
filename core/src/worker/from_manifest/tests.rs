@@ -80,7 +80,7 @@ pub(super) fn one_isolated_child() -> Value {
             "per_queue_per_pass": {"kind": "TASKS", "tasks": 1},
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
-        "drain_timeout_ms": 5000,
+        "drain_timeout_micros": 5_000_000,
         "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
@@ -100,7 +100,7 @@ pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
         &named(PROFILE_NAME),
     );
     document["database"]["database_url"] = json!(url);
-    document["database"]["pool_timeout_ms"] = json!(10_000);
+    document["database"]["pool_timeout_micros"] = json!(10_000_000);
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["claim"]["cluster_wide_cap"] = json!({"kind": "NO_LIMIT"});
     document["retention"]["queue_retention"] = json!({});
@@ -599,7 +599,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
         decoded_input: Some(b"{}".to_vec()),
-        options_encoded: br#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#.to_vec(),
+        options_encoded: br#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#.to_vec(),
         stop_requested_before_launch: None,
     }
 }
@@ -683,8 +683,8 @@ async fn a_worker_start_uses_the_self_stop_hook_of_its_caller() {
     let pid_file = dir.file("child.pid");
     let command = idle_child_recording_pid(Path::new(&pid_file));
     let mut document = worker_document_on(database.url(), &command);
-    document["recovery"]["beat_interval_ms"] = json!(1_000);
-    document["recovery"]["self_stop_after_ms"] = json!(2_000);
+    document["recovery"]["beat_interval_micros"] = json!(1_000_000);
+    document["recovery"]["self_stop_after_micros"] = json!(2_000_000);
     let reason_slot = Arc::new(std::sync::Mutex::new(None::<SelfStopReason>));
     let reason_clone = Arc::clone(&reason_slot);
     let stop = CancellationToken::new();

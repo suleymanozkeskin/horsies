@@ -1131,11 +1131,13 @@ function decodeObservedFact(
       }
 
       const taskFailure = requireEndedFailure("task_ended", fact.failure);
+      // The declared error data of a failed task end is held in its stored form on the failure.
+      const storedErrorData = fact.failure === null ? null : fact.failure.storedErrorData;
       const matchedDeclared = cm._declaredErrors.some((e) => e.code === taskFailure.errorCode);
       let errorBytes: Uint8Array | undefined = undefined;
 
-      if (fact.storedResult !== null && fact.storedResult.byteLength > 0 && (matchedDeclared || (cm._isUntyped && cm._declaredErrors.length === 0))) {
-        const unwrapped = unwrapOrErased(fact.storedResult, valueCodec, "ERROR_DATA", root, "WAIT", "task error data", ledger);
+      if (storedErrorData !== null && storedErrorData.byteLength > 0 && (matchedDeclared || (cm._isUntyped && cm._declaredErrors.length === 0))) {
+        const unwrapped = unwrapOrErased(storedErrorData, valueCodec, "ERROR_DATA", root, "WAIT", "task error data", ledger);
 
         if (unwrapped.erased) {
           return unwrapped.outcome;
@@ -1458,8 +1460,12 @@ function decodeCtxSignalRefusal(
         detail: "workflow run ending",
       };
     case "run_ended":
-      // The wire answer names neither the end kind nor the end time; reading them is a defect that names the fact.
-      return makeRunAlreadyEnded({ subject, detail: "workflow run ended", end: undefined, endedAt: undefined });
+      return makeRunAlreadyEnded({
+        subject,
+        detail: "workflow run ended",
+        end: sig.end,
+        endedAt: microsToDate(sig.endedAt),
+      });
     case "run_of_another_definition":
       return {
         kind: "RUN_OF_ANOTHER_DEFINITION",
@@ -2707,13 +2713,6 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     if (!dispatched.answered) {
       throw new HorsiesDefect("ctx.publish", `${dispatched.invalid.code}: ${dispatched.invalid.detail}`);
-    }
-
-    if (dispatched.answer.kind === "value_too_large") {
-      throw new HorsiesDefect(
-        "ctx.publish",
-        `VALUE_TOO_LARGE: the published value ${dispatched.answer.storedBytes} bytes exceeds the limit ${dispatched.answer.limitBytes}`,
-      );
     }
   }
 

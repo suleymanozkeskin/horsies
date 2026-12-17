@@ -16,8 +16,8 @@ use super::worker_profile::{
     worker_profiles_shape_errors,
 };
 use crate::core::defaults::{
-    BATCHES_AT_ONCE_MAXIMUM, DEFAULT_BATCHES_AT_ONCE, DEFAULT_CLAIM_LEASE_MS,
-    DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS, MAX_CLAIM_RENEW_AGE_MS,
+    BATCHES_AT_ONCE_MAXIMUM, DEFAULT_BATCHES_AT_ONCE, DEFAULT_CLAIM_LEASE_MICROS,
+    DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS, MAX_CLAIM_RENEW_AGE_MICROS,
 };
 use crate::core::error::HorsiesError;
 use crate::core::history::identity::key_horizon::KeyHorizon;
@@ -63,13 +63,13 @@ pub struct AppConfig {
     /// When set in hard cap mode (prefetch_buffer=0), overrides the default 60s
     /// lease used for crash-recovery safety.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_lease_ms: Option<u32>,
+    pub claim_lease_micros: Option<u64>,
 
     /// Maximum age (ms) of a CLAIMED task that heartbeat will renew.
     /// Older claims are left to expire, preventing indefinite renewal of
     /// orphaned CLAIMED tasks after dispatch failure + requeue DB error.
-    #[serde(default = "default_max_claim_renew_age_ms")]
-    pub max_claim_renew_age_ms: u32,
+    #[serde(default = "default_max_claim_renew_age_micros")]
+    pub max_claim_renew_age_micros: u64,
 
     /// Payload-size guardrail applied at the encode boundaries.
     #[serde(default)]
@@ -182,8 +182,8 @@ fn default_queue_mode() -> QueueMode {
     QueueMode::Default
 }
 
-fn default_max_claim_renew_age_ms() -> u32 {
-    MAX_CLAIM_RENEW_AGE_MS
+fn default_max_claim_renew_age_micros() -> u64 {
+    MAX_CLAIM_RENEW_AGE_MICROS
 }
 
 fn default_batches_at_once() -> u32 {
@@ -303,8 +303,8 @@ impl AppConfig {
             idempotency_key_horizon,
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: default_max_claim_renew_age_ms(),
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: default_max_claim_renew_age_micros(),
             payload: PayloadPolicy::default(),
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
@@ -349,8 +349,8 @@ impl AppConfig {
             lines.push(format!("  cluster_wide_cap: {}", tasks));
         }
         lines.push(format!("  prefetch_buffer: {}", self.prefetch_buffer));
-        if let Some(lease) = self.claim_lease_ms {
-            lines.push(format!("  claim_lease_ms: {}ms", lease));
+        if let Some(lease) = self.claim_lease_micros {
+            lines.push(format!("  claim_lease_micros: {lease} microseconds"));
         }
         lines.push(format!("  batches_at_once: {}", self.batches_at_once));
         lines.push(format!(
@@ -380,47 +380,47 @@ impl AppConfig {
         // Recovery config
         lines.push("  recovery:".to_owned());
         lines.push(format!(
-            "    beat_interval: {}ms",
-            self.recovery.beat_interval_ms,
+            "    beat_interval: {} microseconds",
+            self.recovery.beat_interval_micros,
         ));
         lines.push(format!(
-            "    self_stop_after: {}ms",
-            self.recovery.self_stop_after_ms,
+            "    self_stop_after: {} microseconds",
+            self.recovery.self_stop_after_micros,
         ));
         lines.push(format!(
-            "    liveness_margin: {}ms",
-            self.recovery.liveness_margin_ms,
+            "    liveness_margin: {} microseconds",
+            self.recovery.liveness_margin_micros,
         ));
         lines.push(format!(
-            "    claim_lease: {}ms",
-            self.recovery.claim_lease_ms,
+            "    claim_lease: {} microseconds",
+            self.recovery.claim_lease_micros,
         ));
         lines.push(format!(
-            "    shutdown_wait_limit: {}ms",
-            self.recovery.shutdown_wait_limit_ms,
+            "    shutdown_wait_limit: {} microseconds",
+            self.recovery.shutdown_wait_limit_micros,
         ));
         if let Some(limit) = self.recovery.wake_up_crash_limit {
             lines.push(format!("    wake_up_crash_limit: {}", limit));
         }
         lines.push(format!(
-            "    wake_up_time_limit: {}ms",
-            self.recovery.wake_up_time_limit_ms,
+            "    wake_up_time_limit: {} microseconds",
+            self.recovery.wake_up_time_limit_micros,
         ));
         lines.push(format!(
-            "    wake_up_time_slice: {}ms",
-            self.recovery.wake_up_time_slice_ms,
+            "    wake_up_time_slice: {} microseconds",
+            self.recovery.wake_up_time_slice_micros,
         ));
         lines.push(format!(
-            "    wake_up_linger: {}ms",
-            self.recovery.wake_up_linger_ms,
+            "    wake_up_linger: {} microseconds",
+            self.recovery.wake_up_linger_micros,
         ));
         lines.push(format!(
-            "    check_interval: {}ms",
-            self.recovery.check_interval_ms,
+            "    check_interval: {} microseconds",
+            self.recovery.check_interval_micros,
         ));
         lines.push(format!(
-            "    worker_state_snapshot_interval: {}ms",
-            self.recovery.worker_state_snapshot_interval_ms,
+            "    worker_state_snapshot_interval: {} microseconds",
+            self.recovery.worker_state_snapshot_interval_micros,
         ));
 
         lines.push("  retention:".to_owned());
@@ -554,36 +554,38 @@ impl AppConfig {
         }
 
         // Prefetch + claim lease validation
-        if self.prefetch_buffer > 0 && self.claim_lease_ms.is_none() {
+        if self.prefetch_buffer > 0 && self.claim_lease_micros.is_none() {
             errors.push(AppConfigError::InvalidPrefetch(
-                "claim_lease_ms required when prefetch_buffer > 0".to_owned(),
+                "claim_lease_micros required when prefetch_buffer > 0".to_owned(),
             ));
         }
-        if let Some(lease) = self.claim_lease_ms {
+        if let Some(lease) = self.claim_lease_micros {
             if lease == 0 {
                 errors.push(AppConfigError::InvalidPrefetch(
-                    "claim_lease_ms must be positive".to_owned(),
+                    "claim_lease_micros must be positive".to_owned(),
                 ));
             }
         }
-        // Note: claim_lease_ms IS allowed in hard cap mode (prefetch_buffer=0).
+        // Note: claim_lease_micros IS allowed in hard cap mode (prefetch_buffer=0).
         // When set, it overrides the default 60s lease used for crash-recovery safety.
 
-        let effective_lease_ms = self.claim_lease_ms.unwrap_or(DEFAULT_CLAIM_LEASE_MS as u32);
+        let effective_lease_micros = self
+            .claim_lease_micros
+            .unwrap_or(DEFAULT_CLAIM_LEASE_MICROS);
         let lease_value_valid =
-            self.claim_lease_ms.is_none() || self.claim_lease_ms.unwrap_or(0) > 0;
+            self.claim_lease_micros.is_none() || self.claim_lease_micros.unwrap_or(0) > 0;
 
-        // max_claim_renew_age_ms must be positive (0 would renew no claim)
+        // max_claim_renew_age_micros must be positive (0 would renew no claim)
         // and >= effective lease.
-        if self.max_claim_renew_age_ms == 0 {
+        if self.max_claim_renew_age_micros == 0 {
             errors.push(AppConfigError::InvalidPrefetch(
-                "max_claim_renew_age_ms must be positive".to_owned(),
+                "max_claim_renew_age_micros must be positive".to_owned(),
             ));
-        } else if lease_value_valid && self.max_claim_renew_age_ms < effective_lease_ms {
+        } else if lease_value_valid && self.max_claim_renew_age_micros < effective_lease_micros {
             errors.push(AppConfigError::InvalidPrefetch(format!(
-                "max_claim_renew_age_ms must be >= effective claim lease: \
-                 max_claim_renew_age_ms={}ms, effective lease={}ms",
-                self.max_claim_renew_age_ms, effective_lease_ms,
+                "max_claim_renew_age_micros must be >= effective claim lease: \
+                 max_claim_renew_age_micros={} microseconds, effective lease={} microseconds",
+                self.max_claim_renew_age_micros, effective_lease_micros,
             )));
         }
 
@@ -694,7 +696,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -712,8 +714,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -748,8 +750,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: overrides("default"),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -795,8 +797,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -820,8 +822,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -845,8 +847,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 5,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -870,8 +872,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::ClusterCap { tasks: 100 },
             prefetch_buffer: 5,
-            claim_lease_ms: Some(60_000),
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: Some(60_000_000),
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -900,7 +902,7 @@ mod tests {
                 pool_size: 30,
                 max_overflow: 30,
                 retain_rerun_input_default: false,
-                pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+                pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
                 pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
                 echo: false,
                 tcp_keepalives: Default::default(),
@@ -908,8 +910,8 @@ mod tests {
             },
             cluster_wide_cap: ClusterCapSetting::ClusterCap { tasks: 0 },
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -938,8 +940,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -971,8 +973,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -1040,7 +1042,7 @@ mod tests {
                 pool_size: 30,
                 max_overflow: 30,
                 retain_rerun_input_default: false,
-                pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+                pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
                 pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
                 echo: false,
                 tcp_keepalives: Default::default(),
@@ -1048,8 +1050,8 @@ mod tests {
             },
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: 180_000,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: 180_000_000,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -1079,8 +1081,8 @@ mod tests {
             database: valid_database(),
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
-            claim_lease_ms: None,
-            max_claim_renew_age_ms: MAX_CLAIM_RENEW_AGE_MS,
+            claim_lease_micros: None,
+            max_claim_renew_age_micros: MAX_CLAIM_RENEW_AGE_MICROS,
             recovery: RecoveryConfig::default(),
             retention: RetentionConfig::default(),
             worker_profiles: std::collections::BTreeMap::new(),
@@ -1103,25 +1105,25 @@ mod tests {
     #[test]
     fn claim_lease_ms_with_no_prefetch_accepted() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(60_000);
+        config.claim_lease_micros = Some(60_000_000);
         assert!(config.validate().is_empty());
     }
 
     #[test]
     fn claim_lease_ms_zero_raises() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(0);
+        config.claim_lease_micros = Some(0);
         let errors = config.validate();
         assert!(!errors.is_empty());
         assert!(errors
             .iter()
-            .any(|e| e.to_string().contains("claim_lease_ms")));
+            .any(|e| e.to_string().contains("claim_lease_micros")));
     }
 
     #[test]
     fn claim_lease_ms_positive_is_valid() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(60_000);
+        config.claim_lease_micros = Some(60_000_000);
         assert!(config.validate().is_empty());
     }
 
@@ -1155,8 +1157,11 @@ mod tests {
         assert!(config.custom_queues.is_none());
         assert_eq!(config.database.database_url, "postgresql://localhost/test");
         assert_eq!(config.prefetch_buffer, 0);
-        assert!(config.claim_lease_ms.is_none());
-        assert_eq!(config.max_claim_renew_age_ms, MAX_CLAIM_RENEW_AGE_MS);
+        assert!(config.claim_lease_micros.is_none());
+        assert_eq!(
+            config.max_claim_renew_age_micros,
+            MAX_CLAIM_RENEW_AGE_MICROS
+        );
         assert!(config.schedule.is_none());
         assert!(!config.resend_on_transient_error);
         assert_eq!(config.batches_at_once, DEFAULT_BATCHES_AT_ONCE);
@@ -1173,9 +1178,12 @@ mod tests {
     }
 
     #[test]
-    fn defaults_max_claim_renew_age_ms() {
+    fn defaults_max_claim_renew_age_micros() {
         let config = default_config();
-        assert_eq!(config.max_claim_renew_age_ms, MAX_CLAIM_RENEW_AGE_MS);
+        assert_eq!(
+            config.max_claim_renew_age_micros,
+            MAX_CLAIM_RENEW_AGE_MICROS
+        );
     }
 
     // --- Multi-error collection (ported from Python test_app_config.py) ---
@@ -1185,7 +1193,7 @@ mod tests {
         let mut config = default_config();
         config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 10 };
         config.prefetch_buffer = 5;
-        // No claim_lease_ms => prefetch error + cluster_cap+prefetch conflict
+        // No claim_lease_micros => prefetch error + cluster_cap+prefetch conflict
         let errors = config.validate();
         assert!(errors.len() >= 2);
     }
@@ -1193,7 +1201,7 @@ mod tests {
     #[test]
     fn single_error_returns_one_error() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(0);
+        config.claim_lease_micros = Some(0);
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
     }
@@ -1344,16 +1352,16 @@ mod tests {
     #[test]
     fn format_for_logging_claim_lease_displayed() {
         let mut config = default_config();
-        config.claim_lease_ms = Some(5000);
+        config.claim_lease_micros = Some(5_000_000);
         let output = config.format_for_logging();
-        assert!(output.contains("claim_lease_ms: 5000ms"));
+        assert!(output.contains("claim_lease_micros: 5000000 microseconds"));
     }
 
     #[test]
     fn format_for_logging_claim_lease_omitted_when_none() {
         let config = default_config();
         let output = config.format_for_logging();
-        assert!(!output.contains("claim_lease_ms"));
+        assert!(!output.contains("claim_lease_micros"));
     }
 
     #[test]
@@ -1463,7 +1471,7 @@ mod tests {
     fn a_socket_value_out_of_bounds_is_an_invalid_keepalive() {
         let mut config = default_config();
         config.database.tcp_user_timeout =
-            super::super::TcpUserTimeoutConfig::After { milliseconds: 0 };
+            super::super::TcpUserTimeoutConfig::After { microseconds: 0 };
         assert!(matches!(
             database_refusal_of(&config),
             AppConfigError::InvalidKeepalive(_)
@@ -1472,18 +1480,18 @@ mod tests {
 
     // --- Refusals ported from Python test_app_config.py ---
 
-    /// Python `test_app_config.py` (match `max_claim_renew_age_ms must be
+    /// Python `test_app_config.py` (match `max_claim_renew_age_micros must be
     /// positive`): 0 would renew no claim, so it is refused.
     #[test]
     fn max_claim_renew_age_ms_zero_is_refused() {
         let mut config = default_config();
-        config.max_claim_renew_age_ms = 0;
+        config.max_claim_renew_age_micros = 0;
         let errors = config.validate();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(matches!(errors[0], AppConfigError::InvalidPrefetch(_)));
         assert!(errors[0]
             .to_string()
-            .contains("max_claim_renew_age_ms must be positive"));
+            .contains("max_claim_renew_age_micros must be positive"));
         assert_eq!(
             errors[0].error_code(),
             Some(crate::core::error::HorsiesErrorCode::ConfigInvalidPrefetch),
@@ -1535,7 +1543,7 @@ mod tests {
 
         let mut config = default_config();
         config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 0 };
-        config.recovery.check_interval_ms = 0;
+        config.recovery.check_interval_micros = 0;
         let codes: Vec<_> = config
             .validate()
             .iter()
@@ -1644,8 +1652,8 @@ EXTRA
 [database]
 database_url = \"postgresql://localhost/db\"
 [database.pool_recycle]
-kind = \"AFTER_MILLISECONDS\"
-milliseconds = 1800000
+kind = \"AFTER_MICROSECONDS\"
+microseconds = 1800000000
 EXTRA
 ",
         ),
@@ -1669,7 +1677,7 @@ EXTRA
 database_url = \"postgresql://localhost/db\"
 [database.tcp_user_timeout]
 kind = \"AFTER\"
-milliseconds = 30000
+microseconds = 30000000
 EXTRA
 ",
         ),
@@ -2079,7 +2087,7 @@ EXTRA
 
         let config = with_profiles(
             r#"{"default": {"isolated": {"kind": "isolated_children", "count": 4}},
-                "io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}}}"#,
+                "io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15000000, "count": 1, "seats": 4}}}"#,
         );
         assert!(config.validate().is_empty());
         let names: Vec<&str> = config.worker_profiles.keys().map(String::as_str).collect();
@@ -2134,7 +2142,7 @@ EXTRA
                     "claim": {{"claimed_per_worker": {{"kind": "task_limit", "tasks": {tasks}}}}}}}}}"#
             ));
             config.prefetch_buffer = 3;
-            config.claim_lease_ms = Some(60_000);
+            config.claim_lease_micros = Some(60_000_000);
             config
         };
 
@@ -2155,7 +2163,7 @@ EXTRA
     fn a_profile_value_outside_its_bound_in_the_json_text_is_refused_with_its_path() {
         let config = with_profiles(
             r#"{"web": {"isolated": {"kind": "isolated_children", "count": 0},
-                "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1001}}}"#,
+                "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15000000, "count": 1, "seats": 1001}}}"#,
         );
 
         let errors = config.validate();
@@ -2321,7 +2329,7 @@ EXTRA
         let mut config = default_config();
         config.cluster_wide_cap = ClusterCapSetting::ClusterCap { tasks: 10 };
         config.prefetch_buffer = 2;
-        config.claim_lease_ms = Some(60_000);
+        config.claim_lease_micros = Some(60_000_000);
         let errors = config.validate();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].to_string().contains("CLUSTER_CAP_WITH_PREFETCH"));
@@ -2334,7 +2342,7 @@ EXTRA
     #[test]
     fn shared_database_step_connections_validated_against_database_pool_size() {
         let mut config = with_profiles(
-            r#"{"io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
+            r#"{"io": {"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15000000, "count": 1, "seats": 4,
                 "database_step_connections": 5}}}"#,
         );
         config.database.pool_size = 5;

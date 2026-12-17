@@ -81,6 +81,7 @@ from horsies._results import (
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
+    RunAlreadyEnded,
     RunDroppedByRetention,
     RunEndKind,
     RunLimitFull,
@@ -92,7 +93,6 @@ from horsies._results import (
     ScheduleWasRemoved,
     SignalBufferFull,
     SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     StepNotInGraph,
     StepNotRecordedYet,
@@ -922,7 +922,7 @@ type _SignalApplyRefusal = (
     | RunNotFoundMayStillCommit
     | RunOfAnotherDefinition
     | SignalRefusedWorkflowRunEnding
-    | SignalRefusedWorkflowRunEnded
+    | RunAlreadyEnded
     | SignalBufferFull
     | SignalDedupKeyConflict
     | ValueErased

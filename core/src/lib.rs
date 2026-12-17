@@ -66,25 +66,25 @@ pub(crate) use crate::core::lifecycle::{
 };
 pub(crate) use crate::core::RegisteredTask;
 pub(crate) use crate::core::{
-    check_cancel_grace_ms, check_max_attempts, error_code_label, mask_database_url, AppConfigError,
-    BackoffStrategy, BuiltInTaskCode, ByteSize, CancelGraceOutOfRange, Cap, CapError, ContractCode,
-    CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomCode, CustomCodeRefused,
-    CustomQueueConfig, CustomQueueConfigError, DailySchedule, DaySelector, DeadlineScope,
-    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
-    EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel, ExecutionMode, HorsiesErrorCategory,
-    HorsiesErrorCode, HourlySchedule, IntervalSchedule, InvocationKind, JoinType, Month,
-    MonthlySchedule, NodeKey, OperationalCode, OutcomeCode, PayloadPolicy, PostgresConfig,
-    PostgresConfigError, ProcessLossRetryCoverage, QueueMode, RecoveryConfig, RecoveryConfigError,
-    ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
-    RetrievalCode, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
-    SendOnce, SendOnceError, SentKey, SubWorkflowFailure, SubWorkflowParameters,
+    check_cancel_grace_micros, check_max_attempts, error_code_label, mask_database_url,
+    AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize, CancelGraceOutOfRange, Cap,
+    CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomCode,
+    CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError, DailySchedule, DaySelector,
+    DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
+    DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel, ExecutionMode,
+    HorsiesErrorCategory, HorsiesErrorCode, HourlySchedule, IntervalSchedule, InvocationKind,
+    JoinType, Month, MonthlySchedule, NodeKey, OperationalCode, OutcomeCode, PayloadPolicy,
+    PostgresConfig, PostgresConfigError, ProcessLossRetryCoverage, QueueMode, RecoveryConfig,
+    RecoveryConfigError, ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig,
+    RetentionConfigError, RetrievalCode, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig,
+    SchedulePattern, SendOnce, SendOnceError, SentKey, SubWorkflowFailure, SubWorkflowParameters,
     SubWorkflowSummary, SupersededAttemptFacts, TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts,
     TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult,
     TaskRunOrigin, TaskSchedule, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult,
     TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkflowContext, WorkflowMetadata,
-    WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS,
-    MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES,
-    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
+    WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,
+    MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES, UNDECLARED_LABEL,
+    WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
 pub(crate) use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -178,9 +178,9 @@ pub use crate::worker::executor::protocol as frame_protocol;
 // How the core ends the process from its own threads.
 pub(crate) use crate::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
-// The bounds of a task's `timeout_ms`: the check of a declared task
+// The bounds of a task's `timeout_micros`: the check of a declared task
 // (`core::task::declared_options`) and a client's text of its refusal.
-pub(crate) use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+pub(crate) use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 // The default route of a task, the idempotency key bound, the longest
 // reservation window of a rerun's key and the schedule defaults.
 pub(crate) use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};

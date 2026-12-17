@@ -82,12 +82,12 @@ pub struct PostgresConfig {
     #[serde(default)]
     pub retain_rerun_input_default: bool,
 
-    /// Timeout for acquiring a connection from the pool, in whole milliseconds.
-    #[serde(rename = "pool_timeout_ms", default = "default_pool_timeout")]
-    pub pool_timeout: crate::manifest::WholeMilliseconds,
+    /// Timeout for acquiring a connection from the pool, in whole microseconds.
+    #[serde(rename = "pool_timeout_micros", default = "default_pool_timeout")]
+    pub pool_timeout: crate::manifest::WholeMicroseconds,
 
     /// When a connection is replaced by its age (SQLAlchemy's
-    /// `pool_recycle`): never, or after a number of milliseconds.
+    /// `pool_recycle`): never, or after a number of microseconds.
     #[serde(default = "default_pool_recycle")]
     pub pool_recycle: crate::manifest::PoolRecycle,
 
@@ -182,8 +182,8 @@ fn default_pool_size() -> u32 {
 fn default_max_overflow() -> u32 {
     BROKER_MAX_OVERFLOW_DEFAULT
 }
-fn default_pool_timeout() -> crate::manifest::WholeMilliseconds {
-    crate::manifest::WholeMilliseconds::from_secs(30)
+fn default_pool_timeout() -> crate::manifest::WholeMicroseconds {
+    crate::manifest::WholeMicroseconds::from_secs(30)
 }
 fn default_pool_recycle() -> crate::manifest::PoolRecycle {
     crate::manifest::PoolRecycle::after_seconds(1800)
@@ -208,7 +208,7 @@ struct PostgresConfigWire {
     #[serde(default)]
     retain_rerun_input_default: bool,
     #[serde(default = "default_pool_timeout")]
-    pool_timeout_ms: crate::manifest::WholeMilliseconds,
+    pool_timeout_micros: crate::manifest::WholeMicroseconds,
     #[serde(default = "default_pool_recycle")]
     pool_recycle: crate::manifest::PoolRecycle,
     #[serde(default)]
@@ -239,7 +239,7 @@ impl<'de> Deserialize<'de> for PostgresConfig {
             pool_size: wire.pool_size,
             max_overflow: wire.max_overflow,
             retain_rerun_input_default: wire.retain_rerun_input_default,
-            pool_timeout: wire.pool_timeout_ms,
+            pool_timeout: wire.pool_timeout_micros,
             pool_recycle: wire.pool_recycle,
             echo: wire.echo,
             tcp_keepalives: wire.tcp_keepalives,
@@ -558,7 +558,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 10,
             retain_rerun_input_default: false,
-            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -579,7 +579,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -598,7 +598,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -617,7 +617,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
+            pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -690,11 +690,11 @@ mod tests {
         assert_eq!(refused.field, "tcp_keepalives.probes");
 
         config.tcp_keepalives = TcpKeepalivesConfig::Off;
-        config.tcp_user_timeout = TcpUserTimeoutConfig::After { milliseconds: 0 };
+        config.tcp_user_timeout = TcpUserTimeoutConfig::After { microseconds: 0 };
         let Err(PostgresConfigError::SocketValueOutOfBounds(refused)) = config.validate() else {
-            panic!("zero milliseconds are refused");
+            panic!("zero microseconds are refused");
         };
-        assert_eq!(refused.field, "tcp_user_timeout.milliseconds");
+        assert_eq!(refused.field, "tcp_user_timeout.microseconds");
     }
 
     /// The JSON form of a separate session database names its URL, and the

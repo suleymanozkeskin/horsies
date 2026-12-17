@@ -18,6 +18,7 @@
 )]
 
 mod catalogs;
+mod check_rules;
 mod core_stub;
 mod defaults;
 mod events;

@@ -65,7 +65,6 @@ from horsies._results import (
     SignalAlreadyReplied,
     SignalBufferFull,
     SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     StepEndKind,
     TaskRunIsStepOfWorkflowRun,
@@ -198,7 +197,7 @@ type _SignalRepeatRefusal = (
     | RunNotFoundMayStillCommit
     | RunOfAnotherDefinition
     | SignalRefusedWorkflowRunEnding
-    | SignalRefusedWorkflowRunEnded
+    | RunAlreadyEnded
     | SignalBufferFull
     | SignalDedupKeyConflict
 )
@@ -1710,14 +1709,7 @@ def _running_steps_ctx(running_steps: RunningSteps | None) -> Literal['WAITING_O
 
 
 def _decode_publish_ans(m: bytes, v: bytes) -> Ok[None] | InvalidCall:
-    ans = wc.decode_ctx_publish_answer(m, v)
-    if isinstance(ans, wc.CtxPublishAnsValueTooLarge):
-        return InvalidCall(
-            code=cast('Any', RefusalCode.VALUE_TOO_LARGE),
-            field='value',
-            subject=RefusalSubject(call=CallName.PUBLISH, target=None),
-            detail=f'stored value {ans.stored_bytes} bytes exceeds limit {ans.limit_bytes}',
-        )
+    wc.decode_ctx_publish_answer(m, v)
     return Ok(None)
 
 

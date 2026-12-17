@@ -434,6 +434,31 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
     assert skipped_val.node == 'n1'
 
 
+def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_time() -> None:
+    """A `released` node outcome decodes to `ChildStepReleased` with its child run and release time."""
+    from horsies import ChildStepReleased
+
+    tp = NodeOutcome[_NestedAddress, _PaymentDeclined] | ChildStepReleased
+    child = uuid.UUID(int=0x5EED)
+    released = decode_parsed(
+        {
+            'kind': 'released',
+            'code': 'CHILD_STEP_RELEASED',
+            'node_id': 'child',
+            'step_seq': 1,
+            'child_run': str(child),
+            'released_at': '2026-01-02T03:04:05.000006Z',
+        },
+        tp,
+        error_map=extract_error_classes(_PaymentDeclined),
+    )
+    assert released == ChildStepReleased(
+        child=WorkflowRunId(child), released_at=datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    )
+    with pytest.raises(horsies.HorsiesDefect):
+        decode_parsed({'kind': 'released', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
+
+
 def test_codec_declared_errors_extraction_and_round_trip() -> None:
     """`@horsies.error` classes extract into `error_map` and round-trip through `decode_error_outcome`."""
     err_map = extract_error_classes(_PaymentDeclined | _RateLimited | Never)

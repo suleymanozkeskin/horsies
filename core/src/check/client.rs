@@ -14,11 +14,12 @@
 use std::time::Duration;
 
 use crate::broker::client_family::ClientFamily;
+use crate::check::client_problem::ClientCheckProblem;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
-    BuiltBlueprint, CheckPassed, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
-    InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
+    BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
+    DurableBodyScan, InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
 };
 use crate::client::config::CheckedWorker;
 use crate::client::ClientConfig;
@@ -37,7 +38,20 @@ pub struct DefinitionInputs<'a> {
     /// The scan of the body of each durable function version.
     pub body_scans: &'a [DurableBodyScan],
     /// The problems of the checks that only the host can run.
-    pub host_problems: &'a [CheckProblem],
+    pub host_problems: &'a [ClientCheckProblem],
+}
+
+/// The host problems as the check lists them. `check` lists every one;
+/// `create` lists the ones that block it.
+fn listed_host_problems(
+    host_problems: &[ClientCheckProblem],
+    only_blocking: bool,
+) -> Vec<CheckProblem> {
+    host_problems
+        .iter()
+        .map(ClientCheckProblem::listed)
+        .filter(|problem| !only_blocking || problem.severity == CheckSeverity::Problem)
+        .collect()
 }
 
 /// The invalid answer of `problems`, or none when the list is empty. The list
@@ -53,8 +67,8 @@ fn invalid_config_of(problems: Vec<CheckProblem>) -> Option<InvalidConfig> {
 /// check reports those).
 fn wake_up_time_limit_of(worker: Option<&CheckedWorker>) -> WakeUpTimeLimit {
     match worker {
-        Some(CheckedWorker::Worker(manifest)) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
-            u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
+        Some(CheckedWorker::Worker(manifest)) => WakeUpTimeLimit::OfWorker(Duration::from_micros(
+            manifest.recovery.wake_up_time_limit_micros.0.get(),
         )),
         Some(CheckedWorker::NoWorker) | None => WakeUpTimeLimit::NoWorker,
     }
@@ -69,8 +83,8 @@ fn count_of(len: usize) -> u32 {
 ///
 /// Pure. Reads no file, no variable and no database.
 ///
-/// Errors: [`InvalidConfig`] with every problem, in the order of
-/// [`merge_problems`].
+/// Errors: [`InvalidConfig`] with every problem and every finding, in the
+/// order of [`merge_problems`].
 ///
 /// # Panics
 ///
@@ -85,7 +99,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         body_scans: input.body_scans,
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     });
-    let merged = merge_problems(core, input.host_problems.to_vec());
+    let merged = merge_problems(core, listed_host_problems(input.host_problems, false));
     match invalid_config_of(merged) {
         Some(invalid) => Err(invalid),
         None => Ok(CheckPassed {
@@ -105,7 +119,8 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
 /// Pure. Reads no file, no variable and no database.
 ///
 /// Errors: [`InvalidConfig`] with the problems of the config, of the
-/// definitions and of the host, in the order of [`merge_problems`].
+/// definitions and of the host, in the order of [`merge_problems`]. A
+/// finding of the host does not stop it.
 ///
 /// # Panics
 ///
@@ -131,7 +146,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         body_scans: &body_scans,
         wake_up_time_limit: wake_up_time_limit_of(built.worker.as_ref()),
     }));
-    let merged = merge_problems(problems, host_problems);
+    let merged = merge_problems(problems, listed_host_problems(&host_problems, true));
     if let Some(invalid) = invalid_config_of(merged) {
         return Err(invalid);
     }

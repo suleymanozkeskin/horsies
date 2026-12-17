@@ -24,8 +24,8 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::workflow_start::answered::Answered;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
-    LostReplyRepair, OperationFuture, StatementAccess,
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
@@ -109,7 +109,12 @@ pub(crate) fn lost_record(request: &WorkflowRerunRequest) -> Result<LostCallReco
     let new_run = RunId::Workflow(WorkflowRunId::new(request.command_id));
     let ids =
         BoundedRunIds::new(vec![new_run]).map_err(|refused| size_failure(&refused.to_string()))?;
-    Ok(LostCallRecord::new(CallName::Rerun, ids, text))
+    Ok(LostCallRecord::new(
+        CallName::Rerun,
+        ids,
+        text,
+        LostCallKeying::Unkeyed,
+    ))
 }
 
 impl sealed::Sealed for RerunWorkflowRun {}

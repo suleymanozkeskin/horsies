@@ -533,15 +533,6 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(alreadyEnded.endedAt.getTime(), Math.trunc(tsUs / 1_000));
     }
 
-    const sigEnded = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
-        run_key: { kind: "keyed", key: "k-1" },
-      }),
-    );
-
-    // v10: a signal to an ended run is RUN_ALREADY_ENDED (the end kind and time wait for the core).
-    assert.equal(sigEnded.kind, "RUN_ALREADY_ENDED");
-
     const sigReplied = refusalFromRecord(
       makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at_us: tsUs }),
     );

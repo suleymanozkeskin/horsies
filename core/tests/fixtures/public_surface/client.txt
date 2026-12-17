@@ -9,6 +9,7 @@ mod connected
 mod creating
 mod defaults
 mod faults
+mod give_up
 mod guards
 mod serve
 mod worker_settings
@@ -24,6 +25,7 @@ use AttemptHandle
 use AttemptTransport
 use BoundedRows
 use CLIENT_DEFAULTS
+use CallDefaults
 use CallerColumn
 use CallerResult
 use CallerRow
@@ -50,6 +52,8 @@ use DatabaseSettings
 use DurationSettingRefused
 use ExitDrain
 use FaultSeam
+use GiveUpAfter
+use GiveUpAfterRefused
 use GuardFacts
 use HeldFence
 use HostCallbackOnThread
@@ -85,9 +89,12 @@ use RelayCalls
 use RelayFuture
 use RelayLink
 use RelayOutcome
-use RelayPollEveryMs
+use RelayPollEveryMicros
 use RelayWakeManifest
 use Remembered
+use RepairCounts
+use RepairCountsSnapshot
+use RepairEvent
 use RowBound
 use RowShape
 use RunCreation

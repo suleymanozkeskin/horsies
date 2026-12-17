@@ -69,9 +69,16 @@ pub struct WorkflowDefaults {
     pub max_steps_per_segment: u32,
 }
 
+/// The defaults of the bound of one app call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallDefaults {
+    pub give_up_after: Duration,
+}
+
 /// Every default of the v9 configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientDefaults {
+    pub call: CallDefaults,
     pub database: DatabaseDefaults,
     pub cluster: ClusterDefaults,
     pub workflow_policy: WorkflowPolicyDefaults,
@@ -82,6 +89,9 @@ pub struct ClientDefaults {
 
 /// The defaults of the v9 configuration.
 pub const CLIENT_DEFAULTS: ClientDefaults = ClientDefaults {
+    call: CallDefaults {
+        give_up_after: Duration::from_secs(5),
+    },
     database: DatabaseDefaults {
         pool_size: 5,
         acquire_timeout: Duration::from_secs(30),

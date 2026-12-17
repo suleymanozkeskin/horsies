@@ -69,6 +69,7 @@ use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
+use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
@@ -334,9 +335,7 @@ pub(crate) struct MigrationLockWait(Duration);
 
 impl MigrationLockWait {
     fn within_bounds(wait: Duration) -> MigrationLockWait {
-        let millis = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-        let whole = Duration::from_millis(millis);
-        MigrationLockWait(whole.clamp(LOCK_WAIT_FLOOR, LOCK_WAIT_SERVER_MAXIMUM))
+        MigrationLockWait(wait.clamp(LOCK_WAIT_FLOOR, LOCK_WAIT_SERVER_MAXIMUM))
     }
 
     pub(crate) fn duration(self) -> Duration {
@@ -344,7 +343,7 @@ impl MigrationLockWait {
     }
 
     pub(crate) fn setting(self) -> String {
-        format!("{}ms", self.0.as_millis())
+        postgres_millis_setting(self.0)
     }
 }
 

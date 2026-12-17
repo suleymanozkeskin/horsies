@@ -34,7 +34,7 @@ pub type OperationFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Failure>
 
 /// One call of the public API as a typed value. Sealed: only the core
 /// implements it.
-pub trait CoreOperation: sealed::Sealed + Send + Sized + 'static {
+pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     /// The call name: the subject of a refusal, the key of a lost reply and
     /// of a crash point.
     const CALL: CallName;
@@ -45,6 +45,17 @@ pub trait CoreOperation: sealed::Sealed + Send + Sized + 'static {
 
     /// The success answer.
     type Answer: Send + 'static;
+
+    /// The answer of a progress write that failed or lost its reply: `Some`
+    /// for a call whose only job is to report progress (`attempt.output.write`,
+    /// `attempt.publish`), `None` for every other call.
+    ///
+    /// `dispatch` records the failure of such a call (a log record with the
+    /// subject and the cause) and answers this value: the failure of a
+    /// progress write never ends a run and gives the caller no outcome. A
+    /// refusal of class `InvalidCall` (a defect of the code) and a defect are
+    /// not recorded: they come back as they are.
+    const PROGRESS_WRITE_ANSWER: Option<fn() -> Self::Answer> = None;
 
     /// The run or the registered name that a refusal names.
     fn target(&self) -> SubjectTarget;

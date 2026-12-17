@@ -712,14 +712,6 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
       };
-    case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED":
-      // The core of this build names an ended run by this code and sends the end kind and time only when it has them.
-      return makeRunAlreadyEnded({
-        subject,
-        detail,
-        end: optionalRunEndKind(p, "end"),
-        endedAt: optionalDateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt"),
-      });
     case "ATTEMPT_LOST_CLAIM":
       return { kind: "DEFECT", wireCode: "ATTEMPT_LOST_CLAIM", subject, detail };
     case "OUTPUT_AFTER_LIMIT":

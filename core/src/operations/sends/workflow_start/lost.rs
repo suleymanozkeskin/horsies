@@ -14,7 +14,7 @@ use crate::broker::repeat::{
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RepeatOutcome, TextFormError,
 };
 use crate::catalog::InvalidCallCode;
-use crate::operations::{CallName, LostCallRecord, LostCallText};
+use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, NonEmptyRunIds, RefusalKind, RunId, RunsToReconcile,
     WorkflowRunId,
@@ -88,7 +88,8 @@ fn record_of(
             &refused.to_string(),
         )
     })?;
-    Ok(LostCallRecord::new(call, ids, text))
+    let keying = LostCallKeying::of_once_keys(starts.iter().map(|start| &start.once));
+    Ok(LostCallRecord::new(call, ids, text, keying))
 }
 
 /// The answer of a repeat of a call whose record is `record`, as the answer of

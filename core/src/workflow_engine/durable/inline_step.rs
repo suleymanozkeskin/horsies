@@ -2488,7 +2488,7 @@ mod lost_attempt_tests {
             ),
             (
                 count(1, 3),
-                br#"{"timeout_ms": 1000}"#.as_slice(),
+                br#"{"timeout_micros": 1000000}"#.as_slice(),
                 lost_shared,
                 LostAttemptRetry::Ends,
             ),

@@ -42,11 +42,11 @@ pub enum OperationalCode {
     /// A child workflow would pass the depth limit (32), so it did not start and its sub-workflow node failed.
     ChildGraphDepthLimitReached,
     /// This task held the event loop of its shared async child past the block limit, before its
-    /// `timeout_ms`. The worker killed the child; a retry (only when `retry_for` names this code)
+    /// `timeout_micros`. The worker killed the child; a retry (only when `retry_for` names this code)
     /// runs in an isolated child.
     TaskBlockedLoop,
     /// Another task held the event loop of this task's shared async child past the block limit, before
-    /// this task's `timeout_ms`. The worker killed the child. A retry runs only when `retry_for`
+    /// this task's `timeout_micros`. The worker killed the child. A retry runs only when `retry_for`
     /// names this code.
     NeighbourBlockedLoop,
     /// A RUNNING workflow has no node rows: its start did not finish. Recovery fails it with this code.

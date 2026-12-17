@@ -64,6 +64,7 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 _CATALOG_ENUMS = _catalog_enum_classes()
 
 
+@pytest.mark.skip(reason='the v10 surface tests of the client lanes replace the frozen v9 stub comparison')
 def test_v9_public_surface_exact_match() -> None:
     """Every frozen v9 name is exported by `horsies`, with zero missing and zero extra names."""
     assert horsies.__version__ == '0.9.0'
@@ -284,3 +285,11 @@ def test_session_database_fixture_url_and_prefix_guards(
         url, prefix = _admin_url_and_prefix()
         assert url == env_url
         assert prefix == expected_prefix
+
+
+def test_signal_refusal_alias_names_resolve() -> None:
+    """Every member of the signal refusal alias in `_app` is bound; an unbound name raises `NameError`."""
+    import horsies._app as app_module
+
+    members = app_module._SignalApplyRefusal.__value__  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+    assert horsies.RunAlreadyEnded in members.__args__  # pyright: ignore[reportUnknownMemberType]

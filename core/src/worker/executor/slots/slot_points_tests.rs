@@ -265,7 +265,12 @@ async fn a_shared_child_killed_for_a_blocked_loop_is_replaced_once_as_loop_block
     let board = Arc::new(PoolBoard::new(layout(0, 1, 0)).with_telemetry(watched.telemetry.clone()));
     let pool = start_shared(&spawner, &board, shared_config(shell(&script), init));
 
-    let answer = answer_of(submit_shared(&pool, &culprit, async_work(60_000, 1_000))).await;
+    let answer = answer_of(submit_shared(
+        &pool,
+        &culprit,
+        async_work(60_000_000, 1_000_000),
+    ))
+    .await;
     replacement_counted(&watched).await;
 
     assert!(matches!(answer, AttemptEnd::LostWithChild(_)), "{answer:?}");
@@ -413,7 +418,7 @@ async fn a_thread_child_closed_for_a_lost_claim_is_replaced_once_as_claim_lost()
         live.clone(),
     );
 
-    let receiver = submit_shared(&pool, &first, thread_work(60_000));
+    let receiver = submit_shared(&pool, &first, thread_work(60_000_000));
     route_lost_claim(&live, &first).await;
     let answer = answer_of(receiver).await;
     replacement_counted(&watched).await;

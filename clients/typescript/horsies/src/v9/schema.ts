@@ -26,6 +26,7 @@ import type {
   CodecRoot,
   DatabaseStepTaskDefinition,
   DeadlineCause,
+  ChildStepReleased,
   DeadlinePassed,
   EndJoinNotMet,
   ErrorDefinition,
@@ -654,6 +655,31 @@ function reviveNodeOutcome(
 
     // SAFETY: an unmet end join is a reason of the outcome of a graph run.
     return notCompleted(joinNotMet);
+  }
+
+  if (kind === "RELEASED") {
+    const childText = obj["child_run"];
+    const releasedAt = obj["released_at"];
+
+    if (typeof childText !== "string" || typeof releasedAt !== "string") {
+      throw new HorsiesDefect(
+        "h.nodeOutcome",
+        "core NodeOutcome JSON omits child_run / released_at on RELEASED",
+      );
+    }
+
+    const released: ChildStepReleased = {
+      kind: "CHILD_STEP_RELEASED",
+      code: "CHILD_STEP_RELEASED",
+      retry: "NEVER",
+      subject: endReasonSubject("WAIT"),
+      detail: "the parent run ended and released the child run of the step",
+      child: makeWorkflowRunIdFromWire(childText),
+      releasedAt: parseDateOpt(releasedAt),
+    };
+
+    // SAFETY: a released child step is a reason of the outcome of a child workflow node.
+    return notCompleted(released);
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {

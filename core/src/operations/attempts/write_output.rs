@@ -13,7 +13,7 @@
 use crate::broker::attempt_writes::write_attempt_output_chunk;
 use crate::broker::output_chunks::AppendOutputChunkRequest;
 use crate::client::Connected;
-use crate::operations::attempts::convert::output_answer;
+use crate::operations::attempts::convert::{acknowledged, output_answer};
 use crate::operations::attempts::facts::{AttemptRun, OutputChunk, OutputSeq};
 use crate::operations::attempts::refusals::WRITE_OUTPUT_REFUSALS;
 use crate::operations::attempts::scope::{queued_attempt, QueuedOnly};
@@ -49,6 +49,7 @@ impl CoreOperation for WriteOutput {
     const CALL: CallName = CallName::WriteOutput;
     const REFUSALS: &'static [RefusalCode] = WRITE_OUTPUT_REFUSALS;
     type Answer = ();
+    const PROGRESS_WRITE_ANSWER: Option<fn() -> ()> = Some(acknowledged);
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(self.run.run))

@@ -111,6 +111,25 @@ fn migration_lock_wait_clamps_to_server_bounds() {
     );
 }
 
+/// A lock wait with a part below one millisecond reaches PostgreSQL rounded
+/// UP to whole milliseconds, so the wait is never shorter than asked and a
+/// part below one millisecond never becomes `0ms` (no limit).
+#[test]
+fn a_lock_wait_with_a_part_below_one_millisecond_is_sent_rounded_up() {
+    for (wait, setting) in [
+        (Duration::from_micros(1), "1ms"),
+        (Duration::from_micros(1_000), "1ms"),
+        (Duration::from_micros(1_001), "2ms"),
+        (Duration::from_micros(250_400), "251ms"),
+    ] {
+        assert_eq!(
+            MigrationLockWait::within_bounds(wait).setting(),
+            setting,
+            "{wait:?}"
+        );
+    }
+}
+
 /// The bookkeeping of `rows`, recorded by `family`.
 fn bookkeeping(rows: Vec<StoredMigration>, family: RecordedFamily) -> Bookkeeping {
     Bookkeeping {

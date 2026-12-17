@@ -514,10 +514,10 @@ pub(super) async fn run_wake_up_turn(
 /// checked at its start, and the frame decode checks the same rules.
 fn hosted_of(frame: &WakeUpFrame, seat: WakeUpSeat, hosting: &BodyHosting) -> HostedWakeUp {
     let policy = match WakeUpPolicy::new(
-        Duration::from_millis(frame.wake_up_time_limit_ms),
-        Duration::from_millis(frame.wake_up_time_slice_ms),
-        Duration::from_millis(frame.wake_up_linger_ms),
-        Duration::from_millis(frame.cancel_grace_ms),
+        Duration::from_micros(frame.wake_up_time_limit_micros),
+        Duration::from_micros(frame.wake_up_time_slice_micros),
+        Duration::from_micros(frame.wake_up_linger_micros),
+        Duration::from_micros(frame.cancel_grace_micros),
         frame.wake_up_crash_limit,
     ) {
         Ok(policy) => policy,
@@ -972,10 +972,10 @@ mod tests {
             worker_id: 5,
             claim_generation: 3,
             began_at: chrono::Utc::now(),
-            wake_up_time_limit_ms: 30_000,
-            wake_up_time_slice_ms: 10_000,
-            wake_up_linger_ms: 2_000,
-            cancel_grace_ms: 1_000,
+            wake_up_time_limit_micros: 30_000_000,
+            wake_up_time_slice_micros: 10_000_000,
+            wake_up_linger_micros: 2_000_000,
+            cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
             trace: crate::events::RunTrace::NoCarrier,
         }

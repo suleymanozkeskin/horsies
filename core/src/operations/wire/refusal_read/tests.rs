@@ -144,3 +144,97 @@ fn a_record_without_its_detail_is_unreadable() {
     assert_eq!(shape.cause, ShapeCause::MemberMissing);
     assert!(shape.path.ends_with(".detail"), "{}", shape.path);
 }
+
+/// A caller transaction that is aborted already, written in every client
+/// family, reads back as the refusal that was written, and its cause names
+/// the code of the flat catalog.
+#[test]
+fn the_cause_transaction_already_aborted_reads_back_as_written() {
+    use crate::refusal::CallerStatementCause;
+    let kind = RefusalKind::CallerTransactionFailed {
+        cause: CallerStatementCause::TransactionAlreadyAborted,
+    };
+    for family in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        let refusal = Refusal::new(kind.clone(), subject(), RefusalDetail::new("the detail"));
+        let record = refusal_record(&refusal, family);
+        assert_eq!(
+            record["cause"],
+            json!({"class": "CallerTransaction", "code": "TRANSACTION_ALREADY_ABORTED"})
+        );
+        assert_eq!(read_refusal(&record), Ok(refusal), "{family:?}");
+    }
+}
+
+/// A cause of the class `CallerTransaction` with a code that is not
+/// `TRANSACTION_ALREADY_ABORTED` is unreadable.
+#[test]
+fn a_caller_transaction_cause_with_another_code_is_unreadable() {
+    use crate::refusal::CallerStatementCause;
+    let kind = RefusalKind::CallerTransactionFailed {
+        cause: CallerStatementCause::TransactionAlreadyAborted,
+    };
+    let refusal = Refusal::new(kind, subject(), RefusalDetail::new("the detail"));
+    let mut record = refusal_record(&refusal, ClientFamily::Python);
+    record["cause"]["code"] = json!("DATABASE_UNREACHABLE");
+    assert!(read_refusal(&record).is_err());
+}
+
+/// The record of an `OutcomeUnknown` carries the retry condition of its keying,
+/// and reads back with the keying that wrote it.
+#[test]
+fn an_outcome_unknown_record_carries_the_retry_of_its_keying_and_reads_back() {
+    use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
+    use crate::refusal::BoundedRunIds;
+    for (keying, retry) in [
+        (LostCallKeying::Keyed, "SAME_CALL_AGAIN"),
+        (LostCallKeying::Unkeyed, "ONLY_AS_REPEAT"),
+    ] {
+        let lost_call = LostCallRecord::new(
+            CallName::Send,
+            BoundedRunIds::new(vec![RunId::Task(TaskRunId::new(uuid::Uuid::nil()))])
+                .expect("one id"),
+            LostCallText::new("text".to_owned()).expect("a short text"),
+            keying,
+        );
+        let refusal = Refusal::new(
+            RefusalKind::OutcomeUnknown { lost_call },
+            subject(),
+            RefusalDetail::new("the detail"),
+        );
+        let record = refusal_record(&refusal, ClientFamily::Python);
+        assert_eq!(record["retry"], retry);
+        assert_eq!(read_refusal(&record), Ok(refusal));
+    }
+}
+
+/// A lost call record without its keying is a shape failure at the keying.
+#[test]
+fn an_outcome_unknown_record_without_its_keying_is_unreadable() {
+    use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
+    use crate::refusal::BoundedRunIds;
+    let lost_call = LostCallRecord::new(
+        CallName::Send,
+        BoundedRunIds::new(Vec::new()).expect("no ids"),
+        LostCallText::new("text".to_owned()).expect("a short text"),
+        LostCallKeying::Unkeyed,
+    );
+    let refusal = Refusal::new(
+        RefusalKind::OutcomeUnknown { lost_call },
+        subject(),
+        RefusalDetail::new("the detail"),
+    );
+    let mut record = refusal_record(&refusal, ClientFamily::Python);
+    record["lost_call"]
+        .as_object_mut()
+        .expect("the lost call is an object")
+        .remove("keying");
+    let Err(RefusalRecordUnreadable::Shape(shape)) = read_refusal(&record) else {
+        panic!("a missing keying is a shape failure");
+    };
+    assert_eq!(shape.cause, ShapeCause::MemberMissing);
+    assert!(shape.path.ends_with(".keying"), "{}", shape.path);
+}

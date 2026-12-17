@@ -31,7 +31,7 @@ use crate::core::config::payload::PayloadPolicy;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::{ProcessId, ResultEnvelopeText, TaskTimeoutMs};
+use crate::worker::executor::protocol::{ProcessId, ResultEnvelopeText, TaskTimeoutMicros};
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame};
 use crate::worker::retry::read_stored_options;
 
@@ -60,7 +60,7 @@ fn reported_envelope(claimed: &ClaimedTask, text: &str) -> AttemptEnd {
 
 pub(super) fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: TaskTimeoutMs::new(1_000).expect("1 s is a valid task timeout"),
+        timeout: TaskTimeoutMicros::new(1_000_000).expect("1 s is a valid task timeout"),
         retry,
         cancel,
         seen: TimeoutSeen::AtKill,
@@ -158,7 +158,7 @@ fn a_timeout_reads_as_task_timeout_with_its_text_for_every_cancel() {
                 seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
                 exit_facts: None,
                 error_code: "TASK_TIMEOUT".to_owned(),
-                error_message: "Task timed out after 1000 ms".to_owned(),
+                error_message: "Task timed out after 1000000 microseconds".to_owned(),
                 error_data: None,
                 retry_delay: None,
                 retry_placement: RetryPlacement::Isolated,

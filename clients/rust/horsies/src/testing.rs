@@ -233,7 +233,12 @@ async fn create_runtime(request: CreateTestRuntime) -> Result<TestRuntime, TestR
         compiled.definitions,
         compiled.parts,
     );
-    inputs.host_problems = compiled.problems;
+    if !compiled.refusals.is_empty() {
+        return Err(TestRuntimeError::InvalidConfig(
+            crate::checks::invalid_config_of(&compiled.refusals),
+        ));
+    }
+    inputs.host_problems = compiled.client_problems;
     inputs.task_checks = compiled.task_checks;
     inputs.blueprints = compiled.blueprints;
     inputs.queues = definitions
