@@ -406,7 +406,7 @@ pub enum LostCall {
 /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
 /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
 pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    unimplemented!("API v10 design crate")
+    crate::lost_parse::parse_lost_encoded(text)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -467,6 +467,13 @@ macro_rules! deferred_call {
         }
 
         impl<$($param),+> held_call_seal::Sealed for $name<$($param),+> {}
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The held call of the text that the core gave for it.
+            pub(crate) fn of_text(id: String) -> Self {
+                Self { id, types: PhantomData }
+            }
+        }
     };
 }
 
@@ -566,7 +573,10 @@ pub enum EncodedWorkflowRunRef {
 impl EncodedWorkflowRunRef {
     /// The id of the run, whatever its form.
     pub fn id(&self) -> &WorkflowRunId {
-        unimplemented!("API v10 design crate")
+        match self {
+            EncodedWorkflowRunRef::DurableFunction(run) => run.id(),
+            EncodedWorkflowRunRef::Graph(run) => run.id(),
+        }
     }
 }
 
@@ -594,7 +604,21 @@ impl DeferredCall {
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
-        unimplemented!("API v10 design crate")
+        if let Err(error) = horsies_core::operations::caller::DeferredCallRecord::parse(text) {
+            return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
+                Ok(narrow) => Err(narrow),
+                Err(other) => crate::link::defect(
+                    "parse".to_owned(),
+                    format!("the core refused a held call text with the code {:?}, which parse does not list", other.code),
+                ),
+            };
+        }
+        // WAITS FOR CORE (the verb of a held call text): the stored text names the kind of the command but not
+        // whether the call was keyed or unkeyed, so the closed union of held verbs cannot be chosen from it.
+        crate::link::defect(
+            "parse".to_owned(),
+            "a valid held call text names no keyed or unkeyed verb yet (waits for the core)".to_owned(),
+        )
     }
 }
 

@@ -170,6 +170,9 @@ macro_rules! reason_set {
 mod blocking_forms;
 mod bodies;
 mod calls;
+mod caller_calls;
+mod caller_adapter;
+mod step_connection;
 mod checks;
 mod child;
 mod client;
@@ -183,6 +186,7 @@ mod events_map;
 mod graph;
 mod graph_build;
 mod link;
+mod lost_parse;
 mod commands;
 mod reads;
 mod state_map;

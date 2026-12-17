@@ -304,7 +304,7 @@ pub trait RunRef:
     /// The reasons of `NotRerun` of a `repeat` of a lost rerun.
     type RepeatRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of an unkeyed rerun in a caller transaction (written in it).
-    type TransactionRerunReason: Reason;
+    type TransactionRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `ChangeOf::end` of this run (a task run can run inside a wake-up).
     type ChangeOfEndReason: Reason;
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.

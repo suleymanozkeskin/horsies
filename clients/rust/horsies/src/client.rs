@@ -20,7 +20,8 @@ use crate::definitions::{
 use crate::run_ops::IntoStepAddress;
 use crate::outcomes::{
     EncodedWorkflowRunRef, DeferredSendKeyed, DeferredSendBatchKeyed, DeferredStartKeyed, DeferredStartBatchKeyed,
-    DeferredRerunKeyed, HeldCall,
+    DeferredRerunKeyed, HeldCall, DeferredSend, DeferredSendBatch, DeferredStart, DeferredStartBatch, DeferredSignal,
+    DeferredSignalOrStart, DeferredRerun,
     BatchSendError, BatchSent, BatchSentOnCommit, BatchStartError, BatchStarted, CallAnswer, CallAnswerError,
     CommandApplied, CommandError, EndHooksAnswer, EndRequestAnswer, FeedReadError, FireAnswer,
     FireError, KeyedRerun, KeyedSent, KeyedStarted, LiveCheckAnswer, MaxOpenChanged, OutputWaitAnswer,
@@ -887,15 +888,27 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
 /// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.
 #[derive(Debug)]
 pub struct StepConnection {
-    _private: (),
+    requests: crate::step_connection::StepRequests,
+}
+
+impl StepConnection {
+    /// The connection that serves its statements and caller calls through `requests`.
+    pub(crate) fn of_requests(requests: crate::step_connection::StepRequests) -> StepConnection {
+        StepConnection { requests }
+    }
+
+    /// The channel of the service loop of this step.
+    pub(crate) fn requests(&self) -> &crate::step_connection::StepRequests {
+        &self.requests
+    }
 }
 
 impl CallerConnection for StepConnection {
     async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        self.requests.execute_statement(statement, params).await
     }
     async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API v10 design crate")
+        self.requests.query_statement(statement, params).await
     }
 }
 
@@ -924,6 +937,39 @@ impl<C> ConnectionRef<'_, C> {
 /// transaction commits or rolls back, and the borrow ends at the last call.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
     connection: ConnectionRef<'c, C>,
+    route: TransactionRoute,
+}
+
+/// Where the caller operations of a [`CallerTransaction`] run.
+pub(crate) enum TransactionRoute {
+    /// On the caller's connection, through the link of the client.
+    Client(Arc<ClientShared>),
+    /// On the transaction of a database step, through the service loop of the step.
+    Step { specs: Arc<CallSpecs>, requests: crate::step_connection::StepRequests },
+}
+
+impl<C: CallerConnection> CallerTransaction<'_, C> {
+    /// The route of the next call: the caller's connection or the transaction of the step.
+    fn route(&mut self) -> crate::caller_calls::Route<'_, C> {
+        match &self.route {
+            TransactionRoute::Client(shared) => {
+                crate::caller_calls::Route::Client { shared, connection: self.connection.get() }
+            }
+            TransactionRoute::Step { specs, requests } => crate::caller_calls::Route::Step { specs, requests },
+        }
+    }
+}
+
+impl<'c> CallerTransaction<'c, StepConnection> {
+    /// The transaction of a database step body: its calls run on the transaction of the step, which commits or rolls
+    /// back with the step. `connection` is the connection of the step.
+    pub(crate) fn of_step(specs: Arc<CallSpecs>, connection: StepConnection) -> CallerTransaction<'c, StepConnection> {
+        let requests = connection.requests().clone();
+        CallerTransaction {
+            connection: ConnectionRef::Owned(connection),
+            route: TransactionRoute::Step { specs, requests },
+        }
+    }
 }
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
@@ -935,50 +981,62 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
-        unimplemented!("API v10 design crate")
+        let run = crate::caller_calls::send_written::<C, In, T, E, TransactionSendReason>(&mut self.route(), &call).await?;
+        Ok(SentOnCommit { run })
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
-        unimplemented!("API v10 design crate")
+        let (run, text) = crate::caller_calls::send_held::<C, In, T, E, TransactionKeyedSendReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &call, Some(&key)).await?;
+        Ok(SendHeld { run, call: DeferredSendKeyed::of_text(text) })
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        unimplemented!("API v10 design crate")
+        let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
+        let runs = crate::caller_calls::send_batch_written::<C, In, T, E, TransactionBatchSendReason>(&mut self.route(), &items).await?;
+        Ok(BatchSentOnCommit { runs })
     }
     /// 1 to 1,000 keyed sends, held.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
-        unimplemented!("API v10 design crate")
+        let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = items.iter().map(|(call, key)| (call, Some(key))).collect();
+        let (runs, text) = crate::caller_calls::send_batch_held::<C, In, T, E, TransactionKeyedBatchSendReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &refs).await?;
+        Ok(SendBatchHeld { runs, call: DeferredSendBatchKeyed::of_text(text) })
     }
     pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        unimplemented!("API v10 design crate")
+        let (run, text) = crate::caller_calls::start_held::<C, S, TransactionStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &call, None).await?;
+        Ok(StartHeld { run, call: DeferredStart::of_text(text) })
     }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        unimplemented!("API v10 design crate")
+        let (run, text) = crate::caller_calls::start_held::<C, S, TransactionKeyedStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &call, Some(&key)).await?;
+        Ok(StartHeld { run, call: DeferredStartKeyed::of_text(text) })
     }
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
-        unimplemented!("API v10 design crate")
+        let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
+        let (runs, text) = crate::caller_calls::start_batch_held::<C, S, TransactionBatchStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &items).await?;
+        Ok(StartBatchHeld { runs, call: DeferredStartBatch::of_text(text) })
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
-        unimplemented!("API v10 design crate")
+        let refs: Vec<(&S, Option<&Once>)> = items.iter().map(|(call, key)| (call, Some(key))).collect();
+        let (runs, text) = crate::caller_calls::start_batch_held::<C, S, TransactionBatchStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &refs).await?;
+        Ok(StartBatchHeld { runs, call: DeferredStartBatchKeyed::of_text(text) })
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
@@ -987,7 +1045,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
-        unimplemented!("API v10 design crate")
+        let text = crate::caller_calls::signal_held::<C, W, P, R, K, TransactionSignalReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, run, signal).await?;
+        Ok(SignalHeld { call: DeferredSignal::of_text(text) })
     }
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -995,11 +1054,13 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
-        unimplemented!("API v10 design crate")
+        let (run, text) = crate::caller_calls::signal_or_start_held::<C, S, P, R, K, TransactionSignalOrStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &call, &key, signal).await?;
+        Ok(SignalOrStartHeld { run, call: DeferredSignalOrStart::of_text(text) })
     }
     /// An unkeyed rerun, written in the transaction.
     pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API v10 design crate")
+        let run = crate::caller_calls::rerun_written::<C, R, R::TransactionRerunReason>(&mut self.route(), source, reason).await?;
+        Ok(RerunOnCommit { run })
     }
     /// A keyed rerun, held.
     pub async fn rerun_keyed<R: RunRef>(
@@ -1008,7 +1069,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
-        unimplemented!("API v10 design crate")
+        let (run, text) = crate::caller_calls::rerun_held::<C, R, TransactionKeyedRerunReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, source, Some(&key), reason).await?;
+        Ok(RerunHeld { run, call: DeferredRerunKeyed::of_text(text) })
     }
 }
 
@@ -1016,6 +1078,19 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
 /// and is held: horsies relays it after the commit. Nothing is written when the caller rolls back.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: ConnectionRef<'c, C>,
+    shared: Arc<ClientShared>,
+    app_database: String,
+}
+
+impl<C: CallerConnection> OutboxTransaction<'_, C> {
+    fn route(&mut self) -> crate::caller_calls::Route<'_, C> {
+        crate::caller_calls::Route::Client { shared: &self.shared, connection: self.connection.get() }
+    }
+}
+
+/// The database of an outbox transaction as the caller operations of the core name it.
+fn app_database_wire(name: &str) -> horsies_core::operations::wire::families::caller::database::CallerDatabaseWire {
+    horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(name.to_owned())
 }
 
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
@@ -1027,55 +1102,77 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::send_held::<C, In, T, E, OutboxCallReason>(&mut self.route(), database, &call, None).await?;
+        Ok(SendHeld { run, call: DeferredSend::of_text(text) })
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::send_held::<C, In, T, E, OutboxCallReason>(&mut self.route(), database, &call, Some(&key)).await?;
+        Ok(SendHeld { run, call: DeferredSendKeyed::of_text(text) })
     }
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
+        let (runs, text) = crate::caller_calls::send_batch_held::<C, In, T, E, OutboxBatchReason>(&mut self.route(), database, &items).await?;
+        Ok(SendBatchHeld { runs, call: DeferredSendBatch::of_text(text) })
     }
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = items.iter().map(|(call, key)| (call, Some(key))).collect();
+        let (runs, text) = crate::caller_calls::send_batch_held::<C, In, T, E, OutboxBatchReason>(&mut self.route(), database, &refs).await?;
+        Ok(SendBatchHeld { runs, call: DeferredSendBatchKeyed::of_text(text) })
     }
     pub async fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::start_held::<C, S, OutboxCallReason>(&mut self.route(), database, &call, None).await?;
+        Ok(StartHeld { run, call: DeferredStart::of_text(text) })
     }
     pub async fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::start_held::<C, S, OutboxCallReason>(&mut self.route(), database, &call, Some(&key)).await?;
+        Ok(StartHeld { run, call: DeferredStartKeyed::of_text(text) })
     }
     pub async fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
+        let (runs, text) = crate::caller_calls::start_batch_held::<C, S, OutboxBatchReason>(&mut self.route(), database, &items).await?;
+        Ok(StartBatchHeld { runs, call: DeferredStartBatch::of_text(text) })
     }
     pub async fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let refs: Vec<(&S, Option<&Once>)> = items.iter().map(|(call, key)| (call, Some(key))).collect();
+        let (runs, text) = crate::caller_calls::start_batch_held::<C, S, OutboxBatchReason>(&mut self.route(), database, &refs).await?;
+        Ok(StartBatchHeld { runs, call: DeferredStartBatchKeyed::of_text(text) })
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let text = crate::caller_calls::signal_held::<C, W, P, R, K, OutboxCallReason>(&mut self.route(), database, run, signal).await?;
+        Ok(SignalHeld { call: DeferredSignal::of_text(text) })
     }
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -1083,10 +1180,14 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::signal_or_start_held::<C, S, P, R, K, OutboxCallReason>(&mut self.route(), database, &call, &key, signal).await?;
+        Ok(SignalOrStartHeld { run, call: DeferredSignalOrStart::of_text(text) })
     }
     pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::rerun_held::<C, R, OutboxCallReason>(&mut self.route(), database, source, None, reason).await?;
+        Ok(RerunHeld { run, call: DeferredRerun::of_text(text) })
     }
     pub async fn rerun_keyed<R: RunRef>(
         &mut self,
@@ -1094,7 +1195,9 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
-        unimplemented!("API v10 design crate")
+        let database = app_database_wire(&self.app_database);
+        let (run, text) = crate::caller_calls::rerun_held::<C, R, OutboxCallReason>(&mut self.route(), database, source, Some(&key), reason).await?;
+        Ok(RerunHeld { run, call: DeferredRerunKeyed::of_text(text) })
     }
 }
 
@@ -1505,37 +1608,6 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         Client::create_in_form(definitions, &config, horsies_core::client::CallForm::Async)
     }
-    /// The client of `definitions` and `config`, whose calls have the form `form`.
-    pub(crate) fn create_in_form(
-        definitions: Definitions,
-        config: &Config,
-        form: horsies_core::client::CallForm,
-    ) -> Result<Client, InvalidConfig> {
-        let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
-        let checked = crate::checks::check_config(definitions.registry(), config)?;
-        let core = Arc::new(horsies_core::client::ClientCore::create(checked));
-        let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs();
-        Ok(Client::over(Arc::new(ClientShared {
-            link: Link::new(core, form),
-            registry,
-            specs,
-            host: Arc::new(HostState::new(pending_child)),
-            give_up_after: None,
-        })))
-    }
-
-    /// The client over `shared`, with its sub-surfaces.
-    pub(crate) fn over(shared: Arc<ClientShared>) -> Client {
-        Client {
-            schedules: Schedules { shared: Arc::clone(&shared) },
-            queues: Queues { shared: Arc::clone(&shared) },
-            limits: Limits { shared: Arc::clone(&shared) },
-            feed: Feed { shared: Arc::clone(&shared) },
-            ops: Ops { shared: Arc::clone(&shared) },
-            shared,
-        }
-    }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
     /// cannot wait for I/O).
     pub async fn close(self) {
@@ -1554,11 +1626,6 @@ impl Client {
             host: Arc::clone(&self.shared.host),
             give_up_after: Some(bound),
         }))
-    }
-    /// The runner of this client's calls: the one place that the app calls of a client, a no-wait app and a recorded
-    /// call of a workflow context share.
-    pub(crate) fn runner(&self) -> crate::link::CallRunner {
-        crate::link::CallRunner::client(self.shared.link.clone())
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -1580,7 +1647,7 @@ impl Client {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
-        crate::calls::send(self, call).await
+        crate::calls::send(&self.runner(), &self.shared.specs, call).await
     }
     /// Sends one task run guarded by an idempotency key.
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -1588,7 +1655,7 @@ impl Client {
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
-        crate::calls::send_keyed(self, call, key).await
+        crate::calls::send_keyed(&self.runner(), &self.shared.specs, call, key).await
     }
     /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -1606,7 +1673,7 @@ impl Client {
     }
     /// Starts one workflow run (a durable function or a graph).
     pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
-        crate::calls::start(self, call).await
+        crate::calls::start(&self.runner(), &self.shared.specs, call).await
     }
     /// Starts one workflow run guarded by an idempotency key.
     pub async fn start_keyed<S: StartCall>(
@@ -1614,7 +1681,7 @@ impl Client {
         call: S,
         key: Once,
     ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
-        crate::calls::start_keyed(self, call, key).await
+        crate::calls::start_keyed(&self.runner(), &self.shared.specs, call, key).await
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
@@ -1633,7 +1700,7 @@ impl Client {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
-        crate::calls::signal(self, run, signal).await
+        crate::calls::signal(&self.runner(), run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1642,7 +1709,7 @@ impl Client {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
-        crate::calls::signal_or_start(self, call, key, signal).await
+        crate::calls::signal_or_start(&self.runner(), &self.shared.specs, call, key, signal).await
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
     pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<Rerun<R>, RerunError<R, R::RerunReason>> {
@@ -1675,19 +1742,7 @@ impl Client {
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
     pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
-    }
-    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
-    pub(crate) fn transaction_owned<'c, C: CallerConnection>(&self, connection: C) -> CallerTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
-    }
-    /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
-    pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
-        &self,
-        connection: C,
-        app_database: &str,
-    ) -> OutboxTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        CallerTransaction { connection: ConnectionRef::Borrowed(connection), route: TransactionRoute::Client(Arc::clone(&self.shared)) }
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
     /// No I/O.
@@ -1696,14 +1751,18 @@ impl Client {
         connection: &'c mut C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
+        OutboxTransaction {
+            connection: ConnectionRef::Borrowed(connection),
+            shared: Arc::clone(&self.shared),
+            app_database: app_database.to_owned(),
+        }
     }
     /// Reads the answer of the apply of a held call (`held.call`).
     pub async fn call_answer<D: HeldCall>(
         &self,
         call: &D,
     ) -> Result<CallAnswer<D::Answer>, CallAnswerError<D::Failure>> {
-        unimplemented!("API v10 design crate")
+        crate::caller_calls::call_answer(&self.shared.link, call).await
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
     pub async fn wait<R: RunRef>(
@@ -1874,6 +1933,63 @@ impl Client {
     /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
     pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
         crate::calls::serve(self).await
+    }
+}
+
+// The internal constructors of the client. They sit in a second block so that the generator of the blocking forms
+// (`scripts/gen_blocking.py`), which copies the first block, does not copy them.
+impl Client {
+    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
+    pub(crate) fn transaction_owned<'c, C: CallerConnection>(&self, connection: C) -> CallerTransaction<'c, C> {
+        CallerTransaction { connection: ConnectionRef::Owned(connection), route: TransactionRoute::Client(Arc::clone(&self.shared)) }
+    }
+    /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
+    pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
+        &self,
+        connection: C,
+        app_database: &str,
+    ) -> OutboxTransaction<'c, C> {
+        OutboxTransaction {
+            connection: ConnectionRef::Owned(connection),
+            shared: Arc::clone(&self.shared),
+            app_database: app_database.to_owned(),
+        }
+    }
+    /// The client of `definitions` and `config`, whose calls have the form `form`.
+    pub(crate) fn create_in_form(
+        definitions: Definitions,
+        config: &Config,
+        form: horsies_core::client::CallForm,
+    ) -> Result<Client, InvalidConfig> {
+        let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
+        let checked = crate::checks::check_config(definitions.registry(), config)?;
+        let core = Arc::new(horsies_core::client::ClientCore::create(checked));
+        let registry = Arc::new(definitions.into_registry());
+        let specs = registry.call_specs();
+        Ok(Client::over(Arc::new(ClientShared {
+            link: Link::new(core, form),
+            registry,
+            specs,
+            host: Arc::new(HostState::new(pending_child)),
+            give_up_after: None,
+        })))
+    }
+
+    /// The client over `shared`, with its sub-surfaces.
+    pub(crate) fn over(shared: Arc<ClientShared>) -> Client {
+        Client {
+            schedules: Schedules { shared: Arc::clone(&shared) },
+            queues: Queues { shared: Arc::clone(&shared) },
+            limits: Limits { shared: Arc::clone(&shared) },
+            feed: Feed { shared: Arc::clone(&shared) },
+            ops: Ops { shared: Arc::clone(&shared) },
+            shared,
+        }
+    }
+    /// The runner of this client's calls: the one place that the app calls of a client, a no-wait app and a recorded
+    /// call of a workflow context share.
+    pub(crate) fn runner(&self) -> crate::link::CallRunner {
+        crate::link::CallRunner::client(self.shared.link.clone())
     }
 }
 

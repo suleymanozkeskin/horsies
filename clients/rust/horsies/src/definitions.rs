@@ -823,7 +823,7 @@ pub trait Task: Sized + Send + Sync + 'static {
     }
     /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
     fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        crate::lost_parse::parse_lost_task_send(Self::NAME, text)
     }
 }
 
@@ -848,7 +848,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         DefinitionRef::of_task(Self::NAME)
     }
     fn parse_lost_send(text: &str) -> Result<MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        crate::lost_parse::parse_lost_task_send(Self::NAME, text)
     }
 }
 
@@ -1129,7 +1129,7 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     fn parse_lost_start(
         text: &str,
     ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        crate::lost_parse::parse_lost_durable_start(Self::NAME, Self::VERSION, text)
     }
 }
 
@@ -1157,7 +1157,7 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     fn parse_lost_start(
         text: &str,
     ) -> Result<MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        crate::lost_parse::parse_lost_durable_start(Self::NAME, Self::VERSION, text)
     }
 }
 
@@ -1426,7 +1426,7 @@ pub trait Graph: Sized + Send + Sync + 'static {
     }
     /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
     fn parse_lost_start(text: &str) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>> {
-        unimplemented!("API v10 design crate")
+        crate::lost_parse::parse_lost_graph_start(Self::NAME, Self::VERSION, text)
     }
 }
 
