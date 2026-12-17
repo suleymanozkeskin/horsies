@@ -1117,13 +1117,13 @@ export function createSchedules(
       }
 
       const deadlineAfterMicros =
-        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter);
+        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
 
       if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
           "NOT_CREATED",
-          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", deadlineAfterMicros.message, "deadlineAfter") },
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
           ledger,
           "schedules.create",
         ) as never;
@@ -1201,13 +1201,13 @@ export function createSchedules(
       }
 
       const deadlineAfterMicros =
-        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter);
+        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
 
       if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
           "NOT_APPLIED",
-          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", deadlineAfterMicros.message, "deadlineAfter") },
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
           ledger,
           "schedules.change",
         ) as never;
@@ -1609,11 +1609,11 @@ function encodeFeedStart(start: FeedStart | FeedPosition): RegisterFeedReaderReq
 export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed {
   return {
     async register(name, options) {
-      const maxLag = wholeMicrosOrRefusal(options.maxLag);
+      const maxLag = wholeMicrosOrRefusal(options.maxLag, "maxLag");
 
       if (maxLag instanceof DurationNotWholeMicroseconds) {
         return failedOutcome(
-          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REGISTER_FEED_READER", maxLag.message, "maxLag"),
+          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REGISTER_FEED_READER", maxLag.message, maxLag.field),
           "NOT_REGISTERED",
           "MAYBE_REGISTERED",
           ledger,
@@ -1665,11 +1665,11 @@ export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed 
     },
 
     async read(name, options) {
-      const maxWait = wholeMicrosOrRefusal(options.maxWait);
+      const maxWait = wholeMicrosOrRefusal(options.maxWait, "maxWait");
 
       if (maxWait instanceof DurationNotWholeMicroseconds) {
         return failedOutcome(
-          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "READ_FEED", maxWait.message, "maxWait"),
+          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "READ_FEED", maxWait.message, maxWait.field),
           "NOT_READ",
           "MAYBE_READ",
           ledger,

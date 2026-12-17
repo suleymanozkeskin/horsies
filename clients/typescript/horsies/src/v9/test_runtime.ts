@@ -171,7 +171,7 @@ function buildTestRuntimeInstance(
 
   const clock: TestClock = {
     async advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>> {
-      const call = encodeTestClockAdvance(durationToMicros(by));
+      const call = encodeTestClockAdvance(durationToMicros(by, "by"));
 
       const reply = await unwrapAsync("TestClock.advance", () =>
         nativeRt.runWire(call.meta, call.values),

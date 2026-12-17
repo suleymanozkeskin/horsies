@@ -32,15 +32,11 @@ import type {
 } from "./definitions.ts";
 import type {
   AnyErrorDefinition,
-  AppDatabase,
   Cluster,
   Database,
   Definitions,
   Duration,
-  Scheduler,
-  Telemetry,
   ValueCodec,
-  Worker,
 } from "./types.ts";
 
 const US_PER_SECOND = 1_000_000;
@@ -55,12 +51,12 @@ export interface SerializedDefinitions {
   readonly registeredGraphKeys: readonly string[];
 }
 
-function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number): number {
-  return value !== undefined ? durationToMicros(value) : defaultSeconds * US_PER_SECOND;
+function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number, field: string): number {
+  return value !== undefined ? durationToMicros(value, field) : defaultSeconds * US_PER_SECOND;
 }
 
-function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number): number {
-  const secs = value !== undefined ? Math.trunc(durationToMicros(value) / US_PER_SECOND) : defaultSeconds;
+function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number, field: string): number {
+  const secs = value !== undefined ? Math.trunc(durationToMicros(value, field) / US_PER_SECOND) : defaultSeconds;
 
   return Math.max(1, Math.trunc(secs / SECONDS_PER_DAY));
 }
@@ -114,7 +110,7 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
       max_retries: retry._maxRetries,
       jitter_pct: retry._jitterPct,
       retry_for: strings,
-      intervals_us: (retry._intervals ?? []).map(durationToMicros),
+      intervals_us: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
       base_us: null,
       max_delay_us: null,
     };
@@ -126,8 +122,8 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
     jitter_pct: retry._jitterPct,
     retry_for: strings,
     intervals_us: null,
-    base_us: retry._base !== undefined ? durationToMicros(retry._base) : 1_000_000,
-    max_delay_us: retry._maxDelay !== undefined ? durationToMicros(retry._maxDelay) : null,
+    base_us: retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : 1_000_000,
+    max_delay_us: retry._maxDelay !== undefined ? durationToMicros(retry._maxDelay, "retry.maxDelay") : null,
   };
 }
 
@@ -136,7 +132,7 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
     return {
       kind: "TASK",
       task_name: hook._taskName ?? "",
-      deadline_us: hook._deadline !== undefined ? durationToMicros(hook._deadline) : null,
+      deadline_us: hook._deadline !== undefined ? durationToMicros(hook._deadline, "endHooks.deadline") : null,
     };
   }
 
@@ -165,17 +161,11 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
       cap !== undefined && cap._limit !== null
         ? { limit: cap._limit, stripes: cap._stripes ?? null }
         : null,
-    worker_snapshot_days: durationDaysOrDefault(
-      cluster?.workerSnapshots,
-      CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds,
+    worker_snapshot_days: durationDaysOrDefault(cluster?.workerSnapshots, CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds, "cluster.workerSnapshots",
     ),
-    incident_record_days: durationDaysOrDefault(
-      cluster?.incidentRecords,
-      CLIENT_DEFAULTS.cluster.incidentRecordsSeconds,
+    incident_record_days: durationDaysOrDefault(cluster?.incidentRecords, CLIENT_DEFAULTS.cluster.incidentRecordsSeconds, "cluster.incidentRecords",
     ),
-    request_record_days: durationDaysOrDefault(
-      cluster?.repeatRecords,
-      CLIENT_DEFAULTS.cluster.repeatRecordsSeconds,
+    request_record_days: durationDaysOrDefault(cluster?.repeatRecords, CLIENT_DEFAULTS.cluster.repeatRecordsSeconds, "cluster.repeatRecords",
     ),
     batches_at_once: cluster?.batchesAtOnce ?? CLIENT_DEFAULTS.cluster.batchesAtOnce,
     lock_entries_for_other_apps:
@@ -250,7 +240,7 @@ export function serializeDefinitions(
       name: limit.name,
       initial_max_open: limit._initialMaxOpen,
       place_reuse_after_us:
-        limit._placeReuseAfter !== undefined ? durationToMicros(limit._placeReuseAfter) : null,
+        limit._placeReuseAfter !== undefined ? durationToMicros(limit._placeReuseAfter, "runLimit.placeReuseAfter") : null,
       when_full: limit._whenFull,
       key_field: limit._keyField ?? null,
       scope: limit._scope,
@@ -334,10 +324,10 @@ export function serializeDefinitions(
         def._execution._mode === "ISOLATED"
           ? def._execution._onStopRequest === "KILL_AFTER_GRACE" &&
             def._execution._grace !== undefined
-            ? durationToMicros(def._execution._grace)
+            ? durationToMicros(def._execution._grace, "execution.grace")
             : null
           : def._execution._mode === "SHARED_ASYNC" && def._execution._grace !== undefined
-            ? durationToMicros(def._execution._grace)
+            ? durationToMicros(def._execution._grace, "execution.grace")
             : null;
 
       tasksDto.push({
@@ -346,7 +336,7 @@ export function serializeDefinitions(
         queue_name: def._execution._queue.name,
         execution_mode: def._execution._mode,
         run_limit: serializeRunLimitBinding(def._runLimit),
-        timeout_micros: durationToMicros(def._timeout),
+        timeout_micros: durationToMicros(def._timeout, "timeout"),
         cancel_grace_micros: cancelGraceMicros,
         retry: serializeRetry(def._retry),
         published_value_names: def._published.map((p) => p.name),
@@ -356,7 +346,7 @@ export function serializeDefinitions(
 
       taskChecksDto.push({
         task_name: def.name,
-        timeout_us: durationToMicros(def._timeout),
+        timeout_us: durationToMicros(def._timeout, "timeout"),
         declared_error_codes: declaredErrors,
         retry_codes: retryCheck,
       });
@@ -386,7 +376,7 @@ export function serializeDefinitions(
       queue_name: null,
       execution_mode: null,
       run_limit: null,
-      timeout_micros: durationToMicros(def._timeout),
+      timeout_micros: durationToMicros(def._timeout, "timeout"),
       cancel_grace_micros: null,
       retry: serializeRetry(def._retry),
       published_value_names: [],
@@ -399,7 +389,7 @@ export function serializeDefinitions(
 
     taskChecksDto.push({
       task_name: def.name,
-      timeout_us: durationToMicros(def._timeout),
+      timeout_us: durationToMicros(def._timeout, "timeout"),
       declared_error_codes: declaredErrors,
       retry_codes: retryCheck,
     });
@@ -563,7 +553,7 @@ export function serializeDefinitions(
         wake_up_priority: durDef._execution._queue._priority,
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
-        run_deadline_us: durDef._deadline !== null ? durationToMicros(durDef._deadline) : null,
+        run_deadline_us: durDef._deadline !== null ? durationToMicros(durDef._deadline, "deadline") : null,
         max_steps_per_segment: durDef._maxStepsPerSegment,
         observed_definitions: stepDefs,
         sent_definitions: stepDefs,
@@ -690,7 +680,7 @@ export function serializeDefinitions(
         wake_up_priority: graphDef._execution._queue._priority,
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
-        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline) : null,
+        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline, "deadline") : null,
         max_steps_per_segment: null,
         observed_definitions: [],
         sent_definitions: [],
@@ -731,7 +721,7 @@ export function serializeDefinitions(
             task_name: target.name,
             priority: sched._priority ?? null,
             deadline_after_us:
-              sched._deadlineAfter !== undefined ? durationToMicros(sched._deadlineAfter) : null,
+              sched._deadlineAfter !== undefined ? durationToMicros(sched._deadlineAfter, "deadlineAfter") : null,
             retention: serializeRetentionKind(retention),
           }
         : {
@@ -809,189 +799,13 @@ export function serializeDatabaseConfig(database: Database): Record<string, unkn
     url: database.url,
     pooler_session_url: database.poolerSessionUrl ?? null,
     pool_size: database.poolSize ?? CLIENT_DEFAULTS.database.poolSize,
-    acquire_timeout_us: durationOrDefaultUs(
-      database.acquireTimeout,
-      CLIENT_DEFAULTS.database.acquireTimeoutSeconds,
+    acquire_timeout_us: durationOrDefaultUs(database.acquireTimeout, CLIENT_DEFAULTS.database.acquireTimeoutSeconds, "database.acquireTimeout",
     ),
-    recycle_after_us: durationOrDefaultUs(
-      database.recycleAfter,
-      CLIENT_DEFAULTS.database.recycleAfterSeconds,
+    recycle_after_us: durationOrDefaultUs(database.recycleAfter, CLIENT_DEFAULTS.database.recycleAfterSeconds, "database.recycleAfter",
     ),
-    tcp_user_timeout_us: durationOrDefaultUs(
-      database.tcpUserTimeout,
-      CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds,
+    tcp_user_timeout_us: durationOrDefaultUs(database.tcpUserTimeout, CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds, "database.tcpUserTimeout",
     ),
   };
-}
-
-/** Serialize `Horsies.create` configuration into `ClientConfigDto` JSON. */
-export function serializeClientConfig(
-  config: {
-    readonly database: Database;
-    readonly worker?: Worker | undefined;
-    readonly scheduler?: Scheduler | undefined;
-    readonly appDatabases?: readonly AppDatabase[] | undefined;
-    readonly telemetry?: Telemetry | undefined;
-    readonly refuseSendsAndStarts?: boolean | undefined;
-  },
-  definitions: Definitions,
-): string {
-  const appDatabases: Record<string, unknown> = {};
-
-  if (config.appDatabases !== undefined) {
-    for (const entry of config.appDatabases) {
-      const wake =
-        entry.relayWake.kind === "LISTEN_ON_DATABASE_URL"
-          ? { kind: "LISTEN_ON_DATABASE_URL" }
-          : entry.relayWake.kind === "LISTEN_ON_SESSION_URL"
-            ? { kind: "LISTEN_ON_SESSION_URL", session_url: entry.relayWake.url }
-            : { kind: "POLL", every_micros: durationToMicros(entry.relayWake.every) };
-
-      appDatabases[entry.name] = {
-        kind: "SEPARATE",
-        url: entry.url,
-        schema: entry.schema ?? "public",
-        relay_wake: wake,
-      };
-    }
-  }
-
-  let workerDto: unknown = null;
-
-  if (config.worker !== undefined) {
-    const w = config.worker;
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const defs = definitions as unknown as DefinitionsInternal;
-    const queueSet = new Map<string, QueueInternal>();
-
-    for (const t of defs._tasks) {
-      if (t._kind === "TASK") {
-        const qi = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
-          ._queue;
-
-        queueSet.set(qi.name, qi);
-      }
-    }
-
-    for (const wf of defs._workflows) {
-      const qi = wf._definition._execution._queue;
-
-      queueSet.set(qi.name, qi);
-    }
-
-    const serializeShared = (
-      s: Worker["sharedAsync"] | Worker["sharedThread"],
-    ): Record<string, unknown> | null => {
-      if (s === undefined) {
-        return null;
-      }
-
-      return {
-        count: s.count,
-        seats_per_process: s.seatsPerProcess,
-        max_drain_time_us: durationToMicros(s.maxDrainTime),
-        database_step_connections: s.databaseStepConnections ?? null,
-        recycle_after_count: s.recycleAfterCount ?? null,
-        recycle_above_memory_bytes: s.recycleAboveMemoryBytes ?? null,
-      };
-    };
-
-    const childStartTimeoutUs =
-      w.childProcessStart !== undefined ? durationToMicros(w.childProcessStart.maxDuration) : null;
-
-    workerDto = {
-      name: w.name,
-      queues: [...queueSet.values()].map((q) => ({
-        name: q.name,
-        priority: q._priority,
-        cap: q._cap._limit,
-      })),
-      launch: {
-        command: {
-          program: process.execPath,
-          args: process.argv.slice(1),
-        },
-        preload: null,
-        log_level: "INFO",
-      },
-      isolated:
-        w.isolated !== undefined
-          ? {
-              count: w.isolated.count,
-              recycle_after_count: w.isolated.recycleAfterCount ?? null,
-              recycle_above_memory_bytes: w.isolated.recycleAboveMemoryBytes ?? null,
-            }
-          : null,
-      shared_async: serializeShared(w.sharedAsync),
-      shared_thread: serializeShared(w.sharedThread),
-      workflows:
-        w.workflows !== undefined
-          ? {
-              wake_up_crash_limit: w.workflows.wakeUpCrashLimit,
-              wake_up_time_limit_us: durationOrDefaultUs(
-                w.workflows.wakeUpTimeLimit,
-                CLIENT_DEFAULTS.workflowPolicy.wakeUpTimeLimitSeconds,
-              ),
-              wake_up_time_slice_us: durationOrDefaultUs(
-                w.workflows.wakeUpTimeSlice,
-                CLIENT_DEFAULTS.workflowPolicy.wakeUpTimeSliceSeconds,
-              ),
-              linger_us: durationOrDefaultUs(
-                w.workflows.linger,
-                CLIENT_DEFAULTS.workflowPolicy.lingerSeconds,
-              ),
-            }
-          : null,
-      prefetch_buffer: w.prefetchBuffer ?? 0,
-      child_process_start_timeout_us: childStartTimeoutUs,
-      claim_lease_us: durationOrDefaultUs(
-        w.claimLease,
-        CLIENT_DEFAULTS.worker.claimLeaseSeconds,
-      ),
-      beat_interval_us: durationOrDefaultUs(
-        w.beatInterval,
-        CLIENT_DEFAULTS.worker.beatIntervalSeconds,
-      ),
-      self_stop_after_us: durationOrDefaultUs(
-        w.selfStopAfter,
-        CLIENT_DEFAULTS.worker.selfStopAfterSeconds,
-      ),
-      liveness_margin_us: durationOrDefaultUs(
-        w.livenessMargin,
-        CLIENT_DEFAULTS.worker.livenessMarginSeconds,
-      ),
-      shutdown_wait_limit_us: durationOrDefaultUs(
-        w.shutdownWaitLimit,
-        CLIENT_DEFAULTS.worker.shutdownWaitLimitSeconds,
-      ),
-      parent_cpu: w.parentCpu ?? "SHARED",
-    };
-  }
-
-  const schedulerDto =
-    config.scheduler !== undefined
-      ? {
-          check_interval_us: durationOrDefaultUs(
-            config.scheduler.checkInterval,
-            CLIENT_DEFAULTS.scheduler.checkIntervalSeconds,
-          ),
-        }
-      : null;
-
-  const telemetryDto = {
-    logs: config.telemetry?.logs ?? "TEXT",
-    metrics_port: config.telemetry?.metricsPort ?? null,
-    otlp_trace: config.telemetry?.otlpTraceEndpoint ?? null,
-  };
-
-  return JSON.stringify({
-    database: serializeDatabaseConfig(config.database),
-    app_databases: appDatabases,
-    worker: workerDto,
-    scheduler: schedulerDto,
-    telemetry: telemetryDto,
-    sends_and_starts_allowed: !(config.refuseSendsAndStarts ?? false),
-  });
 }
 
 /** The graph version that an implementation is, or `undefined` for a durable function. */

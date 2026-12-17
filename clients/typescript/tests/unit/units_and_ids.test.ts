@@ -65,14 +65,14 @@ describe("Duration unit constructors and validation", () => {
     assert.equal(day.microseconds, 604_800_000_000);
     assert.ok(Object.isFrozen(sec));
 
-    assert.equal(durationToMicros(sec), 5_000_000);
+    assert.equal(durationToMicros(sec, "input"), 5_000_000);
     assert.equal(durationFromMicros(42_999).microseconds, 42_999);
-    assert.equal(durationToMicros(durationFromMicros(42_999)), 42_999);
+    assert.equal(durationToMicros(durationFromMicros(42_999), "input"), 42_999);
   });
 
   it("holds a length with a part below one millisecond as whole microseconds", () => {
-    assert.equal(durationToMicros(Duration.milliseconds(1.5)), 1_500);
-    assert.equal(durationToMicros(Duration.milliseconds(0.1)), 100);
+    assert.equal(durationToMicros(Duration.milliseconds(1.5), "input"), 1_500);
+    assert.equal(durationToMicros(Duration.milliseconds(0.1), "input"), 100);
     assert.equal(Duration.milliseconds(1.5).microseconds, 1_500);
   });
 
@@ -80,10 +80,11 @@ describe("Duration unit constructors and validation", () => {
     const fine = Duration.milliseconds(0.0005);
 
     assert.throws(
-      () => durationToMicros(fine),
+      () => durationToMicros(fine, "input"),
       (error: Error) =>
         error instanceof DurationNotWholeMicroseconds &&
         error.code === "DURATION_NOT_WHOLE_MICROSECONDS" &&
+        error.field === "input" &&
         !(error instanceof RangeError),
     );
   });

@@ -88,7 +88,7 @@ describe("Duration holds microseconds", () => {
   it("a fraction of a microsecond is built, and the call that takes it refuses it", () => {
     const fraction = Duration.microseconds(0.5);
 
-    assert.throws(() => durationToMicros(fraction), DurationNotWholeMicroseconds);
+    assert.throws(() => durationToMicros(fraction, "delay"), DurationNotWholeMicroseconds);
   });
 });
 

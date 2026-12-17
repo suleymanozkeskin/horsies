@@ -330,7 +330,7 @@ export function encodeOnceWire(
     key: once._key,
     keep: {
       tag: "WINDOW",
-      window: once._window !== undefined ? durationToMicros(once._window) : 0,
+      window: once._window !== undefined ? durationToMicros(once._window, "key.window") : 0,
     },
   };
 }
@@ -349,7 +349,7 @@ export function encodeDueWire(
     return { tag: "AT", at: dateToMicros(due) };
   }
 
-  return { tag: "AFTER", after: durationToMicros(due) };
+  return { tag: "AFTER", after: durationToMicros(due, "delay") };
 }
 
 export function encodeTaskDeadlineWire(
@@ -375,7 +375,7 @@ export function encodeTaskDeadlineWire(
   }
 
   if (deadline._kind === "AFTER" && deadline._duration !== undefined) {
-    return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline._duration), scope: deadline._scope };
+    return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline._duration, "deadline"), scope: deadline._scope };
   }
 
   return null;
@@ -395,7 +395,7 @@ export function encodeWorkflowDeadlineWire(
     return { tag: "AT", at: dateToMicros(deadline) };
   }
 
-  return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline) };
+  return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline, "deadline") };
 }
 
 export function encodeRunLimitWire(

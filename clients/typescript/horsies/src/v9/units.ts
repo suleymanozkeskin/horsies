@@ -16,11 +16,14 @@ const WHOLE_MICROS_TOLERANCE = 1e-6;
 export class DurationNotWholeMicroseconds extends Error {
   readonly code = "DURATION_NOT_WHOLE_MICROSECONDS" as const;
   readonly micros: number;
+  /** The name of the input that held the length: `delay`, `deadline`, `maxWait`, `giveUpAfter`, ... */
+  readonly field: string;
 
-  constructor(micros: number) {
-    super(`a length of ${micros} microseconds has a part below one microsecond`);
+  constructor(micros: number, field: string) {
+    super(`${field}: a length of ${micros} microseconds has a part below one microsecond`);
     this.name = "DurationNotWholeMicroseconds";
     this.micros = micros;
+    this.field = field;
   }
 }
 
@@ -48,8 +51,9 @@ function makeDuration(micros: number): DurationType {
 export type Duration = DurationType;
 
 /** Whole microseconds of a `Duration`. Defect when the value was not built by `Duration`.
+ * `field` names the input that held the value; the refusal carries it.
  * @throws DurationNotWholeMicroseconds for a length with a part below one microsecond. */
-export function durationToMicros(value: DurationType): number {
+export function durationToMicros(value: DurationType, field: string): number {
   const micros: unknown = value.microseconds;
 
   if (typeof micros !== "number" || !Number.isFinite(micros)) {
@@ -57,7 +61,7 @@ export function durationToMicros(value: DurationType): number {
   }
 
   if (!Number.isInteger(micros)) {
-    throw new DurationNotWholeMicroseconds(micros);
+    throw new DurationNotWholeMicroseconds(micros, field);
   }
 
   return micros;
@@ -91,9 +95,9 @@ export const Duration: DurationApi = Object.freeze({
 
 /** Whole microseconds of a `Duration`, or the refusal for a length with a part below one microsecond. Never throws for
  * that length. Defect (TypeError) when the value was not built by `Duration`. */
-export function wholeMicrosOrRefusal(value: DurationType): number | DurationNotWholeMicroseconds {
+export function wholeMicrosOrRefusal(value: DurationType, field: string): number | DurationNotWholeMicroseconds {
   try {
-    return durationToMicros(value);
+    return durationToMicros(value, field);
   } catch (error) {
     if (error instanceof DurationNotWholeMicroseconds) {
       return error;

@@ -38,7 +38,7 @@ const sender = defineDurableFunction({
   name: "fraction_sender",
   version: 1,
   input: h.object({ tag: h.string() }),
-  output: h.object({ sendKind: h.string(), sendCode: h.string() }),
+  output: h.object({ sendKind: h.string(), sendCode: h.string(), sendField: h.string() }),
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
@@ -53,6 +53,7 @@ const DEFINITIONS = Definitions({
       return ok({
         sendKind: sent.kind,
         sendCode: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? sent.reason.code : "",
+        sendField: sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL" ? sent.reason.field : "",
       });
     }),
   ],
@@ -77,9 +78,20 @@ describe("a length with a part below one microsecond, in the other call families
       await pg.connect();
 
       try {
-        const committed = await rt.app.inTransaction(pg, async (tx) => tx.send(work, { tag: "a" }, { delay: FRACTION }));
+        let sendField = "no InvalidCall";
+
+        const committed = await rt.app.inTransaction(pg, async (tx) => {
+          const sent = await tx.send(work, { tag: "a" }, { delay: FRACTION });
+
+          if (sent.kind === "NOT_SENT" && sent.reason.kind === "INVALID_CALL") {
+            sendField = sent.reason.field;
+          }
+
+          return sent;
+        });
 
         assert.equal(committed.kind, "ROLLED_BACK");
+        assert.equal(sendField, "delay");
       } finally {
         await pg.end();
       }
@@ -94,7 +106,7 @@ describe("a length with a part below one microsecond, in the other call families
 
       const out = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
 
-      assert.deepEqual(out, { sendKind: "NOT_SENT", sendCode: "DURATION_NOT_WHOLE_MICROSECONDS" });
+      assert.deepEqual(out, { sendKind: "NOT_SENT", sendCode: "DURATION_NOT_WHOLE_MICROSECONDS", sendField: "delay" });
     });
   });
 
@@ -113,6 +125,11 @@ describe("a length with a part below one microsecond, in the other call families
 
       assert.equal(created.kind, "NOT_CREATED");
 
+      if (created.kind === "NOT_CREATED") {
+        assert.equal(created.reason.kind, "INVALID_CALL");
+        assert.equal(created.reason.field, "deadlineAfter");
+      }
+
       const position = await rt.app.feed.currentPosition();
 
       assert.equal(position.kind, "FOUND");
@@ -125,9 +142,19 @@ describe("a length with a part below one microsecond, in the other call families
 
       assert.equal(registered.kind, "NOT_REGISTERED");
 
+      if (registered.kind === "NOT_REGISTERED") {
+        assert.equal(registered.reason.kind, "INVALID_CALL");
+        assert.equal(registered.reason.field, "maxLag");
+      }
+
       const read = await rt.app.feed.read("r", { after: position.value, maxWait: FRACTION });
 
       assert.equal(read.kind, "NOT_READ");
+
+      if (read.kind === "NOT_READ") {
+        assert.equal(read.reason.kind, "INVALID_CALL");
+        assert.equal(read.reason.field, "maxWait");
+      }
     });
   });
 });

@@ -252,7 +252,7 @@ function encodeDue(delay: Date | Duration | undefined): SendTaskInCallerReqCallI
     return { kind: "at", at: dateToMicros(delay) };
   }
 
-  return { kind: "after", delay: durationToMicros(delay) };
+  return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
 function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReqCallItemDeadline | null {
@@ -271,7 +271,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
   }
 
   if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._duration), scope };
+    return { kind: "after_due", after: durationToMicros(d._duration, "deadline"), scope };
   }
 
   if (d._startBy instanceof Date) {
@@ -279,7 +279,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
   }
 
   if (d._startBy !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._startBy), scope };
+    return { kind: "after_due", after: durationToMicros(d._startBy, "deadline"), scope };
   }
 
   return null;
@@ -294,7 +294,7 @@ function encodeWorkflowDeadline(deadline: Duration | Date | undefined): StartWor
     return { kind: "at", at: dateToMicros(deadline) };
   }
 
-  return { kind: "after_due", after: durationToMicros(deadline) };
+  return { kind: "after_due", after: durationToMicros(deadline, "deadline") };
 }
 
 function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | null {
@@ -315,7 +315,7 @@ function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | nul
     key: k._key,
     keep: {
       kind: "window",
-      keep: dur !== undefined && dur !== null ? durationToMicros(dur) : 0,
+      keep: dur !== undefined && dur !== null ? durationToMicros(dur, "key.window") : 0,
     },
   };
 }
@@ -1029,7 +1029,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       item = this.#buildSendItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message));
+        return this.#notDone("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message, err.field));
       }
 
       if (err instanceof SchemaValidationError) {
@@ -1082,7 +1082,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       item = this.#buildStartItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message));
+        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message, err.field));
       }
 
       if (err instanceof SchemaValidationError) {
@@ -1181,7 +1181,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message));
+        return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message, err.field));
       }
 
       if (err instanceof SchemaValidationError) {
@@ -1240,7 +1240,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       encodedKey = encodeOnce(key);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_RERUN", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", err.message, "key"));
+        return this.#notDone("NOT_RERUN", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", err.message, err.field));
       }
 
       throw err;

@@ -518,7 +518,7 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
         taskName: internal._taskName ?? "",
         deadline:
           internal._deadline !== undefined
-            ? { kind: "after_end", length: durationToMicros(internal._deadline) }
+            ? { kind: "after_end", length: durationToMicros(internal._deadline, "endHooks.deadline") }
             : { kind: "no_deadline" },
       });
     } else {
@@ -549,7 +549,7 @@ function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline 
   }
 
   if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", duration: durationToMicros(d._duration), scope };
+    return { kind: "after_due", duration: durationToMicros(d._duration, "deadline"), scope };
   }
 
   if (d._startBy instanceof Date) {
@@ -557,7 +557,7 @@ function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline 
   }
 
   if (d._startBy !== undefined) {
-    return { kind: "after_due", duration: durationToMicros(d._startBy), scope };
+    return { kind: "after_due", duration: durationToMicros(d._startBy, "deadline"), scope };
   }
 
   return null;
@@ -572,7 +572,7 @@ function encodeCtxDue(delay: Date | Duration | undefined): CtxSendReqDue {
     return { kind: "at", instant: dateToMicros(delay) };
   }
 
-  return { kind: "after_delay", delay: durationToMicros(delay) };
+  return { kind: "after_delay", delay: durationToMicros(delay, "delay") };
 }
 
 function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
@@ -593,7 +593,7 @@ function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
     key: k._key,
     keep: {
       kind: "after_end",
-      micros: BigInt(dur !== undefined && dur !== null ? durationToMicros(dur) : 0),
+      micros: BigInt(dur !== undefined && dur !== null ? durationToMicros(dur, "key.window") : 0),
     },
   };
 }
@@ -1392,7 +1392,7 @@ function encodeWaitUntil(until: Duration | Date):
     return { kind: "until", instant: dateToMicros(until) };
   }
 
-  return { kind: "after_duration", durationMicros: durationToMicros(until) };
+  return { kind: "after_duration", durationMicros: durationToMicros(until, "until") };
 }
 
 function decodeSignalReceived(
@@ -2009,7 +2009,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainInput,
       config: {
         retry: { kind: "no_retry" },
-        attemptTimeout: durationToMicros(def._timeout),
+        attemptTimeout: durationToMicros(def._timeout, "timeout"),
         storedValueLimit: CLUSTER_STORED_VALUE_LIMIT_BYTES,
       },
       endHooks: encodeEndHooks(options?.endHooks),
@@ -2041,7 +2041,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainInput,
       config: {
         retry: { kind: "no_retry" },
-        stepTimeout: durationToMicros(def._timeout),
+        stepTimeout: durationToMicros(def._timeout, "timeout"),
         storedValueLimit: CLUSTER_STORED_VALUE_LIMIT_BYTES,
       },
       endHooks: encodeEndHooks(options?.endHooks),
@@ -2092,7 +2092,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       endHooks: encodeEndHooks(options?.endHooks),
       deadline:
         options?.deadline !== undefined
-          ? { kind: "after_due", duration: durationToMicros(options.deadline) }
+          ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
           : { kind: "of_version" },
     });
 
@@ -2143,7 +2143,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       endHooks: encodeEndHooks(options.endHooks),
       deadline:
         options.deadline !== undefined
-          ? { kind: "after_due", duration: durationToMicros(options.deadline) }
+          ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
           : { kind: "of_version" },
     });
 
@@ -2214,7 +2214,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return this.#notSent(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded.message));
+      return this.#notSent(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded.message, encoded.field));
     }
 
     const call = encoded;
@@ -2322,7 +2322,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         due: encodeCtxDue(options?.delay),
         deadline:
           options?.deadline !== undefined
-            ? { kind: "after_due", duration: durationToMicros(options.deadline) }
+            ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
             : { kind: "of_version" },
         once: encodeCtxOnce(options?.key),
         declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
@@ -2332,7 +2332,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return this.#notStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded.message));
+      return this.#notStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded.message, encoded.field));
     }
 
     const call = encoded;
@@ -2525,7 +2525,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           due: encodeCtxDue(options.delay),
           deadline:
             options.deadline !== undefined
-              ? { kind: "after_due", duration: durationToMicros(options.deadline) }
+              ? { kind: "after_due", duration: durationToMicros(options.deadline, "deadline") }
               : { kind: "of_version" },
           once: encodeCtxOnce(options.key),
           declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
@@ -2542,7 +2542,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     );
 
     if (encoded instanceof DurationNotWholeMicroseconds) {
-      return this.#notSignaledOrStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", encoded.message));
+      return this.#notSignaledOrStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", encoded.message, encoded.field));
     }
 
     const call = encoded;
@@ -3390,12 +3390,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyDurableRunRef,
     options: CommandOptions & { readonly window: Duration },
   ): ReturnType<RunCommands<"RECORDED">["requestEnd"]> {
-    const window = wholeMicrosOrRefusal(options.window);
+    const window = wholeMicrosOrRefusal(options.window, "window");
 
     if (window instanceof DurationNotWholeMicroseconds) {
       // SAFETY: the refused outcome is one of the outcomes of the declared call.
       return this.#notApplied(
-        makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message),
+        makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message, window.field),
         "ctx.requestEnd",
       ) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
     }

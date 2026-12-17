@@ -381,7 +381,7 @@ function encodeTimerTarget(until: Duration | Date): unknown {
     return { UNTIL: { instant: until.toISOString() } };
   }
 
-  return { AFTER_DURATION: { duration_micros: durationToMicros(until) } };
+  return { AFTER_DURATION: { duration_micros: durationToMicros(until, "until") } };
 }
 
 function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
@@ -402,7 +402,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
   }
 
   if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { AFTER_DUE: { micros: durationToMicros(d._duration), scope: d._scope } };
+    return { AFTER_DUE: { micros: durationToMicros(d._duration, "deadline"), scope: d._scope } };
   }
 
   return null;
@@ -413,7 +413,7 @@ function encodeChildDeadline(deadline: Duration | undefined): unknown {
     return "OF_VERSION";
   }
 
-  return { AFTER_DUE: { micros: durationToMicros(deadline) } };
+  return { AFTER_DUE: { micros: durationToMicros(deadline, "deadline") } };
 }
 
 function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown[] {
@@ -437,7 +437,7 @@ function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown
           task_name: h._taskName ?? "",
           deadline:
             h._deadline !== undefined
-              ? { AFTER_END: { micros: durationToMicros(h._deadline) } }
+              ? { AFTER_END: { micros: durationToMicros(h._deadline, "endHooks.deadline") } }
               : "NO_DEADLINE",
         },
       };

@@ -522,15 +522,26 @@ describe("a length with a part below one microsecond", () => {
         assert.equal(sent.reason.kind, "INVALID_CALL");
         assert.equal(sent.reason.code, "DURATION_NOT_WHOLE_MICROSECONDS");
         assert.equal(sent.reason.subject.call, "SEND");
+        assert.equal(sent.reason.field, "delay");
       }
 
       const started = await app.start(flow, { id: "x" }, { deadline: FRACTION });
 
       assert.equal(started.kind, "NOT_STARTED");
 
+      if (started.kind === "NOT_STARTED") {
+        assert.equal(started.reason.kind, "INVALID_CALL");
+        assert.equal(started.reason.field, "deadline");
+      }
+
       const batch = await app.sendBatch(echo, [{ input: { text: "b" }, delay: FRACTION }]);
 
       assert.equal(batch.kind, "NOT_SENT");
+
+      if (batch.kind === "NOT_SENT") {
+        assert.equal(batch.reason.kind, "INVALID_CALL");
+        assert.equal(batch.reason.field, "items");
+      }
     });
   });
 
@@ -551,6 +562,26 @@ describe("a length with a part below one microsecond", () => {
       if (waited.kind === "NOT_READ") {
         assert.equal(waited.reason.kind, "INVALID_CALL");
         assert.equal(waited.reason.code, "DURATION_NOT_WHOLE_MICROSECONDS");
+        assert.equal(waited.reason.field, "maxWait");
+      }
+    });
+  });
+
+  test("a command answers its failed outcome with InvalidCall that names the window", async () => {
+    await withApp("fraction_command", async (app) => {
+      const started = await app.start(flow, { id: "c" });
+
+      if (started.kind !== "STARTED") {
+        assert.fail("start failed");
+      }
+
+      const requested = await app.requestEnd(started.run, { reason: "e", window: FRACTION });
+
+      assert.equal(requested.kind, "NOT_APPLIED");
+
+      if (requested.kind === "NOT_APPLIED") {
+        assert.equal(requested.reason.kind, "INVALID_CALL");
+        assert.equal(requested.reason.field, "window");
       }
     });
   });
