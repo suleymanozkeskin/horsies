@@ -255,18 +255,13 @@ async fn keyed_send_repairs_lost_reply_replays_and_detects_conflict() {
         format: ReportFormat::Pdf,
     });
     runtime.lose_next_reply(CallName::Send);
-    let lost = match runtime.app().send_keyed(call, key.clone()).await {
-        Err(KeyedSendError::OutcomeUnknown(lost)) => lost,
-        other => panic!("expected OutcomeUnknown after lose_next_reply, got {other:?}"),
+    // The reply is lost once: the call runs the same keyed call again inside
+    // its bound, and the key holds the run of the first copy.
+    let repaired = match runtime.app().send_keyed(call, key.clone()).await {
+        Ok(sent) => sent,
+        other => panic!("expected the repaired keyed send after lose_next_reply, got {other:?}"),
     };
-    let repaired = runtime
-        .app()
-        .repeat(lost)
-        .await
-        .expect("repeat of lost keyed send should succeed");
-    assert!(repaired.first_call_committed);
-    assert!(!repaired.answer.replayed);
-    let first_run = repaired.answer.run;
+    let first_run = repaired.run;
 
     // 2. Identical keyed send replays the same run.
     let replayed = runtime

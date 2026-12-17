@@ -3768,3 +3768,65 @@ async fn a_refused_new_segment_is_recorded_and_a_replay_gives_the_same_refusal()
         seen[4]
     );
 }
+
+fn refuse_then_wait(
+    ctx: &mut DurableContext,
+) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
+    use crate::workflow_engine::durable::waits::{WaitMember, WaitUntil};
+    use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+    Box::pin(async move {
+        let handle = ctx
+            .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))
+            .await?;
+        let refused = ctx.new_segment(b"carry".to_vec(), None);
+        assert!(refused.is_err());
+        let until = WaitUntil::Bound(GraphTimerTarget::AfterDuration {
+            duration_micros: 3_600_000_000,
+        });
+        let _ended = ctx
+            .wait_all(&[WaitMember::Step(handle)], &[], until)
+            .await?;
+        Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+    })
+}
+
+/// The refusal of `new_segment` while a step is open, followed by a wait for
+/// that step: the wait takes the step after the record, and the replay after
+/// the step ended completes the run.
+#[tokio::test]
+async fn a_refused_new_segment_before_a_wait_is_replayed_and_the_run_completes() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        refuse_then_wait,
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let _ = fx.complete_one_queued_task(b"\"s1-done\"").await;
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(second.workflow_run_id, run);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        refuse_then_wait,
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+}

@@ -136,23 +136,20 @@ async fn a_lost_reply_of_a_send_is_repaired_by_repeat_and_the_run_exists_once() 
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
     runtime.lose_next_reply(CallName::Send);
-    let lost = match app(&runtime)
+    // The reply is lost once: the call runs the same keyed call again inside
+    // its bound.
+    let repaired = match app(&runtime)
         .send_keyed(
             SendWelcomeEmail::call(email("ada")),
             Once::forever("ada-welcome"),
         )
         .await
     {
-        Err(horsies::KeyedSendError::OutcomeUnknown(lost)) => lost,
-        other => panic!("the send does not answer OutcomeUnknown: {other:?}"),
+        Ok(sent) => sent,
+        other => panic!("the send is not repaired inside the call: {other:?}"),
     };
-    let repaired = match app(&runtime).repeat(lost).await {
-        Ok(repaired) => repaired,
-        Err(refused) => panic!("the repeat is refused: {refused}"),
-    };
-    assert!(repaired.first_call_committed);
     idle(&runtime).await;
-    match app(&runtime).wait(&repaired.answer.run, WAIT).await {
+    match app(&runtime).wait(&repaired.run, WAIT).await {
         Ok(receipt) => assert_eq!(receipt.message_id, "message-ada"),
         Err(error) => panic!("the wait does not give the receipt: {error:?}"),
     }

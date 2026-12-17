@@ -164,9 +164,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wire_test_runtime_emits_all_seven_operations() {
+    fn wire_test_runtime_emits_all_eight_operations() {
         let rendered = render_wire_test_runtime_module();
-        assert_eq!(TestOperation::ALL.len(), 7);
+        assert_eq!(TestOperation::ALL.len(), 8);
         for op in TestOperation::ALL {
             assert!(
                 rendered.contains(&string_literal(op.name())),

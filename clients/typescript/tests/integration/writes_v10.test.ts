@@ -230,7 +230,7 @@ describe("batches", () => {
       assert.equal(sent.kind, "BATCH_SENT");
 
       if (sent.kind === "BATCH_SENT") {
-        assert.equal(sent.runs.length, 2);
+        assert.equal(sent.answers.length, 2);
       }
     });
   });
