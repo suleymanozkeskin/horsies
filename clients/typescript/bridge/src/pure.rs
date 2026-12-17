@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
-use crate::call::thrown::{Envelope, NativeThrown};
+use crate::call::thrown::Envelope;
 use crate::parse_config::parse_database_settings_json;
 use crate::parse_definitions::parse_definitions_bundle_json;
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};

@@ -1853,8 +1853,7 @@ fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config
         host_problems: &found,
     };
     let invalid = crate::check::check_definitions(&inputs)
-        .err()
-        .expect("a blocking problem fails the check");
+        .expect_err("a blocking problem fails the check");
     assert_eq!(invalid.problems.problems().len(), 2);
 }
 
