@@ -463,22 +463,19 @@ impl Meta {
     /// bound of the app). A metadata of another shape raises the defect
     /// `CallShapeRefused`.
     pub(crate) fn op_args_and_give_up(&self) -> (&str, &Value, CallGiveUp) {
-        let (op, args, give_up) =
-            self.read_shape(&["op", "args", GIVE_UP_AFTER_MEMBER], |root| {
-                let op = root.member("op")?;
-                let text = op.text()?;
-                let args = root.member("args")?;
-                let give_up = match root.optional_member(GIVE_UP_AFTER_MEMBER)? {
-                    None => CallGiveUp::AppDefault,
-                    Some(member) => match member.length_micros()? {
-                        Ok(micros) => CallGiveUp::Own(GiveUpAfter::from_micros(micros)),
-                        Err(_negative) => {
-                            return Err(member.shape(ShapeCause::IntegerOutsideWireRange))
-                        }
-                    },
-                };
-                Ok((text, args.json(), give_up))
-            });
+        let (op, args, give_up) = self.read_shape(&["op", "args", GIVE_UP_AFTER_MEMBER], |root| {
+            let op = root.member("op")?;
+            let text = op.text()?;
+            let args = root.member("args")?;
+            let give_up = match root.optional_member(GIVE_UP_AFTER_MEMBER)? {
+                None => CallGiveUp::AppDefault,
+                Some(member) => match member.length_micros()? {
+                    Ok(micros) => CallGiveUp::Own(GiveUpAfter::from_micros(micros)),
+                    Err(_negative) => return Err(member.shape(ShapeCause::IntegerOutsideWireRange)),
+                },
+            };
+            Ok((text, args.json(), give_up))
+        });
         (op, args, give_up)
     }
 

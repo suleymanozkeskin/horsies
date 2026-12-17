@@ -31,9 +31,8 @@ mod workflow_records;
 
 // The members of the requests of the reads and waits.
 pub use arguments::{
-    ChangeTokenWire, MaxWait, OutputStartWire, PageArguments, PageCursorWire,
-    PageSize, ReceiverArguments, RetentionClassNumber, SentSignalArguments, StepAddress,
-    StepDefinition,
+    ChangeTokenWire, MaxWait, OutputStartWire, PageArguments, PageCursorWire, PageSize,
+    ReceiverArguments, RetentionClassNumber, SentSignalArguments, StepAddress, StepDefinition,
 };
 
 #[cfg(test)]
