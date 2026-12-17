@@ -245,3 +245,73 @@ run_ops_impl!(
     wait_published_after: reads::wait_published_workflow_after,
     cancel_fn: commands::cancel_workflow, step_outcome: reads::graph_step_outcome::<T>
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horsies_core::operations::reads::public_state::{PublicStepOutcome, PublicWorkflowStep};
+    use horsies_core::operations::reads::{DecodedValue, WorkflowStepKind, WorkflowStepState};
+
+    fn succeeded_step(value: &str) -> PublicWorkflowStep {
+        PublicWorkflowStep {
+            workflow_run_id: uuid::Uuid::from_u128(1),
+            step_seq: 1,
+            node_id: None,
+            kind: WorkflowStepKind::QueuedTask,
+            state: WorkflowStepState::Succeeded,
+            task_run_id: Some(uuid::Uuid::from_u128(2)),
+            child_workflow_run_id: None,
+            target_workflow_run_id: None,
+            due_at: None,
+            started_at: None,
+            ended_at: None,
+            recorded_at: chrono::Utc::now(),
+            end: Some(horsies_core::catalog::RunEndKind::Completed),
+            ended_rank: None,
+            remaining_dependencies: None,
+            succeeded_dependencies: None,
+            failed_dependencies: None,
+            outcome: Some(PublicStepOutcome::Succeeded { value: DecodedValue::Decoded(value.as_bytes().to_vec()) }),
+        }
+    }
+
+    /// A typed read through a ref of type `R`: the readers come from the type, not from the value.
+    fn read_through<R: RunRef>(
+        _ref_of_any_origin: &R,
+        step: &PublicWorkflowStep,
+    ) -> Option<<R as RunRef>::StepOutcome> {
+        match R::step_outcome(step) {
+            Ok(outcome) => outcome,
+            Err(StepValueErased) => None,
+        }
+    }
+
+    #[test]
+    fn a_ref_rebuilt_from_its_wire_form_reads_typed_like_any_other_ref() {
+        let made: TaskRunRef<String, String, NoError> = TaskRunRef::of_parts(
+            TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(7))),
+            "echo".to_owned(),
+        );
+        let wire = serde_json::to_string(&made).expect("a ref serializes");
+        let rebuilt: TaskRunRef<String, String, NoError> = serde_json::from_str(&wire).expect("a ref reads back");
+        let step = succeeded_step("\"done\"");
+        match read_through(&rebuilt, &step) {
+            Some(Ok(value)) => assert_eq!(value, "done"),
+            Some(Err(StepError::Failed(never))) => match never {},
+            Some(Err(StepError::NotCompleted(other))) => panic!("a completed step is not an end reason: {other:?}"),
+            None => panic!("the step has an outcome"),
+        }
+        assert_eq!(rebuilt.id(), made.id());
+        assert_eq!(rebuilt.task_name(), "echo");
+    }
+
+    #[test]
+    fn a_ref_of_an_id_alone_keeps_the_stored_value_encoded() {
+        let by_id = TaskRunRef::of_id(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(9))));
+        let step = succeeded_step("{\"a\": 1}");
+        match read_through(&by_id, &step) {
+            Some(Ok(value)) => assert_eq!(value.text, "{\"a\": 1}"),
+            other => panic!("the value stays encoded: {other:?}"),
+        }
+    }
+}

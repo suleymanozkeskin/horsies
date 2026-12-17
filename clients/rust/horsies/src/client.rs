@@ -17,7 +17,7 @@ use crate::definitions::{
     Cap, DefinitionRef, Definitions, HorsiesError, Once, PublishedValue, Schedule, SignalCall, StartCall, TaskCall,
     Value,
 };
-use crate::run_ops::{IntoStepAddress, RepeatOps, RunOps};
+use crate::run_ops::IntoStepAddress;
 use crate::outcomes::{
     EncodedWorkflowRunRef, DeferredSendKeyed, DeferredSendBatchKeyed, DeferredStartKeyed, DeferredStartBatchKeyed,
     DeferredRerunKeyed, HeldCall,

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use horsies_core::operations::reads::public_state::{PublicStepOutcome, PublicWorkflowStep};
+use horsies_core::operations::reads::public_state::PublicWorkflowStep;
 use horsies_core::operations::reads::{
     ExpectedDefinition, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep, ReadStepEndHooks,
     ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState, ReadWorkflowInput, ReadWorkflowPublished,
@@ -24,7 +24,7 @@ use crate::definitions::{NoError, DefinitionRef, PublishedValue, Value};
 use crate::error_codec::EndReasonWire;
 use crate::outcomes::*;
 use crate::reasons::*;
-use crate::refusal_map::{any_refusal, from_any, refusal_of, AnyRefusal, FromAnyRefusal};
+use crate::refusal_map::{from_any, refusal_of, AnyRefusal, FromAnyRefusal};
 use crate::run_ops::{read_stored_value, IntoStepAddress, StepAddress, StepValueErased, StoredError};
 use crate::runs::*;
 use crate::state_map::*;

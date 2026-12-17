@@ -2028,13 +2028,13 @@ mod id_tests {
     fn a_text_of_another_kind_is_refused_with_its_code() {
         let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(1)));
         let refused = workflow.to_string().parse::<TaskRunId>().expect_err("another kind");
-        assert_eq!(refused.code, crate::InvalidCallCode::TextOfAnotherKind);
+        assert_eq!(refused.code, ParseInvalid::TextOfAnotherKind);
     }
 
     #[test]
     fn a_malformed_text_is_refused_as_malformed() {
         let refused = "x".parse::<WorkflowRunId>().expect_err("malformed");
-        assert_eq!(refused.code, crate::InvalidCallCode::TextFormMalformed);
+        assert_eq!(refused.code, ParseInvalid::TextFormMalformed);
     }
 
     #[test]

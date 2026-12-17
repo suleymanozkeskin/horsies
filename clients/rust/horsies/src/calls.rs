@@ -21,7 +21,7 @@ use crate::definitions::{HorsiesError, Once, SignalCall, StartCall, TaskCall, Va
 use crate::outcomes::*;
 use crate::reasons::*;
 use crate::refusal_map::{any_refusal, from_any, AnyRefusal, FromAnyRefusal};
-use crate::run_ops::{RepeatOps, RunOps};
+use crate::run_ops::RepeatOps;
 use crate::runs::*;
 use crate::wire;
 
