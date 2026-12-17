@@ -35,24 +35,27 @@ fn a_lease_with_a_part_below_one_millisecond_round_trips() {
 }
 
 /// The loop-blocked report of a child under the old member `blocked_ms` is
-/// refused.
+/// refused as an unknown member, and the same report under `blocked_micros`
+/// is read: the refusal comes from the member name and from nothing else.
 #[test]
 fn a_blocked_report_under_the_old_millisecond_name_is_refused() {
-    let meta = json!({
-        "kind": "loop_blocked",
-        "culprit": {"kind": "unknown"},
-        "blocked_ms": 5_000,
-        "where": ""
-    });
-    let refused = match decode_child_bytes(&framed(&meta.to_string(), b"")) {
-        Err(ChildFrameRefusal::Malformed(malformed)) => malformed,
-        other => panic!("expected a malformed frame, got {other:?}"),
+    let frame_with = |member: &str| {
+        let meta = json!({
+            "kind": "loop_blocked",
+            "culprit": {"kind": "unknown"},
+            member: 5_000,
+            "where": ""
+        });
+        framed(&meta.to_string(), b"")
     };
-    assert!(
-        matches!(
-            refused,
-            MalformedFrame::UnknownField { .. } | MalformedFrame::MissingField { .. }
-        ),
-        "{refused:?}"
+    assert_eq!(
+        malformed_child(&frame_with("blocked_ms")),
+        MalformedFrame::UnknownField {
+            field: "blocked_ms".to_owned(),
+        },
     );
+    match decode_child_bytes(&frame_with("blocked_micros")) {
+        Ok(ChildFrame::LoopBlocked(blocked)) => assert_eq!(blocked.blocked_micros, 5_000),
+        other => panic!("expected a loop-blocked frame, got {other:?}"),
+    }
 }
