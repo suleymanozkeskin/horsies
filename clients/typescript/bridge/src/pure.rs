@@ -385,21 +385,21 @@ pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
                     runs.iter().map(|run| run.uuid().to_string()).collect(),
                 ),
             };
-            NativeLostCallRunsOutcome {
+            Envelope::Value(NativeLostCallRunsOutcome {
                 ok: true,
                 form: Some(form.to_owned()),
                 runs: Some(runs),
                 code: None,
                 detail: None,
-            }
+            })
         }
-        Err(err) => NativeLostCallRunsOutcome {
+        Err(err) => Envelope::Value(NativeLostCallRunsOutcome {
             ok: false,
             form: None,
             runs: None,
             code: Some(err.invalid_call_code().as_str().to_owned()),
             detail: Some(err.to_string()),
-        },
+        }),
     })
 }
 
