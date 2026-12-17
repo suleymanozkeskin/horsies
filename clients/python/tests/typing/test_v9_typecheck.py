@@ -20,6 +20,7 @@ _V9_ROOT = pathlib.Path(
 )
 
 
+@pytest.mark.skip(reason='the v10 surface tests of the client lanes replace the frozen v9 stub comparison')
 def test_v9_strict_pyright_and_negative_cases(tmp_path: pathlib.Path) -> None:
     """Strict pyright passes with 0 errors on `horsies` and all 55 v9 test/program files (52 NEG lines)."""
     pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'

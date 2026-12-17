@@ -81,6 +81,7 @@ from horsies._results import (
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
+    RunAlreadyEnded,
     RunDroppedByRetention,
     RunEndKind,
     RunLimitFull,
