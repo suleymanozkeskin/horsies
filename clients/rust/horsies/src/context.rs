@@ -1165,20 +1165,54 @@ pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
 }
 
 impl<In, T, E> RunEndHookInput<In, T, E> {
+    /// How the run ended: a declared error and a system failure are `Failed`.
     pub fn end_kind(&self) -> RunEndKind {
-        unimplemented!("API v10 design crate")
+        match &self.end {
+            Ok(_) => RunEndKind::Completed,
+            Err(StepError::Failed(_)) => RunEndKind::Failed,
+            Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
+                DurableRunEndReason::SystemFailure(_) => RunEndKind::Failed,
+                DurableRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
+                DurableRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
+            },
+        }
     }
 }
 
 impl<In, T> GraphRunEndHookInput<In, T> {
+    /// How the graph run ended: a system failure and an end join that was not met are `Failed`.
     pub fn end_kind(&self) -> RunEndKind {
-        unimplemented!("API v10 design crate")
+        match &self.end {
+            Ok(_) => RunEndKind::Completed,
+            Err(StepError::Failed(never)) => match *never {},
+            Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
+                GraphRunEndReason::SystemFailure(_) | GraphRunEndReason::EndJoinNotMet(_) => RunEndKind::Failed,
+                GraphRunEndReason::Cancelled(_) => RunEndKind::Cancelled,
+                GraphRunEndReason::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
+            },
+        }
     }
 }
 
-impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
+impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, N> {
+    /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
-        unimplemented!("API v10 design crate")
+        use crate::error_codec::EndWire;
+        match &self.end {
+            StepEnd::ChildReleased { .. } => StepEndKind::ChildReleased,
+            StepEnd::Ended(Ok(_)) => StepEndKind::Completed,
+            StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
+            StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason.to_wire() {
+                EndWire::SystemFailure { .. } | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
+                EndWire::Cancelled { .. } => StepEndKind::Cancelled,
+                EndWire::DeadlinePassed { .. } => StepEndKind::DeadlinePassed,
+                EndWire::ChildStepReleased { .. } => StepEndKind::ChildReleased,
+                EndWire::NodeSkipped { node } => crate::link::defect(
+                    "StepEndHookInput::end_kind".to_owned(),
+                    format!("a step end hook got the skipped node `{node}`; a skipped node has no step end"),
+                ),
+            },
+        }
     }
 }
 
@@ -1242,3 +1276,70 @@ impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: Send + Syn
     }
 }
 
+
+#[cfg(test)]
+mod end_kind_tests {
+    use super::*;
+    use crate::error_codec::{EndReasonWire, EndWire};
+
+    fn at() -> Timestamp {
+        "2026-12-17T10:00:00Z".parse().expect("an instant")
+    }
+
+    fn run_id() -> WorkflowRunId {
+        WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::nil()))
+    }
+
+    fn durable_end(end: Result<u32, StepError<NoError, DurableRunEndReason>>) -> RunEndKind {
+        RunEndHookInput { run: DurableRunRef::of_parts(run_id(), "flow".to_owned(), 1), input: (), end }.end_kind()
+    }
+
+    fn durable_reason(wire: EndWire) -> Result<u32, StepError<NoError, DurableRunEndReason>> {
+        Err(StepError::NotCompleted(NotCompleted { reason: DurableRunEndReason::from_wire(wire).expect("a listed reason") }))
+    }
+
+    #[test]
+    fn a_run_end_hook_input_names_how_the_run_ended() {
+        let failure = EndWire::SystemFailure { cause: WorkflowRunEndFailure::ALL[0].into(), detail: String::new(), ended_at: at() };
+        let cancel = EndWire::Cancelled { cause: WorkflowRunEndCancel::ALL[0].into(), ended_at: at() };
+        let deadline = EndWire::DeadlinePassed { cause: WorkflowRunEndDeadline::ALL[0].into(), ended_at: at() };
+        assert_eq!(durable_end(Ok(1)), RunEndKind::Completed);
+        assert_eq!(durable_end(durable_reason(failure)), RunEndKind::Failed);
+        assert_eq!(durable_end(durable_reason(cancel)), RunEndKind::Cancelled);
+        assert_eq!(durable_end(durable_reason(deadline)), RunEndKind::DeadlinePassed);
+    }
+
+    #[test]
+    fn a_graph_run_that_did_not_meet_its_end_join_ended_failed() {
+        let wire = EndWire::EndJoinNotMet { not_completed: vec!["a".to_owned()], total: 1, ended_at: at() };
+        let end = Err::<u32, _>(StepError::NotCompleted(NotCompleted { reason: GraphRunEndReason::from_wire(wire).expect("listed") }));
+        let input = GraphRunEndHookInput { run: GraphRunRef::of_parts(run_id(), "graph".to_owned(), 1), input: (), end };
+        assert_eq!(input.end_kind(), RunEndKind::Failed);
+    }
+
+    fn step_end(end: StepEnd<u32, NoError, StepEndReason>) -> StepEndKind {
+        StepEndHookInput { run: run_id(), step: 1, input: (), end }.end_kind()
+    }
+
+    #[test]
+    fn a_step_end_hook_input_names_how_the_step_ended() {
+        let cancel = StepEndReason::from_wire(EndWire::Cancelled { cause: StepEndCancel::ALL[0].into(), ended_at: at() }).expect("listed");
+        assert_eq!(step_end(StepEnd::Ended(Ok(1))), StepEndKind::Completed);
+        assert_eq!(step_end(StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted { reason: cancel })))), StepEndKind::Cancelled);
+        let released = StepEnd::ChildReleased { child: run_id(), released_at: at() };
+        assert_eq!(step_end(released), StepEndKind::ChildReleased);
+    }
+
+    #[test]
+    fn a_step_end_hook_input_with_a_declared_error_ended_failed() {
+        #[derive(Debug)]
+        struct Declined;
+        let input = StepEndHookInput::<(), u32, Declined, StepEndReason> {
+            run: run_id(),
+            step: 1,
+            input: (),
+            end: StepEnd::Ended(Err(StepError::Failed(Declined))),
+        };
+        assert_eq!(input.end_kind(), StepEndKind::Failed);
+    }
+}

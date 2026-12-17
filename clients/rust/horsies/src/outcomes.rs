@@ -732,24 +732,32 @@ pub type StepOutcome<T, E> = Result<T, StepError<E>>;
 /// (`NodeSkipped`). A node that runs a child graph has `N` = `GraphNodeEndReason`.
 pub type NodeOutcome<T, E, N = NodeEndReason> = Result<T, StepError<E, N>>;
 
-impl<N: serde::Serialize> serde::Serialize for NotCompleted<N> {
+/// A `NotCompleted` writes and reads as the end object of the core's outcome JSON (`kind`, `code`, ...). A code that
+/// the reason set `N` does not list is refused when it is read.
+impl<N: crate::error_codec::EndReasonWire> serde::Serialize for NotCompleted<N> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        crate::error_codec::serialize_end(&self.reason, serializer)
     }
 }
-impl<'de, N: serde::Deserialize<'de>> serde::Deserialize<'de> for NotCompleted<N> {
+impl<'de, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de> for NotCompleted<N> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        crate::error_codec::deserialize_end::<N, D>(deserializer).map(|reason| NotCompleted { reason })
     }
 }
-impl<E: serde::Serialize, N: serde::Serialize> serde::Serialize for StepError<E, N> {
+/// A `StepError` writes and reads as the failed half of the core's outcome JSON: a declared error (`kind: "err"` with
+/// the code of `E`), or an end object. An outcome that completed is refused when it is read.
+impl<E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Serialize for StepError<E, N> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        crate::error_codec::serialize_step_error(self, serializer)
     }
 }
-impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deserialize<'de> for StepError<E, N> {
+impl<'de, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de> for StepError<E, N> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        use serde::de::Error as _;
+        match crate::error_codec::deserialize_step_outcome::<serde::de::IgnoredAny, E, N, D>(deserializer)? {
+            Ok(_) => Err(D::Error::custom("an outcome that completed is no step error")),
+            Err(error) => Ok(error),
+        }
     }
 }
 

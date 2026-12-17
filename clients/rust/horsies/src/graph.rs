@@ -60,10 +60,39 @@ impl<T: serde::Serialize> serde::Serialize for NodeValue<T> {
     }
 }
 
-/// The value that horsies put in the input before the node ran.
-impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for NodeValue<T> {
+/// The value that horsies put in the input before the node ran. A node value of a value (`NodeValue<T>`) arrives as
+/// the value itself. A node value of an outcome (`NodeValue<NodeOutcome<..>>`) arrives as the core's outcome JSON
+/// (`{"kind": "ok" | "err" | "cancelled" | "skipped" | "released", ...}`); `Result` reads it through its serde form
+/// `{"Ok": ..}` / `{"Err": ..}`, whose `Err` content `StepError` reads in the outcome form. So the value is tried as
+/// it is first, and an outcome object that does not read as `T` is tried again in the `Result` form.
+// Why not a sealed trait that picks the form by `T`: `impl<T: Deserialize> Form for T` and an impl for
+// `Result<V, StepError<..>>` overlap, because serde (a foreign crate) may add an impl for `Result<_, StepError<_, _>>`
+// (rustc E0119).
+impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        T::deserialize(deserializer).map(|value| NodeValue { form: NodeValueForm::Real(value) })
+        use serde::de::Error as _;
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        let as_value = serde_json::from_value::<T>(raw.clone());
+        let value = match (as_value, result_form_of_outcome(&raw)) {
+            (Ok(value), _) => value,
+            (Err(error), None) => return Err(D::Error::custom(error)),
+            (Err(value_error), Some(tagged)) => serde_json::from_value::<T>(tagged).map_err(|outcome_error| {
+                D::Error::custom(format!(
+                    "the node value reads neither as its value ({value_error}) nor as an outcome ({outcome_error})"
+                ))
+            })?,
+        };
+        Ok(NodeValue { form: NodeValueForm::Real(value) })
+    }
+}
+
+/// The core's outcome JSON in the tagged form of `Result`, or `None` when `raw` is no outcome object.
+fn result_form_of_outcome(raw: &serde_json::Value) -> Option<serde_json::Value> {
+    let kind = raw.as_object()?.get("kind")?.as_str()?;
+    match kind {
+        "ok" => Some(serde_json::json!({ "Ok": raw.get("value")? })),
+        "err" | "cancelled" | "skipped" | "released" => Some(serde_json::json!({ "Err": raw })),
+        _ => None,
     }
 }
 
@@ -463,5 +492,95 @@ impl GraphBuilder {
     /// The top-level origin of this run's lineage.
     pub fn root_origin(&self) -> &Origin {
         &self.inner.root_origin
+    }
+}
+
+#[cfg(test)]
+mod node_value_tests {
+    use super::*;
+    use crate::code_sets::NodeEndReason;
+    use crate::error_codec::register_error;
+    use crate::outcomes::StepError;
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(tag = "code", content = "data")]
+    enum Declined {
+        #[serde(rename = "CARD_DECLINED")]
+        CardDeclined { reason: String },
+    }
+
+    impl HorsiesError for Declined {
+        const CODES: &'static [&'static str] = &["CARD_DECLINED"];
+        fn code(&self) -> &'static str {
+            "CARD_DECLINED"
+        }
+    }
+
+    type Outcome = NodeValue<NodeOutcome<u32, Declined>>;
+
+    fn read(text: &str) -> Result<Outcome, serde_json::Error> {
+        serde_json::from_str::<Outcome>(text)
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_reads_a_completed_outcome_of_the_core() {
+        register_error::<Declined>();
+        let outcome = read(r#"{"kind":"ok","value":7}"#).expect("reads").into_inner();
+        assert_eq!(outcome.expect("completed"), 7);
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_reads_a_declared_error_of_the_core() {
+        register_error::<Declined>();
+        let error = Declined::CardDeclined { reason: "no funds".into() };
+        let text = serde_json::json!({
+            "kind": "err", "code": "CARD_DECLINED", "message": "no", "data": serde_json::to_value(&error).expect("writes"),
+        })
+        .to_string();
+        match read(&text).expect("reads").into_inner() {
+            Err(StepError::Failed(found)) => assert_eq!(found, error),
+            other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_reads_a_skipped_node_of_the_core() {
+        register_error::<Declined>();
+        match read(r#"{"kind":"skipped","node_id":"fetch"}"#).expect("reads").into_inner() {
+            Err(StepError::NotCompleted(not_completed)) => {
+                assert!(matches!(not_completed.reason, NodeEndReason::NodeSkipped(_)), "{not_completed:?}");
+            }
+            other => panic!("another outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_node_value_of_a_value_keeps_a_value_that_looks_like_an_outcome() {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Event {
+            kind: String,
+            value: u32,
+        }
+        let read = serde_json::from_str::<NodeValue<Event>>(r#"{"kind":"ok","value":3}"#).expect("reads").into_inner();
+        assert_eq!(read, Event { kind: "ok".to_owned(), value: 3 });
+    }
+
+    #[test]
+    fn a_node_value_of_an_outcome_refuses_an_object_that_is_no_outcome() {
+        register_error::<Declined>();
+        let refused = read(r#"{"kind":"unknown"}"#).expect_err("refused");
+        assert!(refused.to_string().contains("kind") || !refused.to_string().is_empty());
+    }
+
+    #[test]
+    fn a_real_outcome_writes_and_reads_back_as_the_same_outcome() {
+        register_error::<Declined>();
+        let error = Declined::CardDeclined { reason: "no funds".into() };
+        let written = serde_json::to_string(&NodeValue { form: NodeValueForm::Real(Err::<u32, StepError<Declined, NodeEndReason>>(StepError::Failed(error.clone()))) })
+            .expect("writes");
+        match read(&written).expect("reads").into_inner() {
+            Err(StepError::Failed(found)) => assert_eq!(found, error),
+            other => panic!("another outcome: {other:?}"),
+        }
     }
 }

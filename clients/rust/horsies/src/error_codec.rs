@@ -420,6 +420,23 @@ where
     }
 }
 
+/// Writes a step error: the failed half of a step outcome (a declared error, or an end reason).
+pub(crate) fn serialize_step_error<E, N, S>(error: &StepError<E, N>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    S: Serializer,
+{
+    match error {
+        StepError::Failed(err) => {
+            let env = encode_any_error(err).map_err(serde::ser::Error::custom)?;
+            serde_json::json!({ "kind": "err", "code": env.code, "message": env.message, "data": env.data })
+                .serialize(serializer)
+        }
+        StepError::NotCompleted(not_completed) => end_wire_json(&not_completed.reason.to_wire()).serialize(serializer),
+    }
+}
+
 fn option_none<T>() -> Option<T> {
     None
 }
