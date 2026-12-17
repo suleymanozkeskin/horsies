@@ -46,8 +46,6 @@ pub enum CurrentQuarantine {
 /// Why an item of a batch was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchItemCause {
-    /// The key of the item names a run of another request.
-    KeyConflict { existing: RunId },
     /// An argument of the item failed its boundary check.
     InvalidCall {
         code: InvalidCallCode,
@@ -196,6 +194,10 @@ pub enum RefusalKind {
         item: BatchIndex,
         limit: RegisteredName,
     },
+    /// The key of item `item` of a batch names the run `existing` of another
+    /// request; the batch wrote nothing. A batch item has its own code for a
+    /// key conflict: the call has no single key to name.
+    BatchItemKeyConflict { item: BatchIndex, existing: RunId },
     /// The run is not quarantined.
     NotQuarantined,
     /// The quarantine id is not the current one; `current` is.
@@ -232,6 +234,12 @@ pub enum RefusalKind {
     GraphNotBuiltYet,
     /// No feed reader has this name.
     FeedReaderNotRegistered,
+    /// The parent run ended and released the run `child` of a child workflow
+    /// step at `released_at`; the child keeps running.
+    ChildStepReleased {
+        child: WorkflowRunId,
+        released_at: DateTime<Utc>,
+    },
 }
 
 impl RefusalKind {
@@ -285,6 +293,7 @@ impl RefusalKind {
             Self::ScheduleOwnedByCode => RefusalCode::ScheduleOwnedByCode,
             Self::BatchItemRefused { .. } => RefusalCode::BatchItemRefused,
             Self::BatchItemRunLimitFull { .. } => RefusalCode::BatchItemRunLimitFull,
+            Self::BatchItemKeyConflict { .. } => RefusalCode::BatchItemKeyConflict,
             Self::NotQuarantined => RefusalCode::NotQuarantined,
             Self::QuarantineNotCurrent { .. } => RefusalCode::QuarantineNotCurrent,
             Self::RerunRefusedSourceCompleted => RefusalCode::RerunRefusedSourceCompleted,
@@ -301,6 +310,7 @@ impl RefusalKind {
             Self::StepNotRecordedYet => RefusalCode::StepNotRecordedYet,
             Self::GraphNotBuiltYet => RefusalCode::GraphNotBuiltYet,
             Self::FeedReaderNotRegistered => RefusalCode::FeedReaderNotRegistered,
+            Self::ChildStepReleased { .. } => RefusalCode::ChildStepReleased,
         }
     }
 
@@ -330,7 +340,8 @@ impl RefusalKind {
             | Self::FeedPositionAheadOfReader
             | Self::ScheduleOwnedByCode
             | Self::KeyRunEndedKeyKeptForever { .. }
-            | Self::BatchItemRefused { .. } => RetryCondition::AfterCallChange,
+            | Self::BatchItemRefused { .. }
+            | Self::BatchItemKeyConflict { .. } => RetryCondition::AfterCallChange,
             Self::RunNotFound
             | Self::RunDroppedByRetention
             | Self::RunAlreadyEnded { .. }
@@ -349,6 +360,7 @@ impl RefusalKind {
             | Self::IdRangeClosed
             | Self::WorkerNotFound
             | Self::WorkerAlreadyDeclaredDead { .. }
+            | Self::ChildStepReleased { .. }
             | Self::ValueErased => RetryCondition::Never,
             Self::RunLimitFull { .. }
             | Self::RunNotFoundMayStillCommit

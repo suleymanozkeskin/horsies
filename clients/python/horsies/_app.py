@@ -44,10 +44,9 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunStateCode,
 )
-from horsies.core.client_checks import client_only_problems
 from horsies.core.compile import (
     compile_check_inputs,
-    config_problem_of_client_only,
+    decode_config_problems,
     decode_invalid_config,
     host_findings,
     host_problems_that_block,
@@ -552,7 +551,11 @@ class InvalidConfig(_RetryAfterCallChange):
 @final
 @dataclass(frozen=True)
 class CheckPassed:
-    """`check` found no problem. `findings` lists what it could not check (for example a body with no source)."""
+    """`check` found no problem that blocks a start.
+
+    `findings` is every finding of that check. The tuple is empty when the check found none.
+    A passed check always states it.
+    """
 
     definitions: int
     builders_run: int
@@ -563,31 +566,24 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
     retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure.
 
-    The core answers for the host problems that its catalog holds. The core lists a host finding (a body that the scan
-    cannot read) in an `InvalidConfig` and has no place for it in a passed check, so `check` takes the findings out of
-    the core input, asks the core, and lists them in `CheckPassed.findings` itself. The problems and findings of the
-    three client-only codes (CLIENT-SIDE until a later core package adds them to the catalog) follow the same way.
+    A passed check carries its findings. `CheckPassed.findings` is the findings of the core, then the host findings
+    that the scan cannot read. A host problem that blocks is in `InvalidConfig`.
     """
     inputs = compile_check_inputs(definitions)
     findings_of_host = host_findings(inputs['host_problems'])
     inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
     raw = _core.check_definitions(inputs)
-    client_only = [config_problem_of_client_only(item) for item in client_only_problems(definitions)]
-    listed = [*findings_of_host, *client_only]
     if raw.get('ok'):
-        blocking = [item for item in listed if item.severity == 'PROBLEM']
-        if blocking:
-            findings = [item for item in listed if item.severity != 'PROBLEM']
-            return Err(InvalidConfig(problems=(blocking[0], *blocking[1:], *findings), call=CallName.CHECK))
+        core_findings = decode_config_problems(raw['findings'])
         return Ok(
             CheckPassed(
                 definitions=int(cast('int', raw['definitions'])),
                 builders_run=int(cast('int', raw['builders_run'])),
-                findings=tuple(listed),
+                findings=(*core_findings, *findings_of_host),
             )
         )
     core_failure = decode_invalid_config(raw.get('problems', []), CallName.CHECK)
-    return Err(InvalidConfig(problems=(*core_failure.problems, *listed), call=CallName.CHECK))
+    return Err(InvalidConfig(problems=(*core_failure.problems, *findings_of_host), call=CallName.CHECK))
 
 
 # --- Caller transactions and outbox

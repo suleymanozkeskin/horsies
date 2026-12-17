@@ -29,7 +29,7 @@ describe("end of body", () => {
     const verdict = judgeBodyEnd({ kind: "OK", value: 1 }, ledger);
 
     assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
-    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" }>), /^UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
+    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
   });
 
   it("a declared error that nobody looked at is UNHANDLED_FAILED_OUTCOME, like an unlooked NOT_COMPLETED", () => {
@@ -39,7 +39,7 @@ describe("end of body", () => {
     const verdict = judgeBodyEnd({ kind: "OK", value: 1 }, ledger);
 
     assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
-    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" }>), /^UNHANDLED_FAILED_OUTCOME: OUT_OF_STOCK of STEP/);
+    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^UNHANDLED_FAILED_OUTCOME: OUT_OF_STOCK of STEP/);
   });
 
   it("a declared error that the body looked at is clean", () => {
@@ -71,7 +71,7 @@ describe("end of body", () => {
     const verdict = judgeBodyEnd(outcome, ledger);
 
     assert.deepEqual(verdict, { kind: "RETURNED_FAILED_OUTCOME", outcomeKind: "NOT_SENT", call: "SEND" });
-    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" }>), /^FAILED_OUTCOME_RETURNED: .*NOT_SENT of SEND/);
+    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" | "UNLOOKED_MAYBE_OUTCOME" }>), /^FAILED_OUTCOME_RETURNED: .*NOT_SENT of SEND/);
   });
 
   it("a returned failed outcome wins over an unlooked one", () => {

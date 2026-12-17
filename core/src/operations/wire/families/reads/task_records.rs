@@ -358,6 +358,8 @@ wire_union_rw!(TaskAttemptEntryStatus, "kind", {
     TaskAttemptEntryStatus::Live(state) => "live" {
         state: Code<AttemptQueueState> = Code(*state),
     } => TaskAttemptEntryStatus::Live(state.0),
+    TaskAttemptEntryStatus::ReleasedAtDrain => "released_at_drain" {}
+        => TaskAttemptEntryStatus::ReleasedAtDrain,
     TaskAttemptEntryStatus::Superseded => "superseded" {} => TaskAttemptEntryStatus::Superseded,
     TaskAttemptEntryStatus::Final(end) => "final" {
         end: Code<RunEndKind> = Code(*end),

@@ -220,6 +220,7 @@ async fn settle_confirmation(
             | AttemptEnd::Result { .. }
             | AttemptEnd::TimedOut { .. }
             | AttemptEnd::EndUnknown { .. }
+            | AttemptEnd::ReleasedAtDrain { .. }
             | AttemptEnd::Cancelled(_)
             | AttemptEnd::ClaimLost(_)),
             Some(task),
@@ -232,6 +233,7 @@ async fn settle_confirmation(
             | AttemptEnd::TimedOut { .. }
             | AttemptEnd::LostWithChild(_)
             | AttemptEnd::EndUnknown { .. }
+            | AttemptEnd::ReleasedAtDrain { .. }
             | AttemptEnd::Cancelled(_)
             | AttemptEnd::ClaimLost(_)),
             None,

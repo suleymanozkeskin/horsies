@@ -633,6 +633,13 @@ fn stand_in_result_of(result: RawTaskResult) -> StandInResult {
             error_message: Some(crate::core::task::result_blocks::result_over_bound_message()),
             error_data: None,
         }),
+        RawTaskResult::StopRequested => StandInResult::Failed(StandInFailure {
+            error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
+            error_message: Some(
+                "the body returned StopRequested, and no stop request reached its run".to_owned(),
+            ),
+            error_data: None,
+        }),
         RawTaskResult::Err(error) => StandInResult::Failed(StandInFailure {
             error_code: error.error_code.to_string(),
             error_message: error.message.clone(),

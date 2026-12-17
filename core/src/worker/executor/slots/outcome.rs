@@ -4,6 +4,10 @@
 //!
 //! Each end produced by an isolated or shared slot maps to either:
 //! - `horsies_release_attempt` for [`AttemptEnd::NotDispatched`];
+//! - `horsies_release_begun_attempt` for [`AttemptEnd::ReleasedAtDrain`]: the
+//!   body returned at a worker drain, and its begun attempt goes back to the
+//!   queue with no retry used; the release records that the attempt began
+//!   and which worker released it;
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` for
 //!   [`AttemptEnd::Result`] and [`AttemptEnd::TimedOut`];
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` with the
@@ -32,7 +36,9 @@ use std::time::Duration;
 use super::dispatch::{
     AttemptEnd, ClaimedTask, NotRunCause, RetryPlacement, Settlement, TerminalState, WrittenEnd,
 };
-use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
+use crate::broker::claims::{
+    release_attempt, release_begun_attempt, ReleaseAttemptOutcome, ReleaseBegunAttemptOutcome,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -88,6 +94,9 @@ pub enum ReadEnd {
         retry_delay: Option<Duration>,
         retry_placement: RetryPlacement,
     },
+    /// The body returned at a worker drain: its begun attempt is released to
+    /// the queue with no retry used.
+    ReleasedAtDrain,
     /// The child exit was not seen; leave the row for lease/reaper recovery.
     EndUnknown,
     /// The body stopped at a stop request (its row is stop requested): the
@@ -122,6 +131,7 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
         ),
         AttemptEnd::NotDispatched(cause) => ReadEnd::NotDispatched(cause),
         AttemptEnd::EndUnknown { .. } => ReadEnd::EndUnknown,
+        AttemptEnd::ReleasedAtDrain { .. } => ReadEnd::ReleasedAtDrain,
         AttemptEnd::Cancelled(_) => ReadEnd::Cancelled,
         AttemptEnd::ClaimLost(_) => ReadEnd::ClaimLost,
         AttemptEnd::Result { envelope, .. } => {
@@ -344,6 +354,7 @@ impl OutcomeWriter {
             ReadEnd::Cancelled => self.write_stopped_at_stop_request(task).await,
             ReadEnd::ClaimLost => Settlement::NotHeld,
             ReadEnd::NotDispatched(_) => self.release_not_dispatched(task).await,
+            ReadEnd::ReleasedAtDrain => self.release_begun_at_drain(task).await,
             ReadEnd::Completed { result_bytes } => {
                 let fence = self.attempt_fence(task);
                 let item = EndTaskRunItem::worker_completed(
@@ -455,38 +466,100 @@ impl OutcomeWriter {
     /// failure that no send can clear. Each failure is logged with the task
     /// and its cause.
     async fn release_not_dispatched(&self, task: &ClaimedTask) -> Settlement {
-        let mut send: u32 = 1;
-        loop {
-            let released = release_attempt(
-                &self.pool,
-                self.log,
-                task.task_id,
-                self.worker_id,
-                task.claim_generation,
-                None,
-                NoticeDrain::Pump(&self.notice_pump),
-            )
-            .await;
-            let err = match released {
-                Ok(ReleaseAttemptOutcome::Released) => {
-                    return Settlement::Written(WrittenEnd::ClaimReleased);
-                }
-                Ok(
+        let step = self
+            .send_release(task, || async {
+                let released = release_attempt(
+                    &self.pool,
+                    self.log,
+                    task.task_id,
+                    self.worker_id,
+                    task.claim_generation,
+                    None,
+                    NoticeDrain::Pump(&self.notice_pump),
+                )
+                .await?;
+                Ok(match released {
+                    ReleaseAttemptOutcome::Released => ReleaseStep::Released,
                     ReleaseAttemptOutcome::LostClaim
                     | ReleaseAttemptOutcome::TaskAbsent
-                    | ReleaseAttemptOutcome::SourceStateConflict,
-                ) => return Settlement::NotHeld,
+                    | ReleaseAttemptOutcome::SourceStateConflict => ReleaseStep::NotHeld,
+                })
+            })
+            .await;
+        match step {
+            Ok(ReleaseStep::Released) => Settlement::Written(WrittenEnd::ClaimReleased),
+            Ok(ReleaseStep::NotHeld) => Settlement::NotHeld,
+            Ok(ReleaseStep::StopOwed) => unreachable!("a release of an unbegun claim owes no stop"),
+            Err(settlement) => settlement,
+        }
+    }
+
+    /// Release the begun attempt of a body that returned at a worker drain,
+    /// sending at most [`RELEASE_SENDS`] times while the failure may clear.
+    ///
+    /// Outcomes: `Written(ClaimReleased)` (the attempt is waiting again, no
+    /// retry used); `RecordedByCancel` when a stop request reached the row
+    /// first (the end of the stop is written, as for a body that stopped at a
+    /// cancel); `NotHeld` when the claim is lost or the row moved on;
+    /// `LeftToRecovery` when every send failed in a way that may clear (the
+    /// reaper decides the row); `WriteFailed` at a failure that no send can
+    /// clear.
+    async fn release_begun_at_drain(&self, task: &ClaimedTask) -> Settlement {
+        let step = self
+            .send_release(task, || async {
+                let released = release_begun_attempt(
+                    &self.pool,
+                    self.log,
+                    task.task_id,
+                    self.worker_id,
+                    task.claim_generation,
+                    NoticeDrain::Pump(&self.notice_pump),
+                )
+                .await?;
+                Ok(match released {
+                    ReleaseBegunAttemptOutcome::Released => ReleaseStep::Released,
+                    ReleaseBegunAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
+                    ReleaseBegunAttemptOutcome::LostClaim
+                    | ReleaseBegunAttemptOutcome::TaskAbsent
+                    | ReleaseBegunAttemptOutcome::SourceStateConflict => ReleaseStep::NotHeld,
+                })
+            })
+            .await;
+        match step {
+            Ok(ReleaseStep::Released) => Settlement::Written(WrittenEnd::ClaimReleased),
+            Ok(ReleaseStep::NotHeld) => Settlement::NotHeld,
+            Ok(ReleaseStep::StopOwed) => self.write_stopped_at_stop_request(task).await,
+            Err(settlement) => settlement,
+        }
+    }
+
+    /// Sends one release by `send_once`, at most [`RELEASE_SENDS`] times while
+    /// the failure may clear. The `Err` side is the settlement of a send
+    /// that failed for good or ran out of sends.
+    async fn send_release<F, Fut>(
+        &self,
+        task: &ClaimedTask,
+        send_once: F,
+    ) -> Result<ReleaseStep, Settlement>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<ReleaseStep, BrokerError>>,
+    {
+        let mut send: u32 = 1;
+        loop {
+            let err = match send_once().await {
+                Ok(step) => return Ok(step),
                 Err(err) => err,
             };
             let retryable = matches!(err, BrokerError::Statement(ref f) if crate::broker::error::is_retryable_statement_failure(f));
             match (retryable, send >= RELEASE_SENDS) {
                 (false, _) => {
                     log_release_failure(task, send, &err, "no send can clear it");
-                    return Settlement::WriteFailed;
+                    return Err(Settlement::WriteFailed);
                 }
                 (true, true) => {
                     log_release_failure(task, send, &err, "left to the claim lease");
-                    return Settlement::LeftToRecovery;
+                    return Err(Settlement::LeftToRecovery);
                 }
                 (true, false) => {
                     tokio::time::sleep(RELEASE_RESEND_WAIT_STEP.saturating_mul(send)).await;
@@ -508,6 +581,17 @@ impl OutcomeWriter {
         let written = write_held_end(&self.batcher, &self.held_ends, item).await;
         settlement_of(task, written, completed_requested)
     }
+}
+
+/// What one send of a release found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseStep {
+    /// The attempt went back to waiting.
+    Released,
+    /// A stop request holds the row: the end of the stop is owed.
+    StopOwed,
+    /// The claim is lost or the row moved on.
+    NotHeld,
 }
 
 /// Log a failed release of the claim of `task` at its `send`-th send.
@@ -606,10 +690,10 @@ mod unit_tests {
     use crate::events::{AttemptStart, RunTrace};
     use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::worker::executor::protocol::{
-        FailureDetail, ResultEnvelopeText, TaskOrigin, TaskTimeoutMicros,
+        FailureDetail, ResultEnvelopeText, RunEnd, TaskOrigin, TaskTimeoutMicros,
     };
     use crate::worker::executor::slots::dispatch::{
-        ExecutionMode, RetryFacts, TimeoutCancel, TimeoutSeen,
+        ExecutionMode, ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
     };
 
     fn sample_task() -> ClaimedTask {
@@ -657,6 +741,26 @@ mod unit_tests {
             ReadEnd::Completed {
                 result_bytes: b"42".to_vec(),
             }
+        );
+    }
+
+    /// The end that a child reports for a body that returned at a worker
+    /// drain is the release of the begun attempt: no completion, no failure,
+    /// and no retry decision.
+    #[test]
+    fn reads_the_end_of_a_body_that_returned_at_a_drain_as_a_release() {
+        let task = sample_task();
+        let start = AttemptStart::Reported {
+            started_at: task.begun_at,
+        };
+        let reported = AttemptEnd::reported(RunEnd::StoppedAtDrain, start);
+        let ReportedEnd::Attempt(end) = reported else {
+            panic!("a drain stop is the end of an attempt, not a seat defect");
+        };
+        assert_eq!(end, AttemptEnd::ReleasedAtDrain { start });
+        assert_eq!(
+            read_attempt_end(&task, end, &PayloadPolicy::default()),
+            ReadEnd::ReleasedAtDrain
         );
     }
 

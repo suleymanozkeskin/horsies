@@ -99,7 +99,7 @@ const DEPLOY_CODES: [RefusalCode; 56] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 47] = [
+const INVALID_CALL_CODES: [RefusalCode; 42] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
@@ -117,19 +117,14 @@ const INVALID_CALL_CODES: [RefusalCode; 47] = [
     RefusalCode::TextOfAnotherDefinition,
     RefusalCode::SignalNotDeclared,
     RefusalCode::PublishedValueNotDeclared,
-    RefusalCode::CallerTransactionNotOpen,
     RefusalCode::NotAFireTimeOfPattern,
     RefusalCode::WorkerConfigMissing,
     RefusalCode::TestDatabaseIsProduction,
     RefusalCode::TestDatabaseInUse,
     RefusalCode::FeedStartPositionOutOfRange,
     RefusalCode::DurationOverMaximum,
-    RefusalCode::TimeZonePresent,
-    RefusalCode::TextOfAnotherList,
     RefusalCode::StepOfAnotherDefinition,
     RefusalCode::NodeIdOnDurableFunctionRun,
-    RefusalCode::NoNodeNamed,
-    RefusalCode::GraphBuildRefused,
     RefusalCode::AppDatabaseNotInConfig,
     RefusalCode::CursorOfAnotherList,
     RefusalCode::KeyRepeatedInBatch,
@@ -175,7 +170,7 @@ pub(crate) const fn join<const N: usize>(
 
 const SERVICE_JOINED: [RefusalCode; 71] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 118] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 113] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

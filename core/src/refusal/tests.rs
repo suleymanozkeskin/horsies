@@ -222,9 +222,17 @@ fn domain_classes_3() -> Vec<ClassSample> {
             "BATCH_ITEM_REFUSED",
             RefusalKind::BatchItemRefused {
                 item: BatchIndex::new(0).unwrap(),
-                cause: BatchItemCause::KeyConflict {
-                    existing: task_run(),
+                cause: BatchItemCause::InvalidCall {
+                    code: InvalidCallCode::InputRefused,
+                    field: CallField::Key,
                 },
+            },
+        ),
+        (
+            "BATCH_ITEM_KEY_CONFLICT",
+            RefusalKind::BatchItemKeyConflict {
+                item: BatchIndex::new(0).unwrap(),
+                existing: task_run(),
             },
         ),
         (
@@ -293,6 +301,13 @@ fn domain_classes_4() -> Vec<ClassSample> {
         (
             "FEED_READER_NOT_REGISTERED",
             RefusalKind::FeedReaderNotRegistered,
+        ),
+        (
+            "CHILD_STEP_RELEASED",
+            RefusalKind::ChildStepReleased {
+                child: workflow_run(),
+                released_at: at(),
+            },
         ),
         (
             "OUTCOME_UNKNOWN",
@@ -461,7 +476,7 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 59);
+    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 61);
 }
 
 #[test]

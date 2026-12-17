@@ -195,6 +195,8 @@ export interface NativeTaskAnswer {
   readonly errorMessage?: string | null;
   readonly errorData?: Uint8Array | null;
   readonly message?: string | null;
+  readonly call?: string | null;
+  readonly outcome?: string | null;
 }
 
 export interface NativeDurableInvocation {
@@ -214,6 +216,8 @@ export interface NativeDurableAnswer {
   readonly commandId?: string | null;
   readonly errorType?: string | null;
   readonly message?: string | null;
+  readonly call?: string | null;
+  readonly outcome?: string | null;
 }
 
 export interface NativeGraphInvocation {

@@ -72,6 +72,9 @@ pub enum CheckProblemCode {
     RetryCodeNotDeclaredByTask,
     /// The check problem `RETRY_CODE_NAMED_TWICE`.
     RetryCodeNamedTwice,
+    /// The check problem `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`: a retry policy
+    /// names `UNHANDLED_MAYBE_OUTCOME`.
+    RetryOnUnhandledMaybeOutcome,
     /// The check problem `VALUE_OUT_OF_BOUND`.
     ValueOutOfBound,
     /// A duration is not a whole number of microseconds.
@@ -278,4 +281,12 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
     ServerConnectionLimitUnreadable,
+    /// A finding: a task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`). `check` names the line. `create` does not refuse the app.
+    OutcomeDiscardedWithoutIgnore,
+    /// A declared error class is final, so the copy of a run cannot subclass it (Python).
+    DeclaredErrorIsFinal,
+    /// A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled.
+    CancelGraceOnBlockingSharedTask,
+    /// The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it.
+    WorkerHasNoSeatForTaskMode,
 }

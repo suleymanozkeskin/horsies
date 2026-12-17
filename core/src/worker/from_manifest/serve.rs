@@ -947,6 +947,7 @@ async fn settle_attempt(
         | AttemptEnd::Result { .. }
         | AttemptEnd::TimedOut { .. }
         | AttemptEnd::EndUnknown { .. }
+        | AttemptEnd::ReleasedAtDrain { .. }
         | AttemptEnd::Cancelled(_)
         | AttemptEnd::ClaimLost(_)) => {
             let placed = placement.placement();

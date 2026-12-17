@@ -218,6 +218,7 @@ impl CallerOperation for StartWorkflowBatchInCaller {
     const REFUSALS: &'static [RefusalCode] = refusal_set![
         &[
             RefusalCode::BatchItemRefused,
+            RefusalCode::BatchItemKeyConflict,
             RefusalCode::CallerTransactionFailed,
         ],
         INVALID_CALL_CODES,

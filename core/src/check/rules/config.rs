@@ -99,6 +99,7 @@ pub(crate) fn worker_problems(
         Ok(manifest) => {
             recovery_problems(&manifest, defs, found);
             claim_problems(&manifest, found);
+            super::modes::mode_problems(&manifest, defs, found);
             for (name, profile) in &manifest.profiles {
                 profile_problems(name, profile, found);
             }

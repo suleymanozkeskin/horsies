@@ -565,6 +565,10 @@ pub fn check_definitions<'py>(
                 d.set_item("ok", true)?;
                 d.set_item("definitions", passed.definitions)?;
                 d.set_item("builders_run", passed.builders_run)?;
+                d.set_item(
+                    "findings",
+                    check_problems_to_py(py, passed.findings.as_slice())?,
+                )?;
             }
             Err(invalid) => {
                 d.set_item("ok", false)?;

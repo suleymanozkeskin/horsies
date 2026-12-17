@@ -216,8 +216,6 @@ pub enum RefusalCode {
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     PublishedValueNotDeclared,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    CallerTransactionNotOpen,
-    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     NotAFireTimeOfPattern,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     WorkerConfigMissing,
@@ -230,17 +228,9 @@ pub enum RefusalCode {
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     DurationOverMaximum,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    TimeZonePresent,
-    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    TextOfAnotherList,
-    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     StepOfAnotherDefinition,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     NodeIdOnDurableFunctionRun,
-    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    NoNodeNamed,
-    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
-    GraphBuildRefused,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     AppDatabaseNotInConfig,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -346,6 +336,8 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     BatchItemRefused,
     /// The code of a domain or recovery class of refusal.
+    BatchItemKeyConflict,
+    /// The code of a domain or recovery class of refusal.
     BatchItemRunLimitFull,
     /// The code of a domain or recovery class of refusal.
     NotQuarantined,
@@ -379,6 +371,8 @@ pub enum RefusalCode {
     GraphNotBuiltYet,
     /// The code of a domain or recovery class of refusal.
     FeedReaderNotRegistered,
+    /// The code of a domain or recovery class of refusal.
+    ChildStepReleased,
     /// The code of a domain or recovery class of refusal.
     OutcomeUnknown,
     /// The code of a domain or recovery class of refusal.
@@ -515,19 +509,14 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::TextOfAnotherDefinition => Self::TextOfAnotherDefinition,
             InvalidCallCode::SignalNotDeclared => Self::SignalNotDeclared,
             InvalidCallCode::PublishedValueNotDeclared => Self::PublishedValueNotDeclared,
-            InvalidCallCode::CallerTransactionNotOpen => Self::CallerTransactionNotOpen,
             InvalidCallCode::NotAFireTimeOfPattern => Self::NotAFireTimeOfPattern,
             InvalidCallCode::WorkerConfigMissing => Self::WorkerConfigMissing,
             InvalidCallCode::TestDatabaseIsProduction => Self::TestDatabaseIsProduction,
             InvalidCallCode::TestDatabaseInUse => Self::TestDatabaseInUse,
             InvalidCallCode::FeedStartPositionOutOfRange => Self::FeedStartPositionOutOfRange,
             InvalidCallCode::DurationOverMaximum => Self::DurationOverMaximum,
-            InvalidCallCode::TimeZonePresent => Self::TimeZonePresent,
-            InvalidCallCode::TextOfAnotherList => Self::TextOfAnotherList,
             InvalidCallCode::StepOfAnotherDefinition => Self::StepOfAnotherDefinition,
             InvalidCallCode::NodeIdOnDurableFunctionRun => Self::NodeIdOnDurableFunctionRun,
-            InvalidCallCode::NoNodeNamed => Self::NoNodeNamed,
-            InvalidCallCode::GraphBuildRefused => Self::GraphBuildRefused,
             InvalidCallCode::AppDatabaseNotInConfig => Self::AppDatabaseNotInConfig,
             InvalidCallCode::CursorOfAnotherList => Self::CursorOfAnotherList,
             InvalidCallCode::KeyRepeatedInBatch => Self::KeyRepeatedInBatch,

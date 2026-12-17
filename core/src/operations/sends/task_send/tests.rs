@@ -388,8 +388,8 @@ async fn a_send_batch_with_one_key_conflict_names_the_item_and_writes_nothing() 
     let first_id = op.prepared().items[0].task_run_id;
     let kind =
         refused_kind(dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await);
-    let RefusalKind::BatchItemRefused { item, .. } = kind else {
-        panic!("expected BatchItemRefused, got {kind:?}");
+    let RefusalKind::BatchItemKeyConflict { item, .. } = kind else {
+        panic!("expected BatchItemKeyConflict, got {kind:?}");
     };
     assert_eq!(item.get(), 1);
     assert_eq!(count_runs(&fixture, first_id).await, 0);

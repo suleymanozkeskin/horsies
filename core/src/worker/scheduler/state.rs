@@ -1,10 +1,12 @@
 //! Due-schedule scan over `horsies_schedule_state` for the 0.9.0 scheduler.
 //!
 //! Uses `horsies_schedule_state_due (next_fire_at, schedule_name_id)` in keyset
-//! order with `horsies_now()`. Both active (`firing_state = 1`) and paused
-//! (`firing_state = 2`) due rows are surfaced so paused schedules advance
-//! `next_fire_at` and record skipped counts cleanly instead of accumulating at
-//! the head of the due index.
+//! order with `horsies_now()`. Only active (`firing_state = 1`) rows are
+//! surfaced. A paused schedule (`firing_state = 2`) keeps its `next_fire_at`:
+//! the fire times that pass during the pause wait for the resume, where
+//! `catch_up` decides which of them fire. The scan reads past the paused rows
+//! that are due, so it reads as many index entries as the schedules that are
+//! paused with a fire time in the past.
 
 use chrono::{DateTime, Utc};
 
@@ -24,6 +26,7 @@ static SCAN_DUE_SCHEDULES: TypedStatement = TypedStatement::new(
     "SELECT schedule_name_id, next_fire_at, firing_state \
      FROM horsies.horsies_schedule_state \
      WHERE next_fire_at <= horsies.horsies_now() \
+       AND firing_state = 1 \
        AND ($1::timestamptz IS NULL OR (next_fire_at, schedule_name_id) > ($1, $2)) \
      ORDER BY next_fire_at ASC, schedule_name_id ASC \
      LIMIT $3",

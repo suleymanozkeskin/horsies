@@ -318,12 +318,13 @@ impl From<&TaskRunDetail> for TaskRunView {
     }
 }
 
-/// Where an attempt stands: queued or running, replaced by a retry, or the
-/// final attempt of an ended run.
+/// Where an attempt stands: queued or running, released at a drain, replaced
+/// by a retry, or the final attempt of an ended run.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum AttemptStatusView {
     Live { state: &'static str },
+    ReleasedAtDrain,
     Superseded,
     Final { outcome: RunEndKind },
 }
@@ -355,6 +356,7 @@ impl From<&TaskRunAttemptEntry> for AttemptView {
             TaskAttemptEntryStatus::Live(state) => AttemptStatusView::Live {
                 state: state.as_str(),
             },
+            TaskAttemptEntryStatus::ReleasedAtDrain => AttemptStatusView::ReleasedAtDrain,
             TaskAttemptEntryStatus::Superseded => AttemptStatusView::Superseded,
             TaskAttemptEntryStatus::Final(outcome) => AttemptStatusView::Final { outcome },
         };

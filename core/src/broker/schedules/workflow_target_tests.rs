@@ -169,7 +169,7 @@ fn the_fired_run(outcome: &FireScheduleSlotOutcome) -> (DateTime<Utc>, Uuid) {
         },
         other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
         | FireScheduleSlotOutcome::NotDueYet { .. }
-        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+        | FireScheduleSlotOutcome::Paused { .. }) => {
             panic!("expected a processed fire, got {other:?}")
         }
     }
@@ -417,7 +417,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
         )),
         other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
         | FireScheduleSlotOutcome::NotDueYet { .. }
-        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+        | FireScheduleSlotOutcome::Paused { .. }) => {
             panic!("expected a processed fire, got {other:?}")
         }
     }

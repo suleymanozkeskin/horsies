@@ -258,6 +258,7 @@ impl CoreOperation for StartWorkflowBatch {
     const REFUSALS: &'static [RefusalCode] = refusal_set![
         &[
             RefusalCode::BatchItemRefused,
+            RefusalCode::BatchItemKeyConflict,
             RefusalCode::BatchItemRunLimitFull,
             RefusalCode::OutcomeUnknown,
         ],

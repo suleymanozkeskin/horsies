@@ -107,7 +107,7 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { failureTextOf, judgeBodyEnd } from "./body_end.ts";
+import { failureTextOf, judgeBodyEnd, unhandledMaybeOutcomeAnswer } from "./body_end.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -198,7 +198,6 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
-import { retryOnUnhandledMaybeVerdict } from "./retry_policy_check.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
   createFeed,
@@ -402,12 +401,6 @@ function convertNativeProblems(
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
-  const retryVerdict = retryOnUnhandledMaybeVerdict(definitions);
-
-  if (retryVerdict.kind === "SOME_POLICY_NAMES_IT") {
-    return makeErr(invalidConfig(retryVerdict.problems, "CHECK"), undefined, "check");
-  }
-
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
   if (serialized instanceof DurationNotWholeMicroseconds) {
@@ -499,6 +492,10 @@ export function encodeTaskResultToNativeAnswer(
 ): NativeTaskAnswer {
   const verdict = judgeBodyEnd(result, ledger);
 
+  if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
+    return unhandledMaybeOutcomeAnswer(verdict);
+  }
+
   if (verdict.kind !== "CLEAN") {
     return { kind: "UNHANDLED", message: failureTextOf(verdict) };
   }
@@ -546,6 +543,10 @@ function encodeDurableResultToNativeAnswer(
   ledger: OutcomeLedger,
 ): NativeDurableAnswer {
   const verdict = judgeBodyEnd(result, ledger);
+
+  if (verdict.kind === "UNLOOKED_MAYBE_OUTCOME") {
+    return unhandledMaybeOutcomeAnswer(verdict);
+  }
 
   if (verdict.kind !== "CLEAN") {
     return { kind: "RAISED", errorType: "HorsiesFailedOutcome", message: failureTextOf(verdict) };
@@ -1477,7 +1478,11 @@ function decodeWorkflowWaitEnd(
 function decodeAttemptEnd(
   item: ReadAttemptsAnsAttemptsItem,
 ): AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled {
-  const endedAt = item.endedAt !== null ? microsToDate(item.endedAt) : new Date(0);
+  if (item.endedAt === null) {
+    throw new HorsiesDefect("app.attempts", "an ended attempt named no end time");
+  }
+
+  const endedAt = microsToDate(item.endedAt);
   const cause = item.cause;
 
   if (cause.kind === "no_cause") {
@@ -3528,16 +3533,49 @@ export function createHorsiesApp(
       const ans = decodeReadAttemptsAnswer(reply.meta, reply.values);
 
       const list: AttemptFacts[] = ans.attempts.map((item): AttemptFacts => {
-        const common = {
-          number: item.attempt,
-          worker: makeWorkerId(item.workerId ?? 0),
-          claims: item.claims,
-          claimedAt: item.claimedAt !== null ? microsToDate(item.claimedAt) : new Date(0),
-          ...(item.beganAt !== null ? { beganAt: microsToDate(item.beganAt) } : {}),
-        };
+        if (item.workerId === null) {
+          throw new HorsiesDefect("app.attempts", "an attempt named no worker");
+        }
 
-        if (item.endedAt === null || item.status.kind === "live") {
-          return { kind: "OPEN", ...common, text: "OPEN" };
+        if (item.claimedAt === null) {
+          throw new HorsiesDefect("app.attempts", "an attempt named no claim time");
+        }
+
+        const worker = makeWorkerId(item.workerId);
+        const claimedAt = microsToDate(item.claimedAt);
+        const common = { number: item.attempt, worker, claims: item.claims, claimedAt };
+
+        if (item.status.kind === "live") {
+          return {
+            kind: "OPEN",
+            ...common,
+            ...(item.beganAt !== null ? { beganAt: microsToDate(item.beganAt) } : {}),
+            text: "OPEN",
+          };
+        }
+
+        if (item.beganAt === null) {
+          throw new HorsiesDefect("app.attempts", "an attempt named no begin time");
+        }
+
+        const beganAt = microsToDate(item.beganAt);
+
+        if (item.status.kind === "released_at_drain") {
+          if (item.endedAt === null) {
+            throw new HorsiesDefect("app.attempts", "a drain release named no release time");
+          }
+
+          return {
+            kind: "RELEASED_AT_DRAIN",
+            ...common,
+            beganAt,
+            releasedAt: microsToDate(item.endedAt),
+            text: "RELEASED_AT_DRAIN",
+          };
+        }
+
+        if (item.endedAt === null) {
+          throw new HorsiesDefect("app.attempts", "an ended attempt named no end time");
         }
 
         const end = decodeAttemptEnd(item);
@@ -3545,6 +3583,7 @@ export function createHorsiesApp(
         return {
           kind: "ENDED",
           ...common,
+          beganAt,
           ...(item.endedHow !== null ? { endedHow: item.endedHow } : {}),
           ...(item.exitKind !== null ? { exitKind: item.exitKind } : {}),
           ...(item.exitValue !== null ? { exitValue: item.exitValue } : {}),
@@ -3958,12 +3997,6 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
-    const retryVerdict = retryOnUnhandledMaybeVerdict(definitions);
-
-    if (retryVerdict.kind === "SOME_POLICY_NAMES_IT") {
-      return makeErr(invalidConfig(retryVerdict.problems, "CREATE"), undefined, "Horsies.create");
-    }
-
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
 
     if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {

@@ -879,8 +879,48 @@ pub(crate) async fn attempts<In, T, E>(
             let exit_kind = entry
                 .exit_kind
                 .map(crate::mirror::child_process_exit_kind_of_core);
+            let worker_id = entry.worker_id.unwrap_or_else(|| {
+                crate::link::defect(
+                    "attempts".to_owned(),
+                    "an attempt named no worker".to_owned(),
+                )
+            });
+            let claimed_at = entry.claimed_at.unwrap_or_else(|| {
+                crate::link::defect(
+                    "attempts".to_owned(),
+                    "an attempt named no claim time".to_owned(),
+                )
+            });
+            let began_at = match &entry.status {
+                TaskAttemptEntryStatus::Live(_) => entry.began_at,
+                TaskAttemptEntryStatus::ReleasedAtDrain => {
+                    Some(entry.began_at.unwrap_or_else(|| {
+                        crate::link::defect(
+                            "attempts".to_owned(),
+                            "a drain release named no begin time".to_owned(),
+                        )
+                    }))
+                }
+                TaskAttemptEntryStatus::Superseded | TaskAttemptEntryStatus::Final(_) => {
+                    Some(entry.began_at.unwrap_or_else(|| {
+                        crate::link::defect(
+                            "attempts".to_owned(),
+                            "an ended attempt named no begin time".to_owned(),
+                        )
+                    }))
+                }
+            };
             let end = match entry.status {
                 TaskAttemptEntryStatus::Live(_) => None,
+                TaskAttemptEntryStatus::ReleasedAtDrain => {
+                    let released_at = entry.ended_at.unwrap_or_else(|| {
+                        crate::link::defect(
+                            "attempts".to_owned(),
+                            "a drain release named no release time".to_owned(),
+                        )
+                    });
+                    Some(AttemptEnd::ReleasedAtDrain { released_at })
+                }
                 TaskAttemptEntryStatus::Superseded | TaskAttemptEntryStatus::Final(_) => {
                     let ended_at = entry.ended_at.unwrap_or_else(|| {
                         crate::link::defect(
@@ -942,19 +982,10 @@ pub(crate) async fn attempts<In, T, E>(
             };
             AttemptFacts {
                 number: crate::link::narrowed::<_, u32>("calls_reads.rs", entry.attempt),
-                worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
-                    entry.worker_id.unwrap_or(0),
-                )),
+                worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker_id)),
                 claims: crate::link::narrowed::<_, u32>("calls_reads.rs", entry.claims),
-                claimed_at: entry.claimed_at.unwrap_or_else(|| {
-                    entry.began_at.or(entry.ended_at).unwrap_or_else(|| {
-                        crate::link::defect(
-                            "attempts".to_owned(),
-                            "attempt record has no timestamp".to_owned(),
-                        )
-                    })
-                }),
-                began_at: entry.began_at,
+                claimed_at,
+                began_at,
                 ended_how,
                 exit_kind,
                 exit_value: entry.exit_value,

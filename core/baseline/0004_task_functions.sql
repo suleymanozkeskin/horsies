@@ -2253,6 +2253,88 @@ BEGIN
 END;
 $horsies$;
 
+-- Return a begun (state 3) attempt back to waiting (state 1) under fence: the release of a body that returned at a
+-- worker drain. The attempt number, the retry count and the due time stay, so no retry is used; the begin facts
+-- (begun_at) are cleared, and the next claim begins the same attempt again. The run keeps its limit place and takes no
+-- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
+-- STOP_REQUESTED tells the worker to write the end that the stop owes. Writes no end row. On RELEASED, before the
+-- queue row returns to waiting, it writes one row of horsies_attempt_drain_releases: the attempt began, and this
+-- worker released it. A stop, a lost claim, a state conflict and an absent task write no such row.
+CREATE FUNCTION horsies_release_begun_attempt(
+    p_task_run_id uuid,
+    p_worker_id integer,
+    p_generation bigint
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_entry horsies_attempt_queue%ROWTYPE;
+    v_live horsies_attempt_queue%ROWTYPE;
+BEGIN
+    SELECT * INTO v_entry
+    FROM horsies_attempt_queue
+    WHERE task_run_id = p_task_run_id
+      AND worker_id = p_worker_id
+      AND claim_generation = p_generation
+      AND state = 3
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        SELECT * INTO v_live
+        FROM horsies_attempt_queue
+        WHERE task_run_id = p_task_run_id;
+
+        IF FOUND THEN
+            IF v_live.worker_id = p_worker_id AND v_live.claim_generation = p_generation THEN
+                IF v_live.state = 5 THEN
+                    RETURN 'STOP_REQUESTED';
+                END IF;
+                RETURN 'SOURCE_STATE_CONFLICT';
+            END IF;
+            RETURN 'LOST_CLAIM';
+        END IF;
+        RETURN 'TASK_ABSENT';
+    END IF;
+
+    INSERT INTO horsies_attempt_drain_releases (
+        task_run_id, retention_class_id, attempt, claims, worker_id,
+        claim_generation, claimed_at, began_at, released_at
+    ) VALUES (
+        v_entry.task_run_id,
+        v_entry.retention_class_id,
+        v_entry.attempt,
+        v_entry.claims,
+        v_entry.worker_id,
+        v_entry.claim_generation,
+        v_entry.claimed_at,
+        v_entry.begun_at,
+        greatest(horsies_now(), v_entry.begun_at)
+    );
+
+    UPDATE horsies_attempt_queue
+    SET state = 1,
+        worker_id = NULL,
+        claim_generation = NULL,
+        claimed_at = NULL,
+        begun_at = NULL,
+        lease_until = NULL,
+        queue_stripe = NULL,
+        cluster_stripe = NULL
+    WHERE task_run_id = v_entry.task_run_id
+      AND state = 3;
+
+    PERFORM horsies_return_attempt_permits(
+        v_entry.route_id,
+        v_entry.queue_stripe,
+        v_entry.cluster_stripe
+    );
+
+    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    RETURN 'RELEASED';
+END;
+$horsies$;
+
 -- Fenced lease renewal for claimed-not-begun (state 2) attempts owned by p_worker_id.
 CREATE FUNCTION horsies_renew_attempt_leases(
     p_worker_id integer,

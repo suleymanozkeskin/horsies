@@ -24,10 +24,11 @@ pub(super) const TASK_RUN_ENDS: &str = "horsies_task_run_ends";
 
 /// The task fact tables with their id columns, children first: the order of
 /// a delete.
-pub(super) const TASK_TABLES_CHILDREN_FIRST: [(&str, &str); 5] = [
+pub(super) const TASK_TABLES_CHILDREN_FIRST: [(&str, &str); 6] = [
     ("horsies_task_run_output", "task_run_id"),
     ("horsies_task_run_published_values", "task_run_id"),
     ("horsies_task_run_superseded_attempts", "task_run_id"),
+    ("horsies_attempt_drain_releases", "task_run_id"),
     (TASK_RUN_ENDS, "task_run_id"),
     (TASK_RUNS, "id"),
 ];
@@ -148,7 +149,7 @@ mod tests {
             .chain(WORKFLOW_TABLES_CHILDREN_FIRST.iter())
             .map(|(table, _column)| *table)
             .collect();
-        assert_eq!(TASK_TABLES_CHILDREN_FIRST[4].0, TASK_RUNS);
+        assert_eq!(TASK_TABLES_CHILDREN_FIRST[5].0, TASK_RUNS);
         assert_eq!(WORKFLOW_TABLES_CHILDREN_FIRST[7].0, WORKFLOW_RUNS_TABLE);
         ordered.sort_unstable();
         let mut expected: Vec<&str> = ALL_FACT_TABLES.iter().map(|spec| spec.table_name).collect();

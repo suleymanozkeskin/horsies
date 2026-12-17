@@ -90,7 +90,7 @@ fn scheduler_fire(outcome: Result<FireScheduleSlotOutcome, ScheduleError>) -> Sc
         },
         FireScheduleSlotOutcome::NotDueYet { .. } => SchedulerFire::FoundTheFireDone,
         other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
-        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+        | FireScheduleSlotOutcome::Paused { .. }) => {
             panic!("expected a fire or a fire done, got {other:?}")
         }
     }

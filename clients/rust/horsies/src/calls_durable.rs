@@ -328,6 +328,7 @@ fn built_in_code_from_str(code: &str) -> Option<BuiltInCode> {
         "SIGNAL_WAIT_TIMED_OUT" => Some(BuiltInCode::SignalWaitTimedOut),
         "UNHANDLED_FAILED_OUTCOME" => Some(BuiltInCode::UnhandledFailedOutcome),
         "FAILED_OUTCOME_RETURNED" => Some(BuiltInCode::FailedOutcomeReturned),
+        "UNHANDLED_MAYBE_OUTCOME" => Some(BuiltInCode::UnhandledMaybeOutcome),
         _ => None,
     }
 }

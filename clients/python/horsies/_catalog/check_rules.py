@@ -211,6 +211,24 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         replacement='NO_REPLACEMENT',
         floors='NO_FLOOR_LIST',
     ),
+    CheckRule(
+        code=CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE,
+        text='The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.',
+        replacement='look at the outcome, or discard it with `ignore(...)`',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.DECLARED_ERROR_IS_FINAL,
+        text='A declared error class is final; the copy of a run subclasses the declared error, and a final class cannot be subclassed.',
+        replacement='remove the final marker from the declared error class',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
+        code=CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK,
+        text='A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled.',
+        replacement='declare the cancel grace on an async body or an isolated task, or remove it',
+        floors='NO_FLOOR_LIST',
+    ),
 )
 
 

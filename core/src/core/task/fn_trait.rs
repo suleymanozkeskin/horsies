@@ -14,11 +14,18 @@ use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 ///   ([`crate::core::task::MAX_RESULT_VALUE_BYTES`]); a client does not build
 ///   that error.
 /// - `Err`: the task's own error.
+/// - `StopRequested`: the body saw the stop request of its run and returns at
+///   it. What the run becomes depends on the stop that the child signalled:
+///   an operator cancel (or a wake-up time limit) ends the run `Cancelled`
+///   with the cause of the cancel; a worker drain releases the begun attempt
+///   to the queue, with no retry used; no stop signalled at the return is a
+///   defect of the body, which ends the attempt with `UNHANDLED_EXCEPTION`.
 #[derive(Debug)]
 pub enum RawTaskResult {
     Ok(ResultBlocks),
     OverBound(ResultOverBound),
     Err(TaskError),
+    StopRequested,
 }
 
 /// The body of an async task: the code that a client registers and the core
@@ -119,6 +126,7 @@ mod tests {
             RawTaskResult::Ok(blocks) => blocks.into_vec(),
             RawTaskResult::OverBound(over) => panic!("the result was over the bound: {over}"),
             RawTaskResult::Err(error) => panic!("the task failed: {error:?}"),
+            RawTaskResult::StopRequested => panic!("the task returned at a stop request"),
         }
     }
 
