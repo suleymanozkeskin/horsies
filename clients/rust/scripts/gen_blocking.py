@@ -404,6 +404,10 @@ def argument_names(params: str) -> list[str]:
     return names
 
 
+# Stands for the body of a method that has no template. `main` refuses to write or accept a text that holds it.
+NO_TEMPLATE = "<no template>"
+
+
 def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, unwritten: list[str]) -> str:
     arguments = ", ".join(argument_names(params))
     template = TEMPLATES.get((owner, name))
@@ -416,13 +420,13 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
     blocking_words = ("Client", "Transaction", "Schedules", "Queues", "Limits", "Feed", "Ops", "Self", "OutputWriter", "NoWaitApp")
     if any(word in returns for word in blocking_words):
         unwritten.append(f"{owner}::{name}")
-        return 'unimplemented!("the blocking form of this method needs a body template in scripts/gen_blocking.py")'
+        return NO_TEMPLATE
     return f"self.inner.{name}({arguments})"
 
 
 def body_is_expression(body: str) -> bool:
-    """Whether the body is a call whose unit value is dropped with a semicolon (not the explicit `unimplemented!`)."""
-    return not body.startswith("unimplemented!")
+    """Whether the body is a call whose unit value is dropped with a semicolon (not the no-template marker)."""
+    return body != NO_TEMPLATE
 
 
 def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
@@ -461,6 +465,9 @@ def render() -> tuple[str, list[str]]:
 def main() -> int:
     text, unwritten = render()
     target = SOURCE / "blocking_forms.rs"
+    if unwritten:
+        print(f"methods with no body template in scripts/gen_blocking.py: {unwritten}")
+        return 1
     if CHECK:
         if target.read_text(encoding="utf-8") != text:
             print("blocking_forms.rs differs from the generated text")
@@ -468,7 +475,7 @@ def main() -> int:
         print("blocking_forms.rs is current")
         return 0
     target.write_text(text, encoding="utf-8")
-    print(f"wrote {target}; methods with no template: {unwritten}")
+    print(f"wrote {target}")
     return 0
 
 

@@ -628,7 +628,7 @@ fn items_after_impl(parts: &ImplParts, scan: &BodyScan) -> TokenStream {
         let target = &segment.target;
         items.extend(quote::quote_spanned!(segment.span=>
             const _: () = ::horsies::BodyFacts::assert_same_workflow(
-                <#target as ::horsies::DurableFunction>::NAME,
+                <#target as ::horsies::#trait_ident>::NAME,
                 <#self_type as ::horsies::#trait_ident>::NAME,
             );
         ));
