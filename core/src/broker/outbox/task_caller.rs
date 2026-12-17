@@ -30,8 +30,7 @@ use crate::broker::outbox::{
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
     held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
     CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, OutboxError,
-    TaskRerunCommandPayload,
+    Keying, OutboxError, TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;

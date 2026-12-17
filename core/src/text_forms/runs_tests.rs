@@ -33,8 +33,7 @@ fn task_send_item(input: &[u8]) -> TaskSendItem {
 
 fn workflow_start(input: &[u8]) -> PreparedWorkflowStart {
     let item = WorkflowStartItem::new("wf.runs", Some(1), 2, input.to_vec());
-    prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
-        .expect("a start prepares")
+    prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start prepares")
 }
 
 #[test]
@@ -64,7 +63,9 @@ fn a_lost_task_send_batch_names_its_runs_in_call_order() {
         total_stored_bytes: items.iter().map(|item| item.encoded_input.len()).sum(),
         items,
     };
-    let text = OutcomeUnknownTaskSendBatch { batch }.to_text().expect("text");
+    let text = OutcomeUnknownTaskSendBatch { batch }
+        .to_text()
+        .expect("text");
     assert_eq!(runs_of_text(&text).expect("runs"), LostCallRuns::Task(ids));
 }
 
@@ -72,7 +73,9 @@ fn a_lost_task_send_batch_names_its_runs_in_call_order() {
 fn a_lost_workflow_start_names_its_run() {
     let start = workflow_start(b"{}");
     let run = start.workflow_run_id;
-    let text = OutcomeUnknownWorkflowStart { start }.to_text().expect("text");
+    let text = OutcomeUnknownWorkflowStart { start }
+        .to_text()
+        .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
         LostCallRuns::Workflow(vec![WorkflowRunId::new(run)])
@@ -230,8 +233,11 @@ fn a_lost_workflow_rerun_names_its_new_run() {
 
 #[test]
 fn a_text_that_is_no_lost_call_names_no_runs() {
-    let other_kind = encode_text_form(TextFormKind::DeferredCall, &[LostCallSubtag::TaskSend.byte()])
-        .expect("text");
+    let other_kind = encode_text_form(
+        TextFormKind::DeferredCall,
+        &[LostCallSubtag::TaskSend.byte()],
+    )
+    .expect("text");
     assert!(runs_of_text(&other_kind).is_err());
     assert!(runs_of_text("ou_").is_err());
 }

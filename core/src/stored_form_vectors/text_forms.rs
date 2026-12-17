@@ -6,8 +6,7 @@
 use crate::broker::outbox::{
     decode_caller_command_payload, encode_task_rerun_command_payload, CallerCommandKind,
     DecodedCallerCommand, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying,
-    TaskRerunCommandPayload,
+    Keying, TaskRerunCommandPayload,
 };
 use crate::broker::repeat::{
     decode_text_form, encode_text_form, FeedPositionText, FeedPositionWithin, TextFormError,

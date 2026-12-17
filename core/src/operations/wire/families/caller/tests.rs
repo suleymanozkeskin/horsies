@@ -100,7 +100,11 @@ async fn a_keyed_wire_send_in_the_callers_transaction_is_held_and_its_answer_wai
     let outcome = &answer["outcome"];
     assert_eq!(outcome["kind"], "deferred");
     assert_eq!(outcome["call"]["verb"]["kind"], "task_send_keyed");
-    assert_eq!(outcome["runs"].as_array().map(Vec::len), Some(1), "{outcome}");
+    assert_eq!(
+        outcome["runs"].as_array().map(Vec::len),
+        Some(1),
+        "{outcome}"
+    );
     assert_eq!(outcome["runs"][0], outcome["call"]["runs"][0]["run"]);
     assert!(outcome["caller_transaction_xid"].as_str().is_some());
     let text = outcome["call"]["text"]
@@ -334,7 +338,10 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
     );
     assert_eq!(answer["kind"], "held");
     assert_eq!(answer["call"]["verb"]["kind"], "signal");
-    assert!(answer.get("runs").is_none(), "a signal pre-assigns no run: {answer}");
+    assert!(
+        answer.get("runs").is_none(),
+        "a signal pre-assigns no run: {answer}"
+    );
     assert!(answer["caller_transaction_xid"].as_str().is_some());
     caller.commit().await;
 }

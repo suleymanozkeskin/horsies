@@ -255,11 +255,7 @@ impl DurableReplayOp {
             Self::Sleep { .. } => DurableStepKind::Sleep,
             Self::InlineStep { .. } => DurableStepKind::InlineTask,
             Self::DatabaseStep { .. } => DurableStepKind::DatabaseTask,
-            Self::Record
-            | Self::Patch { .. }
-            | Self::Now
-            | Self::NewId
-            | Self::SegmentRefusal => {
+            Self::Record | Self::Patch { .. } | Self::Now | Self::NewId | Self::SegmentRefusal => {
                 DurableStepKind::RecordedValue
             }
             Self::Publish { .. } => DurableStepKind::PublishedValue,

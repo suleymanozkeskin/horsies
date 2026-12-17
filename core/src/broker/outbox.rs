@@ -117,9 +117,9 @@ pub(crate) use held_signal_calls::{
     HeldSignalKind, HeldSignalValues,
 };
 pub(crate) use held_workflow_calls::{
-    decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
+    batch_keying, decode_held_workflow_payload, encode_start_batch_payload, encode_start_payload,
     encode_workflow_applied_answer, hold_starts_in_caller, run_entries_of,
-    batch_keying, write_outbox_row_in_caller, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind, HeldWrite,
+    write_outbox_row_in_caller, HeldWorkflowCall, HeldWorkflowCommand, HeldWorkflowKind, HeldWrite,
     HeldWriteError,
 };
 #[cfg(test)]
@@ -524,9 +524,7 @@ impl DeferredVerb {
             (CallerCommandKind::WorkflowStart, Keying::Unkeyed) => Self::WorkflowStart,
             (CallerCommandKind::WorkflowStart, Keying::Keyed) => Self::WorkflowStartKeyed,
             (CallerCommandKind::WorkflowStartBatch, Keying::Unkeyed) => Self::WorkflowStartBatch,
-            (CallerCommandKind::WorkflowStartBatch, Keying::Keyed) => {
-                Self::WorkflowStartBatchKeyed
-            }
+            (CallerCommandKind::WorkflowStartBatch, Keying::Keyed) => Self::WorkflowStartBatchKeyed,
             (CallerCommandKind::WorkflowRerun, Keying::Unkeyed) => Self::WorkflowRerun,
             (CallerCommandKind::WorkflowRerun, Keying::Keyed) => Self::WorkflowRerunKeyed,
             (CallerCommandKind::Signal, Keying::Unkeyed | Keying::Keyed) => Self::Signal,
@@ -2966,7 +2964,10 @@ mod tests {
 
     #[test]
     fn each_verb_reads_back_from_its_byte_and_keeps_its_command_kind() {
-        let mut bytes: Vec<u8> = DeferredVerb::ALL.iter().map(|verb| verb.to_byte()).collect();
+        let mut bytes: Vec<u8> = DeferredVerb::ALL
+            .iter()
+            .map(|verb| verb.to_byte())
+            .collect();
         for verb in DeferredVerb::ALL {
             assert_eq!(DeferredVerb::from_byte(verb.to_byte()), Some(verb));
         }

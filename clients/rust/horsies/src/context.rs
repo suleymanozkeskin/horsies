@@ -482,11 +482,11 @@ impl Attempt {
                     TestRunPlace::OfRuntimeRun { retention_class_id } => retention_class_id,
                     TestRunPlace::NoDatabase => 1,
                 })
-                    .ok()
-                    .map(|retention_class| AttemptRun {
-                        run: core_run,
-                        retention_class,
-                    }),
+                .ok()
+                .map(|retention_class| AttemptRun {
+                    run: core_run,
+                    retention_class,
+                }),
             ),
         };
         AttemptFacts {

@@ -263,9 +263,7 @@ pub(super) fn applied_within_verb(
         AppliedCommandOutcome::TaskKeyReplayed { .. }
         | AppliedCommandOutcome::WorkflowKeyReplayed { .. } => true,
         AppliedCommandOutcome::TaskBatchApplied { replayed_count, .. }
-        | AppliedCommandOutcome::WorkflowBatchApplied { replayed_count, .. } => {
-            *replayed_count > 0
-        }
+        | AppliedCommandOutcome::WorkflowBatchApplied { replayed_count, .. } => *replayed_count > 0,
         AppliedCommandOutcome::TaskSent { .. }
         | AppliedCommandOutcome::TaskRerunApplied { .. }
         | AppliedCommandOutcome::WorkflowStarted { .. }
@@ -547,7 +545,10 @@ async fn state_of(
         CallAnswerOutcome::NotCommittedYet => Ok(CallAnswerState::NotCommittedYet),
         CallAnswerOutcome::NotCommitted => Ok(CallAnswerState::NotCommitted),
         CallAnswerOutcome::RefusedAtApply(refusal) => {
-            let kind = within_verb(call.verb, stored_refusal_kind(pool, log, call, refusal).await?)?;
+            let kind = within_verb(
+                call.verb,
+                stored_refusal_kind(pool, log, call, refusal).await?,
+            )?;
             Err(Failure::refused(
                 kind,
                 "the apply of the deferred call refused it",

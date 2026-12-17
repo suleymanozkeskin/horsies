@@ -155,7 +155,9 @@ pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
                 .collect(),
         ),
         LostCallSubtag::WorkflowStart => workflow(vec![
-            OutcomeUnknownWorkflowStart::parse(text)?.start.workflow_run_id,
+            OutcomeUnknownWorkflowStart::parse(text)?
+                .start
+                .workflow_run_id,
         ]),
         LostCallSubtag::WorkflowStartBatch => workflow(
             OutcomeUnknownWorkflowStartBatch::parse(text)?
@@ -166,10 +168,15 @@ pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
                 .collect(),
         ),
         LostCallSubtag::Signal => workflow(vec![
-            OutcomeUnknownSignal::parse(text)?.signal.target().workflow_run_id,
+            OutcomeUnknownSignal::parse(text)?
+                .signal
+                .target()
+                .workflow_run_id,
         ]),
         LostCallSubtag::SignalOrStart => workflow(vec![
-            OutcomeUnknownSignalOrStart::parse(text)?.start.workflow_run_id,
+            OutcomeUnknownSignalOrStart::parse(text)?
+                .start
+                .workflow_run_id,
         ]),
         LostCallSubtag::TaskRerun => {
             let request = OutcomeUnknownTaskRerun::parse(text)?.request;

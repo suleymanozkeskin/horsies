@@ -17,9 +17,9 @@
 )]
 
 use crate::broker::outbox::{
-    encode_start_batch_payload, encode_start_payload, hold_starts_in_caller, run_entries_of,
-    write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord, DeferredCallStorage,
-    DeferredVerb, HeldWrite, HeldWriteError, Keying, batch_keying,
+    batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
+    run_entries_of, write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord,
+    DeferredCallStorage, DeferredVerb, HeldWrite, HeldWriteError, Keying,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;

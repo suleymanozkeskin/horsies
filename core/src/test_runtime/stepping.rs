@@ -37,16 +37,16 @@ use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{RawTaskResult, RegisteredTask};
 use crate::core::OperationalCode;
-use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::events::{AttemptNumber, MaxRetries};
+use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
-use crate::worker::executor::child_host::{
-    with_test_blocking_run_scope, with_test_run_scope, TestRunFacts,
-};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
+use crate::worker::executor::child_host::{
+    with_test_blocking_run_scope, with_test_run_scope, TestRunFacts,
+};
 use crate::worker::executor::slots::dispatch::RetryPlacement;
 use crate::worker::executor::slots::outcome::{compute_retry_delay, ReadEnd};
 use crate::worker::executor::slots::{ClaimedTask, Settlement};

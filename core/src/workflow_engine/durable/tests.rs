@@ -3604,11 +3604,9 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
                         .expect("the refusal names its max_open"),
                     PreparedAnswer::RecordBegun(_) => panic!("a refusal is an encoded answer"),
                 };
-                let sent = prepare_answer(
-                    ctx,
-                    ContextAnswer::Sent(RecordedSend::Refused(refusal())),
-                )
-                .await?;
+                let sent =
+                    prepare_answer(ctx, ContextAnswer::Sent(RecordedSend::Refused(refusal())))
+                        .await?;
                 let started = prepare_answer(
                     ctx,
                     ContextAnswer::Started(RecordedStart::Refused(refusal())),
@@ -3624,11 +3622,9 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
                 )
                 .await
                 .expect("change the capacity");
-                let later = prepare_answer(
-                    ctx,
-                    ContextAnswer::Sent(RecordedSend::Refused(refusal())),
-                )
-                .await?;
+                let later =
+                    prepare_answer(ctx, ContextAnswer::Sent(RecordedSend::Refused(refusal())))
+                        .await?;
                 seen.lock()
                     .unwrap()
                     .push((first, second, max_open_of(later)));
@@ -3638,7 +3634,10 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
     )
     .await
     .expect("the wake-up runs");
-    assert!(matches!(report.outcome, DurableTurnOutcome::Completed { .. }));
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
     assert_eq!(
         *heard.lock().unwrap(),
         vec![(1, 1, 7)],
@@ -3737,7 +3736,10 @@ async fn a_refused_new_segment_is_recorded_and_a_replay_gives_the_same_refusal()
                     seen.lock().unwrap().push(format!("{refused:?}"));
                 }
                 let outcome = ctx.await_step(handle)?;
-                assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"lim_ok\"".to_vec()));
+                assert_eq!(
+                    outcome,
+                    DurableStepOutcome::Succeeded(b"\"lim_ok\"".to_vec())
+                );
                 let closed = ctx.new_segment(b"carry".to_vec(), None);
                 seen.lock().unwrap().push(format!("{closed:?}"));
                 Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
@@ -3746,14 +3748,20 @@ async fn a_refused_new_segment_is_recorded_and_a_replay_gives_the_same_refusal()
     )
     .await
     .expect("the second wake-up runs");
-    assert!(matches!(report.outcome, DurableTurnOutcome::Completed { .. }));
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
     let seen = refusals.lock().unwrap().clone();
     assert_eq!(seen.len(), 5, "{seen:?}");
     let refused = "Err(NewSegment(NewSegmentWithOpenSteps { open_steps: 1 }))";
     assert_eq!(seen[0], refused);
     assert_eq!(seen[1], refused);
     assert_eq!(seen[2], refused, "the replay gives the recorded refusal");
-    assert_eq!(seen[3], refused, "and for the second call of the first wake-up");
+    assert_eq!(
+        seen[3], refused,
+        "and for the second call of the first wake-up"
+    );
     assert!(
         seen[4].starts_with("Ok(NewSegment"),
         "with no step open the call after the end of the step succeeds: {}",

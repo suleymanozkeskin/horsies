@@ -22,9 +22,9 @@ use horsies_core::ops_cli::{
 };
 use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin,
-    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError, WorkerIdText,
-    WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText,
+    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
+    TaskRunIdText, TextFormError, WorkerIdText, WorkflowRunIdText,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

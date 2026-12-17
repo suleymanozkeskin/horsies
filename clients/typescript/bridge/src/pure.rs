@@ -14,9 +14,9 @@ use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin,
-    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
-    WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText,
+    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
+    TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
 use napi::bindgen_prelude::{BigInt, Object};
@@ -376,10 +376,14 @@ pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
     sync_call("lost_call_runs", || match runs_of_text(&text) {
         Ok(found) => {
             let (form, runs) = match found {
-                LostCallRuns::Task(runs) => ("TASK", runs.iter().map(|run| run.uuid().to_string()).collect()),
-                LostCallRuns::Workflow(runs) => {
-                    ("WORKFLOW", runs.iter().map(|run| run.uuid().to_string()).collect())
-                }
+                LostCallRuns::Task(runs) => (
+                    "TASK",
+                    runs.iter().map(|run| run.uuid().to_string()).collect(),
+                ),
+                LostCallRuns::Workflow(runs) => (
+                    "WORKFLOW",
+                    runs.iter().map(|run| run.uuid().to_string()).collect(),
+                ),
             };
             NativeLostCallRunsOutcome {
                 ok: true,

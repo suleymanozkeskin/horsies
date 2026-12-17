@@ -440,14 +440,24 @@ fn a_batch_names_the_item_that_met_a_key_or_a_limit_and_a_single_call_does_not()
     ];
     for (verb, keyed) in batches {
         let set = held_refusals(verb);
-        assert!(set.contains(&RefusalCode::BatchItemRunLimitFull), "{verb:?}");
+        assert!(
+            set.contains(&RefusalCode::BatchItemRunLimitFull),
+            "{verb:?}"
+        );
         assert!(!set.contains(&RefusalCode::RunLimitFull), "{verb:?}");
-        assert_eq!(set.contains(&RefusalCode::BatchItemRefused), keyed, "{verb:?}");
+        assert_eq!(
+            set.contains(&RefusalCode::BatchItemRefused),
+            keyed,
+            "{verb:?}"
+        );
     }
     for verb in DeferredVerb::ALL {
         if batches.iter().all(|(batch, _)| *batch != verb) {
             let set = held_refusals(verb);
-            assert!(!set.contains(&RefusalCode::BatchItemRunLimitFull), "{verb:?}");
+            assert!(
+                !set.contains(&RefusalCode::BatchItemRunLimitFull),
+                "{verb:?}"
+            );
             assert!(!set.contains(&RefusalCode::BatchItemRefused), "{verb:?}");
         }
     }
@@ -463,10 +473,17 @@ fn a_stored_key_conflict_of_a_verb_with_no_key_is_the_defect_and_of_a_keyed_verb
         .filter(|verb| !VERBS_WITH_A_KEY_CONFLICT.contains(verb))
     {
         let answer = within_verb(verb, conflict());
-        assert!(matches!(answer, Err(Failure::Defect(_))), "{verb:?}: {answer:?}");
+        assert!(
+            matches!(answer, Err(Failure::Defect(_))),
+            "{verb:?}: {answer:?}"
+        );
     }
     for verb in VERBS_WITH_A_KEY_CONFLICT {
-        assert_eq!(within_verb(verb, conflict()).expect("kept"), conflict(), "{verb:?}");
+        assert_eq!(
+            within_verb(verb, conflict()).expect("kept"),
+            conflict(),
+            "{verb:?}"
+        );
     }
 }
 
@@ -494,12 +511,19 @@ fn an_applied_answer_that_replays_a_key_is_the_answer_of_a_keyed_verb_only() {
         task_run_id: Uuid::from_u128(5),
     };
     for verb in DeferredVerb::ALL {
-        assert_eq!(applied_within_verb(verb, sent()).expect("a send"), sent(), "{verb:?}");
+        assert_eq!(
+            applied_within_verb(verb, sent()).expect("a send"),
+            sent(),
+            "{verb:?}"
+        );
         let answer = applied_within_verb(verb, replayed());
         match verb.keying() {
             Keying::Keyed => assert_eq!(answer.expect("kept"), replayed(), "{verb:?}"),
             Keying::Unkeyed => {
-                assert!(matches!(answer, Err(Failure::Defect(_))), "{verb:?}: {answer:?}");
+                assert!(
+                    matches!(answer, Err(Failure::Defect(_))),
+                    "{verb:?}: {answer:?}"
+                );
             }
         }
     }

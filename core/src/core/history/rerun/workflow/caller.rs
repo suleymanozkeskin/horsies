@@ -40,8 +40,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
     CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldWrite,
-    HeldWriteError, Keying,
-    WorkflowRerunCommand,
+    HeldWriteError, Keying, WorkflowRerunCommand,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::CallerTransaction;

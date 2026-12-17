@@ -88,9 +88,9 @@ use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
-    encode_segment_refusal, SEGMENT_REFUSAL_NAME, is_patch_marker_payload,
-    DurableReplayOp, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision, ReplayMismatch, PATCH_MARKER_PAYLOAD, USER_RECORD_NAME,
+    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, PatchAtCursor,
+    RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
+    PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,

@@ -445,7 +445,10 @@ pub(crate) async fn start_in_caller_tx(
     let payload = encode_start_payload(item)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
-        verb: DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::of_once(&item.once)),
+        verb: DeferredVerb::of(
+            CallerCommandKind::WorkflowStart,
+            Keying::of_once(&item.once),
+        ),
         payload: &payload,
     };
     let items = std::slice::from_ref(item);
@@ -473,7 +476,10 @@ pub(crate) async fn start_batch_in_caller_tx(
     };
     let held = HeldWrite {
         command_id,
-        verb: DeferredVerb::of(CallerCommandKind::WorkflowStartBatch, batch_keying(&batch.items)),
+        verb: DeferredVerb::of(
+            CallerCommandKind::WorkflowStartBatch,
+            batch_keying(&batch.items),
+        ),
         payload: &payload,
     };
     hold_workflow_command(tx, log, app_database, &held, &batch.items, deadline).await
@@ -834,7 +840,10 @@ pub(crate) async fn outbox_start_in_tx(
     let payload = encode_start_payload(item)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
-        verb: DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::of_once(&item.once)),
+        verb: DeferredVerb::of(
+            CallerCommandKind::WorkflowStart,
+            Keying::of_once(&item.once),
+        ),
         payload: &payload,
     };
     let entries = run_entries_of(std::slice::from_ref(item));
@@ -862,7 +871,10 @@ pub(crate) async fn outbox_start_batch_in_tx(
     };
     let held = HeldWrite {
         command_id,
-        verb: DeferredVerb::of(CallerCommandKind::WorkflowStartBatch, batch_keying(&batch.items)),
+        verb: DeferredVerb::of(
+            CallerCommandKind::WorkflowStartBatch,
+            batch_keying(&batch.items),
+        ),
         payload: &payload,
     };
     let entries = run_entries_of(&batch.items);
@@ -1131,8 +1143,12 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
     held: &HeldWrite<'_>,
     run_entries: Vec<DeferredRunEntry>,
 ) -> Result<DeferredCallRecord, HeldWriteError> {
-    let statement =
-        app_outbox_insert_statement(outbox, held.command_id, held.verb.kind(), held.payload.to_vec())?;
+    let statement = app_outbox_insert_statement(
+        outbox,
+        held.command_id,
+        held.verb.kind(),
+        held.payload.to_vec(),
+    )?;
     let _row = run.one(&statement).await?;
     Ok(DeferredCallRecord {
         app_database: outbox.database().clone(),

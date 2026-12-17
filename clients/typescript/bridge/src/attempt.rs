@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    run_stop_request, AttemptOrigin, AttemptPlace, TestRunPlace, CancelCause, RootOrigin, RunCancelSignal,
-    RunStopRequest, TaskAttempt,
+    run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, RootOrigin, RunCancelSignal,
+    RunStopRequest, TaskAttempt, TestRunPlace,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::RunId;
