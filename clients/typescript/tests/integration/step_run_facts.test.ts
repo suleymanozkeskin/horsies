@@ -1,0 +1,222 @@
+// The run of a step read: an open step answers one of three run cases, an ended step one of two.
+// Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import {
+  AllOf,
+  Definitions,
+  Duration,
+  Queue,
+  Retention,
+  Retry,
+  TestRuntime,
+  defineDurableFunction,
+  defineGraph,
+  defineTask,
+  h,
+  implement,
+  ok,
+} from "horsies";
+import type { StepFacts, StepKind } from "horsies";
+
+import { assertOk } from "../support/outcomes.ts";
+import { withTempDatabase } from "../support/pg.ts";
+
+const WORK_QUEUE = Queue("sr_work", { priority: 50 });
+const WF_QUEUE = Queue("sr_wf", { priority: 20 });
+
+const doubleTask = defineTask({
+  name: "sr_double",
+  input: h.object({ n: h.int() }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(5),
+  queue: WORK_QUEUE,
+  timeout: Duration.seconds(30),
+  retry: Retry.none(),
+  retention: Retention.days(7),
+});
+
+const doubleBody = implement(doubleTask, async (_attempt, input) => ok({ n: input.n * 2 }));
+
+const slowChild = defineDurableFunction({
+  name: "sr_child",
+  version: 1,
+  input: h.object({ n: h.int() }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  queue: WF_QUEUE,
+  deadline: Duration.hours(1),
+  retention: Retention.days(7),
+});
+
+const slowChildBody = implement(slowChild, async (ctx, input) => {
+  await ctx.sleep(Duration.minutes(30));
+
+  return ok({ n: input.n });
+});
+
+const parentFlow = defineDurableFunction({
+  name: "sr_parent",
+  version: 1,
+  input: h.object({ mode: h.enumOf(["SLEEP_THEN_TASK", "RUN_CHILD", "CANCEL_CHILD"]) }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  queue: WF_QUEUE,
+  deadline: Duration.hours(1),
+  retention: Retention.days(7),
+});
+
+const parentBody = implement(parentFlow, async (ctx, input) => {
+  switch (input.mode) {
+    case "SLEEP_THEN_TASK": {
+      await ctx.sleep(Duration.minutes(5));
+      const done = await ctx.runStep(doubleTask, { n: 4 });
+
+      return ok({ n: done.kind === "COMPLETED" ? done.value.n : -1 });
+    }
+    case "RUN_CHILD": {
+      const done = await ctx.runChild(slowChild, { n: 1 });
+
+      return ok({ n: done.kind === "COMPLETED" ? done.value.n : -1 });
+    }
+    case "CANCEL_CHILD":
+      await ctx.startChild(slowChild, { n: 2 }, { whenParentEnds: "CANCEL" });
+
+      return ok({ n: 0 });
+  }
+});
+
+const stepGraph = defineGraph({
+  name: "sr_graph",
+  version: 1,
+  input: h.object({ n: h.int() }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  queue: WF_QUEUE,
+  deadline: Duration.hours(1),
+  retention: Retention.days(7),
+});
+
+const stepGraphBody = implement(stepGraph, {
+  checkInputs: [{ n: 1 }],
+  build(g, input) {
+    const first = g.task("first", doubleTask, { n: input.n });
+    const second = g.task("second", doubleTask, { n: input.n }, { waitsFor: AllOf([first]) });
+
+    return g.end({ output: second, completesWhen: AllOf([second]) });
+  },
+});
+
+function stepOfKind(steps: readonly StepFacts[], kind: StepKind): StepFacts {
+  const found = steps.filter((step) => step.kind === kind);
+
+  assert.equal(found.length, 1, `one step of kind ${kind}`);
+
+  return found[0] as StepFacts;
+}
+
+describe("the run of a step read, on real runs", () => {
+  test("an open sleep step, an ended sleep step and an ended task step", async () => {
+    await withTempDatabase("step_run_sleep_task", async (dbUrl) => {
+      const defs = Definitions({ tasks: [doubleBody], workflows: [parentBody, slowChildBody, stepGraphBody] });
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        const started = assertOk(await rt.app.start(parentFlow, { mode: "SLEEP_THEN_TASK" }));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const open = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "SLEEP");
+
+        assert.equal(open.state, "STARTED");
+        assert.ok(open.state === "STARTED");
+        assert.deepEqual(open.run, { kind: "NO_RUN" });
+
+        assertOk(await rt.clock.advance(Duration.minutes(6)));
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const steps = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
+        const endedSleep = stepOfKind(steps, "SLEEP");
+        const endedTask = stepOfKind(steps, "TASK");
+
+        assert.ok(endedSleep.state === "ENDED");
+        assert.deepEqual(endedSleep.run, { kind: "NO_RUN" });
+        assert.equal(endedSleep.text, "ENDED SUCCEEDED COMPLETED");
+        assert.ok(endedTask.state === "ENDED");
+        assert.equal(endedTask.run.kind, "RUN");
+        assert.equal(endedTask.run.kind === "RUN" ? endedTask.run.run.kind : undefined, "TASK_RUN_ID");
+        assert.equal(endedTask.text, "ENDED SUCCEEDED COMPLETED");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("an open child step has its run, and a child step that its parent cancelled reads CANCELLED", async () => {
+    await withTempDatabase("step_run_child", async (dbUrl) => {
+      const defs = Definitions({ tasks: [doubleBody], workflows: [parentBody, slowChildBody, stepGraphBody] });
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        const waiting = assertOk(await rt.app.start(parentFlow, { mode: "RUN_CHILD" }));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const open = stepOfKind(assertOk(await rt.app.steps(waiting.run, { pageSize: 50 })).items, "CHILD");
+
+        assert.ok(open.state !== "ENDED" && open.state !== "SKIPPED" && open.state !== "RELEASED");
+        assert.equal(open.run.kind, "RUN");
+        assert.equal(open.run.kind === "RUN" ? open.run.run.kind : undefined, "WORKFLOW_RUN_ID");
+
+        const cancelling = assertOk(await rt.app.start(parentFlow, { mode: "CANCEL_CHILD" }));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const cancelled = stepOfKind(assertOk(await rt.app.steps(cancelling.run, { pageSize: 50 })).items, "CHILD");
+
+        assert.ok(cancelled.state === "ENDED");
+        assert.equal(cancelled.end, "CANCELLED");
+        assert.equal(cancelled.text, "ENDED CANCELLED CANCELLED");
+        assert.equal(cancelled.run.kind, "RUN");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("a graph task node is open with no run before its run exists, then ended with its run", async () => {
+    await withTempDatabase("step_run_graph", async (dbUrl) => {
+      const defs = Definitions({ tasks: [doubleBody], workflows: [parentBody, slowChildBody, stepGraphBody] });
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        const started = assertOk(await rt.app.start(stepGraph, { n: 1 }));
+        let before: readonly StepFacts[] | undefined;
+
+        for (let attempt = 0; attempt < 20 && before === undefined; attempt += 1) {
+          const read = await rt.app.steps(started.run, { pageSize: 50 });
+
+          if (read.kind === "FOUND") {
+            before = read.value.items;
+          } else {
+            assertOk(await rt.step());
+          }
+        }
+
+        assert.ok(before !== undefined, "the graph run never built its shape");
+        const second = before.find((step) => step.node === "second");
+
+        assert.ok(second !== undefined && second.state !== "ENDED" && second.state !== "SKIPPED" && second.state !== "RELEASED");
+        assert.deepEqual(second.run, { kind: "NOT_MADE_YET" });
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+
+        for (const step of assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items) {
+          assert.ok(step.state === "ENDED");
+          assert.equal(step.run.kind, "RUN");
+        }
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+});

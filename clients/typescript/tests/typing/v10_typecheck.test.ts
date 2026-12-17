@@ -162,8 +162,23 @@ describe("v10 types of the real client", () => {
   it("refuses every negative case of the v10 cases (each @ts-expect-error is used, no stray error)", () => {
     const cases = path.join(FROZEN_V10_ROOT, "tests/typescript/v9-cases");
 
-    assert.equal(countExpectErrors(cases) >= 146, true);
+    assert.equal(countExpectErrors(cases) >= 148, true);
     const res = runTsc("cases", [cases]);
+
+    assert.equal(res.status, 0, res.output);
+  });
+
+  it("holds v10-30 and v10-31 (a run read on a step with no run, and on a step whose run is not made yet) and the client refuses both", () => {
+    const cases = path.join(FROZEN_V10_ROOT, "tests/typescript/v9-cases");
+    const source = collectTsFiles(cases)
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
+
+    for (const caseId of ["v10-30", "v10-31"]) {
+      assert.equal(source.includes(`@ts-expect-error NEG ${caseId}:`), true, `the case ${caseId} is missing`);
+    }
+
+    const res = runTsc("step-run-cases", [cases]);
 
     assert.equal(res.status, 0, res.output);
   });

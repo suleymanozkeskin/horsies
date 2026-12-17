@@ -92,9 +92,7 @@ import type {
   CallAnswerAnsAppliedOutcome,
   RepeatAnsRepaired,
   ReadAttemptsAnsAttemptsItem,
-  ReadStepAns,
   ReadStepAnsOutcome,
-  ReadStepsAnsItemsItem,
   ReadTaskStateAns,
   SendTaskBatchReqItemsItem,
   SendTaskReqItemDeadline,
@@ -189,6 +187,7 @@ import {
   specWithPlan,
 } from "../api/write_outcomes.ts";
 import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
+import { decodeStepFacts } from "./step_run.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import {
   checkSchemaBytes,
@@ -1505,60 +1504,6 @@ function attemptEndText(end: AttemptCompleted | AttemptFailed | AttemptEndedByHo
       return `ENDED BY_HORSIES ${end.code}`;
     case "ATTEMPT_CANCELLED":
       return `ENDED CANCELLED ${end.cause}`;
-  }
-}
-
-function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): StepFacts {
-  let run: TaskRunId | WorkflowRunId | undefined;
-
-  if (item.taskRunId !== null) {
-    run = makeTaskRunIdFromUuid(item.taskRunId);
-  } else if (item.childWorkflowRunId !== null) {
-    run = makeWorkflowRunIdFromUuid(item.childWorkflowRunId);
-  } else if (item.targetWorkflowRunId !== null) {
-    run = makeWorkflowRunIdFromUuid(item.targetWorkflowRunId);
-  }
-
-  const common = {
-    number: item.stepSeq,
-    ...(item.nodeId !== null ? { node: item.nodeId } : {}),
-    kind: item.kind,
-    recordedAt: microsToDate(item.recordedAt),
-  };
-
-  switch (item.state) {
-    case "PENDING":
-    case "READY":
-    case "STARTED":
-      return { ...common, state: item.state, ...(run !== undefined ? { run } : {}), text: `OPEN ${item.state}` };
-    case "SUCCEEDED":
-    case "FAILED":
-    case "CANCELLED":
-      if (item.end === null) {
-        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end`);
-      }
-
-      return {
-        ...common,
-        state: item.state,
-        ...(run !== undefined ? { run } : {}),
-        end: item.end,
-        text: `ENDED ${item.state} ${item.end}`,
-      };
-    case "SKIPPED":
-      return { ...common, state: item.state, text: "SKIPPED" };
-    case "RELEASED":
-      if (item.childWorkflowRunId === null || item.endedAt === null) {
-        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in RELEASED and named no child run or release time`);
-      }
-
-      return {
-        ...common,
-        state: item.state,
-        child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
-        releasedAt: microsToDate(item.endedAt),
-        text: "RELEASED",
-      };
   }
 }
 
