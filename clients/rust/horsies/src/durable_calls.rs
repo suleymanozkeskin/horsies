@@ -830,6 +830,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_published_value_over_the_maximum_is_an_invalid_call_with_the_code_value_too_large() {
+        let refused = InvalidDurableCall::PublishedValueTooLarge { actual: 9, limit: 4 };
+        let invalid = invalid_from_durable(CallName::Published, &refused);
+        assert_eq!(invalid.code, InvalidCallCode::ValueTooLarge);
+        assert_eq!(invalid.field, "current");
+        assert_eq!(invalid.subject.call, CallName::Published);
+        assert!(invalid.detail.contains('9') && invalid.detail.contains('4'), "{}", invalid.detail);
+    }
+
     fn at() -> DateTime<Utc> {
         "2026-12-17T10:00:00Z".parse().expect("an instant")
     }

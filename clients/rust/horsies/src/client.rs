@@ -873,16 +873,6 @@ pub trait CallerConnection: Send {
     ) -> impl Future<Output = Result<Vec<Vec<Option<String>>>, CallerStatementError>> + Send;
 }
 
-#[cfg(feature = "tokio-postgres")]
-impl CallerConnection for tokio_postgres::Transaction<'_> {
-    async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        unimplemented!("API v10 design crate")
-    }
-    async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        unimplemented!("API v10 design crate")
-    }
-}
-
 /// The connection of a database step body: its statements and its caller-transaction calls run in the transaction
 /// of the step, which commits or rolls back with the step. A statement that controls the transaction (`COMMIT`,
 /// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.

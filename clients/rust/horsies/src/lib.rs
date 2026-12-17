@@ -170,6 +170,10 @@ macro_rules! reason_set {
     };
 }
 
+#[cfg(feature = "tokio-postgres")]
+mod adapters;
+#[cfg(feature = "sqlx")]
+mod adapters_sqlx;
 mod blocking_forms;
 mod change_waits;
 mod bodies;

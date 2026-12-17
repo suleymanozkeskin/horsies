@@ -144,8 +144,9 @@ pub(crate) fn decode_any_error_str<E: Send + Sync + 'static>(text: &str) -> Resu
 
 /// The failure cause of a code text: a built-in code or a workflow failure cause. `None`: no such code.
 pub(crate) fn failure_cause_from_str(code: &str) -> Option<FailureCause> {
-    if let Some(built_in) = horsies_core::catalog::BuiltInCode::from_str_code(code) {
-        return Some(FailureCause::from(crate::link::built_in_code_of_core(built_in)));
+    // The client's own list of built-in codes: it holds `UnhandledMaybeOutcome`, which the core does not list yet.
+    if let Some(built_in) = crate::definitions::BuiltInCode::from_text(code) {
+        return Some(FailureCause::from(built_in));
     }
     horsies_core::catalog::WorkflowFailureCause::from_str_code(code)
         .map(|cause| FailureCause::from(crate::mirror::workflow_failure_cause_of_core(cause)))

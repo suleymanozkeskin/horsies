@@ -661,6 +661,16 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_transaction_that_was_already_aborted_keeps_its_own_cause() {
+        let cause = caller_cause_of(core_refusal::CallerStatementCause::TransactionAlreadyAborted);
+        assert_eq!(cause, CallerStatementCause::TransactionAlreadyAborted);
+        let transient = caller_cause_of(core_refusal::CallerStatementCause::Transient(
+            horsies_core::catalog::TransientCode::DatabaseUnreachable,
+        ));
+        assert_ne!(transient, CallerStatementCause::TransactionAlreadyAborted);
+    }
+
+    #[test]
     fn a_domain_refusal_becomes_the_reason_of_its_code_in_the_set_of_the_call() {
         let reason: SignalReason = refusal_of(core_refusal(RefusalKind::RunNotFound));
         assert!(matches!(reason, SignalReason::RunNotFound(_)));
