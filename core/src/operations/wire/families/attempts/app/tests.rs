@@ -34,7 +34,7 @@ use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::wire::WireReply;
 use crate::workflow_engine::start_statement::{
-    StartLimitDisposition, StartWorkflowAnswer, StartWorkflowItemOutcome,
+    StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };
 
 /// The wire names of the operations of the attempt itself.
@@ -467,4 +467,47 @@ fn repeat_is_reached_from_an_attempt_and_has_a_typed_entry() {
         .find(|schema| schema.name == "repeat")
         .expect("repeat has a schema");
     assert!(matches!(schema.reached_from, ReachedFrom::AppAndAttempt));
+}
+
+#[test]
+fn the_answer_of_a_send_batch_reads_back_for_each_item() {
+    round_trip(&SendTaskBatchAnswer {
+        items: vec![
+            SendItemOutcome::Sent {
+                task_run_id: Uuid::from_u128(1),
+                due_at: at(),
+                deadline: None,
+                route_id: 3,
+                limit: SendLimitDisposition::Unlimited,
+            },
+            SendItemOutcome::Replayed {
+                task_run_id: Uuid::from_u128(2),
+                end_kind: ReplayedRunEnd::NotEnded,
+                kept_until: None,
+            },
+        ],
+    });
+}
+
+#[test]
+fn the_answer_of_a_start_batch_reads_back_for_each_item() {
+    round_trip(&Answered::first_copy(StartWorkflowBatchAnswer {
+        items: vec![
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id: Uuid::from_u128(3),
+                workflow_version_id: 11,
+                version: 2,
+                form: crate::broker::registries::WorkflowForm::Graph,
+                due_at: at(),
+                deadline: None,
+                route_id: 4,
+                limit: StartLimitDisposition::Unlimited,
+            },
+            StartWorkflowItemOutcome::Replayed {
+                workflow_run_id: Uuid::from_u128(4),
+                end_kind: ReplayedRunEnd::NotEnded,
+                kept_until: None,
+            },
+        ],
+    }));
 }

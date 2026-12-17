@@ -196,6 +196,8 @@ impl CoreOperation for StartWorkflow {
 /// for nothing.
 impl NoWaitOperation for StartWorkflow {}
 
+impl NoWaitOperation for StartWorkflowBatch {}
+
 /// A start of 1 to 1,000 root workflow runs, all or none (v9: `app.start_batch`).
 #[derive(Debug, Clone)]
 pub struct StartWorkflowBatch {
