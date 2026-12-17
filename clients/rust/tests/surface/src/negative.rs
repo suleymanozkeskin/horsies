@@ -1455,3 +1455,26 @@ pub mod v9_91 {
         let _ = tx.send_batch(vec![(Charge::call(order), Once::keep("k", Duration::ZERO))]).await;
     }
 }
+
+#[cfg(feature = "v9_08_request_end_match_forgets_a_reason")]
+pub mod v9_08 {
+    use horsies::RequestEndReason;
+    /// `request_end` refuses with the closed `RequestEndReason`: a match that names one reason leaves the others
+    /// unhandled (E0004).
+    pub fn case(reason: RequestEndReason) {
+        match reason {
+            RequestEndReason::CommandNotAllowedInState(_) => {}
+        }
+    }
+}
+
+#[cfg(feature = "v9_19_held_send_read_as_the_sent_answer")]
+pub mod v9_19 {
+    use crate::fixtures::*;
+    use horsies::{DeferredSend, Sent, SendHeld, TaskRunRef};
+    /// A send held in an outbox transaction is not a `Sent`: its answer is read with `call_answer` after the apply
+    /// (E0308).
+    pub fn case(held: SendHeld<TaskRunRef<Order, Receipt, ChargeError>, DeferredSend<TaskRunRef<Order, Receipt, ChargeError>>>) -> Sent<TaskRunRef<Order, Receipt, ChargeError>> {
+        held
+    }
+}
