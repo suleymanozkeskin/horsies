@@ -289,6 +289,30 @@ async def _int_segment_flow(ctx: horsies.AsyncWorkflowContext, remaining: int) -
     return horsies.Ok(res.value)
 
 
+_SEGMENT_REFUSALS_SEEN: list[str] = []
+
+
+@horsies.durable_function(
+    'int_segment_refusal_flow',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=Q_WF,
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+)
+async def _int_segment_refusal_flow(ctx: horsies.AsyncWorkflowContext, remaining: int) -> horsies.WorkflowResult[int]:
+    pending = await ctx.start_step(_int_double, remaining)
+    refused = ctx.new_segment(_int_segment_refusal_flow, remaining)
+    match refused:
+        case horsies.Err(horsies.NewSegmentWithOpenSteps()):
+            _SEGMENT_REFUSALS_SEEN.append('NEW_SEGMENT_WITH_OPEN_STEPS')
+        case _:
+            _SEGMENT_REFUSALS_SEEN.append('UNEXPECTED_OK')
+    (outcome,) = await ctx.wait_all(pending)
+    assert isinstance(outcome, horsies.Completed), outcome
+    return horsies.Ok(outcome.value)
+
+
 _CMD_FLOW_FAIL: dict[str, bool] = {'crash': False}
 
 
@@ -356,6 +380,7 @@ _INT_DEFS = horsies.Definitions(
         _int_signal_flow,
         _int_end_request_flow,
         _int_segment_flow,
+        _int_segment_refusal_flow,
         _int_cmd_flow,
         _int_db_batch_flow,
         _int_hook_graph,
@@ -734,6 +759,21 @@ async def test_durable_new_segment_and_segment_steps_left(db_url: str) -> None:
         await _idle(rt)
         res = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert res == horsies.Completed(2)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_durable_refused_new_segment_gives_the_same_refusal_on_replay(db_url: str) -> None:
+    """`ctx.new_segment` with a step open is refused; the wake-up after the wait replays the same refusal."""
+    _SEGMENT_REFUSALS_SEEN.clear()
+    async with await _open_rt(db_url) as rt:
+        started = await rt.app.start(_int_segment_refusal_flow, 2)
+        assert isinstance(started, horsies.Started), started
+        await _idle(rt)
+        res = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
+        assert res == horsies.Completed(4)
+    assert len(_SEGMENT_REFUSALS_SEEN) >= 2, _SEGMENT_REFUSALS_SEEN
+    assert set(_SEGMENT_REFUSALS_SEEN) == {'NEW_SEGMENT_WITH_OPEN_STEPS'}, _SEGMENT_REFUSALS_SEEN
 
 
 @pytest.mark.integration

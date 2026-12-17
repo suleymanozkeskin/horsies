@@ -592,7 +592,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
   test("durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error", async () => {
     await withTempDatabase("durable_seg_patch_endreq", async (dbUrl) => {
-      let firstOpenStepsRefusal: string | undefined;
+      const openStepsRefusals: string[] = [];
 
       const tinyTask = defineTask({
         name: "tiny_seg_task",
@@ -655,9 +655,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             checkOpenRefusal: false,
           });
 
-          // The body runs again after the wait below; the refusal of the first run is the one that counts.
-          firstOpenStepsRefusal ??= refusedSeg.kind === "OK" ? "UNEXPECTED_OK" : refusedSeg.error.kind;
-          const refusalKind = firstOpenStepsRefusal;
+          // The body runs again after the wait below. The refusal is recorded, so the replay gives the same
+          // refusal; every run looks at it (a forgotten failed outcome ends the body).
+          const refusalKind = refusedSeg.kind === "OK" ? "UNEXPECTED_OK" : refusedSeg.error.kind;
+          openStepsRefusals.push(refusalKind);
 
           // A run that ends with an open step is quarantined; wait for the step first.
           ignore((await ctx.waitAll([openStep]))[0]);
@@ -767,6 +768,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         ).value;
 
         assert.equal(openRefOut.openStepsRefusal, "NEW_SEGMENT_WITH_OPEN_STEPS");
+        assert.ok(openStepsRefusals.length >= 2, "the body ran again after the wait");
+        assert.deepEqual(
+          openStepsRefusals,
+          openStepsRefusals.map(() => "NEW_SEGMENT_WITH_OPEN_STEPS"),
+          "the replay gives the recorded refusal",
+        );
 
         // 2) Declared workflow error
         const errStarted = assertOk(
