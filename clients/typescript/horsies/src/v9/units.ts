@@ -8,6 +8,7 @@ const MICROS_PER_SECOND = 1_000_000;
 const MICROS_PER_MINUTE = 60_000_000;
 const MICROS_PER_HOUR = 3_600_000_000;
 const MICROS_PER_DAY = 86_400_000_000;
+
 /** The part below one microsecond that a floating-point product may carry: `0.1 * 1000` is `100.00000000000001`. */
 const WHOLE_MICROS_TOLERANCE = 1e-6;
 

@@ -82,7 +82,7 @@ describe("Duration unit constructors and validation", () => {
 
     assert.throws(
       () => durationToMicros(fine),
-      (error: unknown) =>
+      (error: Error) =>
         error instanceof DurationNotWholeMicroseconds &&
         error.code === "DURATION_NOT_WHOLE_MICROSECONDS" &&
         !(error instanceof RangeError),
