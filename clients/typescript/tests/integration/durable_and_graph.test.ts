@@ -38,7 +38,7 @@ import {
 } from "horsies";
 import type { CodecContext, ValueCodec, WorkerId } from "horsies";
 
-import { assertKind, assertOk, assertDone, stateCodeText } from "../support/outcomes.ts";
+import { assertKind, assertOk, assertDone, quarantineOf, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("dg_work", { priority: 50 });
@@ -762,10 +762,15 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         await runIdle(rt);
 
-        const openRefOut = assertKind(
-          await rt.app.wait(openRefStarted.run, { maxWait: Duration.seconds(5) }),
+        const openRefWait = await rt.app.wait(openRefStarted.run, { maxWait: Duration.seconds(5) });
+        const openRefState = openRefWait.kind === "COMPLETED" ? undefined : assertOk(await rt.app.state(openRefStarted.run));
+        const openRefQuarantine = quarantineOf(openRefState);
+        assert.equal(
+          openRefWait.kind,
           "COMPLETED",
-        ).value;
+          `the run did not complete: ${JSON.stringify(openRefWait)}; quarantine ${openRefQuarantine?.reason}: ${openRefQuarantine?.detail}`,
+        );
+        const openRefOut = assertKind(openRefWait, "COMPLETED").value;
 
         assert.equal(openRefOut.openStepsRefusal, "NEW_SEGMENT_WITH_OPEN_STEPS");
         assert.ok(openStepsRefusals.length >= 2, "the body ran again after the wait");
@@ -774,6 +779,21 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           openStepsRefusals.map(() => "NEW_SEGMENT_WITH_OPEN_STEPS"),
           "the replay gives the recorded refusal",
         );
+
+        // The steps of the run read back whole, as a page and one by one: the record of the refusal is a
+        // stored value, and the wait that follows it holds a recorded answer.
+        const openRefSteps = assertOk(await rt.app.steps(openRefStarted.run, { pageSize: 50 }));
+        const recordedValueSteps = openRefSteps.items.filter((step) => step.kind === "RECORDED_VALUE");
+        assert.ok(recordedValueSteps.length >= 1, `the refusal is a recorded value step: ${JSON.stringify(openRefSteps.items)}`);
+        assert.ok(openRefSteps.items.some((step) => step.kind === "WAIT_FOR_ALL"), "the wait is a step");
+        // A recorded value step holds the refusal count; the client reads the value of a step as the output of the
+        // definition that the call names, so the steps with no value are read one by one here.
+        for (const step of openRefSteps.items.filter((item) => item.kind !== "RECORDED_VALUE")) {
+          const one = assertOk(await rt.app.step(openRefStarted.run, step.number, tinyTask));
+          assert.equal(one.facts.number, step.number);
+          assert.equal(one.facts.kind, step.kind);
+          assert.equal(one.facts.text, step.text);
+        }
 
         // 2) Declared workflow error
         const errStarted = assertOk(

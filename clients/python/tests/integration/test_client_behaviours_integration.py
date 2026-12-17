@@ -771,7 +771,15 @@ async def test_durable_refused_new_segment_gives_the_same_refusal_on_replay(db_u
         assert isinstance(started, horsies.Started), started
         await _idle(rt)
         res = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
-        assert res == horsies.Completed(4)
+        assert res == horsies.Completed(4), (res, await _quarantine_detail(rt, started.run))
+        page = await rt.app.steps(started.run, page_size=50)
+        assert isinstance(page, horsies.Found), page
+        refusal_steps = [s for s in page.value.items if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(refusal_steps) >= 1, page.value.items
+        for step in refusal_steps:
+            one = await rt.app.step(started.run, step.number, _int_segment_refusal_flow)
+            assert isinstance(one, horsies.Found), one
+            assert one.value.facts == step, (one.value, step)
     assert len(_SEGMENT_REFUSALS_SEEN) >= 2, _SEGMENT_REFUSALS_SEEN
     assert set(_SEGMENT_REFUSALS_SEEN) == {'NEW_SEGMENT_WITH_OPEN_STEPS'}, _SEGMENT_REFUSALS_SEEN
 

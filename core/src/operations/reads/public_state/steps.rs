@@ -85,7 +85,8 @@ pub struct PublicWorkflowStep {
     pub remaining_dependencies: Option<i16>,
     pub succeeded_dependencies: Option<i16>,
     pub failed_dependencies: Option<i16>,
-    /// How the step ended. `None`: the step has not ended.
+    /// How the step ended. `None`: the step has not ended, or it ended with
+    /// no value to read (a sleep, a join, a recorded call, a wait).
     pub outcome: Option<PublicStepOutcome>,
 }
 
