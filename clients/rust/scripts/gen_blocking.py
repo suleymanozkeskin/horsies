@@ -324,10 +324,7 @@ TEMPLATES = {
     ("Client", "limits"): "&self.limits",
     ("Client", "feed"): "&self.feed",
     ("Client", "ops"): "&self.ops",
-    ("WorkflowContext", "new_segment"): (
-        'unimplemented!("the blocking new_segment waits for the async new_segment: its bound is DurableFunction, '
-        'the blocking one BlockingDurableFunction")'
-    ),
+    ("WorkflowContext", "new_segment"): "crate::durable_calls::new_segment(&self.inner.inner, D::NAME, D::VERSION, &input)",
     ("Attempt", "output"): "&self.output",
     ("Attempt", "app"): "&self.app",
 }
@@ -430,7 +427,7 @@ def body_is_expression(body: str) -> bool:
 
 def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
     # The blocking WorkflowContext rolls over into a blocking durable function.
-    block = block.replace("pub async fn new_segment<D: DurableFunction>", "pub async fn new_segment<D: BlockingDurableFunction>")
+    block = block.replace("pub fn new_segment<D: DurableFunction>", "pub fn new_segment<D: BlockingDurableFunction>")
     out: list[str] = []
     cursor = 0
     for match in HEAD.finditer(block):

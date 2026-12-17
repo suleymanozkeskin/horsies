@@ -1351,8 +1351,8 @@ impl WorkflowContext {
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
     /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
-    pub fn new_segment<D: DurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        unimplemented!("the blocking new_segment waits for the async new_segment: its bound is DurableFunction, the blocking one BlockingDurableFunction")
+    pub fn new_segment<D: BlockingDurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        crate::durable_calls::new_segment(&self.inner.inner, D::NAME, D::VERSION, &input)
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
