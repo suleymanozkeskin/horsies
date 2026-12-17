@@ -98,12 +98,7 @@ fn needs_of(defs: &AppDefinitions, queues: &Queues) -> ModeNeeds {
     needs
 }
 
-fn problem_of_mode(
-    profile_name: &str,
-    mode: ExecutionMode,
-    names: &[String],
-    found: &mut Found,
-) {
+fn problem_of_mode(profile_name: &str, mode: ExecutionMode, names: &[String], found: &mut Found) {
     let listed: Vec<&str> = names
         .iter()
         .take(DEFINITION_NAMES_LISTED)
@@ -135,11 +130,9 @@ fn problem_of_mode(
 pub(super) fn mode_problems(manifest: &WorkerManifest, defs: &AppDefinitions, found: &mut Found) {
     let needs = needs_of(defs, &manifest.claim.queues);
     let profiles: Vec<(&String, &WorkerProfileManifest)> = match &manifest.profile {
-        ProfileRequest::Named { name } => manifest
-            .profiles
-            .get_key_value(name)
-            .into_iter()
-            .collect(),
+        ProfileRequest::Named { name } => {
+            manifest.profiles.get_key_value(name).into_iter().collect()
+        }
         ProfileRequest::NotGiven => manifest.profiles.iter().collect(),
     };
     for (name, profile) in profiles {

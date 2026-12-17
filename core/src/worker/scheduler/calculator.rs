@@ -1698,16 +1698,9 @@ mod tests {
         assert_eq!(plan.next_fire_at, start + chrono::Duration::seconds(10_100));
 
         // Second batch continues cleanly with 0 additional skips.
-        let plan2 = compute_due_slots(
-            &one_sec,
-            "UTC",
-            plan.next_fire_at,
-            50_000,
-            db_now,
-            100,
-        )
-        .unwrap()
-        .unwrap();
+        let plan2 = compute_due_slots(&one_sec, "UTC", plan.next_fire_at, 50_000, db_now, 100)
+            .unwrap()
+            .unwrap();
         assert_eq!(plan2.skipped, 0);
         assert_eq!(
             plan2.slots_to_fire[0],

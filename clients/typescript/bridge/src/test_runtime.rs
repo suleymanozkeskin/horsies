@@ -393,8 +393,7 @@ pub fn create_test_runtime<'env>(
             .map_err(|refused| refused.defect_of("create_test_runtime"))?;
         let registered = RegisteredHostCallbacks::from_napi(callbacks)
             .map_err(|e| defect(format!("failed to register host callbacks: {e}")))?;
-        let code_parts =
-            build_app_code_parts(&code_manifest_json, &registered).map_err(defect)?;
+        let code_parts = build_app_code_parts(&code_manifest_json, &registered).map_err(defect)?;
         Ok(TestRuntimeInputs {
             family: ClientFamily::TypeScript,
             definitions: bundle.definitions,

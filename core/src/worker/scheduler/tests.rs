@@ -260,7 +260,11 @@ async fn tick_isolates_paused_and_refused_schedules_without_stalling_healthy_one
     let due_before = read_due_schedules(&fx.core, StatementLog::Off, None, 100)
         .await
         .unwrap();
-    assert_eq!(due_before.len(), 2, "the scan leaves the paused schedule out");
+    assert_eq!(
+        due_before.len(),
+        2,
+        "the scan leaves the paused schedule out"
+    );
 
     let report = run_scheduler_tick(
         &fx.core,

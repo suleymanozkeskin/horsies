@@ -1774,10 +1774,18 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ServerConnectionLimitUnreadable => {
             horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable
         }
-        CheckProblemCode::OutcomeDiscardedWithoutIgnore => horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore,
-        CheckProblemCode::DeclaredErrorIsFinal => horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal,
-        CheckProblemCode::CancelGraceOnBlockingSharedTask => horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask,
-        CheckProblemCode::WorkerHasNoSeatForTaskMode => horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode,
+        CheckProblemCode::OutcomeDiscardedWithoutIgnore => {
+            horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore
+        }
+        CheckProblemCode::DeclaredErrorIsFinal => {
+            horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal
+        }
+        CheckProblemCode::CancelGraceOnBlockingSharedTask => {
+            horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask
+        }
+        CheckProblemCode::WorkerHasNoSeatForTaskMode => {
+            horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode
+        }
     }
 }
 
@@ -2164,10 +2172,18 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable => {
             CheckProblemCode::ServerConnectionLimitUnreadable
         }
-        horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore => CheckProblemCode::OutcomeDiscardedWithoutIgnore,
-        horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
-        horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask => CheckProblemCode::CancelGraceOnBlockingSharedTask,
-        horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckProblemCode::WorkerHasNoSeatForTaskMode,
+        horsies_core::check::CheckProblemCode::OutcomeDiscardedWithoutIgnore => {
+            CheckProblemCode::OutcomeDiscardedWithoutIgnore
+        }
+        horsies_core::check::CheckProblemCode::DeclaredErrorIsFinal => {
+            CheckProblemCode::DeclaredErrorIsFinal
+        }
+        horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask => {
+            CheckProblemCode::CancelGraceOnBlockingSharedTask
+        }
+        horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => {
+            CheckProblemCode::WorkerHasNoSeatForTaskMode
+        }
     }
 }
 

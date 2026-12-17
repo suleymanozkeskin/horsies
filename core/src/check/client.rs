@@ -18,8 +18,9 @@ use crate::check::client_problem::ClientCheckProblem;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
-    BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CHECK_PROBLEM_LIST_MAXIMUM, CheckedClient, ClientInputs,
+    BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
     DurableBodyScan, InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
+    CHECK_PROBLEM_LIST_MAXIMUM,
 };
 use crate::client::config::CheckedWorker;
 use crate::client::ClientConfig;

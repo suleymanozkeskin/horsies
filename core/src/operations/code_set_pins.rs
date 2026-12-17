@@ -27,8 +27,8 @@
 use std::collections::BTreeSet;
 
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
-use crate::operations::caller::CallerOperation;
 use crate::operations::caller::task_send::{SendTaskBatchInCaller, SendTaskInCaller};
+use crate::operations::caller::CallerOperation;
 use crate::operations::operation::CoreOperation;
 use crate::operations::reads::{ReadAttempts, ReadHistory, ReadTaskState, ReadWorkflowState};
 use crate::operations::sends::keyed::TaskRunForKey;
@@ -78,9 +78,15 @@ impl CodeClass {
     /// Every member of the catalog of the class, as wire text.
     fn members(self) -> BTreeSet<&'static str> {
         match self {
-            Self::Transient => TransientCode::ALL.iter().map(|code| code.as_str()).collect(),
+            Self::Transient => TransientCode::ALL
+                .iter()
+                .map(|code| code.as_str())
+                .collect(),
             Self::Deploy => DeployCode::ALL.iter().map(|code| code.as_str()).collect(),
-            Self::InvalidCall => InvalidCallCode::ALL.iter().map(|code| code.as_str()).collect(),
+            Self::InvalidCall => InvalidCallCode::ALL
+                .iter()
+                .map(|code| code.as_str())
+                .collect(),
         }
     }
 }
@@ -188,17 +194,37 @@ fn pinned_operations() -> Vec<PinnedOperation> {
         pin("app.send", refusals::<SendTask>(), [3, 32, 31]),
         pin("app.send_batch", refusals::<SendTaskBatch>(), [3, 31, 29]),
         pin("app.start", refusals::<StartWorkflow>(), [3, 34, 31]),
-        pin("app.start_batch", refusals::<StartWorkflowBatch>(), [3, 33, 29]),
+        pin(
+            "app.start_batch",
+            refusals::<StartWorkflowBatch>(),
+            [3, 33, 29],
+        ),
         pin("app.signal", refusals::<SignalWorkflow>(), [3, 38, 37]),
-        pin("app.signal_or_start", refusals::<SignalOrStartWorkflow>(), [2, 33, 31]),
+        pin(
+            "app.signal_or_start",
+            refusals::<SignalOrStartWorkflow>(),
+            [2, 33, 31],
+        ),
         pin("app.rerun.task", refusals::<RerunTaskRun>(), [3, 32, 40]),
-        pin("app.rerun.workflow", refusals::<RerunWorkflowRun>(), [3, 34, 40]),
+        pin(
+            "app.rerun.workflow",
+            refusals::<RerunWorkflowRun>(),
+            [3, 34, 40],
+        ),
         pin("app.run_for_key", refusals::<TaskRunForKey>(), [3, 41, 40]),
         pin("app.state.task", refusals::<ReadTaskState>(), [3, 41, 0]),
-        pin("app.state.workflow", refusals::<ReadWorkflowState>(), [3, 41, 0]),
+        pin(
+            "app.state.workflow",
+            refusals::<ReadWorkflowState>(),
+            [3, 41, 0],
+        ),
         pin("app.history", refusals::<ReadHistory>(), [3, 41, 2]),
         pin("app.attempts", refusals::<ReadAttempts>(), [3, 41, 0]),
-        pin("caller_transaction.send", caller_refusals::<SendTaskInCaller>(), [15, 37, 31]),
+        pin(
+            "caller_transaction.send",
+            caller_refusals::<SendTaskInCaller>(),
+            [15, 37, 31],
+        ),
         pin(
             "caller_transaction.send_batch",
             caller_refusals::<SendTaskBatchInCaller>(),

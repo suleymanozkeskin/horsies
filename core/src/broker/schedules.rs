@@ -74,9 +74,9 @@ use crate::db::{
 };
 use crate::worker::retry::stored_max_retries;
 use crate::worker::scheduler::calculator::{
-    canonical_pattern_text, compute_due_slots, initial_next_fire_at,
-    is_fire_time_of_pattern, parse_schedule_pattern, parse_timezone, InvalidTimezone,
-    SchedulePatternTextError, SCHEDULE_TIMEZONE_MAX_BYTES,
+    canonical_pattern_text, compute_due_slots, initial_next_fire_at, is_fire_time_of_pattern,
+    parse_schedule_pattern, parse_timezone, InvalidTimezone, SchedulePatternTextError,
+    SCHEDULE_TIMEZONE_MAX_BYTES,
 };
 use crate::worker::scheduler::config_digest::config_digest;
 

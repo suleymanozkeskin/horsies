@@ -1825,8 +1825,14 @@ fn check_definitions_answers_a_list_of_findings_alone_as_passed_with_the_finding
     };
     let passed = crate::check::check_definitions(&inputs).expect("findings alone pass");
     assert_eq!(passed.findings.len(), 1);
-    assert_eq!(passed.findings[0].code, CheckProblemCode::BodySourceNotAvailable);
-    assert_eq!(passed.findings[0].severity, crate::check::CheckSeverity::Finding);
+    assert_eq!(
+        passed.findings[0].code,
+        CheckProblemCode::BodySourceNotAvailable
+    );
+    assert_eq!(
+        passed.findings[0].severity,
+        crate::check::CheckSeverity::Finding
+    );
 }
 
 #[test]
@@ -1867,7 +1873,10 @@ fn the_three_python_only_client_codes_block_create_and_are_listed_with_their_sub
             },
             "found",
         )];
-        let invalid = fixture.checked().err().expect("a blocking problem stops create");
+        let invalid = fixture
+            .checked()
+            .err()
+            .expect("a blocking problem stops create");
         let listed = &invalid.problems.problems()[0];
         assert_eq!(listed.code, code.code());
         assert_eq!(listed.subject.as_str(), "task t.a");
