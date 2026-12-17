@@ -102,6 +102,15 @@ rep('lib',"mod graph;\n","mod graph;\nmod link;\nmod mirror;\n")
 rep('lib',"mod reasons;\n","mod reasons;\nmod refusal_map;\nmod registry;\n")
 rep('lib',"mod testing;\n","mod testing;\nmod wire;\n")
 rep('lib',"pub(crate) mod sealed {\n    pub trait Sealed {}\n}","pub(crate) mod sealed {\n    pub trait Sealed {}\n\n    /// The time bound that a [`TimeBound`](crate::TimeBound) holds. The trait is unnameable outside the crate.\n    pub trait BoundSource {\n        fn to_bound(&self) -> crate::registry::Bound;\n    }\n}")
+rep('lib','#![allow(unused_variables, dead_code)]','''#![allow(unused_variables, dead_code)]
+#![allow(
+    clippy::result_large_err,
+    clippy::type_complexity,
+    clippy::needless_pass_by_value,
+    clippy::new_without_default,
+    clippy::large_enum_variant,
+    reason = "the failure enums and the signatures of the frozen v10 surface (definitions, calls and configs by value) are large and nested; the client does not change them"
+)]''')
 # --- reasons.rs
 rep('reasons','''    pub fn text(self) -> &'static str {
         unimplemented!("API v10 design crate")

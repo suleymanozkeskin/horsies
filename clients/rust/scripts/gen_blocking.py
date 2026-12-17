@@ -346,6 +346,11 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
     return f"self.inner.{name}({arguments})"
 
 
+def body_is_expression(body: str) -> bool:
+    """Whether the body is a call whose unit value is dropped with a semicolon (not the explicit `unimplemented!`)."""
+    return not body.startswith("unimplemented!")
+
+
 def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
     # The blocking WorkflowContext rolls over into a blocking durable function.
     block = block.replace("pub async fn new_segment<D: DurableFunction>", "pub async fn new_segment<D: BlockingDurableFunction>")
@@ -359,7 +364,8 @@ def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
         head = re.sub(r"\bpub async fn\b", "pub fn", head)
         body = body_of(owner, match.group("name"), bool(match.group("async")), str(fn["params"]), str(fn["ret"]), unwritten)
         out.append(block[cursor : fn["start"]])
-        out.append(f"{head} {{\n        {body}\n    }}")
+        unit = "->" not in str(fn["ret"]) and body_is_expression(body)
+        out.append(f"{head} {{\n        {body}{';' if unit else ''}\n    }}")
         cursor = int(fn["body_end"]) + 1
     out.append(block[cursor:])
     return "".join(out)

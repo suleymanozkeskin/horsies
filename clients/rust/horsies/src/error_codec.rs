@@ -61,10 +61,10 @@ fn insert_for_error<E: HorsiesError>(map: &mut HashMap<TypeId, ErrorCodecEntry>)
 /// nothing.
 pub(crate) fn register_error<E: HorsiesError>() {
     let table = registry();
-    if let Ok(guard) = table.read() {
-        if guard.contains_key(&TypeId::of::<E>()) {
-            return;
-        }
+    if let Ok(guard) = table.read()
+        && guard.contains_key(&TypeId::of::<E>())
+    {
+        return;
     }
     if let Ok(mut guard) = table.write() {
         insert_for_error::<E>(&mut guard);

@@ -26,6 +26,14 @@
 //! `[lints.rust]`, and `clippy::unused_result_ok` in CI. `let _ = ..` is the documented deliberate discard.
 
 #![allow(unused_variables, dead_code)]
+#![allow(
+    clippy::result_large_err,
+    clippy::type_complexity,
+    clippy::needless_pass_by_value,
+    clippy::new_without_default,
+    clippy::large_enum_variant,
+    reason = "the failure enums and the signatures of the frozen v10 surface (definitions, calls and configs by value) are large and nested; the client does not change them"
+)]
 
 /// `text()` (the stable code text, `"DATABASE_UNREACHABLE"`) and `Display` for a closed code enum.
 macro_rules! code_text {

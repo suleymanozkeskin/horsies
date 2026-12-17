@@ -499,7 +499,7 @@ impl Ops {
     /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
     /// is a defect (a panic with `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        self.inner.on_notice(handler)
+        self.inner.on_notice(handler);
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
         self.inner.web_ui(allow_commands)
@@ -515,7 +515,7 @@ impl Client {
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
     /// cannot wait for I/O).
     pub fn close(self) {
-        self.runtime.run(self.inner.close())
+        self.runtime.run(self.inner.close());
     }
     /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
     // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
@@ -841,7 +841,7 @@ impl Client {
 
 impl OutputWriter {
     pub fn write(&self, chunk: &[u8]) {
-        self.runtime.run(self.inner.write(chunk))
+        self.runtime.run(self.inner.write(chunk));
     }
 }
 
@@ -1034,7 +1034,7 @@ impl Attempt {
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
     /// goes on.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        self.runtime.run(self.inner.publish(value, current))
+        self.runtime.run(self.inner.publish(value, current));
     }
     /// The latest value that this task run published under this name (an earlier attempt, or this one).
     pub fn read_published<V: Value>(
@@ -1189,12 +1189,12 @@ impl WorkflowContext {
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
     /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        self.runtime.run(self.inner.publish(value, current))
+        self.runtime.run(self.inner.publish(value, current));
     }
     /// Sends the reply to a received signal. A second reply to one signal is a defect (a panic with
     /// `HorsiesDefect`).
     pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
-        self.runtime.run(self.inner.reply(received, value))
+        self.runtime.run(self.inner.reply(received, value));
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
     /// stops work: the other members stay as they are.
@@ -1239,15 +1239,15 @@ impl WorkflowContext {
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.
     pub fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        self.runtime.run(self.inner.stop_steps(pending))
+        self.runtime.run(self.inner.stop_steps(pending));
     }
     /// As `stop_steps`, for a list (1 to 1,000).
     pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        self.runtime.run(self.inner.stop_steps_list(items))
+        self.runtime.run(self.inner.stop_steps_list(items));
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
     pub fn sleep(&self, until: impl TimeBound) {
-        self.runtime.run(self.inner.sleep(until))
+        self.runtime.run(self.inner.sleep(until));
     }
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the

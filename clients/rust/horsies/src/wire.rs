@@ -10,9 +10,8 @@ use std::any::Any;
 
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
-    SendOnce, TaskDeadlineWire, TaskSendDeadline, TaskSendDue, WorkflowDeadlineWire,
-    WorkflowStartDeadline,
+    DeadlineScope, DueWire, OnceWire, RetentionDays, RetentionWire, RunLimitWire, SendOnce, TaskDeadlineWire,
+    TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::{
     micros_of_instant, Int, Items, Span, Text, UserJson,
@@ -510,16 +509,13 @@ pub(crate) fn run_limit_wire_of(
     }))
 }
 
-/// The target and the item of the send of `call`, with the idempotency key `key` when it has one.
-///
-
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::*;
-    use crate::definitions::Deadline;
 
     const CALL: CallName = CallName::Send;
 
