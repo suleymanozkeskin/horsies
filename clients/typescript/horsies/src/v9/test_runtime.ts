@@ -1,6 +1,6 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
-import { checkSubject } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
 import { DEFAULT_WAKE_UP_CRASH_LIMIT } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
@@ -38,7 +38,7 @@ import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
-import { durationToMicros } from "./units.ts";
+import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations } from "./units.ts";
 import { microsToDate } from "./wire_convert.ts";
 import type {
   Attempt,
@@ -367,7 +367,12 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
-    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+    const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
+
+    if (serialized instanceof DurationNotWholeMicroseconds) {
+      return makeErr(invalidConfigOfFractionalDuration(serialized.message, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
     const callbacks = createHostCallbacks(definitions);
     const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
 

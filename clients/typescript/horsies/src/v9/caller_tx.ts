@@ -103,7 +103,7 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
-import { durationToMicros } from "./units.ts";
+import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros } from "./wire_convert.ts";
 
 type AnyWorkflowDefInternal =
@@ -1028,6 +1028,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     try {
       item = this.#buildSendItem(def, input, options);
     } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message));
+      }
+
       if (err instanceof SchemaValidationError) {
         return this.#notDone("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input"));
       }
@@ -1077,6 +1081,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     try {
       item = this.#buildStartItem(def, input, options);
     } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message));
+      }
+
       if (err instanceof SchemaValidationError) {
         return this.#notDone("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", err.message, "input"));
       }
@@ -1172,6 +1180,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       item = this.#buildStartItem(def, input, options);
       payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
     } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message));
+      }
+
       if (err instanceof SchemaValidationError) {
         return this.#notDone(
           "NOT_SIGNALED_OR_STARTED",
@@ -1222,7 +1234,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
   ): Promise<unknown> {
     const keyed = key !== undefined;
     const subject = keyed ? "tx.rerunKeyed" : "tx.rerun";
-    const encodedKey = encodeOnce(key);
+    let encodedKey: SendTaskInCallerReqCallItemKey | null;
+
+    try {
+      encodedKey = encodeOnce(key);
+    } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_RERUN", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", err.message, "key"));
+      }
+
+      throw err;
+    }
+
     const inline = !keyed && !this.#isOutbox;
 
     if (isWorkflowRunRef(source)) {
@@ -1345,6 +1368,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       try {
         encodedItems.push(this.#buildSendItem(def, it.input, it));
       } catch (err) {
+        if (err instanceof DurationNotWholeMicroseconds) {
+          return this.#notDone(
+            "NOT_SENT",
+            subject,
+            makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND_BATCH", `item ${i}: ${err.message}`, "items"),
+          );
+        }
+
         if (err instanceof SchemaValidationError) {
           return this.#notDone(
             "NOT_SENT",
@@ -1406,6 +1437,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       try {
         encodedItems.push(this.#buildStartItem(def, it.input, it));
       } catch (err) {
+        if (err instanceof DurationNotWholeMicroseconds) {
+          return this.#notDone(
+            "NOT_STARTED",
+            subject,
+            makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START_BATCH", `item ${i}: ${err.message}`, "items"),
+          );
+        }
+
         if (err instanceof SchemaValidationError) {
           return this.#notDone(
             "NOT_STARTED",

@@ -176,7 +176,7 @@ import type {
   TaskRunRefInternal,
   WorkflowRunRefInternal,
 } from "./ids.ts";
-import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { OutcomeLedger } from "../api/outcomes.ts";
@@ -209,7 +209,7 @@ import {
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
-import { durationToMicros } from "./units.ts";
+import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
   microsToDate,
@@ -402,7 +402,11 @@ function convertNativeProblems(
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
-  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+  const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
+
+  if (serialized instanceof DurationNotWholeMicroseconds) {
+    return makeErr(invalidConfigOfFractionalDuration(serialized.message, "CHECK"), undefined, "check");
+  }
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -1274,6 +1278,16 @@ function notReadOfRefusal(meta: Uint8Array, call: string, ledger: LedgerSlot): N
   return makeOutcome("NOT_READ", { reason: refusal }, ledger, call);
 }
 
+/** `NOT_READ` of a read whose length of time has a part below one microsecond: the reason is `InvalidCall`. */
+function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
+  return makeOutcome(
+    "NOT_READ",
+    { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", call, error.message) },
+    ledger,
+    subject,
+  );
+}
+
 /** `NOT_READ` with the reason `VALUE_ERASED`: the stored value was erased by its codec. */
 function notReadErased(call: CallName, ledger: LedgerSlot): NotRead<ValueErased> {
   return makeOutcome("NOT_READ", { reason: makeValueErased(call) }, ledger, call);
@@ -1920,7 +1934,8 @@ function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number
   return value !== undefined ? durationToMicros(value) : defaultSeconds * US_PER_SECOND;
 }
 
-function serializeAppConfigForBridge(
+/** The JSON client configuration that the bridge reads. `giveUpAfterMicros`: the `giveUpAfter` of the app (`null`: none named). */
+export function serializeAppConfigForBridge(
   config: {
     readonly database: Database;
     readonly worker?: Worker | undefined;
@@ -1930,6 +1945,7 @@ function serializeAppConfigForBridge(
     readonly refuseSendsAndStarts?: boolean | undefined;
   },
   definitions: Definitions,
+  giveUpAfterMicros: number | null,
 ): string {
   const appDatabases: Record<string, unknown> = {};
 
@@ -2081,6 +2097,7 @@ function serializeAppConfigForBridge(
     scheduler: schedulerDto,
     telemetry: telemetryDto,
     sends_and_starts_allowed: !(config.refuseSendsAndStarts ?? false),
+    give_up_after_micros: giveUpAfterMicros,
   });
 }
 
@@ -2342,20 +2359,28 @@ export function createHorsiesApp(
       return notWritten(spec, "INPUT_REFUSED", "SEND", err, "input");
     }
 
-    const call = encodeSendTask({
-      task: { name: task.name },
-      trace: null,
-      item: {
-        input: inputBytes,
-        priority: sendOptions?.priority ?? null,
-        queue: sendOptions?.queue?.name ?? null,
-        retention: encodeRetentionOption(sendOptions?.retention, def._retention ?? defaultRetention),
-        due: encodeDueOption(sendOptions?.delay),
-        deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
-        key: encodeOnceOption(key),
-        runLimit,
-      },
-    });
+    const encoded = encodingDurations(() =>
+      encodeSendTask({
+        task: { name: task.name },
+        trace: null,
+        item: {
+          input: inputBytes,
+          priority: sendOptions?.priority ?? null,
+          queue: sendOptions?.queue?.name ?? null,
+          retention: encodeRetentionOption(sendOptions?.retention, def._retention ?? defaultRetention),
+          due: encodeDueOption(sendOptions?.delay),
+          deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
+          key: encodeOnceOption(key),
+          runLimit,
+        },
+      }),
+    );
+
+    if (encoded instanceof DurationNotWholeMicroseconds) {
+      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded, "");
+    }
+
+    const call = encoded;
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
@@ -2406,19 +2431,27 @@ export function createHorsiesApp(
       return notWritten(spec, "INPUT_REFUSED", "START", err, "input");
     }
 
-    const call = encodeStartWorkflow({
-      workflow: { name: workflow.name, version: workflow.version },
-      trace: null,
-      item: {
-        input: inputBytes,
-        priority: startOptions?.priority ?? null,
-        retention: encodeRetentionOption(startOptions?.retention, def._retention ?? defaultRetention),
-        due: encodeDueOption(startOptions?.delay),
-        deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
-        key: encodeOnceOption(key),
-        runLimit,
-      },
-    });
+    const encoded = encodingDurations(() =>
+      encodeStartWorkflow({
+        workflow: { name: workflow.name, version: workflow.version },
+        trace: null,
+        item: {
+          input: inputBytes,
+          priority: startOptions?.priority ?? null,
+          retention: encodeRetentionOption(startOptions?.retention, def._retention ?? defaultRetention),
+          due: encodeDueOption(startOptions?.delay),
+          deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
+          key: encodeOnceOption(key),
+          runLimit,
+        },
+      }),
+    );
+
+    if (encoded instanceof DurationNotWholeMicroseconds) {
+      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded, "");
+    }
+
+    const call = encoded;
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
@@ -2481,7 +2514,13 @@ export function createHorsiesApp(
           runLimit,
         });
       } catch (err) {
-        return notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", err, "items");
+        return notWritten(
+          spec,
+          err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
+          "SEND_BATCH",
+          err,
+          "items",
+        );
       }
     }
 
@@ -2542,7 +2581,13 @@ export function createHorsiesApp(
           runLimit,
         });
       } catch (err) {
-        return notWritten(spec, "INPUT_REFUSED", "START_BATCH", err, "items");
+        return notWritten(
+          spec,
+          err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
+          "START_BATCH",
+          err,
+          "items",
+        );
       }
     }
 
@@ -2686,25 +2731,33 @@ export function createHorsiesApp(
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", err, "payload");
     }
 
-    const call = encodeSignalOrStartWorkflow({
-      workflow: { name: workflow.name, version: workflow.version },
-      trace: null,
-      item: {
-        input: inputBytes,
-        priority: sosOptions.priority ?? null,
-        retention: encodeRetentionOption(sosOptions.retention, wfDef._retention ?? defaultRetention),
-        due: encodeDueOption(sosOptions.delay),
-        deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
-        key: encodeOnceOption(sosOptions.key),
-        runLimit,
-      },
-      signal: {
-        name: signalDef.name,
-        payload: payloadBytes,
-        matchKey: sosOptions.matchKey ?? null,
-        dedupKey: sosOptions.dedupKey ?? null,
-      },
-    });
+    const encoded = encodingDurations(() =>
+      encodeSignalOrStartWorkflow({
+        workflow: { name: workflow.name, version: workflow.version },
+        trace: null,
+        item: {
+          input: inputBytes,
+          priority: sosOptions.priority ?? null,
+          retention: encodeRetentionOption(sosOptions.retention, wfDef._retention ?? defaultRetention),
+          due: encodeDueOption(sosOptions.delay),
+          deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
+          key: encodeOnceOption(sosOptions.key),
+          runLimit,
+        },
+        signal: {
+          name: signalDef.name,
+          payload: payloadBytes,
+          matchKey: sosOptions.matchKey ?? null,
+          dedupKey: sosOptions.dedupKey ?? null,
+        },
+      }),
+    );
+
+    if (encoded instanceof DurationNotWholeMicroseconds) {
+      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", encoded, "");
+    }
+
+    const call = encoded;
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
@@ -2763,11 +2816,17 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const rerunKey = encodingDurations(() => encodeOnceOption(rerunOptions.key));
+
+    if (rerunKey instanceof DurationNotWholeMicroseconds) {
+      return notWritten(spec, "DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", rerunKey, "key");
+    }
+
     if (isTask) {
       const call = encodeRerunTaskRun({
         source: taskRunIdToUuid(source.id),
         reason: rerunOptions.reason,
-        key: encodeOnceOption(rerunOptions.key),
+        key: rerunKey,
         trace: null,
       });
 
@@ -2790,7 +2849,7 @@ export function createHorsiesApp(
     const call = encodeRerunWorkflowRun({
       source: workflowRunIdToUuid(source.id),
       reason: rerunOptions.reason,
-      key: encodeOnceOption(rerunOptions.key),
+      key: rerunKey,
       trace: null,
     });
 
@@ -3073,7 +3132,12 @@ export function createHorsiesApp(
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
       // `maxWait` of zero reads the current answer once (core package C4 gives that answer; the client sends it as it is).
-      const maxWaitUs = durationToMicros(waitOptions.maxWait);
+      const maxWaitUs = wholeMicrosOrRefusal(waitOptions.maxWait);
+
+      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfDuration(maxWaitUs, "WAIT", "app.wait", ledger) as never;
+      }
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
@@ -3133,7 +3197,12 @@ export function createHorsiesApp(
       changeOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
-      const maxWaitUs = durationToMicros(changeOptions.maxWait);
+      const maxWaitUs = wholeMicrosOrRefusal(changeOptions.maxWait);
+
+      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfDuration(maxWaitUs, "WAIT_CHANGE", "app.waitChange", ledger) as never;
+      }
 
       const call =
         changeOptions.after === undefined
@@ -3182,7 +3251,13 @@ export function createHorsiesApp(
     ): Promise<never> {
       // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
-      const maxWaitUs = durationToMicros(pubOptions.maxWait);
+      const maxWaitUs = wholeMicrosOrRefusal(pubOptions.maxWait);
+
+      if (maxWaitUs instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfDuration(maxWaitUs, "WAIT_PUBLISHED", "app.waitPublished", ledger) as never;
+      }
+
       const after = pubOptions.after;
 
       const seen = (value: Uint8Array, token: string, skipped: number): never =>
@@ -3240,6 +3315,13 @@ export function createHorsiesApp(
       // SAFETY: the value was made by this package with its internal metadata.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
 
+      const replyMaxWait = wholeMicrosOrRefusal(replyOptions.maxWait);
+
+      if (replyMaxWait instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfDuration(replyMaxWait, "WAIT_REPLY", "app.waitReply", ledger) as never;
+      }
+
       const call = encodeWaitReply({
         sent: {
           receiver: {
@@ -3248,7 +3330,7 @@ export function createHorsiesApp(
           },
           dedupDigest: internal._dedupDigest,
         },
-        maxWait: durationToMicros(replyOptions.maxWait),
+        maxWait: replyMaxWait,
       });
 
       const reply = await unwrapAsync("app.waitReply", () => client.runWire(call.meta, call.values));
@@ -3282,6 +3364,13 @@ export function createHorsiesApp(
     async waitOutput(run: AnyTaskRunRef, outputOptions: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration }): Promise<never> {
       const meta = getTaskRefMeta(run);
 
+      const outputMaxWait = wholeMicrosOrRefusal(outputOptions.maxWait);
+
+      if (outputMaxWait instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfDuration(outputMaxWait, "WAIT_OUTPUT", "app.waitOutput", ledger) as never;
+      }
+
       const call = encodeWaitOutput({
         run: taskRunIdToUuid(run.id),
         expected: meta.expected,
@@ -3289,7 +3378,7 @@ export function createHorsiesApp(
           outputOptions.after !== undefined
             ? { attempt: outputOptions.after.attempt, number: outputOptions.after.number }
             : null,
-        maxWait: durationToMicros(outputOptions.maxWait),
+        maxWait: outputMaxWait,
       });
 
       const reply = await unwrapAsync("app.waitOutput", () => client.runWire(call.meta, call.values));
@@ -3790,10 +3879,17 @@ export function createHorsiesApp(
     async requestEnd(run: AnyDurableRunRef, endOptions: CommandOptions & { readonly window: Duration }) {
       const subject = "app.requestEnd";
 
+      const window = wholeMicrosOrRefusal(endOptions.window);
+
+      if (window instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the refusal gives the failed outcome of the command.
+        return failedCommand(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message), subject, ledger) as never;
+      }
+
       const call = encodeRequestWorkflowEnd({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
-        window: durationToMicros(endOptions.window),
+        window,
         reason: endOptions.reason,
       });
 
@@ -3905,29 +4001,23 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
-    if (config.giveUpAfter !== undefined && durationToMicros(config.giveUpAfter) <= 0) {
-      return makeErr(
-        invalidConfig(
-          [
-            {
-              severity: "PROBLEM",
-              code: "VALUE_OUT_OF_BOUND",
-              subject: checkSubject("giveUpAfter"),
-              detail: "giveUpAfter must be longer than zero",
-            },
-          ],
-          "CREATE",
-        ),
-        undefined,
-        "Horsies.create",
-      );
+    const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter);
+
+    if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {
+      return makeErr(invalidConfigOfFractionalDuration(giveUpAfterMicros.message, "CREATE"), undefined, "Horsies.create");
     }
 
-    const serialized = serializeDefinitions(definitions, {
-      cluster: config.worker?.cluster,
-      valueCodec: config.valueCodec,
-      parseProgram: parseWithAcorn,
-    });
+    const serialized = encodingDurations(() =>
+      serializeDefinitions(definitions, {
+        cluster: config.worker?.cluster,
+        valueCodec: config.valueCodec,
+        parseProgram: parseWithAcorn,
+      }),
+    );
+
+    if (serialized instanceof DurationNotWholeMicroseconds) {
+      return makeErr(invalidConfigOfFractionalDuration(serialized.message, "CREATE"), undefined, "Horsies.create");
+    }
 
     let codeManifestJson = serialized.codeManifestJson;
 
@@ -3939,7 +4029,11 @@ export const Horsies: HorsiesApi = Object.freeze({
       codeManifestJson = JSON.stringify(parsed);
     }
 
-    const configJson = serializeAppConfigForBridge(config, definitions);
+    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, definitions, giveUpAfterMicros));
+
+    if (configJson instanceof DurationNotWholeMicroseconds) {
+      return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");
+    }
 
     const callbacks = createHostCallbacks(
       definitions,

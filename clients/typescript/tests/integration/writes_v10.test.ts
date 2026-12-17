@@ -7,6 +7,7 @@ import { describe, test } from "node:test";
 import {
   Definitions,
   Duration,
+  check,
   Horsies,
   Once,
   Queue,
@@ -478,17 +479,99 @@ describe("lost replies of signals and commands, parsed lost calls, create", () =
     });
   });
 
-  test("create refuses a giveUpAfter of zero with Err of InvalidConfig", () => {
+  test("create accepts a giveUpAfter of zero (one try) and a giveUpAfter above zero", async () => {
+    for (const giveUpAfter of [Duration.microseconds(0), Duration.seconds(2)]) {
+      const created = Horsies.create(DEFINITIONS, {
+        database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
+        giveUpAfter,
+      });
+
+      assert.equal(created.kind, "OK");
+
+      if (created.kind === "OK") {
+        await created.value.close();
+      }
+    }
+  });
+
+  test("create answers a giveUpAfter with a part below one microsecond with InvalidConfig, never a throw", () => {
     const created = Horsies.create(DEFINITIONS, {
       database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
-      giveUpAfter: Duration.microseconds(0),
+      giveUpAfter: Duration.microseconds(0.5),
     });
 
     assert.equal(created.kind, "ERR");
 
     if (created.kind === "ERR") {
       assert.equal(created.error.kind, "INVALID_CONFIG");
-      assert.equal(created.error.problems[0].subject.text, "giveUpAfter");
+      assert.equal(created.error.problems[0].code, "DURATION_NOT_WHOLE_MICROSECONDS");
+    }
+  });
+});
+
+describe("a length with a part below one microsecond", () => {
+  const FRACTION = Duration.microseconds(0.5);
+
+  test("a write answers its InvalidCall outcome and sends nothing", async () => {
+    await withApp("fraction_write", async (app) => {
+      const sent = await app.send(echo, { text: "a" }, { delay: FRACTION });
+
+      assert.equal(sent.kind, "NOT_SENT");
+
+      if (sent.kind === "NOT_SENT") {
+        assert.equal(sent.reason.kind, "INVALID_CALL");
+        assert.equal(sent.reason.code, "DURATION_NOT_WHOLE_MICROSECONDS");
+        assert.equal(sent.reason.subject.call, "SEND");
+      }
+
+      const started = await app.start(flow, { id: "x" }, { deadline: FRACTION });
+
+      assert.equal(started.kind, "NOT_STARTED");
+
+      const batch = await app.sendBatch(echo, [{ input: { text: "b" }, delay: FRACTION }]);
+
+      assert.equal(batch.kind, "NOT_SENT");
+    });
+  });
+
+  test("a read answers NOT_READ with InvalidCall", async () => {
+    await withApp("fraction_read", async (app) => {
+      const sent = await app.send(echo, { text: "a" });
+
+      assert.equal(sent.kind, "SENT");
+
+      if (sent.kind !== "SENT") {
+        return;
+      }
+
+      const waited = await app.wait(sent.run, { maxWait: FRACTION });
+
+      assert.equal(waited.kind, "NOT_READ");
+
+      if (waited.kind === "NOT_READ") {
+        assert.equal(waited.reason.kind, "INVALID_CALL");
+        assert.equal(waited.reason.code, "DURATION_NOT_WHOLE_MICROSECONDS");
+      }
+    });
+  });
+
+  test("check and TestRuntime.create answer InvalidConfig for a definition with such a length", async () => {
+    const odd = defineTask({
+      name: "writes_odd_timeout",
+      input: h.object({ text: h.string() }),
+      output: h.object({ text: h.string() }),
+      execution: "SHARED_ASYNC",
+      timeout: Duration.microseconds(30_000_000.5),
+      queue: QUEUE,
+    });
+
+    const defs = Definitions({ tasks: [implement(odd, async (_attempt, input) => ok({ text: input.text }))] });
+    const checked = check(defs);
+
+    assert.equal(checked.kind, "ERR");
+
+    if (checked.kind === "ERR") {
+      assert.equal(checked.error.problems[0].code, "DURATION_NOT_WHOLE_MICROSECONDS");
     }
   });
 });

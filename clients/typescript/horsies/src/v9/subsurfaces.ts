@@ -116,7 +116,7 @@ import type { LedgerSlot } from "../api/outcomes.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, makeLostReply, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
-import { durationToMicros } from "./units.ts";
+import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
 import { dateToMicros, microsToDate, nanosToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
@@ -1116,6 +1116,19 @@ export function createSchedules(
         ) as never;
       }
 
+      const deadlineAfterMicros =
+        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter);
+
+      if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the outcome is the one that the call names in the public type.
+        return makeOutcome(
+          "NOT_CREATED",
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", deadlineAfterMicros.message, "deadlineAfter") },
+          ledger,
+          "schedules.create",
+        ) as never;
+      }
+
       const ret =
         (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
 
@@ -1125,10 +1138,7 @@ export function createSchedules(
               kind: "task",
               name: target.name,
               priority: declaration.priority ?? null,
-              deadlineAfter:
-                declaration.deadlineAfter !== undefined
-                  ? durationToMicros(declaration.deadlineAfter)
-                  : null,
+              deadlineAfter: deadlineAfterMicros,
             }
           : {
               kind: "workflow",
@@ -1190,6 +1200,19 @@ export function createSchedules(
         ) as never;
       }
 
+      const deadlineAfterMicros =
+        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter);
+
+      if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
+        // SAFETY: the outcome is the one that the call names in the public type.
+        return makeOutcome(
+          "NOT_APPLIED",
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", deadlineAfterMicros.message, "deadlineAfter") },
+          ledger,
+          "schedules.change",
+        ) as never;
+      }
+
       const ret =
         (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
 
@@ -1199,10 +1222,7 @@ export function createSchedules(
               kind: "task",
               name: target.name,
               priority: declaration.priority ?? null,
-              deadlineAfter:
-                declaration.deadlineAfter !== undefined
-                  ? durationToMicros(declaration.deadlineAfter)
-                  : null,
+              deadlineAfter: deadlineAfterMicros,
             }
           : {
               kind: "workflow",
@@ -1589,10 +1609,22 @@ function encodeFeedStart(start: FeedStart | FeedPosition): RegisterFeedReaderReq
 export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed {
   return {
     async register(name, options) {
+      const maxLag = wholeMicrosOrRefusal(options.maxLag);
+
+      if (maxLag instanceof DurationNotWholeMicroseconds) {
+        return failedOutcome(
+          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REGISTER_FEED_READER", maxLag.message, "maxLag"),
+          "NOT_REGISTERED",
+          "MAYBE_REGISTERED",
+          ledger,
+          "feed.register",
+        );
+      }
+
       const call = encodeRegisterFeedReader({
         name,
         start: encodeFeedStart(options.start),
-        maxLag: durationToMicros(options.maxLag),
+        maxLag,
       });
 
       const reply = await unwrapAsync("feed.register", () =>
@@ -1633,10 +1665,22 @@ export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed 
     },
 
     async read(name, options) {
+      const maxWait = wholeMicrosOrRefusal(options.maxWait);
+
+      if (maxWait instanceof DurationNotWholeMicroseconds) {
+        return failedOutcome(
+          makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "READ_FEED", maxWait.message, "maxWait"),
+          "NOT_READ",
+          "MAYBE_READ",
+          ledger,
+          "feed.read",
+        );
+      }
+
       const call = encodeReadFeed({
         name,
         after: options.after.toText(),
-        maxWait: durationToMicros(options.maxWait),
+        maxWait,
       });
 
       const reply = await unwrapAsync("feed.read", () =>

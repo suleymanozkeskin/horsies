@@ -7,6 +7,14 @@ export function checkSubject(text: string): CheckSubject {
   return { text };
 }
 
+/** The reason of a configuration or of definitions that hold a length of time with a part below one microsecond. */
+export function invalidConfigOfFractionalDuration(detail: string, call: "CREATE" | "CHECK" | "TEST_RUNTIME"): InvalidConfig {
+  return invalidConfig(
+    [{ severity: "PROBLEM", code: "DURATION_NOT_WHOLE_MICROSECONDS", subject: checkSubject("a length of time"), detail }],
+    call,
+  );
+}
+
 /**
  * The reason that `Horsies.create`, `check` and `TestRuntime.create` give when the configuration or the definitions
  * have problems. `call`: the name of the call that found them (`"CREATE"` for `Horsies.create`, `"CHECK"` for `check`, `"TEST_RUNTIME"` for

@@ -88,3 +88,32 @@ export const Duration: DurationApi = Object.freeze({
     return makeDuration(count * MICROS_PER_DAY);
   },
 });
+
+/** Whole microseconds of a `Duration`, or the refusal for a length with a part below one microsecond. Never throws for
+ * that length. Defect (TypeError) when the value was not built by `Duration`. */
+export function wholeMicrosOrRefusal(value: DurationType): number | DurationNotWholeMicroseconds {
+  try {
+    return durationToMicros(value);
+  } catch (error) {
+    if (error instanceof DurationNotWholeMicroseconds) {
+      return error;
+    }
+
+    throw error;
+  }
+}
+
+/** The result of `encode`, or the refusal for a length with a part below one microsecond that `encode` met. This is the
+ * one chokepoint of a call: the wire encoder of the call runs inside it, and the caller answers the refusal as the
+ * `InvalidCall` outcome of the call with the code `DURATION_NOT_WHOLE_MICROSECONDS`. */
+export function encodingDurations<T>(encode: () => T): T | DurationNotWholeMicroseconds {
+  try {
+    return encode();
+  } catch (error) {
+    if (error instanceof DurationNotWholeMicroseconds) {
+      return error;
+    }
+
+    throw error;
+  }
+}

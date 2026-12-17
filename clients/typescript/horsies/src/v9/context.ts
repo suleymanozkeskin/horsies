@@ -291,7 +291,7 @@ import type {
   WorkflowRunStateCode,
 } from "./types.ts";
 import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
-import { durationToMicros } from "./units.ts";
+import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
   decodeTaskRunState,
@@ -2195,21 +2195,30 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw err;
     }
 
-    const call = encodeCtxSend({
-      taskRunId: null,
-      taskName: def.name,
-      queueOverride: options?.queue?.name ?? null,
-      priority: options?.priority ?? def._execution._queue._priority,
-      maxAttempts: def._maxAttempts,
-      retention: encodeCtxRetention(options?.retention ?? def._retention),
-      plainInput,
-      due: encodeCtxDue(options?.delay),
-      deadline: encodeStepDeadline(options?.deadline),
-      once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
-      declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
-      trace: null,
-      sentAt: null,
-    });
+    const encoded = encodingDurations(() =>
+      encodeCtxSend({
+        taskRunId: null,
+        taskName: def.name,
+        queueOverride: options?.queue?.name ?? null,
+        priority: options?.priority ?? def._execution._queue._priority,
+        maxAttempts: def._maxAttempts,
+        retention: encodeCtxRetention(options?.retention ?? def._retention),
+        plainInput,
+        due: encodeCtxDue(options?.delay),
+        deadline: encodeStepDeadline(options?.deadline),
+        once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
+        declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
+        trace: null,
+        sentAt: null,
+      }),
+    );
+
+    if (encoded instanceof DurationNotWholeMicroseconds) {
+      return this.#notSent(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", encoded.message));
+    }
+
+    const call = encoded;
+
 
     const dispatched = await this.#dispatchChecked(call, decodeCtxSendAnswer, "SEND");
 
@@ -2302,23 +2311,32 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw err;
     }
 
-    const call = encodeCtxStart({
-      workflowRunId: null,
-      workflowName: def.name,
-      version: def.version,
-      priorityOverride: options?.priority ?? null,
-      retention: encodeCtxRetention(options?.retention ?? def._retention),
-      plainInput,
-      due: encodeCtxDue(options?.delay),
-      deadline:
-        options?.deadline !== undefined
-          ? { kind: "after_due", duration: durationToMicros(options.deadline) }
-          : { kind: "of_version" },
-      once: encodeCtxOnce(options?.key),
-      declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
-      trace: null,
-      startedAt: null,
-    });
+    const encoded = encodingDurations(() =>
+      encodeCtxStart({
+        workflowRunId: null,
+        workflowName: def.name,
+        version: def.version,
+        priorityOverride: options?.priority ?? null,
+        retention: encodeCtxRetention(options?.retention ?? def._retention),
+        plainInput,
+        due: encodeCtxDue(options?.delay),
+        deadline:
+          options?.deadline !== undefined
+            ? { kind: "after_due", duration: durationToMicros(options.deadline) }
+            : { kind: "of_version" },
+        once: encodeCtxOnce(options?.key),
+        declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
+        trace: null,
+        startedAt: null,
+      }),
+    );
+
+    if (encoded instanceof DurationNotWholeMicroseconds) {
+      return this.#notStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", encoded.message));
+    }
+
+    const call = encoded;
+
 
     const dispatched = await this.#dispatchChecked(call, decodeCtxStartAnswer, "START");
 
@@ -2495,31 +2513,40 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw err;
     }
 
-    const call = encodeCtxSignalOrStart({
-      start: {
-        workflowRunId: null,
-        workflowName: def.name,
-        version: def.version,
-        priorityOverride: options.priority ?? null,
-        retention: encodeCtxRetention(options.retention ?? def._retention),
-        plainInput,
-        due: encodeCtxDue(options.delay),
-        deadline:
-          options.deadline !== undefined
-            ? { kind: "after_due", duration: durationToMicros(options.deadline) }
-            : { kind: "of_version" },
-        once: encodeCtxOnce(options.key),
-        declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
-        trace: null,
-        startedAt: null,
-      },
-      signalName: sigDef.name,
-      payload: payloadBytes,
-      matchKey:
-        options.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
-      dedup:
-        options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
-    });
+    const encoded = encodingDurations(() =>
+      encodeCtxSignalOrStart({
+        start: {
+          workflowRunId: null,
+          workflowName: def.name,
+          version: def.version,
+          priorityOverride: options.priority ?? null,
+          retention: encodeCtxRetention(options.retention ?? def._retention),
+          plainInput,
+          due: encodeCtxDue(options.delay),
+          deadline:
+            options.deadline !== undefined
+              ? { kind: "after_due", duration: durationToMicros(options.deadline) }
+              : { kind: "of_version" },
+          once: encodeCtxOnce(options.key),
+          declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
+          trace: null,
+          startedAt: null,
+        },
+        signalName: sigDef.name,
+        payload: payloadBytes,
+        matchKey:
+          options.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
+        dedup:
+          options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
+      }),
+    );
+
+    if (encoded instanceof DurationNotWholeMicroseconds) {
+      return this.#notSignaledOrStarted(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", encoded.message));
+    }
+
+    const call = encoded;
+
 
     const dispatched = await this.#dispatchChecked(call, decodeCtxSignalOrStartAnswer, "SIGNAL_OR_START");
 
@@ -3363,12 +3390,22 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     run: AnyDurableRunRef,
     options: CommandOptions & { readonly window: Duration },
   ): ReturnType<RunCommands<"RECORDED">["requestEnd"]> {
+    const window = wholeMicrosOrRefusal(options.window);
+
+    if (window instanceof DurationNotWholeMicroseconds) {
+      // SAFETY: the refused outcome is one of the outcomes of the declared call.
+      return this.#notApplied(
+        makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message),
+        "ctx.requestEnd",
+      ) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
+    }
+
     const call = encodeCtxRequestEnd({
       target: {
         workflowRunId: workflowRunIdToUuid(run.id),
         retention: encodeCtxRetention(getRefRetention(run)),
       },
-      window: durationToMicros(options.window),
+      window,
       reason: options.reason,
     });
 

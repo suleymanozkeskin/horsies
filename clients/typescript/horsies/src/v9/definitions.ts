@@ -1018,8 +1018,8 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    const micros = durationToMicros(every);
-    const seconds = Math.trunc(micros / 1_000_000);
+    // An interval is whole seconds: a part below one second, also one below a microsecond, is cut.
+    const seconds = Math.trunc(every.microseconds / 1_000_000);
 
     return makeSchedulePattern({ kind: "interval", every: formatIso8601Seconds(seconds) });
   },
