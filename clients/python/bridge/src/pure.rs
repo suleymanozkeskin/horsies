@@ -22,8 +22,8 @@ use horsies_core::ops_cli::{
 };
 use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
 use horsies_core::text_forms::{
-    subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin,
-    LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError, WorkerIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin,
+    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError, WorkerIdText,
     WorkflowRunIdText,
 };
 use pyo3::exceptions::PyValueError;
@@ -178,6 +178,18 @@ pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
     })
 }
 
+/// The runs that the lost call text names: `"TASK"` or `"WORKFLOW"`, and the
+/// run ids in call order.
+#[pyfunction]
+pub fn lost_call_runs(text: &str) -> PyResult<(&'static str, Vec<Uuid>)> {
+    match runs_of_text(text).map_err(|e| text_form_err(&e))? {
+        LostCallRuns::Task(runs) => Ok(("TASK", runs.iter().map(|run| run.uuid()).collect())),
+        LostCallRuns::Workflow(runs) => {
+            Ok(("WORKFLOW", runs.iter().map(|run| run.uuid()).collect()))
+        }
+    }
+}
+
 #[pyfunction]
 pub fn schedule_fire_times(
     pattern_json: &str,
@@ -314,6 +326,7 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_page_cursor, module)?)?;
     module.add_function(wrap_pyfunction!(parse_deferred_call, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
+    module.add_function(wrap_pyfunction!(lost_call_runs, module)?)?;
     module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
     module.add_function(wrap_pyfunction!(parse_graph_blueprint_data, module)?)?;
     module.add_function(wrap_pyfunction!(reset_installation_async, module)?)?;
