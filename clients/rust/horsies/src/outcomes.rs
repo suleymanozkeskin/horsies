@@ -31,7 +31,7 @@ macro_rules! failure_display {
     ($name:ident < $($param:ident),* > where $($bound:tt)*) => {
         impl<$($param),*> fmt::Display for $name<$($param),*> where $($bound)* {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                unimplemented!("API v10 design crate")
+                write!(f, "{self:?}")
             }
         }
         impl<$($param),*> std::error::Error for $name<$($param),*> where $($bound)* {}
@@ -191,7 +191,27 @@ pub struct Signaled<R> {
     pub run: WorkflowRunId,
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
-    reply: PhantomData<fn() -> R>,
+    pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
+    pub(crate) receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    pub(crate) reply: PhantomData<fn() -> R>,
+}
+
+impl<R> Signaled<R> {
+    pub(crate) fn of_core(
+        sent: horsies_core::operations::reads::SentSignalRef,
+        delivery: SignalDelivery,
+        buffered: Option<u32>,
+        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    ) -> Signaled<R> {
+        Signaled {
+            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(sent.receiver.workflow_run_id)),
+            delivery,
+            buffered,
+            sent,
+            receiver_retention,
+            reply: PhantomData,
+        }
+    }
 }
 
 /// A signal may have committed. `reason.retry()`: `SameCallAgain` with a dedup key, `OnlyAsRepeat` without.
@@ -200,7 +220,7 @@ pub struct Signaled<R> {
 pub struct MaybeSignaled<R, M = LostReply> {
     pub run: WorkflowRunId,
     pub reason: M,
-    reply: PhantomData<fn() -> R>,
+    pub(crate) reply: PhantomData<fn() -> R>,
 }
 
 /// The other facts of `signal`: `NotSignaled` (an ended run gives `RunAlreadyEnded`) or `MaybeSignaled`.
@@ -244,7 +264,7 @@ pub enum SignaledOrStarted<W, R> {
 pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
     pub run: W,
     pub reason: M,
-    reply: PhantomData<fn() -> R>,
+    pub(crate) reply: PhantomData<fn() -> R>,
 }
 
 /// The other facts of `signal_or_start`.
@@ -302,28 +322,28 @@ failure_display!(RerunError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
 ///
 /// `repeat` is the repair of a write with no key (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a
 /// dedup key, a schedule name, a command) is repaired by the same call again.
-pub trait Repeatable: Sealed {
+pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::Outcome> {
     type Outcome;
 }
 
 impl<R, M> Sealed for MaybeSent<R, M> {}
-impl<R> Repeatable for MaybeSent<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeSent<R, LostReply> {
     type Outcome = Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeBatchSent<R, M> {}
-impl<R> Repeatable for MaybeBatchSent<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeBatchSent<R, LostReply> {
     type Outcome = Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeStarted<R, M> {}
-impl<R> Repeatable for MaybeStarted<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeStarted<R, LostReply> {
     type Outcome = Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeBatchStarted<R, M> {}
-impl<R> Repeatable for MaybeBatchStarted<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeBatchStarted<R, LostReply> {
     type Outcome = Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeSignaled<R, M> {}
-impl<R> Repeatable for MaybeSignaled<R, LostReply> {
+impl<R: Send + 'static> Repeatable for MaybeSignaled<R, LostReply> {
     type Outcome = Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeRerun<R, M> {}
@@ -336,7 +356,13 @@ macro_rules! lost_text {
         impl<$($param),*> $name<$($param),*, LostReply> {
             /// The text to store for a later `repeat`. It holds the request's input: store it as private data.
             pub fn to_text(&self) -> String {
-                unimplemented!("API v10 design crate")
+                match self.reason.lost_text() {
+                    Some(text) => text.to_owned(),
+                    None => crate::link::defect(
+                        "to_text".to_owned(),
+                        "a lost call that repeat can repair always carries the text of the core".to_owned(),
+                    ),
+                }
             }
         }
     )*};
@@ -347,7 +373,7 @@ lost_text!(MaybeSent<R>, MaybeBatchSent<R>, MaybeStarted<R>, MaybeBatchStarted<R
 impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
     /// The text of the lost call, for a log line. The key makes the same call again the repair.
     pub fn to_text(&self) -> String {
-        unimplemented!("API v10 design crate")
+        self.reason.to_string()
     }
 }
 
@@ -866,12 +892,43 @@ pub enum PublishedAnswer<V> {
     NotPublishedYet,
 }
 
-/// The run that an idempotency key names now, and its end so far (`None`: open).
+/// The run that an idempotency key names now: open, or ended.
+#[derive(Debug, Clone)]
+pub enum KeyedRun<R> {
+    Open(KeyedRunOpen<R>),
+    Ended(KeyedRunEnded<R>),
+}
+
+impl<R> fmt::Display for KeyedRun<R> {
+    /// The text form: `OPEN` or `ENDED <end>` (`ENDED COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<R> KeyedRun<R> {
+    /// The run that the key names, open or ended.
+    pub fn run(&self) -> &R {
+        match self {
+            Self::Open(keyed) => &keyed.run,
+            Self::Ended(keyed) => &keyed.run,
+        }
+    }
+}
+
+/// The run that an idempotency key names, not ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct KeyedRun<R> {
+pub struct KeyedRunOpen<R> {
     pub run: R,
-    pub end: Option<RunEndKind>,
+}
+
+/// The run that an idempotency key names, ended with `end`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyedRunEnded<R> {
+    pub run: R,
+    pub end: RunEndKind,
 }
 
 /// The answer of `run_for_key`: the run that the key names, or no run holds the key (never used, or past its keep

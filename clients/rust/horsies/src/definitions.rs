@@ -1251,7 +1251,7 @@ workflow_call_options!(DurableFunctionCall<In, T, E>);
 workflow_call_options!(GraphCall<In, T>);
 
 /// A call that starts a workflow run: a durable-function call or a graph call. `Run` is the ref type of its run.
-pub trait StartCall: Sealed + crate::sealed::StartCallData {
+pub trait StartCall: Sealed + crate::sealed::StartCallData<RunOf = <Self as StartCall>::Run> {
     type Run: RunRef;
 }
 
@@ -1264,24 +1264,37 @@ impl<In: Value, T: Value> StartCall for GraphCall<In, T> {
     type Run = GraphRunRef<In, T>;
 }
 
-macro_rules! start_call_data {
-    ($name:ident < $($param:ident),* >) => {
-        impl<In: 'static, $($param),*> crate::sealed::StartCallData for $name<In, $($param),*> {
-            fn start_parts(&self) -> crate::sealed::StartParts<'_> {
-                crate::sealed::StartParts {
-                    name: self.workflow_name,
-                    version: self.workflow_version,
-                    encoded_input: &self.encoded_input,
-                    options: &self.options,
-                    input: &self.input,
-                }
-            }
+impl<In: Value, T: Value, E: HorsiesError> crate::sealed::StartCallData for DurableFunctionCall<In, T, E> {
+    type RunOf = DurableRunRef<In, T, E>;
+    fn start_parts(&self) -> crate::sealed::StartParts<'_> {
+        crate::sealed::StartParts {
+            name: self.workflow_name,
+            version: self.workflow_version,
+            encoded_input: &self.encoded_input,
+            options: &self.options,
+            input: &self.input,
         }
-    };
+    }
+    fn run_of(&self, id: WorkflowRunId) -> DurableRunRef<In, T, E> {
+        DurableRunRef::of_parts(id, self.workflow_name.to_owned(), self.workflow_version)
+    }
 }
 
-start_call_data!(DurableFunctionCall<T, E>);
-start_call_data!(GraphCall<T>);
+impl<In: Value, T: Value> crate::sealed::StartCallData for GraphCall<In, T> {
+    type RunOf = GraphRunRef<In, T>;
+    fn start_parts(&self) -> crate::sealed::StartParts<'_> {
+        crate::sealed::StartParts {
+            name: self.workflow_name,
+            version: self.workflow_version,
+            encoded_input: &self.encoded_input,
+            options: &self.options,
+            input: &self.input,
+        }
+    }
+    fn run_of(&self, id: WorkflowRunId) -> GraphRunRef<In, T> {
+        GraphRunRef::of_parts(id, self.workflow_name.to_owned(), self.workflow_version)
+    }
+}
 
 /// A task or a workflow that starts when a workflow run or a step ends, with the end as its input (checked by the
 /// compiler). It runs for every end. A hook that cannot start records `WorkflowRunEvent::EndHookNotStarted`; the end
@@ -2230,18 +2243,18 @@ impl<P, R, K> SignalCall<P, R, K> {
     }
 }
 
-impl<In, T, E> DefinitionRef<TaskRunRef<In, T, E>> {
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
     pub(crate) fn of_task(name: &'static str) -> DefinitionRef<TaskRunRef<In, T, E>> {
-        fn make<In, T, E>(id: uuid::Uuid, name: &'static str, _version: u16) -> TaskRunRef<In, T, E> {
+        fn make<In: Value, T: Value, E: HorsiesError>(id: uuid::Uuid, name: &'static str, _version: u16) -> TaskRunRef<In, T, E> {
             TaskRunRef::of_parts(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)), name.to_owned())
         }
         DefinitionRef { name, version: None, make_ref: make::<In, T, E>, runs: PhantomData }
     }
 }
 
-impl<In, T, E> DefinitionRef<DurableRunRef<In, T, E>> {
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>> {
     pub(crate) fn of_durable(name: &'static str, version: u16) -> DefinitionRef<DurableRunRef<In, T, E>> {
-        fn make<In, T, E>(id: uuid::Uuid, name: &'static str, version: u16) -> DurableRunRef<In, T, E> {
+        fn make<In: Value, T: Value, E: HorsiesError>(id: uuid::Uuid, name: &'static str, version: u16) -> DurableRunRef<In, T, E> {
             DurableRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
@@ -2252,9 +2265,9 @@ impl<In, T, E> DefinitionRef<DurableRunRef<In, T, E>> {
     }
 }
 
-impl<In, T> DefinitionRef<GraphRunRef<In, T>> {
+impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
     pub(crate) fn of_graph(name: &'static str, version: u16) -> DefinitionRef<GraphRunRef<In, T>> {
-        fn make<In, T>(id: uuid::Uuid, name: &'static str, version: u16) -> GraphRunRef<In, T> {
+        fn make<In: Value, T: Value>(id: uuid::Uuid, name: &'static str, version: u16) -> GraphRunRef<In, T> {
             GraphRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
