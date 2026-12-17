@@ -1083,7 +1083,7 @@ class StepHasRun:
 @final
 @dataclass(frozen=True)
 class StepHasNoRun:
-    """The step has no run: its kind never makes one (a sleep step), or its call was refused."""
+    """The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused)."""
 
 
 @final

@@ -246,7 +246,9 @@ def _origin_from_wire(origin: Any) -> Origin:
         return RerunOf(source=src_id)
     if name.endswith('EndHookOf'):
         return EndHookOf(run=WorkflowRunId._from_uuid(origin.run), step=origin.step)
-    return SentByCaller()
+    if name.endswith('SentByCaller'):
+        return SentByCaller()
+    raise HorsiesDefect('wire.origin', f'core fact broken: the run origin {name} is none of the five origins')
 
 
 def _origin_from_task_state(run: Any) -> Origin:
@@ -517,28 +519,26 @@ def _decode_attempt_end(
 
 
 class StepRunRule(Enum):
-    """What the run of a step of one kind is. The core's step read decides it: see `step_run_rule_of`."""
+    """What the run of a step of one kind is. The core's step writers decide it: see `step_run_rule_of`."""
 
-    ALWAYS_MAKES_A_RUN = 'ALWAYS_MAKES_A_RUN'
+    MAY_MAKE_A_RUN = 'MAY_MAKE_A_RUN'
     NEVER_MAKES_A_RUN = 'NEVER_MAKES_A_RUN'
-    MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED = 'MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED'
 
 
 def step_run_rule_of(kind: StepKind) -> StepRunRule:
     """The run rule of a step kind (an exhaustive match: a new kind fails the type check).
 
-    - A task, an inline task, a database step and a child workflow always make a run.
-    - A send, a start, a signal, a signal-or-start and a recorded command make a run (or name the run they
-      act on) when the core accepts the call; a refused call records no run.
-    - Every other kind (a sleep, a signal wait, a join, ...) has no run.
+    - A task, an inline task, a database step, a child workflow, a send, a start, a signal, a signal-or-start and a
+      recorded command may make a run. The core writes such a step ended with no run when the step ended before it
+      made one: its run limit was full, its deadline had passed, its call was refused, or the child was too deep.
+    - Every other kind (a sleep, a signal wait, a join, ...) never makes a run.
     """
     match kind:
-        case StepKind.TASK | StepKind.INLINE_TASK | StepKind.DATABASE_STEP | StepKind.CHILD:
-            return StepRunRule.ALWAYS_MAKES_A_RUN
         case (
-            StepKind.SEND | StepKind.START | StepKind.SIGNAL | StepKind.SIGNAL_OR_START | StepKind.RECORDED_COMMAND
+            StepKind.TASK | StepKind.INLINE_TASK | StepKind.DATABASE_STEP | StepKind.CHILD | StepKind.SEND
+            | StepKind.START | StepKind.SIGNAL | StepKind.SIGNAL_OR_START | StepKind.RECORDED_COMMAND
         ):
-            return StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED
+            return StepRunRule.MAY_MAKE_A_RUN
         case (
             StepKind.SLEEP | StepKind.SIGNAL_WAIT | StepKind.JOIN | StepKind.PUBLISHED_VALUE
             | StepKind.RECORDED_VALUE | StepKind.WAIT_FOR_FIRST | StepKind.WAIT_FOR_ALL | StepKind.STOP_STEPS
@@ -564,11 +564,9 @@ def _ended_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRun
             return StepHasNoRun()
         case (StepRunRule.NEVER_MAKES_A_RUN, _):
             raise HorsiesDefect('wire.step', f'core fact broken: step {number} of kind {kind.value} has no run, but the core named one')
-        case (StepRunRule.ALWAYS_MAKES_A_RUN, None):
-            raise HorsiesDefect('wire.step', f'core fact missing: ended step {number} of kind {kind.value} always makes a run, but the core named none')
-        case (StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, None):
+        case (StepRunRule.MAY_MAKE_A_RUN, None):
             return StepHasNoRun()
-        case (StepRunRule.ALWAYS_MAKES_A_RUN | StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, run):
+        case (StepRunRule.MAY_MAKE_A_RUN, run):
             return StepHasRun(run=run)
 
 
@@ -579,9 +577,9 @@ def _open_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunI
             return StepHasNoRun()
         case (StepRunRule.NEVER_MAKES_A_RUN, _):
             raise HorsiesDefect('wire.step', f'core fact broken: step {number} of kind {kind.value} has no run, but the core named one')
-        case (StepRunRule.ALWAYS_MAKES_A_RUN | StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, None):
+        case (StepRunRule.MAY_MAKE_A_RUN, None):
             return StepRunNotMadeYet()
-        case (StepRunRule.ALWAYS_MAKES_A_RUN | StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, run):
+        case (StepRunRule.MAY_MAKE_A_RUN, run):
             return StepHasRun(run=run)
 
 
@@ -656,7 +654,7 @@ def decode_step_reply(
     ans = wo.decode_read_step_answer(meta, values)
     facts = _step_facts_from_wire(ans)
     outcome: Any = _decode_step_outcome_wire(
-        ans.outcome, ans.ended_at or _EPOCH, definition._ok_type, definition._error_map
+        ans.outcome, ans.ended_at, ans.step_seq, definition._ok_type, definition._error_map
     )
     if is_instance_of_class_without_marking(outcome, NotRead):
         return outcome
@@ -665,12 +663,19 @@ def decode_step_reply(
 
 def _decode_step_outcome_wire(
     out: wo.ReadStepAnsOutcome | None,
-    ended_at: datetime,
+    step_ended_at: datetime | None,
+    step_seq: int,
     ok_tp: object,
     error_map: Mapping[str, type],
 ) -> Any:
     if out is None:
         return SubjectNotEnded()
+
+    def ended_at() -> datetime:
+        if step_ended_at is None:
+            raise HorsiesDefect('wire.step', f'core fact missing: step {step_seq} has an outcome that needs an end time, and no end time')
+        return step_ended_at
+
     match out:
         case wo.ReadStepAnsOutcomeSucceeded(value=v):
             if isinstance(v, wo.ReadStepAnsOutcomeSucceededValueErased):
@@ -680,7 +685,7 @@ def _decode_step_outcome_wire(
             if isinstance(data, wo.ReadStepAnsOutcomeFailedDataErased):
                 return _value_erased(CallName.STEP)
             data_bytes = data.value if isinstance(data, wo.ReadStepAnsOutcomeFailedDataDecoded) else None
-            return decode_error_outcome(code, msg, data_bytes, error_map, ended_at=ended_at)
+            return decode_error_outcome(code, msg, data_bytes, error_map, ended_at=ended_at())
         case wo.ReadStepAnsOutcomeSignalConsumed(payload=p):
             if isinstance(p, wo.ReadStepAnsOutcomeSignalConsumedPayloadErased):
                 return _value_erased(CallName.STEP)
@@ -692,13 +697,13 @@ def _decode_step_outcome_wire(
                 sf_code: BuiltInCode | WorkflowFailureCause = BuiltInCode(c.code)
             else:
                 sf_code = WorkflowFailureCause(c.cause)
-            return system_failure_end(sf_code, msg or '', ended_at)
+            return system_failure_end(sf_code, msg or '', ended_at())
         case wo.ReadStepAnsOutcomeCancelled(cause=c):
-            return cancelled_end(CancelCause(c), ended_at)
+            return cancelled_end(CancelCause(c), ended_at())
         case wo.ReadStepAnsOutcomeDeadlinePassed(cause=c):
-            return deadline_passed_end(DeadlineCause(c), ended_at)
+            return deadline_passed_end(DeadlineCause(c), ended_at())
         case wo.ReadStepAnsOutcomeEndJoinNotMet(not_completed=nc, total=tot):
-            return end_join_not_met_end(nc, tot, ended_at)
+            return end_join_not_met_end(nc, tot, ended_at())
         case wo.ReadStepAnsOutcomeEndJoinNotMetErased():
             return _value_erased(CallName.STEP)
         case wo.ReadStepAnsOutcomeNodeSkipped(node=n):
@@ -798,19 +803,13 @@ def _decode_task_wait_end(
         raw = end.result.value if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded) else b'null'
         return Completed(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
     if end.outcome == 'CANCELLED':
-        cause = (
-            CancelCause(end.cause.cause)
-            if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel)
-            else CancelCause.TASK_RUN_CANCELLED_BY_OPERATOR
-        )
-        return cancelled_end(cause, end.ended_at)
+        if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel):
+            raise HorsiesDefect('wire.wait', f'core fact missing: the cancelled task run {end.task_run_id} has no cancel cause')
+        return cancelled_end(CancelCause(end.cause.cause), end.ended_at)
     if end.outcome == 'DEADLINE_PASSED':
-        dl_cause = (
-            DeadlineCause(end.cause.cause)
-            if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeadline)
-            else DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT
-        )
-        return deadline_passed_end(dl_cause, end.ended_at)
+        if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeadline):
+            raise HorsiesDefect('wire.wait', f'core fact missing: the task run {end.task_run_id} that passed its deadline has no deadline cause')
+        return deadline_passed_end(DeadlineCause(end.cause.cause), end.ended_at)
     if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
         return _value_erased(CallName.WAIT)
     data_bytes = end.error_data.value if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataDecoded) else None
@@ -825,10 +824,7 @@ def _decode_task_wait_end(
         )
     if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
         return system_failure_end(BuiltInCode(end.cause.code), end.error_message or '', end.ended_at)
-    code_str = end.error_code or BuiltInCode.UNHANDLED_EXCEPTION.value
-    return decode_error_outcome(
-        code_str, end.error_message, data_bytes, error_map, ended_at=end.ended_at, return_encoded=return_encoded
-    )
+    raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
 
 
 def _decode_workflow_wait_end(
@@ -838,10 +834,11 @@ def _decode_workflow_wait_end(
     return_encoded: bool,
 ) -> Any:
     run = detail.run
-    ended_at = run.ended_at if run.ended_at is not None else _EPOCH
+    if run.ended_at is None:
+        raise HorsiesDefect('wire.wait', f'core fact missing: the ended workflow run {run.workflow_run_id} has no end time')
     end = detail.end
     if end is None:
-        return system_failure_end(BuiltInCode.UNHANDLED_EXCEPTION, 'workflow ended without end payload', ended_at)
+        raise HorsiesDefect('wire.wait', f'core fact missing: the ended workflow run {run.workflow_run_id} has no end')
     match end:
         case wo.WaitWorkflowRunAnsEndedDetailEndCompleted(value=val):
             if isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueErased):

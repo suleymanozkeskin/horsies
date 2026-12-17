@@ -268,6 +268,14 @@ if TYPE_CHECKING:
     )
 
 
+def _dedup_digest_of_received(received: SignalReceived[Any]) -> uuid.UUID:
+    """The dedup digest of a received signal. The core names one for every signal it delivers; none is a defect."""
+    digest = received._dedup_digest
+    if digest is None:
+        raise HorsiesDefect('ctx.reply', 'core fact missing: the received signal carries no dedup digest')
+    return digest
+
+
 @final
 class AsyncOutputWriter:
 
@@ -729,7 +737,7 @@ class AsyncWorkflowContext:
                     payload=received._raw_payload,
                     match_key=received.match_key,
                     sent_at=received.sent_at,
-                    dedup_digest=received._dedup_digest if received._dedup_digest is not None else uuid.UUID(int=0),
+                    dedup_digest=_dedup_digest_of_received(received),
                 ),
                 plain_value=raw,
             )
@@ -1513,7 +1521,7 @@ class WorkflowContext:
                     payload=received._raw_payload,
                     match_key=received.match_key,
                     sent_at=received.sent_at,
-                    dedup_digest=received._dedup_digest if received._dedup_digest is not None else uuid.UUID(int=0),
+                    dedup_digest=_dedup_digest_of_received(received),
                 ),
                 plain_value=raw,
             )
