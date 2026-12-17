@@ -15,14 +15,16 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::core_rows::{checkout_batch, column, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
 use crate::host::{ContextAnswer, ContextCall};
+use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::context::answers::{
     RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire,
-    RecordedStartWire, StatementOutcomeWire,
+    RecordedStartWire, RunLimitCapacity, SignalOrStartRefusalWire, StatementOutcomeWire,
 };
 use crate::operations::wire::context::calls::WireContextCall;
 use crate::operations::wire::context::members::{
@@ -45,7 +47,8 @@ use crate::workflow_engine::change_waiters::{
     TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::recorded_calls::{
-    RecordedReadTarget, RecordedReadWhat, RecordedSignal, RecordedSignalOrStart,
+    RecordedReadTarget, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
+    RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedStart,
 };
 use crate::workflow_engine::durable::registry_cache::ValueNameOwner;
 use crate::workflow_engine::durable::waits::{ChangeOfMember, WaitMember};
@@ -362,8 +365,14 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::Time(at) => encode_answer(&at),
         ContextAnswer::Id(id) => encode_answer(&id),
         ContextAnswer::RecordBegun(begun) => return Ok(PreparedAnswer::RecordBegun(begun)),
-        ContextAnswer::Sent(sent) => encode_answer(&RecordedSendWire::from(sent)),
-        ContextAnswer::Started(started) => encode_answer(&RecordedStartWire::from(started)),
+        ContextAnswer::Sent(sent) => {
+            let capacity = capacity_of_send(context, &sent).await?;
+            encode_answer(&RecordedSendWire::of(sent, capacity))
+        }
+        ContextAnswer::Started(started) => {
+            let capacity = capacity_of_start(context, &started).await?;
+            encode_answer(&RecordedStartWire::of(started, capacity))
+        }
         ContextAnswer::Signalled(signal) => {
             encode_answer(&encode_signalled(context, signal).await?)
         }
@@ -381,6 +390,85 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::WaitAll(answer) => encode_answer(&WaitAllAnswerWire::from(answer)),
     };
     Ok(PreparedAnswer::Encoded(encoded))
+}
+
+/// The statement that reads the current capacity of a run limit.
+static RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
+    "context_run_limit_max_open",
+    "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    &[ParameterType::Int4],
+);
+
+/// The current `max_open` of the run limit `run_limit_id`, read when the
+/// answer is encoded: a recorded refusal keeps the limit, not its capacity.
+async fn current_max_open(
+    context: &DurableContext,
+    run_limit_id: i32,
+) -> Result<i32, DurableBodyError> {
+    let pool = context.pool();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = checkout_batch(&pool, &RUN_LIMIT_MAX_OPEN, deadline).await?;
+    let rows = query_on(
+        &mut connection,
+        context.statement_log(),
+        &RUN_LIMIT_MAX_OPEN.bind().value(&run_limit_id).finish(),
+        deadline,
+    )
+    .await?;
+    let row = rows.first().ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "run limit {run_limit_id} is missing from horsies_run_limits"
+        ))
+    })?;
+    Ok(column(row, &RUN_LIMIT_MAX_OPEN, "max_open")?)
+}
+
+async fn capacity_of_refusal(
+    context: &DurableContext,
+    refusal: &RecordedRunRefusal,
+) -> Result<RunLimitCapacity, DurableBodyError> {
+    match RunLimitCapacity::limit_to_read(refusal) {
+        Some(run_limit_id) => Ok(RunLimitCapacity::MaxOpen(
+            current_max_open(context, run_limit_id).await?,
+        )),
+        None => Ok(RunLimitCapacity::NoLimitNamed),
+    }
+}
+
+async fn capacity_of_send(
+    context: &DurableContext,
+    sent: &RecordedSend,
+) -> Result<RunLimitCapacity, DurableBodyError> {
+    match sent {
+        RecordedSend::Refused(refusal) => capacity_of_refusal(context, refusal).await,
+        RecordedSend::Sent { .. } | RecordedSend::KeyReplayed { .. } => {
+            Ok(RunLimitCapacity::NoLimitNamed)
+        }
+    }
+}
+
+async fn capacity_of_start(
+    context: &DurableContext,
+    started: &RecordedStart,
+) -> Result<RunLimitCapacity, DurableBodyError> {
+    match started {
+        RecordedStart::Refused(refusal) => capacity_of_refusal(context, refusal).await,
+        RecordedStart::Started { .. } | RecordedStart::KeyReplayed { .. } => {
+            Ok(RunLimitCapacity::NoLimitNamed)
+        }
+    }
+}
+
+async fn capacity_of_signal_or_start(
+    context: &DurableContext,
+    refusal: &RecordedSignalOrStartRefusal,
+) -> Result<RunLimitCapacity, DurableBodyError> {
+    match refusal {
+        RecordedSignalOrStartRefusal::Start(refused) => capacity_of_refusal(context, refused).await,
+        RecordedSignalOrStartRefusal::KeyRunEnding { .. }
+        | RecordedSignalOrStartRefusal::KeyRunEndedInsideWindow { .. }
+        | RecordedSignalOrStartRefusal::Signal(_) => Ok(RunLimitCapacity::NoLimitNamed),
+    }
 }
 
 async fn encode_signalled(
@@ -409,11 +497,16 @@ async fn encode_signal_or_started(
             let retention =
                 resolve_retention_wire(context, sent.receiver.retention_class_id).await?;
             Ok(RecordedSignalOrStartWire::from_with_retention(
-                answer, retention,
+                answer,
+                retention,
+                RunLimitCapacity::NoLimitNamed,
             ))
         }
-        RecordedSignalOrStart::Refused(refusal) => Ok(RecordedSignalOrStartWire::Refused {
-            refusal: refusal.into(),
-        }),
+        RecordedSignalOrStart::Refused(refusal) => {
+            let capacity = capacity_of_signal_or_start(context, &refusal).await?;
+            Ok(RecordedSignalOrStartWire::Refused {
+                refusal: SignalOrStartRefusalWire::of(refusal, capacity),
+            })
+        }
     }
 }
