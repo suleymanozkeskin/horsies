@@ -959,7 +959,8 @@ class AttemptCancelled:
     ended_at: datetime
 
 
-# An attempt, a step and a keyed run are closed unions by state: an open one has no end, an ended one has its end.
+# An attempt, a step and a keyed run are closed unions by state: an open one has no end, a drain
+# release records that the attempt began and was released, an ended one has its end.
 
 
 @final
@@ -976,6 +977,23 @@ class AttemptOpen:
     def __str__(self) -> str:
         """The text form: `OPEN`."""
         return 'OPEN'
+
+
+@final
+@dataclass(frozen=True)
+class AttemptReleasedAtDrain:
+    """The attempt began, and its worker released it at a drain. The attempt is not ended: the same `number` appears again when a worker claims it again."""
+
+    number: int
+    worker: WorkerId
+    claimed_at: datetime
+    began_at: datetime
+    claims: int
+    released_at: datetime
+
+    def __str__(self) -> str:
+        """The text form: `RELEASED_AT_DRAIN`."""
+        return 'RELEASED_AT_DRAIN'
 
 
 @final
@@ -1006,8 +1024,8 @@ class AttemptEnded:
                 return f'ENDED CANCELLED {cause.value}'
 
 
-type AttemptFacts = AttemptOpen | AttemptEnded
-"""Facts of one task attempt: open, or ended."""
+type AttemptFacts = AttemptOpen | AttemptReleasedAtDrain | AttemptEnded
+"""Facts of one task attempt: open, released at a drain, or ended."""
 
 
 class StepKind(Enum):

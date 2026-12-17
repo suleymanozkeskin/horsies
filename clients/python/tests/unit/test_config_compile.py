@@ -389,6 +389,35 @@ def test_client_create_refuses_invalid_config(kwargs: dict[str, Any], expected_c
     assert expected_code in codes, f'expected {expected_code} in {codes}: {res.error.problems}'
 
 
+def test_create_reports_worker_has_no_seat_for_an_isolated_task() -> None:
+    """The seat check runs when `create` checks the worker. `check` takes definitions only."""
+    q = Queue('payments', priority=3, cap=Cap.at_most(8))
+
+    @horsies.task(
+        'alone',
+        execution=Execution.ISOLATED,
+        queue=q,
+        timeout=timedelta(seconds=30),
+        retry=Retry.none(),
+        retention=Retention.days(1),
+    )
+    async def alone(attempt: AsyncAttempt, amount: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(amount)
+
+    res = AsyncHorsies.create(
+        Definitions(tasks=(alone,)),
+        database=Database(url=_VALID_URL),
+        worker=Worker(
+            'shared-only',
+            shared_async=SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+        ),
+    )
+    assert isinstance(res, Err)
+    assert isinstance(res.error, InvalidConfig)
+    assert CheckProblemCode.WORKER_HAS_NO_SEAT_FOR_TASK_MODE in {p.code for p in res.error.problems}
+
+
 def test_compile_app_code_registers_child_start_hook_and_value_codec() -> None:
     """`compile_app_code` compiles task/workflow callables, child start hook, and value codec adapter."""
     hook_called: list[int] = []

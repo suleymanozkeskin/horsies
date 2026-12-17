@@ -199,7 +199,7 @@ pub const RULES: [Rule; 31] = [
     ),
     rule(
         "OUTCOME_DISCARDED_WITHOUT_IGNORE",
-        "The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard.",
+        "The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.",
         Replace("look at the outcome, or discard it with `ignore(...)`"),
         NoFloorList,
     ),

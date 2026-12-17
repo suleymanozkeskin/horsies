@@ -42,7 +42,7 @@ $$;
 DO $$
 DECLARE
     v_task_tables text[] := ARRAY['horsies_task_runs', 'horsies_task_run_ends', 'horsies_task_run_superseded_attempts',
-        'horsies_task_run_output', 'horsies_task_run_published_values'];
+        'horsies_task_run_output', 'horsies_task_run_published_values', 'horsies_attempt_drain_releases'];
     v_flow_tables text[] := ARRAY['horsies_workflow_runs', 'horsies_workflow_run_steps',
         'horsies_workflow_run_step_outcomes', 'horsies_workflow_run_signals', 'horsies_workflow_run_published_values',
         'horsies_workflow_run_wake_ups', 'horsies_workflow_run_events', 'horsies_workflow_run_signal_replies'];
@@ -52,7 +52,7 @@ DECLARE
         "horsies_workflow_run_signals": "workflow_run_id", "horsies_workflow_run_published_values": "workflow_run_id",
         "horsies_workflow_run_wake_ups": "workflow_run_id", "horsies_workflow_run_events": "workflow_run_id",
         "horsies_task_run_output": "task_run_id", "horsies_workflow_run_signal_replies": "workflow_run_id",
-        "horsies_task_run_published_values": "task_run_id"}';
+        "horsies_task_run_published_values": "task_run_id", "horsies_attempt_drain_releases": "task_run_id"}';
     v_table text;
     v_class int;
     v_day date;

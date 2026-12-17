@@ -1250,7 +1250,7 @@ class CheckProblemCode(Enum):
     """Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked."""
 
     OUTCOME_DISCARDED_WITHOUT_IGNORE = 'OUTCOME_DISCARDED_WITHOUT_IGNORE'
-    """A task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`)."""
+    """A finding: a task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`). `check` names the line. `create` does not refuse the app."""
 
     DECLARED_ERROR_IS_FINAL = 'DECLARED_ERROR_IS_FINAL'
     """A declared error class is final, so the copy of a run cannot subclass it (Python)."""

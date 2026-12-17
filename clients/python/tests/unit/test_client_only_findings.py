@@ -1,7 +1,9 @@
-"""The scans of the codes that only the client knows until the core catalog has them, the host problems of the body scan, and their wiring into `create` and `check`."""
+"""The three Python body checks as host problems, the host problems of the body scan, and their wiring into `create` and `check`."""
 
 from __future__ import annotations
 
+import sys
+import types
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, final
@@ -9,6 +11,7 @@ from typing import Any, final
 import pytest
 
 import horsies
+from horsies.core import cli as cli_mod
 from horsies.core.client_checks import body_read
 from horsies.core.client_checks import (
     BodyParsed,
@@ -16,7 +19,7 @@ from horsies.core.client_checks import (
     BodySourceNotAvailable,
     HostSubject,
     body_unreadable_problems,
-    client_only_problems,
+    python_language_problems,
     read_body,
 )
 
@@ -114,34 +117,37 @@ _WORKFLOW = HostSubject('WORKFLOW_VERSION', name='w', version=1)
 
 
 def test_a_final_declared_error_is_found_and_an_open_one_is_not() -> None:
-    found = client_only_problems(horsies.Definitions(tasks=(_final_error_task,)))
+    found = python_language_problems(horsies.Definitions(tasks=(_final_error_task,)))
     assert _codes(found) == {'DECLARED_ERROR_IS_FINAL'}
-    assert found[0].severity == 'PROBLEM' and str(found[0].subject) == 'task cof_final_error_task'
-    assert client_only_problems(horsies.Definitions(tasks=(_open_error_task,))) == []
+    assert found[0]['subject'] == {'kind': 'TASK', 'name': 'cof_final_error_task'}
+    assert python_language_problems(horsies.Definitions(tasks=(_open_error_task,))) == []
 
 
 def test_cancel_grace_on_a_def_body_is_found_and_a_def_body_without_it_is_not() -> None:
-    found = client_only_problems(horsies.Definitions(tasks=(_blocking_with_grace,)))
+    found = python_language_problems(horsies.Definitions(tasks=(_blocking_with_grace,)))
     assert _codes(found) == {'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK'}
-    assert client_only_problems(horsies.Definitions(tasks=(_blocking_plain,))) == []
+    assert python_language_problems(horsies.Definitions(tasks=(_blocking_plain,))) == []
 
 
 def test_a_discarded_outcome_in_a_task_body_is_found_with_its_line() -> None:
-    found = client_only_problems(horsies.Definitions(tasks=(_discarding_task, _open_error_task)))
+    found = python_language_problems(horsies.Definitions(tasks=(_discarding_task, _open_error_task)))
     assert _codes(found) == {'OUTCOME_DISCARDED_WITHOUT_IGNORE'}
-    assert found[0].severity == 'FINDING' and 'line' in found[0].detail
+    assert 'line' in str(found[0]['detail'])
 
 
-def test_check_gives_a_problem_of_the_client_codes_as_an_invalid_config() -> None:
+def test_check_refuses_a_final_declared_error() -> None:
     checked = horsies.check(horsies.Definitions(tasks=(_final_error_task,)))
     assert isinstance(checked, horsies.Err)
     assert {p.code for p in checked.error.problems} == {horsies.CheckProblemCode.DECLARED_ERROR_IS_FINAL}
+    assert checked.error.problems[0].severity == 'PROBLEM'
 
 
-def test_check_gives_a_finding_of_the_client_codes_with_the_passed_check() -> None:
+def test_check_lists_a_discarded_outcome_as_a_finding() -> None:
     checked = horsies.check(horsies.Definitions(tasks=(_discarding_task, _open_error_task)))
-    assert isinstance(checked, horsies.Ok)
-    assert [f.code for f in checked.value.findings] == [horsies.CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE]
+    assert isinstance(checked, horsies.Ok), checked
+    assert [(f.code, f.severity, f.subject.text) for f in checked.value.findings] == [
+        (horsies.CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE, 'FINDING', 'task cof_discarding_task')
+    ]
 
 
 def test_a_body_with_no_source_is_a_finding_and_not_a_scan_of_nothing() -> None:
@@ -199,13 +205,13 @@ def test_a_check_input_that_does_not_encode_has_its_own_code_as_a_host_problem()
     codes = {p.code for p in checked.error.problems}
     assert horsies.CheckProblemCode.GRAPH_CHECK_INPUT_DOES_NOT_ENCODE in codes
     assert horsies.CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT not in codes
-    assert client_only_problems(horsies.Definitions(tasks=(_open_error_task,), workflows=(graph,))) == []
+    assert python_language_problems(horsies.Definitions(tasks=(_open_error_task,), workflows=(graph,))) == []
 
 
 _DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:55433/cof_never_connected')
 
 
-def test_create_refuses_a_problem_of_a_client_only_code() -> None:
+def test_create_refuses_a_final_declared_error() -> None:
     created = horsies.AsyncHorsies.create(horsies.Definitions(tasks=(_final_error_task,)), database=_DATABASE)
     assert isinstance(created, horsies.Err)
     assert {p.code for p in created.error.problems} == {horsies.CheckProblemCode.DECLARED_ERROR_IS_FINAL}
@@ -222,11 +228,11 @@ def test_create_refuses_a_problem_of_the_host_codes_that_the_core_has() -> None:
     assert horsies.CheckProblemCode.GRAPH_CHECK_INPUT_DOES_NOT_ENCODE in {p.code for p in created.error.problems}
 
 
-def test_create_does_not_refuse_a_finding_of_a_client_only_code() -> None:
+def test_create_does_not_refuse_a_discarded_outcome() -> None:
     created = horsies.AsyncHorsies.create(
         horsies.Definitions(tasks=(_discarding_task, _open_error_task)), database=_DATABASE
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, horsies.Ok)
 
 
 def _graph_with_a_builder_that_has_no_source() -> horsies.Graph[Any, Any]:
@@ -256,3 +262,23 @@ def test_a_graph_builder_with_no_source_is_a_finding_that_check_lists_and_create
         (horsies.CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE, 'FINDING', 'workflow cof_no_source_graph version 1')
     ]
     assert isinstance(horsies.AsyncHorsies.create(definitions, database=_DATABASE), horsies.Ok)
+
+
+def test_check_refuses_cancel_grace_on_a_def_body() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_blocking_with_grace,)))
+    assert isinstance(checked, horsies.Err)
+    assert {p.code for p in checked.error.problems} == {horsies.CheckProblemCode.CANCEL_GRACE_ON_BLOCKING_SHARED_TASK}
+    assert checked.error.problems[0].severity == 'PROBLEM'
+
+
+def test_horsies_check_prints_the_findings_of_a_passed_check(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    definitions = horsies.Definitions(tasks=(_open_error_task,), workflows=(_graph_with_a_builder_that_has_no_source(),))
+    module = types.ModuleType('_horsies_findings_print')
+    setattr(module, 'APP', definitions)
+    monkeypatch.setitem(sys.modules, '_horsies_findings_print', module)
+    assert cli_mod.main(['check', '_horsies_findings_print:APP']) == cli_mod.EXIT_FINDINGS
+    captured = capsys.readouterr()
+    assert '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow cof_no_source_graph version 1):' in captured.err
+    assert 'check passed:' in captured.out

@@ -1867,9 +1867,46 @@ fn check_definitions_lists_a_finding_beside_a_blocking_problem_in_invalid_config
 }
 
 #[test]
-fn the_three_python_only_client_codes_block_create_and_are_listed_with_their_subject() {
-    for code in [
+fn a_discarded_outcome_is_a_finding_and_does_not_stop_create() {
+    let problem = crate::check::ClientCheckProblem::new(
         crate::check::ClientCheckCode::OutcomeDiscardedWithoutIgnore,
+        crate::check::CheckSubject::Task {
+            name: "t.a".to_owned(),
+        },
+        "line 4",
+    );
+    let mut fixture = Fixture::clean();
+    fixture.host_problems = vec![problem.clone()];
+    assert_eq!(fixture.problems(), Vec::new());
+
+    let defs = clean_definitions();
+    let code = code_of(&defs);
+    let findings = [problem];
+    let inputs = crate::check::DefinitionInputs {
+        family: ClientFamily::Python,
+        definitions: &defs,
+        code: &code,
+        blueprints: &[],
+        task_checks: &[],
+        body_scans: &[],
+        host_problems: &findings,
+    };
+    let passed = crate::check::check_definitions(&inputs).expect("a finding passes");
+    assert_eq!(passed.findings.len(), 1);
+    assert_eq!(
+        passed.findings[0].code,
+        CheckProblemCode::OutcomeDiscardedWithoutIgnore
+    );
+    assert_eq!(
+        passed.findings[0].severity,
+        crate::check::CheckSeverity::Finding
+    );
+    assert_eq!(passed.findings[0].subject.as_str(), "task t.a");
+}
+
+#[test]
+fn the_two_python_only_client_codes_that_block_are_listed_with_their_subject() {
+    for code in [
         crate::check::ClientCheckCode::DeclaredErrorIsFinal,
         crate::check::ClientCheckCode::CancelGraceOnBlockingSharedTask,
     ] {

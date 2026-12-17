@@ -7,6 +7,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Any, cast
 
 from horsies.core.client_checks.body_read import body_unreadable_problems
+from horsies.core.client_checks.client_only import python_language_problems
 from horsies.core.client_checks.definition_read import read_definition_problems
 from horsies.core.client_checks.durable_scan import scan_durable_body
 from horsies.core.client_checks.graph_check import check_graph_workflow
@@ -27,12 +28,13 @@ class ClientCheckFindings:
 
 
 def run_client_checks(definitions: Definitions) -> ClientCheckFindings:
-    """Runs every host check on `definitions`: the read of the definitions, the scan of each durable body, the run of
-    each graph builder on its check inputs, and the body that no scan can read. Pure: it runs the builders of the
-    graphs and reads source files, and does no other I/O."""
+    """Runs every host check on `definitions`: the read of the definitions, the three Python body checks, the scan of
+    each durable body, the run of each graph builder on its check inputs, and the body that no scan can read. Pure: it
+    runs the builders of the graphs and reads source files, and does no other I/O."""
     from horsies._definitions import DurableFunction, Graph
 
     problems = read_definition_problems(definitions)
+    problems.extend(python_language_problems(definitions))
     blueprints: list[dict[str, object]] = []
     body_scans: list[dict[str, object]] = []
     graphs_by_key: dict[tuple[str, int], Graph[Any, Any]] = {}

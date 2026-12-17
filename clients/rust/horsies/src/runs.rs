@@ -822,6 +822,12 @@ pub enum AttemptEnd {
         exit_kind: Option<ChildProcessExitKind>,
         exit_value: Option<i32>,
     },
+    /// The attempt began, and its worker released it at a drain. The attempt
+    /// is not ended: the same `number` appears again when a worker claims it
+    /// again. `released_at` is when the worker released it.
+    ReleasedAtDrain {
+        released_at: DateTime<Utc>,
+    },
 }
 
 /// Who wrote an attempt's end: its worker, or recovery (the reaper, the next wake-up).
@@ -832,6 +838,7 @@ pub enum EndedBy {
 }
 
 /// One attempt of a task run. `number` is 1-based. `end`: `None` while it runs.
+/// `ReleasedAtDrain` records a drain release. The attempt is not ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct AttemptFacts {

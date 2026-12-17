@@ -2543,9 +2543,12 @@ pub(crate) async fn release_attempt_without_drain(
 
 /// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via
 /// `horsies_release_begun_attempt`: the release of a body that returned at a
-/// worker drain. Effects: the queue row only; its permits return and a route
-/// wake notice is owed (drained after the commit on `Released`). It writes no
-/// end row, uses no retry and does not touch the run's limit place.
+/// worker drain. Effects: one drain-release row (the attempt began, and this
+/// worker released it), then the queue row returns to waiting; its permits
+/// return and a route wake notice is owed (drained after the commit on
+/// `Released`). It writes no end row, uses no retry and does not touch the
+/// run's limit place. A stop, a lost claim, a state conflict and an absent
+/// task write no drain-release row.
 ///
 /// Errors: [`BrokerError`] when the statement fails or its answer is not one
 /// of the listed outcomes; nothing is known to have changed then, and the

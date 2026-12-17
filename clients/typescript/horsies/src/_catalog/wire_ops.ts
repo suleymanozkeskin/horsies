@@ -5893,6 +5893,10 @@ export interface ReadAttemptsAnsAttemptsItemStatusLive {
   readonly state: "WAITING" | "CLAIMED" | "BEGUN" | "PARKED" | "STOP_REQUESTED" | "WAITS_FOR_LIMIT_PLACE" | "ARRIVES_WHEN_DUE";
 }
 
+export interface ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain {
+  readonly kind: "released_at_drain";
+}
+
 export interface ReadAttemptsAnsAttemptsItemStatusSuperseded {
   readonly kind: "superseded";
 }
@@ -5904,6 +5908,7 @@ export interface ReadAttemptsAnsAttemptsItemStatusFinal {
 
 export type ReadAttemptsAnsAttemptsItemStatus =
   | ReadAttemptsAnsAttemptsItemStatusLive
+  | ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain
   | ReadAttemptsAnsAttemptsItemStatusSuperseded
   | ReadAttemptsAnsAttemptsItemStatusFinal;
 
@@ -25236,6 +25241,12 @@ function decReadAttemptsAnsAttemptsItemStatusLive(raw: WireJson | undefined, dec
   };
 }
 
+function decReadAttemptsAnsAttemptsItemStatusReleasedAtDrain(raw: WireJson | undefined, dec: WireDecoder): ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain {
+  dec.expectObject(raw, "ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain");
+
+  return { kind: "released_at_drain" };
+}
+
 function decReadAttemptsAnsAttemptsItemStatusSuperseded(raw: WireJson | undefined, dec: WireDecoder): ReadAttemptsAnsAttemptsItemStatusSuperseded {
   dec.expectObject(raw, "ReadAttemptsAnsAttemptsItemStatusSuperseded");
 
@@ -25265,6 +25276,8 @@ function decReadAttemptsAnsAttemptsItemStatus(raw: WireJson | undefined, dec: Wi
   switch (tagVal) {
     case "live":
       return decReadAttemptsAnsAttemptsItemStatusLive(obj, dec);
+    case "released_at_drain":
+      return decReadAttemptsAnsAttemptsItemStatusReleasedAtDrain(obj, dec);
     case "superseded":
       return decReadAttemptsAnsAttemptsItemStatusSuperseded(obj, dec);
     case "final":

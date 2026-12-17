@@ -25,13 +25,7 @@ from horsies._outcome_support import (
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
-from horsies.core.client_checks import (
-    HOST_FINDING_CODES,
-    HostSubject,
-    ClientOnlyProblem,
-    client_only_problems,
-    run_client_checks,
-)
+from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_client_checks
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
@@ -114,17 +108,9 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
     }
 
 
-def _retry_codes_for_core(retry: Retry) -> tuple[type[Error] | BuiltInCode, ...]:
-    """The codes of a retry policy that the core input carries. The core catalog has no `UNHANDLED_MAYBE_OUTCOME` yet
-    and refuses an unknown code with an exception, so the code stays out of the core input; the client refuses a
-    policy that names it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME` (`scan_retry_on_unhandled_maybe_outcome`).
-    WAITS FOR the core package that adds the code and the refusal: then this filter is deleted."""
-    return tuple(item for item in retry._on if item is not BuiltInCode.UNHANDLED_MAYBE_OUTCOME)
-
-
 def _retry_code_strings(retry: Retry) -> list[str]:
     out: list[str] = []
-    for item in _retry_codes_for_core(retry):
+    for item in retry._on:
         if isinstance(item, BuiltInCode):
             out.append(item.value)
         else:
@@ -139,13 +125,8 @@ def _retry_code_strings(retry: Retry) -> list[str]:
 def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
     if retry is None or retry._kind == 'NONE':
         return None
-    codes = _retry_codes_for_core(retry)
-    if not codes and retry._on:
-        # The policy names only `UNHANDLED_MAYBE_OUTCOME`: the client refuses it, and the core must not report an
-        # empty code list for a list that was not empty.
-        return None
     entries: list[dict[str, str]] = []
-    for item in codes:
+    for item in retry._on:
         if isinstance(item, BuiltInCode):
             entries.append({'kind': 'BUILT_IN', 'code': item.value})
         else:
@@ -520,15 +501,11 @@ def wrap_database_step_body(
 def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
     """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
     unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
-    (`FAILED_OUTCOME_RETURNED`).
-
-    WAITS FOR the core package that gives `UNHANDLED_MAYBE_OUTCOME` (the core catalog and the bridge have no kind for
-    it yet): the body ends `UNHANDLED` with a message that starts with the code. When the core has the code, this
-    case becomes a bridge kind like the case of `UNHANDLED_FAILED_OUTCOME`.
+    (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
     """
     match judge_body_end(res, ledger):
         case UnhandledMaybeOutcome(call=call, outcome_type=outcome_type):
-            return {'kind': 'UNHANDLED', 'message': unhandled_maybe_outcome_message(call, outcome_type)}
+            return {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': call, 'outcome': outcome_type}
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
         case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
@@ -540,15 +517,6 @@ def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
             }
         case BodyEndClean():
             return _encode_task_result(res)
-
-
-def unhandled_maybe_outcome_message(call: str, outcome_type: str) -> str:
-    """The message of the interim end for a Maybe outcome that a body never looked at. The code comes first, so that
-    the end can be told apart until the core gives `UNHANDLED_MAYBE_OUTCOME` (WAITS FOR the core)."""
-    return (
-        f'{BuiltInCode.UNHANDLED_MAYBE_OUTCOME.value}: the body ended while the {outcome_type} of {call} was never '
-        'looked at; the write may have happened'
-    )
 
 
 def _encode_task_result(res: object) -> dict[str, object]:
@@ -1012,18 +980,6 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
 
 
-def config_problem_of_client_only(problem: ClientOnlyProblem) -> ConfigProblem:
-    """The public problem of a client-only problem."""
-    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
-
-    return PublicConfigProblem(
-        code=CheckProblemCode(problem.code),
-        severity=problem.severity,
-        subject=PublicCheckSubject(text=str(problem.subject)),
-        detail=problem.detail,
-    )
-
-
 GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
 """The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
 
@@ -1054,27 +1010,21 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
 def client_refusal(
     definitions: Definitions, call: CallName, *, give_up_after: timedelta | None = None
 ) -> InvalidConfig | None:
-    """`InvalidConfig` when `create` must refuse for a reason that the core does not see: a `give_up_after` out of
-    bound, or a `PROBLEM` of a client-only code (a code that the core catalog does not hold yet). `None` when there is
-    none. A client-only `FINDING` never refuses. Pure, no I/O.
+    """`InvalidConfig` when `give_up_after` is outside the bound the core stores. `None` when it is in bound.
 
-    CLIENT-SIDE until a later core package adds the three codes. The refusal also lists the problems that the core
-    finds in the definitions (not the ones of the config), so the definitions are refused all at once.
+    The refusal also lists the problems that the core finds in the definitions, so the definitions are refused all at
+    once. A host problem is not decided here: `create` sends it, and the core gives it its severity. Pure, no I/O.
     """
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
-    found = [config_problem_of_client_only(item) for item in client_only_problems(definitions)]
-    blocking = [item for item in found if item.severity == 'PROBLEM']
     bound = give_up_after_problem(give_up_after)
-    if bound is not None:
-        blocking.insert(0, bound)
-    if not blocking:
+    if bound is None:
         return None
     raw = _core.check_definitions(compile_check_inputs(definitions))
     core_problems: tuple[ConfigProblem, ...] = ()
     if not raw.get('ok'):
         core_problems = decode_invalid_config(raw.get('problems', []), call).problems
-    problems = (*core_problems, *blocking, *(item for item in found if item.severity != 'PROBLEM'))
+    problems = (*core_problems, bound)
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
 
 

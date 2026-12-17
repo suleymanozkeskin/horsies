@@ -14,13 +14,14 @@
 //! replaced by the text of the string constant `NAME` of the crate; the body
 //! of a dollar-quoted string in it is read as SQL too. A write is
 //! `INSERT INTO <table> (<columns>) VALUES (..) | SELECT ..`, or
-//! `UPDATE <table> SET ..` that sets the partition key, on any of the 14
+//! `UPDATE <table> SET ..` that sets the partition key, on any of the 15
 //! partitioned tables or their child partitions:
 //!
 //! - Task family (`covered_task_range`, `CoveredTaskRange`):
 //!   - `horsies_task_runs`: key `id`
 //!   - `horsies_task_run_ends`, `horsies_task_run_superseded_attempts`,
-//!     `horsies_task_run_output`, `horsies_task_run_published_values`:
+//!     `horsies_task_run_output`, `horsies_task_run_published_values`,
+//!     `horsies_attempt_drain_releases`:
 //!     key `task_run_id`
 //! - Workflow family (`covered_workflow_range`, `CoveredWorkflowRange`):
 //!   - `horsies_workflow_runs`: key `id`
@@ -129,10 +130,10 @@ struct PartitionedTable {
     key: &'static str,
 }
 
-/// All 14 partitioned tables in the 0.9.0 schema: 5 task fact tables,
+/// All 15 partitioned tables in the 0.9.0 schema: 6 task fact tables,
 /// 8 workflow fact tables, and 1 event feed table.
-const PARTITIONED_TABLES: [PartitionedTable; 14] = [
-    // Task family (5 tables)
+const PARTITIONED_TABLES: [PartitionedTable; 15] = [
+    // Task family (6 tables)
     PartitionedTable {
         parent: "horsies_task_runs",
         family: Family::Task,
@@ -155,6 +156,11 @@ const PARTITIONED_TABLES: [PartitionedTable; 14] = [
     },
     PartitionedTable {
         parent: "horsies_task_run_published_values",
+        family: Family::Task,
+        key: "task_run_id",
+    },
+    PartitionedTable {
+        parent: "horsies_attempt_drain_releases",
         family: Family::Task,
         key: "task_run_id",
     },
@@ -209,8 +215,8 @@ const PARTITIONED_TABLES: [PartitionedTable; 14] = [
 
 impl PartitionedTable {
     /// Resolve `name` (lower case, unqualified) to its partitioned table
-    /// specification if it is one of the 14 parents or a child partition
-    /// (`<parent>_*`). All 14 parent names are prefix-free with respect to
+    /// specification if it is one of the 15 parents or a child partition
+    /// (`<parent>_*`). All 15 parent names are prefix-free with respect to
     /// each other and to every unpartitioned table in the schema.
     fn of_name(name: &str) -> Option<PartitionedTable> {
         PARTITIONED_TABLES.iter().copied().find(|entry| {
@@ -1498,12 +1504,12 @@ fn seeds_at_the_clock_guarded_seeds_and_code_outside_tests_pass() {
     assert_eq!(tally.guarded_writes.get("feed"), Some(&1), "{tally:?}");
 }
 
-/// Every one of the 14 partitioned tables (and a child leaf of each) is
+/// Every one of the 15 partitioned tables (and a child leaf of each) is
 /// caught when unguarded, accepted when guarded by either guard name of its
 /// family, and rejected when guarded only by another family's guard.
 #[test]
 fn every_partitioned_table_and_guard_pair_enforces_family_isolation() {
-    assert_eq!(PARTITIONED_TABLES.len(), 14);
+    assert_eq!(PARTITIONED_TABLES.len(), 15);
     let all_families = [Family::Task, Family::Workflow, Family::Feed];
 
     for spec in PARTITIONED_TABLES {

@@ -253,6 +253,33 @@ describe("Horsies.create pure configuration validation", () => {
     assert.ok(res.error.problems.some((p) => p.code === "WORKER_HAS_NO_CHILD_PROCESSES"));
   });
 
+  it("reports WORKER_HAS_NO_SEAT_FOR_TASK_MODE when the worker has no isolated seat", () => {
+    const isolated = defineTask({
+      name: "isolated_task",
+      input: h.string(), output: h.string(),
+      execution: "ISOLATED", queue: defaultQueue,
+      timeout: Duration.seconds(30),
+      retry: Retry.none(),
+      retention: Retention.days(1),
+    });
+    const defs = Definitions({
+      tasks: [implement(isolated, async (_attempt, input) => ok(input))],
+      workflows: [],
+    });
+    const res = Horsies.create(defs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "shared-only",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+      },
+    });
+
+    assert.equal(res.kind, "ERR");
+    if (res.kind === "ERR") {
+      assert.ok(res.error.problems.some((p) => p.code === "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"));
+    }
+  });
+
   it("rejects worker with workflows in definitions but missing workflows policy", () => {
     const res = Horsies.create(fullDefs, {
       database: { url: VALID_DB_URL },

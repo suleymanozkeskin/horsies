@@ -6,7 +6,8 @@
 //! - `horsies_release_attempt` for [`AttemptEnd::NotDispatched`];
 //! - `horsies_release_begun_attempt` for [`AttemptEnd::ReleasedAtDrain`]: the
 //!   body returned at a worker drain, and its begun attempt goes back to the
-//!   queue with no retry used;
+//!   queue with no retry used; the release records that the attempt began
+//!   and which worker released it;
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` for
 //!   [`AttemptEnd::Result`] and [`AttemptEnd::TimedOut`];
 //! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` with the

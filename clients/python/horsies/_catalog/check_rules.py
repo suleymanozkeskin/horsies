@@ -213,7 +213,7 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
     ),
     CheckRule(
         code=CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE,
-        text='The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard.',
+        text='The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.',
         replacement='look at the outcome, or discard it with `ignore(...)`',
         floors='NO_FLOOR_LIST',
     ),

@@ -39,7 +39,8 @@ use horsies_core::host::{
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
     TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry, TextGraphBuilder, TypeMismatch,
-    UnhandledFailedOutcome, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
+    WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -968,17 +969,22 @@ fn finish_coro_err(reply: &PyReplySlot, msg: String) {
     }
 }
 
-/// The end that the core builds for a failed outcome that the body never looked at or returned.
+/// The end that the core builds for a body outcome: a failed outcome the body never looked at
+/// or returned, or a Maybe outcome the body never looked at.
 /// The core gives the code and the message, so the three clients end the same way.
-enum FailedOutcomeEnd {
+enum BodyOutcomeEnd {
     NeverLookedAt(UnhandledFailedOutcome),
+    MaybeNeverLookedAt(UnhandledMaybeOutcome),
     Returned(ReturnedFailedOutcome),
 }
 
-impl FailedOutcomeEnd {
+impl BodyOutcomeEnd {
     fn code(&self) -> horsies_core::catalog::BuiltInCode {
         match self {
             Self::NeverLookedAt(_) => horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome,
+            Self::MaybeNeverLookedAt(_) => {
+                horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
+            }
             Self::Returned(_) => horsies_core::catalog::BuiltInCode::FailedOutcomeReturned,
         }
     }
@@ -986,6 +992,7 @@ impl FailedOutcomeEnd {
     fn message(&self) -> String {
         match self {
             Self::NeverLookedAt(end) => end.message(),
+            Self::MaybeNeverLookedAt(end) => end.message(),
             Self::Returned(end) => end.message(),
         }
     }
@@ -993,6 +1000,7 @@ impl FailedOutcomeEnd {
     fn into_task_error(self) -> TaskError {
         match self {
             Self::NeverLookedAt(end) => end.into_task_error(),
+            Self::MaybeNeverLookedAt(end) => end.into_task_error(),
             Self::Returned(end) => end.into_task_error(),
         }
     }
@@ -1000,29 +1008,37 @@ impl FailedOutcomeEnd {
     fn into_body_result(self) -> DurableBodyResult {
         match self {
             Self::NeverLookedAt(end) => end.into_body_result(),
+            Self::MaybeNeverLookedAt(end) => end.into_body_result(),
             Self::Returned(end) => end.into_body_result(),
         }
     }
 }
 
-/// Reads the dict of a body end of kind `UNHANDLED_FAILED_OUTCOME` or `FAILED_OUTCOME_RETURNED`. A name that the
-/// core refuses (empty, over the bound) and any other kind are an `Err` with the reason as text.
-fn parse_failed_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<FailedOutcomeEnd, String> {
+/// Reads the dict of a body end of kind `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME`, or
+/// `FAILED_OUTCOME_RETURNED`. A name that the core refuses (empty, over the bound) and any other
+/// kind are an `Err` with the reason as text.
+fn parse_body_outcome_end(kind: &str, d: &Bound<'_, PyDict>) -> Result<BodyOutcomeEnd, String> {
     match kind {
         "UNHANDLED_FAILED_OUTCOME" => UnhandledFailedOutcome::new(
             &req_str(d, "call").unwrap_or_default(),
             &req_str(d, "outcome").unwrap_or_default(),
         )
-        .map(FailedOutcomeEnd::NeverLookedAt)
+        .map(BodyOutcomeEnd::NeverLookedAt)
+        .map_err(|refused| refused.to_string()),
+        "UNHANDLED_MAYBE_OUTCOME" => UnhandledMaybeOutcome::new(
+            &req_str(d, "call").unwrap_or_default(),
+            &req_str(d, "outcome").unwrap_or_default(),
+        )
+        .map(BodyOutcomeEnd::MaybeNeverLookedAt)
         .map_err(|refused| refused.to_string()),
         "FAILED_OUTCOME_RETURNED" => ReturnedFailedOutcome::new(
             &req_str(d, "call").unwrap_or_default(),
             &req_str(d, "outcome").unwrap_or_default(),
             &req_str(d, "reason_code").unwrap_or_default(),
         )
-        .map(FailedOutcomeEnd::Returned)
+        .map(BodyOutcomeEnd::Returned)
         .map_err(|refused| refused.to_string()),
-        other => Err(format!("{other:?} is not the kind of a failed outcome end")),
+        other => Err(format!("{other:?} is not the kind of a body outcome end")),
     }
 }
 
@@ -1072,8 +1088,10 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
             let msg = req_str(d, "message").unwrap_or_else(|_| "unhandled exception".to_owned());
             task_unhandled(&msg)
         }
-        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED") => {
-            match parse_failed_outcome_end(failed_outcome, d) {
+        failed_outcome @ (
+            "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_OUTCOME_RETURNED"
+        ) => {
+            match parse_body_outcome_end(failed_outcome, d) {
                 Ok(end) => RawTaskResult::Err(end.into_task_error()),
                 Err(refused) => task_unhandled(&refused),
             }
@@ -1116,8 +1134,10 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             let msg = req_str(d, "message").unwrap_or_else(|_| "unhandled exception".to_owned());
             stand_in_unhandled(&msg)
         }
-        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED") => {
-            match parse_failed_outcome_end(failed_outcome, d) {
+        failed_outcome @ (
+            "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_OUTCOME_RETURNED"
+        ) => {
+            match parse_body_outcome_end(failed_outcome, d) {
                 Ok(end) => StandInResult::Failed(StandInFailure {
                     error_code: end.code().as_str().to_owned(),
                     error_message: Some(end.message()),
@@ -1174,8 +1194,10 @@ fn decode_db_step_result(
         "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(
             req_str(d, "message").unwrap_or_else(|_| "database step raised".to_owned()),
         )),
-        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED") => {
-            match parse_failed_outcome_end(failed_outcome, d) {
+        failed_outcome @ (
+            "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_OUTCOME_RETURNED"
+        ) => {
+            match parse_body_outcome_end(failed_outcome, d) {
                 Ok(end) => Err(DatabaseStepBodyError::Declared {
                     error_code: end.code().as_str().to_owned(),
                     error_message: Some(end.message()),
@@ -1229,8 +1251,10 @@ fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
                 target_version,
             })
         }
-        failed_outcome @ ("UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED") => {
-            match parse_failed_outcome_end(failed_outcome, d) {
+        failed_outcome @ (
+            "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_OUTCOME_RETURNED"
+        ) => {
+            match parse_body_outcome_end(failed_outcome, d) {
                 Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
                 Err(refused) => HostBodyEnd::Raised {
                     error_type: BoundedText::new("ValueError"),

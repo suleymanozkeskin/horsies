@@ -31,8 +31,8 @@ pub enum TaskEndRead {
     Ended(Box<TaskRunEndRecord>),
 }
 
-/// Ordered attempt history for a task run (superseded attempts in `attempt ASC`
-/// order, followed by either the final attempt or the live queue attempt).
+/// Ordered attempt history for a task run. A drain release of an attempt
+/// comes before the superseded, live, or final entry of that attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskAttemptsRead {
     pub task_run_id: Uuid,

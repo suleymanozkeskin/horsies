@@ -2257,7 +2257,9 @@ $horsies$;
 -- worker drain. The attempt number, the retry count and the due time stay, so no retry is used; the begin facts
 -- (begun_at) are cleared, and the next claim begins the same attempt again. The run keeps its limit place and takes no
 -- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
--- STOP_REQUESTED tells the worker to write the end that the stop owes. Writes no end row and no history.
+-- STOP_REQUESTED tells the worker to write the end that the stop owes. Writes no end row. On RELEASED, before the
+-- queue row returns to waiting, it writes one row of horsies_attempt_drain_releases: the attempt began, and this
+-- worker released it. A stop, a lost claim, a state conflict and an absent task write no such row.
 CREATE FUNCTION horsies_release_begun_attempt(
     p_task_run_id uuid,
     p_worker_id integer,
@@ -2294,6 +2296,21 @@ BEGIN
         END IF;
         RETURN 'TASK_ABSENT';
     END IF;
+
+    INSERT INTO horsies_attempt_drain_releases (
+        task_run_id, retention_class_id, attempt, claims, worker_id,
+        claim_generation, claimed_at, began_at, released_at
+    ) VALUES (
+        v_entry.task_run_id,
+        v_entry.retention_class_id,
+        v_entry.attempt,
+        v_entry.claims,
+        v_entry.worker_id,
+        v_entry.claim_generation,
+        v_entry.claimed_at,
+        v_entry.begun_at,
+        greatest(horsies_now(), v_entry.begun_at)
+    );
 
     UPDATE horsies_attempt_queue
     SET state = 1,

@@ -170,12 +170,13 @@ impl ClientCheckCode {
 
     /// Whether a problem of this code blocks `create`. A body that the scan
     /// could not read is a finding of `check`: an app that ships without its
-    /// sources still starts. Pure.
+    /// sources still starts. A discarded outcome is a finding too: `check`
+    /// names the line, and `create` does not refuse the app. Pure.
     pub const fn severity(self) -> CheckSeverity {
         match self {
-            ClientCheckCode::BodySourceNotAvailable | ClientCheckCode::BodyScanBoundReached => {
-                CheckSeverity::Finding
-            }
+            ClientCheckCode::BodySourceNotAvailable
+            | ClientCheckCode::BodyScanBoundReached
+            | ClientCheckCode::OutcomeDiscardedWithoutIgnore => CheckSeverity::Finding,
             ClientCheckCode::NodeValueUsedOutsideInput
             | ClientCheckCode::NodeOfAnotherBuilder
             | ClientCheckCode::GraphBuilderReadsClock
@@ -202,7 +203,6 @@ impl ClientCheckCode {
             | ClientCheckCode::PatchNotDeclared
             | ClientCheckCode::NewSegmentOfAnotherWorkflow
             | ClientCheckCode::AppImportRaised
-            | ClientCheckCode::OutcomeDiscardedWithoutIgnore
             | ClientCheckCode::DeclaredErrorIsFinal
             | ClientCheckCode::CancelGraceOnBlockingSharedTask => CheckSeverity::Problem,
         }

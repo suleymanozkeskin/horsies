@@ -281,7 +281,7 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
     ServerConnectionLimitUnreadable,
-    /// A task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`).
+    /// A finding: a task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`). `check` names the line. `create` does not refuse the app.
     OutcomeDiscardedWithoutIgnore,
     /// A declared error class is final, so the copy of a run cannot subclass it (Python).
     DeclaredErrorIsFinal,

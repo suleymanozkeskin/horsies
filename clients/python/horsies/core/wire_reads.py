@@ -105,6 +105,7 @@ from horsies._runs import (
     AttemptEnded,
     AttemptFacts,
     AttemptOpen,
+    AttemptReleasedAtDrain,
     AttemptFailed,
     ChangeToken,
     ChildProcessFacts,
@@ -456,35 +457,67 @@ def decode_published_reply(
     return Published(decode_bytes(ans.value, published._value_type))
 
 
+def _attempt_worker(worker_id: int | None) -> WorkerId:
+    if worker_id is None:
+        raise HorsiesDefect('app.attempts', 'an attempt named no worker')
+    return WorkerId._from_int(worker_id)
+
+
+def _attempt_time(value: datetime | None, fact: str) -> datetime:
+    if value is None:
+        raise HorsiesDefect('app.attempts', f'an attempt named no {fact}')
+    return value
+
+
 def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Any:
+    """One attempt row of the read. A waiting attempt that no worker claimed does not reach this read.
+
+    A live row always names its worker and its claim time. `began_at` is absent until the body starts.
+    A drain release and an ended attempt always name the worker, the claim time and the begin time.
+    A fact the core always sends, and that is absent, is a defect that names the fact.
+    """
     if not answered:
         return not_read(decode_refusal(meta), CallName.ATTEMPTS)
     ans = wo.decode_read_attempts_answer(meta, values)
     out: list[AttemptFacts] = []
     for item in ans.attempts:
-        end_obj: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | None = None
-        if item.ended_at is not None and not isinstance(item.status, wo.ReadAttemptsAnsAttemptsItemStatusLive):
-            end_obj = _decode_attempt_end(item, item.ended_at)
-        worker = WorkerId._from_int(item.worker_id if item.worker_id is not None else 0)
-        claimed_at = item.claimed_at if item.claimed_at is not None else _EPOCH
-        if end_obj is None:
-            out.append(
-                AttemptOpen(number=item.attempt, worker=worker, claimed_at=claimed_at, began_at=item.began_at, claims=item.claims)
-            )
-            continue
-        out.append(
-            AttemptEnded(
-                number=item.attempt,
-                worker=worker,
-                claimed_at=claimed_at,
-                began_at=item.began_at,
-                claims=item.claims,
-                end=end_obj,
-                ended_how=None if item.ended_how is None else BuiltInCode(item.ended_how),
-                exit_kind=None if item.exit_kind is None else ChildProcessExitKind(item.exit_kind),
-                exit_value=item.exit_value,
-            )
-        )
+        worker = _attempt_worker(item.worker_id)
+        claimed_at = _attempt_time(item.claimed_at, 'claim time')
+        match item.status:
+            case wo.ReadAttemptsAnsAttemptsItemStatusLive():
+                out.append(
+                    AttemptOpen(
+                        number=item.attempt, worker=worker, claimed_at=claimed_at, began_at=item.began_at, claims=item.claims
+                    )
+                )
+            case wo.ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain():
+                out.append(
+                    AttemptReleasedAtDrain(
+                        number=item.attempt,
+                        worker=worker,
+                        claimed_at=claimed_at,
+                        began_at=_attempt_time(item.began_at, 'begin time'),
+                        claims=item.claims,
+                        released_at=_attempt_time(item.ended_at, 'release time'),
+                    )
+                )
+            case wo.ReadAttemptsAnsAttemptsItemStatusSuperseded() | wo.ReadAttemptsAnsAttemptsItemStatusFinal():
+                end_obj = _decode_attempt_end(item, _attempt_time(item.ended_at, 'end time'))
+                out.append(
+                    AttemptEnded(
+                        number=item.attempt,
+                        worker=worker,
+                        claimed_at=claimed_at,
+                        began_at=_attempt_time(item.began_at, 'begin time'),
+                        claims=item.claims,
+                        end=end_obj,
+                        ended_how=None if item.ended_how is None else BuiltInCode(item.ended_how),
+                        exit_kind=None if item.exit_kind is None else ChildProcessExitKind(item.exit_kind),
+                        exit_value=item.exit_value,
+                    )
+                )
+            case other:
+                assert_never(other)
     return Found(tuple(out))
 
 

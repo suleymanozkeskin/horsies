@@ -1184,6 +1184,18 @@ export interface AttemptOpen {
   /** The text form: `OPEN`. */
   readonly text: string;
 }
+/** The attempt began, and its worker released it at a drain. The attempt is not ended: the same `number` appears again when a worker claims it again. */
+export interface AttemptReleasedAtDrain {
+  readonly kind: "RELEASED_AT_DRAIN";
+  readonly number: number;
+  readonly worker: WorkerId;
+  readonly claims: number;
+  readonly claimedAt: Date;
+  readonly beganAt: Date;
+  readonly releasedAt: Date;
+  /** The text form: `RELEASED_AT_DRAIN`. */
+  readonly text: string;
+}
 /** An attempt that ended: how it ended (`end`) and the exit facts that the end gave (absent: none). */
 export interface AttemptEnded {
   readonly kind: "ENDED";
@@ -1199,8 +1211,8 @@ export interface AttemptEnded {
   /** The text form: `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
   readonly text: string;
 }
-/** One attempt of a task run: open, or ended. */
-export type AttemptFacts = AttemptOpen | AttemptEnded;
+/** One attempt of a task run: open, released at a drain, or ended. */
+export type AttemptFacts = AttemptOpen | AttemptReleasedAtDrain | AttemptEnded;
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
 export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
@@ -4653,6 +4665,7 @@ export type CheckProblemCode =
   | "POOLER_SESSION_URL_EQUALS_DATABASE_URL"
   | "WORKFLOW_POLICY_MISSING"
   | "WORKER_HAS_NO_CHILD_PROCESSES"
+  | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
   | "WORKER_SERVES_NO_QUEUE"
   | "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"
   | "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"

@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use chrono::DateTime;
+use horsies_core::catalog::BuiltInCode;
 use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::definitions::SegmentStepLimit;
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
@@ -22,6 +23,7 @@ use horsies_core::host::{
     GraphTextBuilder, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
     OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, RunStopRequest, StoredValueOwner,
     StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry,
+    UnhandledMaybeOutcome,
     TextGraphBuilder, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
@@ -153,6 +155,10 @@ pub struct NativeTaskAnswer {
     pub error_message: Option<String>,
     pub error_data: Option<Uint8Array>,
     pub message: Option<String>,
+    /// The call and the outcome class of a kind `UNHANDLED_MAYBE_OUTCOME`. The core builds the code
+    /// and the message. Absent for every other kind.
+    pub call: Option<String>,
+    pub outcome: Option<String>,
 }
 
 /// Argument passed to JS for a durable function wake-up (Rust -> JS only).
@@ -188,6 +194,10 @@ pub struct NativeDurableAnswer {
     pub command_id: Option<String>,
     pub error_type: Option<String>,
     pub message: Option<String>,
+    /// The call and the outcome class of a kind `UNHANDLED_MAYBE_OUTCOME`. The core builds the code
+    /// and the message. Absent for every other kind.
+    pub call: Option<String>,
+    pub outcome: Option<String>,
 }
 
 /// Argument passed to JS for a graph builder invocation.
@@ -798,6 +808,43 @@ impl GraphTextBuilder for JsGraphTextBuilder {
     }
 }
 
+/// A body outcome the core ends. This bridge parses a Maybe the body never looked at.
+/// A failed outcome that this bridge does not parse as its own kind stays on the unhandled path.
+enum BodyOutcomeEnd {
+    MaybeNeverLookedAt(UnhandledMaybeOutcome),
+}
+
+impl BodyOutcomeEnd {
+    fn message(&self) -> String {
+        match self {
+            Self::MaybeNeverLookedAt(end) => end.message(),
+        }
+    }
+
+    fn into_task_error(self) -> TaskError {
+        match self {
+            Self::MaybeNeverLookedAt(end) => end.into_task_error(),
+        }
+    }
+
+    fn into_body_result(self) -> DurableBodyResult {
+        match self {
+            Self::MaybeNeverLookedAt(end) => end.into_body_result(),
+        }
+    }
+}
+
+/// The Maybe outcome the body never looked at. An empty name or a name over the bound is the
+/// refusal text. The core builds the code and the message from a name it accepts.
+fn maybe_outcome_end(
+    call: Option<String>,
+    outcome: Option<String>,
+) -> Result<BodyOutcomeEnd, String> {
+    UnhandledMaybeOutcome::new(call.as_deref().unwrap_or(""), outcome.as_deref().unwrap_or(""))
+        .map(BodyOutcomeEnd::MaybeNeverLookedAt)
+        .map_err(|refused| refused.to_string())
+}
+
 fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
     match ans.kind.as_str() {
         "OK" => match ans.output {
@@ -826,6 +873,10 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                 .as_deref()
                 .unwrap_or("unhandled exception in task body"),
         ),
+        "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
+            Ok(end) => RawTaskResult::Err(end.into_task_error()),
+            Err(refused) => task_unhandled(&refused),
+        },
         other => task_unhandled(&format!("unknown task answer kind {other:?}")),
     }
 }
@@ -846,6 +897,14 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 .as_deref()
                 .unwrap_or("unhandled exception in stand-in"),
         ),
+        "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
+            Ok(end) => StandInResult::Failed(StandInFailure {
+                error_code: BuiltInCode::UnhandledMaybeOutcome.as_str().to_owned(),
+                error_message: Some(end.message()),
+                error_data: None,
+            }),
+            Err(refused) => stand_in_unhandled(&refused),
+        },
         other => stand_in_unhandled(&format!("unknown stand-in answer kind {other:?}")),
     }
 }
@@ -864,6 +923,14 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
             ans.message
                 .unwrap_or_else(|| "unhandled exception in database step".to_owned()),
         )),
+        "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
+            Ok(end) => Err(DatabaseStepBodyError::Declared {
+                error_code: BuiltInCode::UnhandledMaybeOutcome.as_str().to_owned(),
+                error_message: Some(end.message()),
+                error_data: None,
+            }),
+            Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
+        },
         other => Err(DatabaseStepBodyError::Unhandled(format!(
             "unknown database step answer kind {other:?}"
         ))),
@@ -889,6 +956,13 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
             carry_bytes: ans.carry.map(|b| b.to_vec()).unwrap_or_default(),
             target_version: ans.target_version.and_then(|v| i16::try_from(v).ok()),
         }),
+        "UNHANDLED_MAYBE_OUTCOME" => match maybe_outcome_end(ans.call, ans.outcome) {
+            Ok(end) => HostBodyEnd::Returned(end.into_body_result()),
+            Err(refused) => HostBodyEnd::Raised {
+                error_type: BoundedText::new("Error"),
+                message: BoundedText::new(&refused),
+            },
+        },
         "YIELD" => HostBodyEnd::Returned(DurableBodyResult::Yield),
         "CANCELLED_BY_END_REQUEST" => {
             let cmd_str = ans.command_id.unwrap_or_default();

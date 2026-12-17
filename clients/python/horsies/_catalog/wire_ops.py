@@ -1181,6 +1181,7 @@ __all__ = [
     'ReadWorkflowPublishedAns',
     'ReadAttemptsReq',
     'ReadAttemptsAnsAttemptsItemStatusLive',
+    'ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain',
     'ReadAttemptsAnsAttemptsItemStatusSuperseded',
     'ReadAttemptsAnsAttemptsItemStatusFinal',
     'ReadAttemptsAnsAttemptsItemStatus',
@@ -7976,6 +7977,11 @@ class ReadAttemptsAnsAttemptsItemStatusLive:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadAttemptsAnsAttemptsItemStatusSuperseded:
     pass
 
@@ -7985,7 +7991,7 @@ class ReadAttemptsAnsAttemptsItemStatusFinal:
     end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
 
 
-type ReadAttemptsAnsAttemptsItemStatus = ReadAttemptsAnsAttemptsItemStatusLive | ReadAttemptsAnsAttemptsItemStatusSuperseded | ReadAttemptsAnsAttemptsItemStatusFinal
+type ReadAttemptsAnsAttemptsItemStatus = ReadAttemptsAnsAttemptsItemStatusLive | ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain | ReadAttemptsAnsAttemptsItemStatusSuperseded | ReadAttemptsAnsAttemptsItemStatusFinal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -23845,6 +23851,11 @@ def _dec_ReadAttemptsAnsAttemptsItemStatusLive(raw: object, dec: WireDecoder) ->
     )
 
 
+def _dec_ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain:
+    _ = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain')
+    return ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain()
+
+
 def _dec_ReadAttemptsAnsAttemptsItemStatusSuperseded(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemStatusSuperseded:
     _ = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemStatusSuperseded')
     return ReadAttemptsAnsAttemptsItemStatusSuperseded()
@@ -23866,6 +23877,8 @@ def _dec_ReadAttemptsAnsAttemptsItemStatus(raw: object, dec: WireDecoder) -> Rea
     tag_val = dec.expect_str(obj.get('kind'), 'ReadAttemptsAnsAttemptsItemStatus.kind')
     if tag_val == 'live':
         return _dec_ReadAttemptsAnsAttemptsItemStatusLive(obj, dec)
+    elif tag_val == 'released_at_drain':
+        return _dec_ReadAttemptsAnsAttemptsItemStatusReleasedAtDrain(obj, dec)
     elif tag_val == 'superseded':
         return _dec_ReadAttemptsAnsAttemptsItemStatusSuperseded(obj, dec)
     elif tag_val == 'final':
