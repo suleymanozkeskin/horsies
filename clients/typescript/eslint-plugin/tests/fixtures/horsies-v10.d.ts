@@ -1243,7 +1243,7 @@ export interface StepHasRun {
   readonly kind: "RUN";
   readonly run: TaskRunId | WorkflowRunId;
 }
-/** This step kind has no run (for example a sleep step). */
+/** The step has no run: its kind never makes one (a sleep step), or its call was refused. */
 export interface StepHasNoRun {
   readonly kind: "NO_RUN";
 }
@@ -1251,9 +1251,9 @@ export interface StepHasNoRun {
 export interface StepRunNotMadeYet {
   readonly kind: "NOT_MADE_YET";
 }
-/** The run of an ended step: the run that it made, or the statement that this step kind has no run. */
+/** The run of an ended step: the run that it made, or the statement that the step has no run. */
 export type StepRun = StepHasRun | StepHasNoRun;
-/** The run of an open step: the run that it made, the statement that this step kind has no run, or the statement that
+/** The run of an open step: the run that it made, the statement that the step has no run, or the statement that
  * the run is not made yet. */
 export type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet;
 /** A step whose run ended. `state` is the one value `"ENDED"`: it tells this step from the other `StepFacts` (`StepFacts`

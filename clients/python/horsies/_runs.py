@@ -1083,7 +1083,7 @@ class StepHasRun:
 @final
 @dataclass(frozen=True)
 class StepHasNoRun:
-    """This step kind has no run (for example a sleep step)."""
+    """The step has no run: its kind never makes one (a sleep step), or its call was refused."""
 
 
 @final
@@ -1093,10 +1093,10 @@ class StepRunNotMadeYet:
 
 
 type StepRun = StepHasRun | StepHasNoRun
-"""The run of an ended step: the run that it made, or the statement that this step kind has no run."""
+"""The run of an ended step: the run that it made, or the statement that the step has no run."""
 
 type OpenStepRun = StepHasRun | StepHasNoRun | StepRunNotMadeYet
-"""The run of an open step: the run that it made, the statement that this step kind has no run, or the statement that the run is not made yet."""
+"""The run of an open step: the run that it made, the statement that the step has no run, or the statement that the run is not made yet."""
 
 
 @final
