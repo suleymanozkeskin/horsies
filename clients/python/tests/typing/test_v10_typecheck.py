@@ -79,6 +79,9 @@ def test_v10_strict_pyright_on_the_package_and_the_programs(tmp_path: pathlib.Pa
     assert programs.returncode == 0, f'v10 pyright failed:\n{programs.stdout}\n{programs.stderr}'
 
 
+# A run read on a step kind that has no run (V31) and on a step whose run is not made yet (V32).
+_STEP_RUN_NEGATIVE_CASES = frozenset({'V31', 'V32'})
+
 _NEGATIVE_MARK = re.compile(r'  # pyright: ignore\[([A-Za-z, ]+)\]  # NEG (\w+): (.*)$')
 
 
@@ -111,6 +114,8 @@ def test_v10_negative_cases_are_refused_by_the_real_client(tmp_path: pathlib.Pat
     not_refused = [case_id for number, (case_id, rules) in cases.items() if not rules <= found.get(number, set())]
     unmarked = sorted(number for number in found if number not in cases)
     assert len(cases) >= 80, f'expected at least 80 negative cases, found {len(cases)}'
+    case_ids = {case_id for case_id, _ in cases.values()}
+    assert _STEP_RUN_NEGATIVE_CASES <= case_ids, f'missing negative cases: {sorted(_STEP_RUN_NEGATIVE_CASES - case_ids)}'
     assert not_refused == [], f'cases that the client does not refuse: {not_refused}'
     assert unmarked == [], f'lines with an error and no mark: {unmarked}'
 
