@@ -42,7 +42,6 @@ from horsies._results import (
     RunOfAnotherDefinition,
     SignalBufferFull,
     SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     TaskRunIsStepOfWorkflowRun,
     ValueErased,
@@ -548,10 +547,12 @@ def _decode_change_answer(
             cancel_cause=fact.cancel_cause,
             deadline_cause=fact.deadline_cause,
         )
+    if fact.failure is None:
+        raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a failed run carries no failure')
     t_err_plain: bytes | None = None
-    if fact.stored_result is not None:
+    if fact.failure.stored_error_data is not None:
         unwrapped = _unwrap_stored_bytes(
-            fact.stored_result,
+            fact.failure.stored_error_data,
             role=CodecRole.ERROR_DATA,
             root=TaskRunId._from_uuid(cm._run_uuid),
             value_codec=value_codec,
@@ -1618,8 +1619,8 @@ def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallNam
     match sig:
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnding():
             return SignalRefusedWorkflowRunEnding(subject=subj, detail='workflow run ending')
-        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded():
-            return SignalRefusedWorkflowRunEnded(run_key=None, subject=subj, detail='workflow run ended')
+        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(end=end, ended_at=ended_at):
+            return RunAlreadyEnded(end=RunEndKind(end), ended_at=ended_at, subject=subj, detail='workflow run ended')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition():
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=''), subject=subj, detail='another definition')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared():

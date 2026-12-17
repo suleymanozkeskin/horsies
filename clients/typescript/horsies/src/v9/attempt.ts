@@ -90,6 +90,7 @@ import { brand } from "./types.ts";
 import type {
   Attempt,
   AttemptLostClaim,
+  RunAlreadyEnded,
   CallName,
   CancelRefusedTaskRunning,
   CancelScope,
@@ -145,7 +146,6 @@ import type {
   SignalDedupKeyConflict,
   SignalDefinition,
   SignalDelivery,
-  SignalRefusedWorkflowRunEnded,
   SignalRefusedWorkflowRunEnding,
   SignalSent,
   SignaledOrStarted,
@@ -997,7 +997,7 @@ class AttemptNoWaitApp implements NoWaitApp {
     | RunNotFoundMayStillCommit
     | RunOfAnotherDefinition
     | SignalRefusedWorkflowRunEnding
-    | SignalRefusedWorkflowRunEnded
+    | RunAlreadyEnded
     | SignalBufferFull
     | SignalDedupKeyConflict
     | InvalidCall
@@ -1010,7 +1010,7 @@ class AttemptNoWaitApp implements NoWaitApp {
         | RunNotFoundMayStillCommit
         | RunOfAnotherDefinition
         | SignalRefusedWorkflowRunEnding
-        | SignalRefusedWorkflowRunEnded
+        | RunAlreadyEnded
         | SignalBufferFull
         | SignalDedupKeyConflict
       >

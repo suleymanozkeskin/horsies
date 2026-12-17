@@ -652,33 +652,6 @@ class SignalRefusedWorkflowRunEnding(_RetryNever):
 
 
 @final
-class SignalRefusedWorkflowRunEnded(_RetryNever):
-    """The workflow run has ended."""
-
-    __slots__ = ('_run_key',)
-    _run_key: str | ValueErased | None
-
-    def __init__(
-        self, *, run_key: str | ValueErased | None, subject: RefusalSubject, detail: str
-    ) -> None:
-        super().__init__(
-            code=RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED,
-            retry=RetryCondition.NEVER,
-            subject=subject,
-            detail=detail,
-        )
-        self._run_key = run_key
-
-    @property
-    def run_key(self) -> str | ValueErased | None:
-        return self._run_key
-
-    @property
-    def code(self) -> Literal[RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED]:
-        return RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED
-
-
-@final
 class AttemptLostClaim(_RetryNever):
     """This attempt no longer holds its task run."""
 

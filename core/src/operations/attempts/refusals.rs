@@ -176,37 +176,18 @@ const fn joined<const N: usize>(parts: &[&[RefusalCode]]) -> [RefusalCode; N] {
     codes
 }
 
-const WRITE_OUTPUT_PARTS: &[&[RefusalCode]] = &[
-    &[
-        RefusalCode::AttemptLostClaim,
-        RefusalCode::OutputAfterLimit,
-        RefusalCode::InlineStepHasNoOutput,
-        RefusalCode::OutcomeUnknownCallAgain,
-    ],
-    TRANSIENT_CODES,
-    DEPLOY_CODES,
-    INVALID_CALL_CODES,
-];
-const WRITE_OUTPUT_ARRAY: [RefusalCode; total(WRITE_OUTPUT_PARTS)] = joined(WRITE_OUTPUT_PARTS);
+/// The refusals of `attempt.output.write`: `InvalidCall` only. A progress
+/// write that fails for any other cause is recorded, and the call answers
+/// success ([`crate::operations::CoreOperation::PROGRESS_WRITE_ANSWER`]).
+pub(super) const WRITE_OUTPUT_REFUSALS: &[RefusalCode] = INVALID_CALL_CODES;
 
-/// The refusals of `attempt.output.write`: `AttemptLostClaim`,
-/// `OutputAfterLimit`, `OutcomeUnknownCallAgain`, `InvalidCall`,
-/// `DeployError`, `TransientError`.
-pub(super) const WRITE_OUTPUT_REFUSALS: &[RefusalCode] = &WRITE_OUTPUT_ARRAY;
-
-const PUBLISH_PARTS: &[&[RefusalCode]] = &[
-    &[
-        RefusalCode::AttemptLostClaim,
-        RefusalCode::OutcomeUnknownCallAgain,
-    ],
-    TRANSIENT_CODES,
-    DEPLOY_CODES,
-    INVALID_CALL_CODES,
-];
+const PUBLISH_PARTS: &[&[RefusalCode]] = &[INVALID_CALL_CODES, DEPLOY_CODES];
 const PUBLISH_ARRAY: [RefusalCode; total(PUBLISH_PARTS)] = joined(PUBLISH_PARTS);
 
-/// The refusals of `attempt.publish`: `AttemptLostClaim`,
-/// `OutcomeUnknownCallAgain`, `InvalidCall`, `DeployError`, `TransientError`.
+/// The refusals of `attempt.publish`: `InvalidCall` and `DeployError`. Only
+/// the value over its registered limit (a `DeployError` code) and the refusals
+/// of `InvalidCall` come back; a progress write that fails for any other cause
+/// is recorded, and the call answers success.
 pub(super) const PUBLISH_REFUSALS: &[RefusalCode] = &PUBLISH_ARRAY;
 
 const READ_PUBLISHED_PARTS: &[&[RefusalCode]] = &[

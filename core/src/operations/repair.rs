@@ -330,7 +330,16 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
     };
     let lost_kind = crate::operations::dispatch::lost_reply_kind(&op.lost_reply());
     let applied = apply_within_bound(on, op, mode, faults, within).await;
-    settle(applied, O::CALL, subject, lost_kind, O::REFUSALS, faults).await
+    settle(
+        applied,
+        O::CALL,
+        subject,
+        lost_kind,
+        O::REFUSALS,
+        faults,
+        O::PROGRESS_WRITE_ANSWER,
+    )
+    .await
 }
 
 /// Connects the client for the call at `subject`, and retries a transient

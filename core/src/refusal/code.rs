@@ -298,8 +298,6 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     SignalRefusedWorkflowRunEnding,
     /// The code of a domain or recovery class of refusal.
-    SignalRefusedWorkflowRunEnded,
-    /// The code of a domain or recovery class of refusal.
     AttemptLostClaim,
     /// The code of a domain or recovery class of refusal.
     OutputAfterLimit,

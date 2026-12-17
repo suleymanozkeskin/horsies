@@ -181,16 +181,16 @@ async fn the_same_chunk_number_again_answers_success_and_keeps_one_chunk() {
 }
 
 #[tokio::test]
-async fn a_lost_reply_answers_call_again_and_the_same_call_again_succeeds() {
+async fn a_lost_reply_is_recorded_and_the_write_answers_success_and_the_same_call_again_keeps_one_chunk(
+) {
     let attempt = started_attempt("out-lost-reply", plain_codec()).await;
     let hooks = Arc::new(LostReplies::default());
     hooks.arm(CallName::WriteOutput);
     let handle = attempt.handle_with(&hooks);
-    let refusal = handle
+    handle
         .run(write(&attempt, 1, b"lost"))
         .await
-        .expect_err("the reply is lost");
-    assert_eq!(refusal.kind, RefusalKind::OutcomeUnknownCallAgain);
+        .expect("a lost reply of a progress write answers success");
     assert!(hooks.fired());
     handle
         .run(write(&attempt, 1, b"lost"))
@@ -200,21 +200,31 @@ async fn a_lost_reply_answers_call_again_and_the_same_call_again_succeeds() {
 }
 
 #[tokio::test]
-async fn a_write_after_a_newer_claim_is_refused_as_a_lost_claim() {
+async fn a_write_after_a_newer_claim_is_recorded_and_answers_success_and_stores_nothing() {
     let attempt = started_attempt("out-lost-claim", plain_codec()).await;
     attempt.give_newer_claim().await;
-    let refusal = attempt
-        .handle()
-        .run(write(&attempt, 1, b"stale"))
-        .await
-        .expect_err("the claim is lost");
-    assert_eq!(refusal.kind, RefusalKind::AttemptLostClaim);
-    assert_eq!(refusal.code(), RefusalCode::AttemptLostClaim);
+    let capture = crate::test_support::LogCapture::new();
+    {
+        let _capturing = capture.set_default();
+        attempt
+            .handle()
+            .run(write(&attempt, 1, b"stale"))
+            .await
+            .expect("a failed progress write answers success");
+    }
+    let recorded: Vec<_> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.progress_write")
+        .collect();
+    assert_eq!(recorded.len(), 1, "one record of the failed write");
+    assert_eq!(recorded[0].field("cause"), Some("ATTEMPT_LOST_CLAIM"));
+    assert_eq!(recorded[0].field("call"), Some("WRITE_OUTPUT"));
     assert!(stored_chunks(&attempt).await.is_empty());
 }
 
 #[tokio::test]
-async fn a_write_after_the_end_marker_is_refused_as_output_after_limit() {
+async fn a_write_after_the_end_marker_is_recorded_and_answers_success() {
     let attempt = started_attempt("out-after-limit", plain_codec()).await;
     attempt
         .handle()
@@ -232,16 +242,15 @@ async fn a_write_after_the_end_marker_is_refused_as_output_after_limit() {
     )
     .await
     .expect("the end marker");
-    let refusal = attempt
+    attempt
         .handle()
         .run(write(&attempt, 3, b"too late"))
         .await
-        .expect_err("the output is over");
-    assert_eq!(refusal.kind, RefusalKind::OutputAfterLimit);
+        .expect("a write after the end marker is recorded and answers success");
 }
 
 #[tokio::test]
-async fn a_chunk_number_that_holds_the_end_marker_is_refused_as_output_after_limit() {
+async fn a_chunk_number_that_holds_the_end_marker_is_recorded_and_answers_success() {
     let attempt = started_attempt("out-marker-slot", plain_codec()).await;
     attempt
         .handle()
@@ -259,12 +268,11 @@ async fn a_chunk_number_that_holds_the_end_marker_is_refused_as_output_after_lim
     )
     .await
     .expect("the end marker");
-    let refusal = attempt
+    attempt
         .handle()
         .run(write(&attempt, 2, b"in the marker slot"))
         .await
-        .expect_err("the slot holds the end marker");
-    assert_eq!(refusal.kind, RefusalKind::OutputAfterLimit);
+        .expect("a write into the marker slot is recorded and answers success");
     let kinds: Vec<OutputChunkKind> = {
         let request = ReadOutputChunksRequest::new(
             attempt.fence.task_run_id,
@@ -301,14 +309,13 @@ async fn a_gap_in_the_chunk_numbers_raises_the_defect_of_the_gap() {
 }
 
 #[tokio::test]
-async fn an_inline_step_that_writes_output_is_refused_inline_step_has_no_output() {
+async fn an_inline_step_that_writes_output_is_recorded_and_answers_success() {
     let attempt = started_attempt("out-inline", plain_codec()).await;
     let handle = attempt.inline_step_handle();
-    let refusal = handle
+    handle
         .run(write(&attempt, 1, b"no stream"))
         .await
-        .expect_err("an inline step has no output");
-    assert_eq!(refusal.kind, RefusalKind::InlineStepHasNoOutput);
+        .expect("an inline step has no output: the write is recorded and answers success");
     assert!(stored_chunks(&attempt).await.is_empty());
 }
 
@@ -346,7 +353,8 @@ async fn a_write_that_names_another_run_than_the_run_of_the_attempt_raises_a_def
 }
 
 #[tokio::test]
-async fn an_unreachable_database_refuses_the_write_as_transient_and_nothing_is_written() {
+async fn an_unreachable_database_is_recorded_and_the_write_answers_success_and_nothing_is_written()
+{
     let attempt = started_attempt("out-unreachable", plain_codec()).await;
     let unreachable = Arc::new(Connected::new(
         ConnectedScope::WakeUpChild {
@@ -363,13 +371,9 @@ async fn an_unreachable_database_refuses_the_write_as_transient_and_nothing_is_w
         unreachable,
         FaultSeam::Production,
     );
-    let refusal = handle
+    handle
         .run(write(&attempt, 1, b"never sent"))
         .await
-        .expect_err("the database is unreachable");
-    assert_eq!(
-        refusal.kind,
-        RefusalKind::Transient(TransientCode::DatabaseUnreachable)
-    );
+        .expect("an unreachable database is recorded and the write answers success");
     assert!(stored_chunks(&attempt).await.is_empty());
 }

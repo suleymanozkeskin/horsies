@@ -289,7 +289,6 @@ export type {
   SignalDelivery,
   SignalNotConsumedAtEndEvent,
   SignalReceived,
-  SignalRefusedWorkflowRunEnded,
   SignalRefusedWorkflowRunEnding,
   SignalSent,
   SignalWaitNode,

@@ -227,7 +227,7 @@ async fn stored(
     kind: CallerCommandKind,
     refusal: CallRefusedAtApply,
 ) -> Result<RefusalKind, Failure> {
-    stored_refusal_kind(&fx.core, StatementLog::Off, None, &call(kind), refusal).await
+    stored_refusal_kind(&fx.core, StatementLog::Off, &call(kind), refusal).await
 }
 
 #[tokio::test]

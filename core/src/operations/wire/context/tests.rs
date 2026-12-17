@@ -614,7 +614,7 @@ fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
     use crate::operations::wire::context::wait_answers::ObservedFactWire;
     use crate::operations::wire::write::WriteWire;
     use crate::workflow_engine::change_waiters::{
-        EndFailure, FailureMessage, ObservedFact, TaskEndOutcome,
+        EndFailure, FailureMessage, ObservedFact, TaskEndFailure, TaskEndOutcome,
     };
     use chrono::DateTime;
     use uuid::Uuid;
@@ -643,13 +643,17 @@ fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
         ended_at: ts,
         cancel_cause: None,
         deadline_cause: None,
-        failure: Some(EndFailure {
-            code: "TASK_TIMEOUT".to_owned(),
-            message: FailureMessage::NotGiven,
+        failure: Some(TaskEndFailure {
+            failure: EndFailure {
+                code: "TASK_TIMEOUT".to_owned(),
+                message: FailureMessage::NotGiven,
+            },
+            stored_error_data: Some(vec![0, 1, 2]),
         }),
         stored_result: None,
     })
     .write(&mut out);
     assert_eq!(task["failure"]["error_code"], "TASK_TIMEOUT");
     assert_eq!(task["failure"]["message"]["kind"], "not_given");
+    assert_eq!(task["failure"]["stored_error_data"]["length"], 3);
 }

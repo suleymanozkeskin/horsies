@@ -164,7 +164,7 @@ impl CoreAttempt {
                 operation_key: view.task_run_id.to_string(),
                 workflow_run_id: view.workflow_run_id.map(|u| u.to_string()),
                 worker_id: None,
-                retention_class_id: 0,
+                retention_class_id: view.retention_class_id,
                 fencing_token: Some(i64::from(view.attempt)),
                 origin: Some(AttemptOrigin::SentByCaller),
                 root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),

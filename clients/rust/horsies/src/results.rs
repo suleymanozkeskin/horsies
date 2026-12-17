@@ -11,7 +11,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::runs::{
-    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunKey, TaskRunId, TaskRunStateCode,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode,
     WorkflowRunId, WorkflowRunStateCode,
 };
 
@@ -268,7 +268,6 @@ pub enum RefusalCode {
     RunDroppedByRetention,
     RunAlreadyEnded,
     SignalRefusedWorkflowRunEnding,
-    SignalRefusedWorkflowRunEnded,
     AttemptLostClaim,
     OutputAfterLimit,
     InlineStepHasNoOutput,
@@ -743,15 +742,6 @@ pub struct SignalRefusedWorkflowRunEnding {
     pub detail: String,
 }
 
-/// The run has ended; `run_key` is its idempotency key (`None`: none; `RunKey::Erased`: its codec key was destroyed).
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct SignalRefusedWorkflowRunEnded {
-    pub run_key: Option<RunKey>,
-    pub subject: RefusalSubject,
-    pub detail: String,
-}
-
 /// A newer attempt holds the task run; this attempt's write is refused. Stop the body.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -1201,7 +1191,6 @@ refusal_table!(
     RunDroppedByRetention => Never,
     RunAlreadyEnded => Never,
     SignalRefusedWorkflowRunEnding => Never,
-    SignalRefusedWorkflowRunEnded => Never,
     AttemptLostClaim => Never,
     OutputAfterLimit => Never,
     InlineStepHasNoOutput => Never,

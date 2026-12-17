@@ -58,6 +58,7 @@ fn lost_record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![task_run()]).expect("one id"),
         LostCallText::new("text".to_owned()).expect("a short text"),
+        crate::operations::LostCallKeying::Unkeyed,
     )
 }
 
@@ -121,12 +122,6 @@ fn domain_classes_1() -> Vec<ClassSample> {
         (
             "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
             RefusalKind::SignalRefusedWorkflowRunEnding,
-        ),
-        (
-            "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-            RefusalKind::SignalRefusedWorkflowRunEnded {
-                run_key: RunKey::Unkeyed,
-            },
         ),
         ("ATTEMPT_LOST_CLAIM", RefusalKind::AttemptLostClaim),
         ("OUTPUT_AFTER_LIMIT", RefusalKind::OutputAfterLimit),
@@ -465,7 +460,7 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 60);
+    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 59);
 }
 
 #[test]
@@ -744,5 +739,29 @@ fn each_cause_of_a_failed_caller_transaction_has_its_own_code() {
             .code()
             .wire_value(),
         "TRANSACTION_ALREADY_ABORTED"
+    );
+}
+
+#[test]
+fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
+    use crate::operations::LostCallKeying;
+    let record = |keying| {
+        LostCallRecord::new(
+            CallName::Send,
+            BoundedRunIds::new(vec![task_run()]).expect("one id"),
+            LostCallText::new("text".to_owned()).expect("a short text"),
+            keying,
+        )
+    };
+    let kind = |keying| RefusalKind::OutcomeUnknown {
+        lost_call: record(keying),
+    };
+    assert_eq!(
+        kind(LostCallKeying::Keyed).retry(),
+        RetryCondition::SameCallAgain
+    );
+    assert_eq!(
+        kind(LostCallKeying::Unkeyed).retry(),
+        RetryCondition::OnlyAsRepeat
     );
 }

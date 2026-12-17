@@ -236,7 +236,7 @@ fn typed_body(ctx: DurableContextHandle) -> DurableBodyFuture {
         )))
         .await?;
         let _seed = ctx.record(|| b"\"seed\"".to_vec()).await?;
-        let _published = ctx.publish("status".to_owned(), b"\"s\"".to_vec()).await?;
+        ctx.publish("status".to_owned(), b"\"s\"".to_vec()).await?;
         let _now = ctx.now().await?;
         let _id = ctx.new_id().await?;
         let until = WaitUntil::Bound(GraphTimerTarget::AfterDuration {
@@ -393,7 +393,7 @@ async fn a_body_of_wire_calls_writes_the_journal_of_the_typed_body_and_replays_t
         wake_ups[1][2]["output"]["bytes"],
         json!(b"\"seed\"".to_vec())
     );
-    assert_eq!(wake_ups[1][3]["kind"], "published");
+    assert_eq!(wake_ups[1][3], json!({}), "a publish gives no outcome");
     let ended = &wake_ups[2][6];
     assert_eq!(ended["kind"], "step_ended", "{ended}");
     assert_eq!(
@@ -1112,8 +1112,7 @@ async fn seed_published_parent_run(fx: &DurableFixture, code: &Arc<AppCode>) -> 
     let target_run = fx.start_parent(b"{}").await;
     let publisher = |ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
-            let _ = ctx
-                .publish("status".to_owned(), b"\"ready\"".to_vec())
+            ctx.publish("status".to_owned(), b"\"ready\"".to_vec())
                 .await?;
             Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
         })

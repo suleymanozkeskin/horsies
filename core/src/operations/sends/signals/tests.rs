@@ -11,7 +11,9 @@ use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefused
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::{DeployCode, EndingTaskPolicy, InvalidCallCode, TransientCode};
+use crate::catalog::{
+    DeployCode, EndingTaskPolicy, InvalidCallCode, RetryCondition, RunEndKind, TransientCode,
+};
 use crate::client::{Connected, FaultSeam};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::ValueCodecError;
@@ -22,11 +24,12 @@ use crate::operations::{
 };
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, Refusal, RefusalCode, RefusalKind,
-    RefusalOf, RunKey, StoredWhat, WorkflowRunId,
+    RefusalOf, StoredWhat, WorkflowRunId,
 };
+use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 use crate::workflow_engine::signals::{
     SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer, SignalSendError,
@@ -274,80 +277,65 @@ async fn a_signal_to_a_cancelled_run_that_is_still_ending_is_refused_as_ending()
     h.teardown().await;
 }
 
+fn completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _now = ctx.now().await?;
+        Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+    })
+}
+
+/// Starts a run of `dur.sig` and lets its code complete it.
+async fn completed_run(h: &GraphTestHarness) -> Uuid {
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let ended = h.durable_turn_of("dur.sig", completes).await;
+    assert!(matches!(
+        ended.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    run_id
+}
+
 #[tokio::test]
-async fn the_key_of_an_ended_run_is_read_from_its_stored_key_text() {
+async fn the_facts_of_a_live_run_name_its_workflow_and_no_end() {
     let h = fixture().await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
-    let client = crate::test_support::connect(h.db.url()).await;
-    let updated = client
-        .execute(
-            "UPDATE horsies.horsies_workflow_runs SET key_digest = $2, key_text = $3 WHERE id = $1",
-            &[&run_id, &Uuid::from_u128(9), &b"\x00order-7".to_vec()],
-        )
-        .await
-        .expect("set the key");
-    assert_eq!(updated, 1);
-    let facts = read_refused_run_facts(&h.pool, StatementLog::Off, None, location(&h, run_id))
+    let facts = read_refused_run_facts(&h.pool, StatementLog::Off, location(&h, run_id))
         .await
         .expect("facts");
     assert_eq!(facts.workflow_name, "dur.sig");
-    let RunKey::Keyed(key) = facts.run_key else {
-        panic!("the run has a key");
-    };
-    assert_eq!(key.as_str(), "order-7");
+    assert_eq!(facts.run_end(), None);
     h.teardown().await;
 }
 
-/// A codec whose key is destroyed: it reads no value.
-struct ErasedKeyCodec;
-
-impl crate::core::value_codec::ValueCodec for ErasedKeyCodec {
-    fn encode(&self, data: &[u8], _context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
-        data.to_vec()
-    }
-
-    fn decode(
-        &self,
-        _data: &[u8],
-        _context: &crate::core::value_codec::CodecContext,
-    ) -> Option<Vec<u8>> {
-        None
-    }
+#[tokio::test]
+async fn the_facts_of_an_ended_run_name_how_and_when_it_ended() {
+    let h = fixture().await;
+    let run_id = completed_run(&h).await;
+    let facts = read_refused_run_facts(&h.pool, StatementLog::Off, location(&h, run_id))
+        .await
+        .expect("facts");
+    let Some((end, _ended_at)) = facts.run_end() else {
+        panic!("the run ended: {facts:?}");
+    };
+    assert_eq!(end, RunEndKind::Completed);
+    h.teardown().await;
 }
 
 #[tokio::test]
-async fn the_key_of_an_ended_run_whose_key_is_erased_reads_as_erased_and_not_as_no_key() {
+async fn a_signal_to_an_ended_run_is_refused_as_already_ended_with_its_end() {
     let h = fixture().await;
-    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
-    let client = crate::test_support::connect(h.db.url()).await;
-    let updated = client
-        .execute(
-            "UPDATE horsies.horsies_workflow_runs SET key_digest = $2, key_text = $3 WHERE id = $1",
-            &[&run_id, &Uuid::from_u128(9), &b"\x01sealed".to_vec()],
-        )
+    let on = connected(&h).await;
+    let run_id = completed_run(&h).await;
+    let facts = read_refused_run_facts(&h.pool, StatementLog::Off, location(&h, run_id))
         .await
-        .expect("set the key");
-    assert_eq!(updated, 1);
-    let codec = ErasedKeyCodec;
-    let facts = read_refused_run_facts(
-        &h.pool,
-        StatementLog::Off,
-        Some(&codec),
-        location(&h, run_id),
-    )
-    .await
-    .expect("an erased key is a state of the key, not a failure of the read");
-    assert_eq!(facts.run_key, RunKey::Erased);
-    let unkeyed = h.start_graph("dur.sig", 1, b"{}").await;
-    let facts = read_refused_run_facts(
-        &h.pool,
-        StatementLog::Off,
-        Some(&codec),
-        location(&h, unkeyed),
-    )
-    .await
-    .expect("facts");
-    assert_eq!(facts.run_key, RunKey::Unkeyed);
+        .expect("facts");
+    let op = prepared(request(&h, run_id, "dur.sig", "approval", b"1"));
+    let refused = run(&on, op, CallCopy::First).await.expect_err("refused");
+    let Some((end, ended_at)) = facts.run_end() else {
+        panic!("the run ended: {facts:?}");
+    };
+    assert_eq!(refused.kind, RefusalKind::RunAlreadyEnded { end, ended_at });
+    assert_eq!(end, RunEndKind::Completed);
     h.teardown().await;
 }
 
@@ -445,6 +433,38 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
 }
 
 #[test]
+fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without_one_only_as_a_repeat(
+) {
+    let retry_of = |dedup: SignalDedup| {
+        let request = SignalSendRequest {
+            target: WorkflowRunLocation {
+                workflow_run_id: Uuid::from_u128(1),
+                retention_class_id: 1,
+            },
+            expected_workflow_name: "dur.sig".to_owned(),
+            signal_name: "approval".to_owned(),
+            payload: b"1".to_vec(),
+            match_key: SignalMatchKey::NoKey,
+            dedup,
+            request_id: mint_workflow_id().expect("id"),
+        };
+        let op = SignalWorkflow::prepare(request).expect("valid");
+        let LostReplyRepair::Repeat(record) = op.lost_reply() else {
+            panic!("a signal repairs by repeat");
+        };
+        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    };
+    assert_eq!(
+        retry_of(SignalDedup::ByKey("once".to_owned())),
+        RetryCondition::SameCallAgain
+    );
+    assert_eq!(
+        retry_of(SignalDedup::ByRequestId),
+        RetryCondition::OnlyAsRepeat
+    );
+}
+
+#[test]
 fn the_lost_reply_of_a_signal_is_a_repeat_record_with_no_new_run_and_its_text_form() {
     let location = WorkflowRunLocation {
         workflow_run_id: Uuid::from_u128(1),
@@ -479,7 +499,7 @@ fn the_refusals_of_the_call_are_the_v9_signal_union() {
         RefusalCode::RunNotFoundMayStillCommit,
         RefusalCode::RunOfAnotherDefinition,
         RefusalCode::SignalRefusedWorkflowRunEnding,
-        RefusalCode::SignalRefusedWorkflowRunEnded,
+        RefusalCode::RunAlreadyEnded,
         RefusalCode::SignalBufferFull,
         RefusalCode::SignalDedupKeyConflict,
         RefusalCode::OutcomeUnknown,
@@ -498,6 +518,7 @@ fn write_site() -> CallSite {
         CallName::Signal,
         crate::refusal::BoundedRunIds::new(Vec::new()).expect("none"),
         crate::operations::LostCallText::new("text".to_owned()).expect("short"),
+        crate::operations::LostCallKeying::Unkeyed,
     );
     CallSite {
         call: CallName::Signal,
@@ -653,8 +674,11 @@ fn the_validation_and_the_held_errors_convert_to_their_codes() {
 
 #[test]
 fn a_refusal_that_needs_the_facts_of_the_run_and_has_none_is_a_defect() {
-    let failure = SignalWorkflowError::Send(SignalSendError::Refused(SignalRefusal::RunEnded))
-        .failure(&write_site());
+    let failure = SignalWorkflowError::Send(SignalSendError::Refused(SignalRefusal::RunEnded {
+        end: RunEndKind::Completed,
+        ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
+    }))
+    .failure(&write_site());
     let Failure::Defect(defect) = failure else {
         panic!("expected a defect");
     };
@@ -670,15 +694,14 @@ fn a_refusal_that_needs_the_facts_of_the_run_and_has_none_is_a_defect() {
 #[tokio::test]
 async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
     let h = fixture().await;
-    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let run_id = completed_run(&h).await;
     let site = stored_answer_site();
     let receiving = DeferredRunEntry::in_class(run_id, h.workflow_class_id);
     let pool = &*h.pool;
     let stored = |refusal: SignalRefusedAtApply| {
         let site = &site;
         async move {
-            signal_refusal_kind_of_stored(pool, StatementLog::Off, None, &refusal, &receiving, site)
-                .await
+            signal_refusal_kind_of_stored(pool, StatementLog::Off, &refusal, &receiving, site).await
         }
     };
     let ending = stored(SignalRefusedAtApply::RunEnding {
@@ -690,11 +713,15 @@ async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
         workflow_run_id: run_id,
     })
     .await;
-    assert_eq!(
-        ended,
-        Ok(RefusalKind::SignalRefusedWorkflowRunEnded {
-            run_key: RunKey::Unkeyed
-        })
+    assert!(
+        matches!(
+            ended,
+            Ok(RefusalKind::RunAlreadyEnded {
+                end: RunEndKind::Completed,
+                ..
+            })
+        ),
+        "{ended:?}"
     );
     let forever = stored(SignalRefusedAtApply::KeyRunEndedInsideWindow {
         workflow_run_id: run_id,
@@ -713,7 +740,7 @@ async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
 #[tokio::test]
 async fn the_stored_refusal_of_a_signal_to_a_target_not_yet_found_locates_the_run_by_its_id() {
     let h = fixture().await;
-    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let run_id = completed_run(&h).await;
     let site = stored_answer_site();
     let receiving = DeferredRunEntry::NotYetFound {
         call_id: Uuid::from_u128(7),
@@ -721,7 +748,6 @@ async fn the_stored_refusal_of_a_signal_to_a_target_not_yet_found_locates_the_ru
     let ended = signal_refusal_kind_of_stored(
         &h.pool,
         StatementLog::Off,
-        None,
         &SignalRefusedAtApply::RunEnded {
             workflow_run_id: run_id,
         },
@@ -729,16 +755,19 @@ async fn the_stored_refusal_of_a_signal_to_a_target_not_yet_found_locates_the_ru
         &site,
     )
     .await;
-    assert_eq!(
-        ended,
-        Ok(RefusalKind::SignalRefusedWorkflowRunEnded {
-            run_key: RunKey::Unkeyed
-        })
+    assert!(
+        matches!(
+            ended,
+            Ok(RefusalKind::RunAlreadyEnded {
+                end: RunEndKind::Completed,
+                ..
+            })
+        ),
+        "{ended:?}"
     );
     let no_run = signal_refusal_kind_of_stored(
         &h.pool,
         StatementLog::Off,
-        None,
         &SignalRefusedAtApply::RunEnded {
             workflow_run_id: Uuid::from_u128(5),
         },

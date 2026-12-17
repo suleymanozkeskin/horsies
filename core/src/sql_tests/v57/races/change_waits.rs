@@ -22,11 +22,12 @@ use super::support::{at, checkout_statement, pid_in, signals_fixture, DURABLE, G
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::catalog::WorkflowRunState;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::value_codec::CODEC_HEADER_PLAIN;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiter_in_tx, run_change_waiter_pass,
     ChangeWaiterRegistration, EndFailure, FailureMessage, MemberFactRead, ObservedFact, SeenToken,
-    TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
+    TaskEndFailure, TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::journal_state::StoredObservedFact;
 use crate::workflow_engine::lifecycle::{
@@ -434,9 +435,44 @@ async fn a_failed_task_run_answers_its_end_with_its_code_and_a_given_message() {
     assert_eq!(outcome, TaskEndOutcome::Failed);
     assert_eq!(
         failure,
-        Some(EndFailure {
+        Some(TaskEndFailure {
+            failure: EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::Given("it broke".to_owned()),
+            },
+            stored_error_data: None,
+        })
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_failed_task_run_answers_its_end_with_its_declared_error_data() {
+    let h = signals_fixture().await;
+    let data = br#"{"reason":"declined"}"#.to_vec();
+    let read = failed_task_end(
+        &h,
+        TaskHandlerOutcome::Failed {
             code: "MY_ERROR".to_owned(),
-            message: FailureMessage::Given("it broke".to_owned()),
+            message: Some("it broke".to_owned()),
+            data: Some(data.clone()),
+            retry_delay: None,
+        },
+    )
+    .await;
+    let MemberFactRead::Changed(StoredObservedFact::TaskEnded { failure, .. }) = read else {
+        panic!("the end fact, got {read:?}");
+    };
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(&data);
+    assert_eq!(
+        failure,
+        Some(TaskEndFailure {
+            failure: EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::Given("it broke".to_owned()),
+            },
+            stored_error_data: Some(stored),
         })
     );
     h.teardown().await;
@@ -460,9 +496,12 @@ async fn a_failed_task_run_without_a_message_answers_its_end_with_not_given() {
     };
     assert_eq!(
         failure,
-        Some(EndFailure {
-            code: "MY_ERROR".to_owned(),
-            message: FailureMessage::NotGiven,
+        Some(TaskEndFailure {
+            failure: EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::NotGiven,
+            },
+            stored_error_data: None,
         })
     );
     h.teardown().await;

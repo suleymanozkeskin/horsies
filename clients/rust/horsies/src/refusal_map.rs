@@ -42,7 +42,6 @@ pub(crate) enum AnyRefusal {
     RunDroppedByRetention(RunDroppedByRetention),
     RunAlreadyEnded(RunAlreadyEnded),
     SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
-    SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded),
     AttemptLostClaim(AttemptLostClaim),
     OutputAfterLimit(OutputAfterLimit),
     InlineStepHasNoOutput(InlineStepHasNoOutput),
@@ -124,7 +123,6 @@ struct_from_any!(
     RunDroppedByRetention,
     RunAlreadyEnded,
     SignalRefusedWorkflowRunEnding,
-    SignalRefusedWorkflowRunEnded,
     AttemptLostClaim,
     OutputAfterLimit,
     InlineStepHasNoOutput,
@@ -257,13 +255,6 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
         }
         RefusalKind::SignalRefusedWorkflowRunEnding => {
             AnyRefusal::SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding {
-                subject,
-                detail,
-            })
-        }
-        RefusalKind::SignalRefusedWorkflowRunEnded { run_key } => {
-            AnyRefusal::SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded {
-                run_key: run_key_of(run_key),
                 subject,
                 detail,
             })
@@ -549,14 +540,6 @@ fn named_target_of(named: &core_refusal::NamedTarget) -> NamedTarget {
             core_refusal::NameKind::RunLimit => NameKind::RunLimit,
         },
         name: named.name.as_str().to_owned(),
-    }
-}
-
-fn run_key_of(key: core_refusal::RunKey) -> Option<RunKey> {
-    match key {
-        core_refusal::RunKey::Keyed(text) => Some(RunKey::Value(text.as_str().to_owned())),
-        core_refusal::RunKey::Erased => Some(RunKey::Erased),
-        core_refusal::RunKey::Unkeyed => None,
     }
 }
 

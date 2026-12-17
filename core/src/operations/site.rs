@@ -13,6 +13,8 @@
 use uuid::Uuid;
 
 use crate::broker::repeat::TextFormKind;
+use crate::catalog::RetryCondition;
+use crate::core::history::enqueue::PreparedOnceKey;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::CodecRoot;
 use crate::operations::CallName;
@@ -146,23 +148,91 @@ impl LostCallText {
     }
 }
 
+/// Whether a lost call carried a key that stops a second effect when the same
+/// call is made again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostCallKeying {
+    /// Every effect of the call is stopped by a key: the same call again
+    /// finds the first copy.
+    Keyed,
+    /// An effect of the call has no key: only a repeat with the same run id is
+    /// safe.
+    Unkeyed,
+}
+
+impl LostCallKeying {
+    /// The retry condition of an `OutcomeUnknown` of a call with this keying.
+    /// Pure.
+    pub const fn retry(self) -> RetryCondition {
+        match self {
+            Self::Keyed => RetryCondition::SameCallAgain,
+            Self::Unkeyed => RetryCondition::OnlyAsRepeat,
+        }
+    }
+
+    /// The keying of a call whose items have the keys `keys`: keyed when every
+    /// item has a key, unkeyed when any item has none (and for no item). Pure.
+    pub fn of_once_keys<'a>(keys: impl IntoIterator<Item = &'a Option<PreparedOnceKey>>) -> Self {
+        let mut any = false;
+        for key in keys {
+            any = true;
+            if key.is_none() {
+                return Self::Unkeyed;
+            }
+        }
+        match any {
+            true => Self::Keyed,
+            false => Self::Unkeyed,
+        }
+    }
+
+    /// The wire text of the keying.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyed => "KEYED",
+            Self::Unkeyed => "UNKEYED",
+        }
+    }
+
+    /// The keying of the wire text `text`; `None` for any other text. Pure.
+    pub fn from_wire_text(text: &str) -> Option<Self> {
+        match text {
+            "KEYED" => Some(Self::Keyed),
+            "UNKEYED" => Some(Self::Unkeyed),
+            _ => None,
+        }
+    }
+}
+
 /// What a lost call keeps for its repair: the call, the runs it may have
-/// created, and its text form.
+/// created, its text form, and whether it carried a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostCallRecord {
     call: CallName,
     new_runs: BoundedRunIds,
     text: LostCallText,
+    keying: LostCallKeying,
 }
 
 impl LostCallRecord {
     /// The record of the lost call `call`.
-    pub fn new(call: CallName, new_runs: BoundedRunIds, text: LostCallText) -> Self {
+    pub fn new(
+        call: CallName,
+        new_runs: BoundedRunIds,
+        text: LostCallText,
+        keying: LostCallKeying,
+    ) -> Self {
         Self {
             call,
             new_runs,
             text,
+            keying,
         }
+    }
+
+    /// Whether the lost call carried a key.
+    pub const fn keying(&self) -> LostCallKeying {
+        self.keying
     }
 
     /// The call that was lost.

@@ -80,7 +80,6 @@ from horsies import (
     SchemaVersions,
     SignalBufferFull,
     SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     StateChangeCause,
     StepLimitReached,
@@ -253,16 +252,6 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
             {'class': 'RunAlreadyEnded', 'code': RefusalCode.RUN_ALREADY_ENDED.value, 'retry': 'NEVER', 'subject': {'call': 'CANCEL_RUN', 'target': None}, 'detail': 'ended', 'end': 'COMPLETED', 'ended_at': _TS_US},
             RunAlreadyEnded,
             id='RunAlreadyEnded',
-        ),
-        pytest.param(
-            {'class': 'SignalRefusedWorkflowRunEnded', 'code': RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED.value, 'retry': 'NEVER', 'subject': {'call': 'SIGNAL', 'target': None}, 'detail': 'ended', 'run_key': {'kind': 'unkeyed'}},
-            SignalRefusedWorkflowRunEnded,
-            id='SignalRefusedWorkflowRunEnded_none',
-        ),
-        pytest.param(
-            {'class': 'SignalRefusedWorkflowRunEnded', 'code': RefusalCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDED.value, 'retry': 'NEVER', 'subject': {'call': 'SIGNAL', 'target': None}, 'detail': 'ended', 'run_key': {'kind': 'keyed', 'key': 'k1'}},
-            SignalRefusedWorkflowRunEnded,
-            id='SignalRefusedWorkflowRunEnded_key',
         ),
         pytest.param(
             {'class': 'RunLimitFull', 'code': RefusalCode.RUN_LIMIT_FULL.value, 'retry': 'LATER', 'subject': {'call': 'SEND', 'target': None}, 'detail': 'full', 'limit': 'cap', 'max_open': 5},
