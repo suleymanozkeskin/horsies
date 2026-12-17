@@ -19,6 +19,7 @@ use super::support::{
 use crate::broker::repeat::ChangeTokenText;
 use crate::broker::workflow_waits::ChangeToken;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireFixture};
+use crate::operations::wire::WireReply;
 
 #[tokio::test]
 async fn a_workflow_wait_ends_at_its_bound_in_the_state_of_the_open_run() {
@@ -209,9 +210,26 @@ async fn every_wait_refuses_a_negative_bound_as_a_duration_out_of_range_of_max_w
     }
 }
 
+/// What a wait of zero ended with.
+#[derive(Debug)]
+enum ZeroWait {
+    /// The call read the run once and answered.
+    Answered,
+    /// The call read the run once and refused it for a cause of the run.
+    RefusedByTheRun,
+    /// The read raised a defect of the read contract (a reply wait on a
+    /// receiver that is absent).
+    ReadContractDefect,
+}
+
+/// A wait of zero is read: the call answers, refuses for a cause of its run,
+/// or raises the defect of the read contract. A refusal of its bound `max_wait`
+/// and a refusal of its shape fail the test: the bound of zero is part of the
+/// wire, so the wait reaches its read.
 #[tokio::test]
 async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
     let fixture = WireFixture::new().await;
+    let mut ends = Vec::new();
     for (op, args) in every_wait(&json!(0)) {
         let reply = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fixture.call(
             op,
@@ -219,13 +237,15 @@ async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
             &[],
         )))
         .await;
-        match reply {
-            Ok(reply) => {
-                let record = refused(reply);
-                assert_ne!(
-                    record["field"], "max_wait",
-                    "{op} refused a wait of zero: {record}"
+        let end = match reply {
+            Ok(WireReply::Answered { .. }) => ZeroWait::Answered,
+            Ok(WireReply::Refused { meta }) => {
+                let record: Value = serde_json::from_slice(&meta).expect("the record is JSON");
+                assert!(
+                    record["field"] != "max_wait",
+                    "{op} refused a wait of zero on its bound: {record}"
                 );
+                ZeroWait::RefusedByTheRun
             }
             Err(payload) => {
                 let defect = crate::refusal::defect_of_panic(
@@ -242,7 +262,22 @@ async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
                     "{op} refused the shape of a wait of zero: {}",
                     defect.cause.text()
                 );
+                ZeroWait::ReadContractDefect
             }
-        }
+        };
+        ends.push((op, end));
     }
+    let defects: Vec<&str> = ends
+        .iter()
+        .filter(|(_, end)| matches!(end, ZeroWait::ReadContractDefect))
+        .map(|(op, _)| *op)
+        .collect();
+    assert_eq!(defects, vec!["wait_reply"], "{ends:?}");
+    assert!(
+        ends.iter()
+            .filter(|(_, end)| matches!(end, ZeroWait::Answered | ZeroWait::RefusedByTheRun))
+            .count()
+            == ends.len() - 1,
+        "{ends:?}"
+    );
 }
