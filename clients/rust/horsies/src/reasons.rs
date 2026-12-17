@@ -354,14 +354,184 @@ pub struct ReasonSubject {
     pub target: Option<ReasonTarget>,
 }
 
+impl CallName {
+    /// Every call name.
+    pub(crate) const ALL: &'static [CallName] = &[
+        CallName::Send,
+        CallName::SendBatch,
+        CallName::Start,
+        CallName::StartBatch,
+        CallName::Signal,
+        CallName::SignalOrStart,
+        CallName::Rerun,
+        CallName::Repeat,
+        CallName::RunForKey,
+        CallName::CallAnswer,
+        CallName::Wait,
+        CallName::WaitChange,
+        CallName::WaitPublished,
+        CallName::WaitReply,
+        CallName::WaitOutput,
+        CallName::State,
+        CallName::Input,
+        CallName::Published,
+        CallName::Attempts,
+        CallName::Steps,
+        CallName::Step,
+        CallName::EndHooks,
+        CallName::History,
+        CallName::CancelRun,
+        CallName::PauseWorkflowRun,
+        CallName::ResumeWorkflowRun,
+        CallName::UnblockWorkflowRun,
+        CallName::FailWorkflowRun,
+        CallName::RequestWorkflowEnd,
+        CallName::MoveWorkflowToVersion,
+        CallName::Publish,
+        CallName::ReadPublished,
+        CallName::WriteOutput,
+        CallName::Reply,
+        CallName::CreateSchedule,
+        CallName::ChangeSchedule,
+        CallName::RemoveSchedule,
+        CallName::PauseSchedule,
+        CallName::ResumeSchedule,
+        CallName::FireSchedule,
+        CallName::ScheduleState,
+        CallName::ScheduleFires,
+        CallName::QueueState,
+        CallName::PauseQueue,
+        CallName::ResumeQueue,
+        CallName::SetMaxOpen,
+        CallName::LimitState,
+        CallName::LimitRuns,
+        CallName::RegisterFeedReader,
+        CallName::UnregisterFeedReader,
+        CallName::ReadFeed,
+        CallName::FeedPosition,
+        CallName::ListRuns,
+        CallName::Health,
+        CallName::DrainWorker,
+        CallName::RegisteredWorkflow,
+        CallName::DatabaseTime,
+        CallName::CheckLive,
+        CallName::ReplayTest,
+        CallName::Serve,
+        CallName::Create,
+        CallName::Check,
+        CallName::Parse,
+        CallName::TestRuntime,
+    ];
+
+    /// The stable text of the name in its wire form (`"SEND_BATCH"`).
+    pub(crate) fn wire_text(self) -> String {
+        screaming_snake(&format!("{self:?}"))
+    }
+
+    pub(crate) fn from_wire_text(text: &str) -> Option<CallName> {
+        CallName::ALL.iter().copied().find(|call| call.wire_text() == text)
+    }
+}
+
+impl NameKind {
+    pub(crate) const ALL: &'static [NameKind] =
+        &[NameKind::Task, NameKind::Workflow, NameKind::Schedule, NameKind::Queue, NameKind::RunLimit];
+
+    pub(crate) fn wire_text(self) -> String {
+        screaming_snake(&format!("{self:?}"))
+    }
+
+    pub(crate) fn from_wire_text(text: &str) -> Option<NameKind> {
+        NameKind::ALL.iter().copied().find(|kind| kind.wire_text() == text)
+    }
+}
+
+/// `"SendBatch"` as `"SEND_BATCH"`.
+fn screaming_snake(camel: &str) -> String {
+    let mut text = String::with_capacity(camel.len() + 4);
+    for (index, letter) in camel.chars().enumerate() {
+        if letter.is_ascii_uppercase() && index > 0 {
+            text.push('_');
+        }
+        text.push(letter.to_ascii_uppercase());
+    }
+    text
+}
+
+/// The flat code of a wire text. A text that no code has is refused with the text.
+fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
+    ReasonCode::ALL.iter().copied().find(|code| code.text() == text)
+}
+
+/// The wire form of a target: one key names its kind (`{"task_run": "..."}`).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TargetWire {
+    TaskRun(TaskRunId),
+    WorkflowRun(WorkflowRunId),
+    Named { kind: String, name: String },
+    SchemaVersions { found: i64, build: i64, oldest_served: Option<i64> },
+}
+
+/// The wire form of a subject: `{"call": "SEND", "target": null}`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SubjectWire {
+    call: String,
+    target: Option<TargetWire>,
+}
+
+impl SubjectWire {
+    fn of(subject: &ReasonSubject) -> SubjectWire {
+        let target = subject.target.as_ref().map(|target| match target {
+            ReasonTarget::Run(RunId::Task(id)) => TargetWire::TaskRun(id.clone()),
+            ReasonTarget::Run(RunId::Workflow(id)) => TargetWire::WorkflowRun(id.clone()),
+            ReasonTarget::Named(named) => TargetWire::Named { kind: named.kind.wire_text(), name: named.name.clone() },
+            ReasonTarget::SchemaVersions(versions) => TargetWire::SchemaVersions {
+                found: versions.found,
+                build: versions.build,
+                oldest_served: versions.oldest_served,
+            },
+        });
+        SubjectWire { call: subject.call.wire_text(), target }
+    }
+
+    fn read(self) -> Result<ReasonSubject, String> {
+        let call = CallName::from_wire_text(&self.call).ok_or_else(|| format!("{} is not a call name", self.call))?;
+        let target = match self.target {
+            None => None,
+            Some(TargetWire::TaskRun(id)) => Some(ReasonTarget::Run(RunId::Task(id))),
+            Some(TargetWire::WorkflowRun(id)) => Some(ReasonTarget::Run(RunId::Workflow(id))),
+            Some(TargetWire::Named { kind, name }) => {
+                let kind = NameKind::from_wire_text(&kind).ok_or_else(|| format!("{kind} is not a name kind"))?;
+                Some(ReasonTarget::Named(NamedTarget { kind, name }))
+            }
+            Some(TargetWire::SchemaVersions { found, build, oldest_served }) => {
+                Some(ReasonTarget::SchemaVersions(SchemaVersions { found, build, oldest_served }))
+            }
+        };
+        Ok(ReasonSubject { call, target })
+    }
+}
+
+/// The code text and the retry text of a reason that was read must be the ones of its type.
+fn check_reason_texts(code: &str, retry: &str, want_code: ReasonCode, want_retry: &str) -> Result<(), String> {
+    match reason_code_of_text(code) {
+        None => Err(format!("{code} is not a reason code")),
+        Some(found) if found != want_code => Err(format!("the code {code} is not the code {}", want_code.text())),
+        Some(_) if retry != want_retry => Err(format!("the retry {retry} is not the retry {want_retry}")),
+        Some(_) => Ok(()),
+    }
+}
+
 impl serde::Serialize for ReasonSubject {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        SubjectWire::of(self).serialize(serializer)
     }
 }
 impl<'de> serde::Deserialize<'de> for ReasonSubject {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        let wire = <SubjectWire as serde::Deserialize>::deserialize(deserializer)?;
+        wire.read().map_err(serde::de::Error::custom)
     }
 }
 
@@ -845,15 +1015,41 @@ macro_rules! end_reasons {
         }
         impl std::error::Error for $name {}
         impl serde::Serialize for $name {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                #[derive(serde::Serialize)]
+                struct Wire<'a> {
+                    code: &'static str,
+                    retry: &'static str,
+                    subject: &'a ReasonSubject,
+                    detail: &'a str,
+                    $($field: &'a $ty,)*
+                }
+                Wire {
+                    code: ReasonCode::$name.text(),
+                    retry: RetryCondition::$retry.text(),
+                    subject: &self.subject,
+                    detail: &self.detail,
+                    $($field: &self.$field,)*
+                }
+                .serialize(serializer)
+            }
+        }
         impl<'de> serde::Deserialize<'de> for $name {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(serde::Deserialize)]
+                struct Wire {
+                    code: String,
+                    retry: String,
+                    subject: ReasonSubject,
+                    detail: String,
+                    $($field: $ty,)*
+                }
+                let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
+                check_reason_texts(&wire.code, &wire.retry, ReasonCode::$name, RetryCondition::$retry.text())
+                    .map_err(serde::de::Error::custom)?;
+                Ok($name { $($field: wire.$field,)* subject: wire.subject, detail: wire.detail })
+            }
+        }
     )*};
 }
 
@@ -881,16 +1077,47 @@ macro_rules! coded_end_reasons {
             }
         }
         impl<C: CodeSet> std::error::Error for $name<C> {}
-        impl<C> serde::Serialize for $name<C> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
-        impl<'de, C> serde::Deserialize<'de> for $name<C> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
+        impl<C: CodeSet> serde::Serialize for $name<C> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                #[derive(serde::Serialize)]
+                struct Wire<'a> {
+                    code: &'static str,
+                    retry: &'static str,
+                    subject: &'a ReasonSubject,
+                    detail: &'a str,
+                    $($field: &'a $ty,)*
+                }
+                let code: ReasonCode = self.code.into();
+                Wire {
+                    code: code.text(),
+                    retry: RetryCondition::Never.text(),
+                    subject: &self.subject,
+                    detail: &self.detail,
+                    $($field: &self.$field,)*
+                }
+                .serialize(serializer)
+            }
+        }
+        impl<'de, C: CodeSet + TryFrom<ReasonCode, Error = CodeOutsideSet>> serde::Deserialize<'de> for $name<C> {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(serde::Deserialize)]
+                struct Wire {
+                    code: String,
+                    retry: String,
+                    subject: ReasonSubject,
+                    detail: String,
+                    $($field: $ty,)*
+                }
+                let wire = <Wire as serde::Deserialize>::deserialize(deserializer)?;
+                let flat = reason_code_of_text(&wire.code)
+                    .ok_or_else(|| serde::de::Error::custom(format!("{} is not a reason code", wire.code)))?;
+                let code = C::try_from(flat).map_err(serde::de::Error::custom)?;
+                if wire.retry != RetryCondition::Never.text() {
+                    return Err(serde::de::Error::custom(format!("the retry {} is not NEVER", wire.retry)));
+                }
+                Ok($name { code, $($field: wire.$field,)* subject: wire.subject, detail: wire.detail })
+            }
+        }
     )*};
 }
 
@@ -1017,5 +1244,116 @@ mod tests {
             assert!(!uses.is_empty());
         }
         assert!(REASON_SET_USES.iter().any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent")));
+    }
+
+    // --- the wire form of a subject and of a reason
+
+    fn task_id() -> TaskRunId {
+        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(7)))
+    }
+
+    fn subject_round_trip(subject: ReasonSubject) -> ReasonSubject {
+        let text = serde_json::to_string(&subject).expect("a subject writes");
+        serde_json::from_str(&text).expect("a subject reads back")
+    }
+
+    #[test]
+    fn every_call_name_has_one_distinct_wire_text_that_reads_back() {
+        let mut seen = std::collections::HashSet::new();
+        for call in CallName::ALL {
+            let text = call.wire_text();
+            assert!(seen.insert(text.clone()), "two call names have the text {text}");
+            assert_eq!(CallName::from_wire_text(&text), Some(*call));
+        }
+        assert_eq!(CallName::SendBatch.wire_text(), "SEND_BATCH");
+    }
+
+    #[test]
+    fn a_subject_with_each_kind_of_target_reads_back_equal() {
+        let targets = [
+            None,
+            Some(ReasonTarget::Run(RunId::Task(task_id()))),
+            Some(ReasonTarget::Named(NamedTarget { kind: NameKind::RunLimit, name: "payments".to_owned() })),
+            Some(ReasonTarget::SchemaVersions(SchemaVersions { found: 3, build: 4, oldest_served: Some(2) })),
+            Some(ReasonTarget::SchemaVersions(SchemaVersions { found: 3, build: 4, oldest_served: None })),
+        ];
+        for target in targets {
+            let subject = ReasonSubject { call: CallName::Wait, target };
+            assert_eq!(subject_round_trip(subject.clone()), subject);
+        }
+    }
+
+    #[test]
+    fn a_subject_with_a_call_name_that_does_not_exist_is_refused_with_the_name() {
+        let refused = serde_json::from_str::<ReasonSubject>(r#"{"call":"NO_SUCH_CALL","target":null}"#)
+            .expect_err("refused");
+        assert!(refused.to_string().contains("NO_SUCH_CALL"), "{refused}");
+    }
+
+    #[test]
+    fn an_end_reason_writes_its_code_retry_subject_detail_and_fields_and_reads_back() {
+        let reason = EndJoinNotMet {
+            not_completed: vec!["a".to_owned(), "b".to_owned()],
+            total: 2,
+            ended_at: chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").expect("a time").to_utc(),
+            subject: subject(),
+            detail: "join".to_owned(),
+        };
+        let value = serde_json::to_value(&reason).expect("a reason writes");
+        assert_eq!(value["code"], "END_JOIN_NOT_MET");
+        assert_eq!(value["retry"], "NEVER");
+        assert_eq!(value["total"], 2);
+        assert_eq!(value["subject"]["call"], "SEND");
+        let read: EndJoinNotMet = serde_json::from_value(value).expect("a reason reads back");
+        assert_eq!((read.not_completed.as_slice(), read.total, read.detail.as_str()), (&["a".to_owned(), "b".to_owned()][..], 2, "join"));
+        assert_eq!((read.ended_at, read.subject), (reason.ended_at, subject()));
+    }
+
+    #[test]
+    fn an_end_reason_with_the_code_of_another_reason_is_refused_with_the_codes() {
+        let reason = NodeSkipped { node: "n".to_owned(), subject: subject(), detail: String::new() };
+        let mut value = serde_json::to_value(&reason).expect("a reason writes");
+        value["code"] = serde_json::Value::String("END_JOIN_NOT_MET".to_owned());
+        let refused = serde_json::from_value::<NodeSkipped>(value).expect_err("refused");
+        assert!(refused.to_string().contains("END_JOIN_NOT_MET") && refused.to_string().contains("NODE_SKIPPED"), "{refused}");
+    }
+
+    #[test]
+    fn an_end_reason_with_a_code_text_that_no_code_has_is_refused_with_the_text() {
+        let reason = NodeSkipped { node: "n".to_owned(), subject: subject(), detail: String::new() };
+        let mut value = serde_json::to_value(&reason).expect("a reason writes");
+        value["code"] = serde_json::Value::String("NO_SUCH_CODE".to_owned());
+        let refused = serde_json::from_value::<NodeSkipped>(value).expect_err("refused");
+        assert!(refused.to_string().contains("NO_SUCH_CODE"), "{refused}");
+    }
+
+    #[test]
+    fn an_end_reason_with_the_retry_of_another_reason_is_refused() {
+        let reason = NodeSkipped { node: "n".to_owned(), subject: subject(), detail: String::new() };
+        let mut value = serde_json::to_value(&reason).expect("a reason writes");
+        value["retry"] = serde_json::Value::String("LATER".to_owned());
+        let refused = serde_json::from_value::<NodeSkipped>(value).expect_err("refused");
+        assert!(refused.to_string().contains("retry"), "{refused}");
+    }
+
+    #[test]
+    fn a_coded_end_reason_writes_its_code_and_reads_back_into_its_code_set() {
+        let ended_at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").expect("a time").to_utc();
+        let reason = Cancelled { code: CancelCause::CancelledByOperator, ended_at, subject: subject(), detail: "stop".to_owned() };
+        let value = serde_json::to_value(&reason).expect("a reason writes");
+        assert_eq!(value["code"], "CANCELLED_BY_OPERATOR");
+        assert_eq!(value["retry"], "NEVER");
+        let read: Cancelled = serde_json::from_value(value).expect("a reason reads back");
+        assert_eq!((read.code, read.ended_at, read.detail.as_str()), (CancelCause::CancelledByOperator, ended_at, "stop"));
+    }
+
+    #[test]
+    fn a_coded_end_reason_with_a_code_outside_its_set_is_refused_with_the_code() {
+        let ended_at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").expect("a time").to_utc();
+        let reason = Cancelled { code: CancelCause::CancelledByOperator, ended_at, subject: subject(), detail: String::new() };
+        let mut value = serde_json::to_value(&reason).expect("a reason writes");
+        value["code"] = serde_json::Value::String("DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned());
+        let refused = serde_json::from_value::<Cancelled>(value).expect_err("refused");
+        assert!(refused.to_string().contains("DEADLINE_PASSED_BEFORE_ATTEMPT"), "{refused}");
     }
 }

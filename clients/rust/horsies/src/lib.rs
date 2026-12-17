@@ -1,17 +1,13 @@
-//! horsies API v10, the Rust client: the full public surface, as types and signatures.
-//!
-//! Every body is `unimplemented!()`: only `cargo check` runs on this crate. The language-neutral model
-//! (`api/v10/model/`) is the master; this crate is its Rust projection.
+//! The Rust client of horsies. The language-neutral model (`api/v10/model/`) is the master; this crate is its Rust
+//! projection, and the other clients (Python, TypeScript) have the same names and the same facts.
 //!
 //! The shape:
-//! - No call panics. A call gives its outcome as a value. An answer is on the `Ok` side; a failure is on the `Err`
-//!   side. `?` passes a failure on and never an answer.
-//! - One set of names per verb. A write has three facts: it happened (`Ok`), it did not happen (`Not…(reason)`), it
-//!   may have happened (`Maybe…`). `Maybe…` is never a kind of `Not…`: they are two variants with two payload types.
-//! - A call with more than one answer gives a `#[must_use]` answer enum on `Ok` (for example
-//!   [`KeyedSent`]: `Sent` or `KeyConflict`).
-//! - Each call has one `Err` enum for its exact set of failed facts. A call with one failed fact gives the reason set
-//!   itself on `Err`.
+//! - No call panics. A call gives its outcome as a value.
+//! - A write that can end with a lost reply gives one flat `#[must_use]` outcome enum with three facts: it happened
+//!   (`Sent`, `Started`, ...), it did not happen (`NotSent(reason)`), it may have happened (`MaybeSent(maybe)`).
+//!   `?` never turns a lost reply into a failure, because the write has no `Result`.
+//! - A read, a wait, a caller transaction, a durable step, `create` and `check` give `Result`: its `Err` is one
+//!   reason or one reason set, and `?` passes a failure on and never an answer.
 //! - Every reason implements [`Reason`]: `code()`, `retry()`, `subject()`, `detail()`. An outcome enum does not, so
 //!   no general arm joins an answer and a failure.
 //! - `publish` and `output.write` give no outcome: horsies records a failure there, and the run goes on.
@@ -77,6 +73,16 @@ macro_rules! into_reason_code {
                 match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
             }
         }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            /// The flat code as a member of this catalog. A code that the catalog does not list is refused.
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                match code {
+                    $(crate::code_sets::ReasonCode::$variant => Ok($name::$variant),)*
+                    other => Err(crate::reasons::CodeOutsideSet { code: other, set: stringify!($name) }),
+                }
+            }
+        }
     };
 }
 
@@ -116,6 +122,16 @@ macro_rules! code_set {
         impl $name {
             /// Every code of the set.
             pub const ALL: &'static [$name] = &[$($name::$variant),*];
+        }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            /// The flat code as a member of this set. A code that the set does not list is refused with its text.
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                match $name::ALL.iter().copied().find(|member| crate::code_sets::ReasonCode::from(*member) == code) {
+                    Some(member) => Ok(member),
+                    None => Err(crate::reasons::CodeOutsideSet { code, set: stringify!($name) }),
+                }
+            }
         }
         impl TryFrom<$catalog> for $name {
             type Error = crate::reasons::CodeOutsideSet;
