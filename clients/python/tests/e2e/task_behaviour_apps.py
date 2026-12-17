@@ -517,6 +517,10 @@ def __getattr__(name: str) -> Any:
             return _build('lv-main')
         case 'live_one_child_app':
             return _build('lv-one', isolated=1)
+        case 'live_four_children_app':
+            return _build('lv-four', isolated=4)
+        case 'live_only_one_isolated_app':
+            return _build('lv-only-one', isolated=1, shared_async=0, shared_thread=0)
         case 'live_drain_app':
             return _build('lv-drain', isolated=1, shutdown_wait_limit=timedelta(seconds=2))
         case 'live_slow_beat_app':
