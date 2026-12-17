@@ -1370,20 +1370,23 @@ pub struct StepEnded {
     pub end: RunEndKind,
 }
 
-/// The run of an ended step: the run that it made, or the statement that it has no run (a step kind that makes none,
-/// for example a sleep step, or a call that was refused and made none).
+/// The run of an ended step: the run that it made, or the statement that the step has no run.
 #[derive(Debug, Clone)]
 pub enum StepRun {
     StepHasRun(StepHasRun),
+    /// The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its
+    /// run limit was full, its deadline had passed, or its call was refused).
     StepHasNoRun,
 }
 
-/// The run of an open step: the run that it made, the statement that its kind has no run, or the statement that the
-/// run is not made yet.
+/// The run of an open step: the run that it made, the statement that the step has no run, or the statement that
+/// the run is not made yet.
 #[derive(Debug, Clone)]
 pub enum OpenStepRun {
     StepHasRun(StepHasRun),
+    /// The kind of the step never makes a run (a sleep step).
     StepHasNoRun,
+    /// The step has not made its run yet.
     StepRunNotMadeYet,
 }
 
