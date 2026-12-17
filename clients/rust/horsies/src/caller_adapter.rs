@@ -150,17 +150,20 @@ fn rewrite_sql_placeholders(sql: &str, new_index: &[Option<usize>]) -> String {
                 let _ = chars.next();
             }
             if end > start {
-                if let Ok(pos) = sql[start..end].parse::<usize>() {
-                    if let Some(slot) = pos.checked_sub(1).and_then(|s| new_index.get(s)) {
-                        match slot {
-                            Some(mapped) => {
-                                out.push('$');
-                                out.push_str(&mapped.to_string());
-                            }
-                            None => out.push_str("NULL"),
+                let slot = sql[start..end]
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|pos| pos.checked_sub(1))
+                    .and_then(|index| new_index.get(index));
+                if let Some(slot) = slot {
+                    match slot {
+                        Some(mapped) => {
+                            out.push('$');
+                            out.push_str(&mapped.to_string());
                         }
-                        continue;
+                        None => out.push_str("NULL"),
                     }
+                    continue;
                 }
                 out.push('$');
                 out.push_str(&sql[start..end]);

@@ -971,7 +971,7 @@ mod tests {
     use super::*;
     use crate::reasons::Reason;
 
-    type EncodedRun = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
+    type EncodedRun = TaskRunRef<EncodedValue, EncodedValue, crate::definitions::NoError>;
 
     fn run_id(seed: u128) -> RunId {
         RunId::Task(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(seed))))
@@ -988,7 +988,7 @@ mod tests {
 
     #[test]
     fn a_key_conflict_of_a_keyed_send_is_an_answer_on_ok_with_the_run_of_the_other_call() {
-        let answer = send_keyed_result::<EncodedValue, EncodedValue, EncodedError>(
+        let answer = send_keyed_result::<EncodedValue, EncodedValue, crate::definitions::NoError>(
             "charge",
             Err(Split::KeyConflict(run_id(7))),
         );
@@ -1013,7 +1013,7 @@ mod tests {
         let invalid = crate::wire::invalid_call(CallName::Send, InvalidCallCode::InputRefused, "input", "bad");
         let reason = reason_of_invalid::<SendReason>(invalid);
         let code = reason.code();
-        let answer = send_result::<EncodedValue, EncodedValue, EncodedError>("charge", Err(Split::Reason(reason)));
+        let answer = send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(Split::Reason(reason)));
         match answer {
             Err(SendError::NotSent(reason)) => assert_eq!(reason.code(), code),
             other => panic!("a reason of the call goes to NotSent, got {other:?}"),
@@ -1023,7 +1023,7 @@ mod tests {
     #[test]
     fn a_key_conflict_for_a_send_without_key_is_a_defect_of_the_core_that_names_the_call() {
         let cause = defect_cause(|| {
-            let _ = send_result::<EncodedValue, EncodedValue, EncodedError>("charge", Err(Split::KeyConflict(run_id(1))));
+            let _ = send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(Split::KeyConflict(run_id(1))));
         });
         assert!(cause.contains("key conflict"), "{cause}");
     }
@@ -1031,7 +1031,7 @@ mod tests {
     #[test]
     fn the_lost_reply_of_a_keyed_send_is_repaired_by_the_same_call_with_the_run_that_it_named() {
         let split = Split::Lost { reply: lost_reply(RetryCondition::OnlyAsRepeat), run_ids: vec![run_id(9)] };
-        match send_keyed_result::<EncodedValue, EncodedValue, EncodedError>("charge", Err(split)) {
+        match send_keyed_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(split)) {
             Err(SendError::MaybeSent(maybe)) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
                 assert_eq!(maybe.run.id().to_string(), run_id_text(9));
@@ -1043,7 +1043,7 @@ mod tests {
     #[test]
     fn the_lost_reply_of_a_send_without_key_is_repaired_only_by_repeat() {
         let split = Split::Lost { reply: lost_reply(RetryCondition::OnlyAsRepeat), run_ids: vec![run_id(9)] };
-        match send_result::<EncodedValue, EncodedValue, EncodedError>("charge", Err(split)) {
+        match send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(split)) {
             Err(SendError::MaybeSent(maybe)) => assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat),
             other => panic!("a lost reply of a send is MaybeSent, got {other:?}"),
         }
