@@ -1,0 +1,14 @@
+[package]
+name = "q09-game-backend"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Held-out program q09 (game backend: offline CI check and worker start checks) on the horsies API v10 Rust crate."
+
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

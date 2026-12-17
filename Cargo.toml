@@ -18,6 +18,8 @@ exclude = [
     "clients/rust/tests/surface",
     "clients/rust/tests/programs",
     "clients/rust/tests/acme-billing",
+    "clients/rust/tests/heldout",
+    "clients/rust/tests/program-support",
     "clients/rust/tests/support",
     "clients/rust/tests/arbitrary-precision",
     "clients/rust/tests/queue_mismatch",
