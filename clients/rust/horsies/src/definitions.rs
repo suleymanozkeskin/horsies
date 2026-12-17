@@ -671,7 +671,7 @@ impl<P, R> Signal<P, R> {
     }
 }
 
-impl<P: Value, R> Signal<P, R> {
+impl<P: Value, R: 'static> Signal<P, R> {
     /// A wait member: the next signal of this name sent without a `match_key`.
     pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
         WaitMember::of_signal(self.name, None)

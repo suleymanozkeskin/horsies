@@ -8,6 +8,7 @@ use horsies_core::host::{DurableHandle, DurableStepOutcome, ReceivedSignal, Wait
 use horsies_core::operations::wire::context::request_members::WaitMemberWire;
 use horsies_core::values::ValueCodec as CoreValueCodec;
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::definitions::{
@@ -617,23 +618,32 @@ pub enum StopRequestAnswer {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
+/// The member holds no value of `A`: its decoder is erased, and `A` is only a marker of what the decoder gives.
 #[derive(Debug)]
 pub struct WaitMember<A> {
     pub(crate) kind: WaitMemberKind,
-    decoder: WaitMemberDecoder<A>,
+    decoder: WaitMemberDecoder,
+    answer: PhantomData<fn() -> A>,
 }
 
 pub(crate) use crate::change_waits::WaitMemberKind;
 
-/// How a [`WaitMember`] reads its answer of the core, with no bound on `A`.
-enum WaitMemberDecoder<A> {
-    Signal(fn(ReceivedSignal) -> A),
-    EndRequest(fn(horsies_core::host::EndRequested) -> A),
+/// An answer that a decoder gave, with its type erased. The member that made the decoder reads it back as its `A`.
+type ErasedAnswer = Box<dyn std::any::Any>;
+
+/// A decoder of one input into an [`ErasedAnswer`].
+type ErasedDecode<I> = Arc<dyn Fn(I) -> ErasedAnswer + Send + Sync>;
+
+/// How a [`WaitMember`] reads its answer of the core. It holds no type parameter: the member reads the answer back as
+/// its own `A`.
+enum WaitMemberDecoder {
+    Signal(ErasedDecode<ReceivedSignal>),
+    EndRequest(ErasedDecode<horsies_core::host::EndRequested>),
     /// A wait on the change of another run: it reads the answer through the kind of its member.
-    Change(fn(&WaitMemberKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A),
+    Change(Arc<dyn Fn(&WaitMemberKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> ErasedAnswer + Send + Sync>),
 }
 
-impl<A> fmt::Debug for WaitMemberDecoder<A> {
+impl fmt::Debug for WaitMemberDecoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             WaitMemberDecoder::Signal(_) => f.write_str("Signal"),
@@ -643,30 +653,47 @@ impl<A> fmt::Debug for WaitMemberDecoder<A> {
     }
 }
 
-impl<P: Value, R> WaitMember<SignalReceived<P, R>> {
+impl<P: Value, R: 'static> WaitMember<SignalReceived<P, R>> {
     /// A member that waits for the signal `name` (with `match_key`, or with none).
     pub(crate) fn of_signal(name: &'static str, match_key: Option<String>) -> WaitMember<SignalReceived<P, R>> {
         WaitMember {
             kind: WaitMemberKind::Signal { name, match_key },
-            decoder: WaitMemberDecoder::Signal(decode_signal::<P, R>),
+            decoder: WaitMemberDecoder::Signal(Arc::new(|signal| Box::new(decode_signal::<P, R>(signal)))),
+            answer: PhantomData,
         }
     }
 }
 
-impl<A> WaitMember<A> {
+impl<A: 'static> WaitMember<A> {
     /// A member that waits for a change of another run.
     pub(crate) fn of_change(
         kind: WaitMemberKind,
         decode: fn(&WaitMemberKind, horsies_core::host::ChangeAnswer, &dyn CoreValueCodec) -> A,
     ) -> WaitMember<A> {
-        WaitMember { kind, decoder: WaitMemberDecoder::Change(decode) }
+        let erased = Arc::new(move |kind: &WaitMemberKind, answer, codec: &dyn CoreValueCodec| -> ErasedAnswer {
+            Box::new(decode(kind, answer, codec))
+        });
+        WaitMember { kind, decoder: WaitMemberDecoder::Change(erased), answer: PhantomData }
+    }
+
+    /// The answer that the decoder of this member gave, as the `A` that this member was made for.
+    fn unerased(&self, answer: ErasedAnswer) -> A {
+        match answer.downcast::<A>() {
+            Ok(answer) => *answer,
+            Err(_) => crate::link::defect(
+                "wait member".to_owned(),
+                "the decoder of a wait member gave an answer of another type than the member".to_owned(),
+            ),
+        }
     }
 
     /// The answer of a `wait_all_or_signal` whose early member came first, or the time bound that came first.
     fn decode_early(&self, answer: WaitAllAnswer) -> Result<A, TimeReached> {
         match (&self.decoder, answer) {
-            (WaitMemberDecoder::Signal(decode), WaitAllAnswer::EarlySignal { signal, .. }) => Ok(decode(signal)),
-            (WaitMemberDecoder::EndRequest(decode), WaitAllAnswer::EarlyEndRequest { requested, .. }) => Ok(decode(requested)),
+            (WaitMemberDecoder::Signal(decode), WaitAllAnswer::EarlySignal { signal, .. }) => Ok(self.unerased(decode(signal))),
+            (WaitMemberDecoder::EndRequest(decode), WaitAllAnswer::EarlyEndRequest { requested, .. }) => {
+                Ok(self.unerased(decode(requested)))
+            }
             (_, WaitAllAnswer::TimeReached { reached_at }) => Err(TimeReached { reached_at }),
             (_, other) => crate::link::defect(
                 "wait_all_or_signal".to_owned(),
@@ -679,7 +706,11 @@ impl<A> WaitMember<A> {
 impl WaitMember<EndRequested> {
     /// A member that waits for the end request of the run.
     pub(crate) fn of_end_request() -> WaitMember<EndRequested> {
-        WaitMember { kind: WaitMemberKind::EndRequest, decoder: WaitMemberDecoder::EndRequest(EndRequested::of_core) }
+        WaitMember {
+            kind: WaitMemberKind::EndRequest,
+            decoder: WaitMemberDecoder::EndRequest(Arc::new(|requested| Box::new(EndRequested::of_core(requested)))),
+            answer: PhantomData,
+        }
     }
 }
 
@@ -770,7 +801,7 @@ pub trait AnyWaitMember: Sealed + ops::AnyWaitMemberOps<MemberAnswer = Self::Ans
 }
 
 impl<A> Sealed for WaitMember<A> {}
-impl<A> ops::AnyWaitMemberOps for WaitMember<A> {
+impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
     type MemberAnswer = A;
 
     fn to_wait_member_wire(&self, call: CallName, specs: &CallSpecs) -> Result<WaitMemberWire, InvalidCall> {
@@ -779,9 +810,11 @@ impl<A> ops::AnyWaitMemberOps for WaitMember<A> {
 
     fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
         match (&self.decoder, answer) {
-            (WaitMemberDecoder::Signal(decode), WaitFirstAnswer::SignalReceived { signal, .. }) => decode(signal),
-            (WaitMemberDecoder::EndRequest(decode), WaitFirstAnswer::EndRequested { requested, .. }) => decode(requested),
-            (WaitMemberDecoder::Change(decode), WaitFirstAnswer::Changed { answer, .. }) => decode(&self.kind, answer, codec),
+            (WaitMemberDecoder::Signal(decode), WaitFirstAnswer::SignalReceived { signal, .. }) => self.unerased(decode(signal)),
+            (WaitMemberDecoder::EndRequest(decode), WaitFirstAnswer::EndRequested { requested, .. }) => self.unerased(decode(requested)),
+            (WaitMemberDecoder::Change(decode), WaitFirstAnswer::Changed { answer, .. }) => {
+                self.unerased(decode(&self.kind, answer, codec))
+            }
             (_, other) => crate::link::defect(
                 "wait_first".to_owned(),
                 format!("the answer {other:?} does not fit the kind of the member that came first"),
@@ -791,7 +824,9 @@ impl<A> ops::AnyWaitMemberOps for WaitMember<A> {
 
     fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
         match (&self.decoder, answer) {
-            (WaitMemberDecoder::Change(decode), WaitAllMemberAnswer::Change(answer)) => decode(&self.kind, answer, codec),
+            (WaitMemberDecoder::Change(decode), WaitAllMemberAnswer::Change(answer)) => {
+                self.unerased(decode(&self.kind, answer, codec))
+            }
             (_, other) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("a signal or end request member has no answer in a wait for all members: {other:?}"),
@@ -799,7 +834,7 @@ impl<A> ops::AnyWaitMemberOps for WaitMember<A> {
         }
     }
 }
-impl<A> AnyWaitMember for WaitMember<A> {
+impl<A: 'static> AnyWaitMember for WaitMember<A> {
     type Answer = A;
 }
 
@@ -1731,7 +1766,7 @@ impl WorkflowContext {
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
     /// passes.
-    pub async fn wait_all_or_signal<M: WaitFirstMembers, S>(
+    pub async fn wait_all_or_signal<M: WaitFirstMembers, S: 'static>(
         &self,
         members: M,
         early: WaitMember<S>,
@@ -1772,7 +1807,7 @@ impl WorkflowContext {
         }
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub async fn wait_all_list_or_signal<A, S>(
+    pub async fn wait_all_list_or_signal<A, S: 'static>(
         &self,
         pending: Vec<Pending<A>>,
         early: WaitMember<S>,

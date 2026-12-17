@@ -1287,7 +1287,7 @@ impl WorkflowContext {
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
     /// passes.
-    pub fn wait_all_or_signal<M: WaitFirstMembers, S>(
+    pub fn wait_all_or_signal<M: WaitFirstMembers, S: 'static>(
         &self,
         members: M,
         early: WaitMember<S>,
@@ -1304,7 +1304,7 @@ impl WorkflowContext {
         self.runtime.run(self.inner.wait_all_list_until(pending, until))
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub fn wait_all_list_or_signal<A, S>(
+    pub fn wait_all_list_or_signal<A, S: 'static>(
         &self,
         pending: Vec<Pending<A>>,
         early: WaitMember<S>,

@@ -260,7 +260,8 @@ pub(crate) fn screaming(camel: &str) -> String {
 /// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`],
 /// [`DurableRunRef`] and [`GraphRunRef`] only.
 pub trait RunRef:
-    Sealed
+    'static
+    + Sealed
     + crate::run_ops::RunOps<
         OpsIn = <Self as RunRef>::Input,
         OpsOut = <Self as RunRef>::Output,
@@ -307,7 +308,7 @@ pub trait RunRef:
     /// The reasons of an unkeyed rerun in a caller transaction (written in it).
     type TransactionRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `ChangeOf::end` of this run (a task run can run inside a wake-up).
-    type ChangeOfEndReason: Reason + crate::refusal_map::FromAnyRefusal;
+    type ChangeOfEndReason: Reason + crate::refusal_map::FromAnyRefusal + 'static;
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
     type StepOutcome;
     fn id(&self) -> &Self::Id;
@@ -586,7 +587,7 @@ impl GraphRunRef<EncodedValue, EncodedValue> {
     }
 }
 
-impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> RunRef for TaskRunRef<In, T, E> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef for TaskRunRef<In, T, E> {
     type Id = TaskRunId;
     type Input = In;
     type Output = T;
@@ -611,7 +612,7 @@ impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> RunRef for TaskR
     }
 }
 
-impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> RunRef for DurableRunRef<In, T, E> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef for DurableRunRef<In, T, E> {
     type Id = WorkflowRunId;
     type Input = In;
     type Output = T;
@@ -636,7 +637,7 @@ impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> RunRef for Durab
     }
 }
 
-impl<In: DeserializeOwned, T: DeserializeOwned> RunRef for GraphRunRef<In, T> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for GraphRunRef<In, T> {
     type Id = WorkflowRunId;
     type Input = In;
     type Output = T;
@@ -661,13 +662,13 @@ impl<In: DeserializeOwned, T: DeserializeOwned> RunRef for GraphRunRef<In, T> {
     }
 }
 
-impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> WorkflowRef for DurableRunRef<In, T, E> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> WorkflowRef for DurableRunRef<In, T, E> {
     type StepsReadReason = PageReadReason;
     type StepReadReason = DurableStepReadReason;
     type StepEndHooksReadReason = DurableStepEndHooksReadReason;
     type Step = u32;
 }
-impl<In: DeserializeOwned, T: DeserializeOwned> WorkflowRef for GraphRunRef<In, T> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> WorkflowRef for GraphRunRef<In, T> {
     type StepsReadReason = GraphStepsReadReason;
     type StepReadReason = GraphStepReadReason;
     type StepEndHooksReadReason = GraphStepEndHooksReadReason;
