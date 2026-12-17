@@ -19,7 +19,6 @@ from tests.e2e import task_behaviour_apps as apps
 from tests.e2e.test_six_programs_live_worker import (
     _producer,
     _running_worker,
-    _send_ready,
     _wait_for_live_worker,
 )
 from tests.e2e.test_task_processes_live import _alive, _attempt_count, _end, _failure_code, _locator, _pids, _sent, _until

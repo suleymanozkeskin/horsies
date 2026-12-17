@@ -370,12 +370,26 @@ def thread_sleep(attempt: horsies.Attempt, hold: Hold) -> horsies.TaskResult[int
     return horsies.Ok(os.getpid())
 
 
-@_shared('lv_blocks_loop', 3.0, retry=horsies.Retry.fixed(
+@_shared('lv_blocks_loop', 60, retry=horsies.Retry.fixed(
     max_attempts=2, delay=timedelta(seconds=1), on=(horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP,)))
 async def blocks_loop(attempt: horsies.AsyncAttempt, hold: Hold) -> horsies.TaskResult[int]:
     append_line(hold.path, f'{attempt.number}:{os.getpid()}')
     if attempt.number == 1:
         time.sleep(hold.seconds)  # blocks the loop of the shared child
+    return horsies.Ok(os.getpid())
+
+
+@_shared('lv_stuck_once', 2.0, retry=horsies.Retry.fixed(
+    max_attempts=2, delay=timedelta(seconds=1),
+    on=(horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.TASK_STUCK)))
+async def stuck_once(attempt: horsies.AsyncAttempt, hold: Hold) -> horsies.TaskResult[int]:
+    append_line(hold.path, f'{attempt.number}:{os.getpid()}')
+    if attempt.number == 1:
+        while True:  # ignores every cancel
+            try:
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                continue
     return horsies.Ok(os.getpid())
 
 
@@ -462,6 +476,7 @@ LIVE_DEFS = horsies.Definitions(
         thread_timeout_2s,
         thread_sleep,
         blocks_loop,
+        stuck_once,
         isolated_timeout_2s,
         slow_on_high_queue,
         slow_on_normal_queue,
