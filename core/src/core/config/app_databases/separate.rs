@@ -40,15 +40,15 @@ pub const DEFAULT_OUTBOX_SCHEMA: &str = "public";
 
 /// The shortest interval of [`RelayWake::Poll`]: a shorter poll of every
 /// worker would keep the app database busy with outbox reads.
-pub const RELAY_POLL_EVERY_MIN: Duration = Duration::from_millis(RELAY_POLL_EVERY_MS_MIN);
+pub const RELAY_POLL_EVERY_MIN: Duration = Duration::from_micros(RELAY_POLL_EVERY_MICROS_MIN);
 
-/// [`RELAY_POLL_EVERY_MIN`] in milliseconds, the bound of the manifest
-/// field.
-pub const RELAY_POLL_EVERY_MS_MIN: u64 = 100;
+/// [`RELAY_POLL_EVERY_MIN`] in microseconds, the bound of the manifest
+/// field (100 ms).
+pub const RELAY_POLL_EVERY_MICROS_MIN: u64 = 100_000;
 
-/// The longest poll interval that the manifest carries, in milliseconds:
+/// The longest poll interval that the manifest carries, in microseconds:
 /// the caller's choice, bounded only by the integer type.
-pub const RELAY_POLL_EVERY_MS_MAX: u64 = u64::MAX;
+pub const RELAY_POLL_EVERY_MICROS_MAX: u64 = u64::MAX;
 
 /// The schema that holds the outbox table of a separate app database:
 /// 1 to [`OUTBOX_SCHEMA_MAX_BYTES`] bytes with no NUL. Only
@@ -142,9 +142,9 @@ pub struct RelayPollEvery(Duration);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RelayPollEveryRefused {
     #[error(
-        "a relay poll interval is at least {} ms; the interval is {} ms",
-        RELAY_POLL_EVERY_MIN.as_millis(),
-        .given.as_millis()
+        "a relay poll interval is at least {} microseconds; the interval is {} microseconds",
+        RELAY_POLL_EVERY_MIN.as_micros(),
+        .given.as_micros()
     )]
     BelowMinimum { given: Duration },
 }
@@ -249,51 +249,54 @@ impl fmt::Debug for SeparateAppDatabase {
     }
 }
 
-/// The poll interval of the manifest in milliseconds:
-/// `RELAY_POLL_EVERY_MS_MIN..=RELAY_POLL_EVERY_MS_MAX`. Only the parser
+/// The poll interval of the manifest in microseconds:
+/// `RELAY_POLL_EVERY_MICROS_MIN..=RELAY_POLL_EVERY_MICROS_MAX`. Only the parser
 /// constructs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
-pub struct RelayPollEveryMs(u64);
+pub struct RelayPollEveryMicros(u64);
 
-impl RelayPollEveryMs {
+impl RelayPollEveryMicros {
     /// The interval as a [`RelayPollEvery`]. Pure: the parser checked the
     /// bound.
     pub fn poll_every(self) -> RelayPollEvery {
-        RelayPollEvery(Duration::from_millis(self.0))
+        RelayPollEvery(Duration::from_micros(self.0))
     }
 
-    /// The manifest form of `every`, in whole milliseconds (a sub-millisecond
-    /// rest is dropped; the interval stays at or above the minimum).
+    /// The manifest form of `every`, in whole microseconds (a part below one
+    /// microsecond is rounded up: the interval is never shorter than asked).
     pub fn of(every: RelayPollEvery) -> Self {
-        Self(u64::try_from(every.0.as_millis()).unwrap_or(RELAY_POLL_EVERY_MS_MAX))
+        Self(
+            u64::try_from(every.0.as_nanos().div_ceil(1_000))
+                .unwrap_or(RELAY_POLL_EVERY_MICROS_MAX),
+        )
     }
 }
 
-impl TryFrom<u64> for RelayPollEveryMs {
+impl TryFrom<u64> for RelayPollEveryMicros {
     type Error = RelayPollEveryRefused;
 
-    fn try_from(milliseconds: u64) -> Result<Self, Self::Error> {
-        match milliseconds < RELAY_POLL_EVERY_MS_MIN {
+    fn try_from(microseconds: u64) -> Result<Self, Self::Error> {
+        match microseconds < RELAY_POLL_EVERY_MICROS_MIN {
             true => Err(RelayPollEveryRefused::BelowMinimum {
-                given: Duration::from_millis(milliseconds),
+                given: Duration::from_micros(microseconds),
             }),
-            false => Ok(Self(milliseconds)),
+            false => Ok(Self(microseconds)),
         }
     }
 }
 
-impl From<RelayPollEveryMs> for u64 {
-    fn from(every: RelayPollEveryMs) -> Self {
+impl From<RelayPollEveryMicros> for u64 {
+    fn from(every: RelayPollEveryMicros) -> Self {
         every.0
     }
 }
 
-impl ManifestValue for RelayPollEveryMs {
+impl ManifestValue for RelayPollEveryMicros {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "RELAY_POLL_EVERY_MS",
-        min: RELAY_POLL_EVERY_MS_MIN,
-        max: RELAY_POLL_EVERY_MS_MAX,
+        name: "RELAY_POLL_EVERY_MICROS",
+        min: RELAY_POLL_EVERY_MICROS_MIN,
+        max: RELAY_POLL_EVERY_MICROS_MAX,
     });
 }
 
@@ -307,8 +310,8 @@ pub enum RelayWakeManifest {
     ListenOnDatabaseUrl,
     /// LISTEN through a session URL of the same database.
     ListenOnSessionUrl { session_url: DatabaseUrl },
-    /// Read the outbox every `every_ms` milliseconds.
-    Poll { every_ms: RelayPollEveryMs },
+    /// Read the outbox every `every_micros` microseconds.
+    Poll { every_micros: RelayPollEveryMicros },
 }
 
 impl RelayWakeManifest {
@@ -320,8 +323,8 @@ impl RelayWakeManifest {
             Self::ListenOnSessionUrl { session_url } => RelayWake::ListenOnSessionUrl {
                 session_url: session_url.expose().to_owned(),
             },
-            Self::Poll { every_ms } => RelayWake::Poll {
-                every: every_ms.poll_every(),
+            Self::Poll { every_micros } => RelayWake::Poll {
+                every: every_micros.poll_every(),
             },
         }
     }
@@ -334,7 +337,7 @@ impl RelayWakeManifest {
                 session_url: DatabaseUrl::new(session_url.clone()),
             },
             RelayWake::Poll { every } => Self::Poll {
-                every_ms: RelayPollEveryMs::of(*every),
+                every_micros: RelayPollEveryMicros::of(*every),
             },
         }
     }
@@ -381,9 +384,9 @@ mod tests {
         );
         let every = RelayPollEvery::parse(RELAY_POLL_EVERY_MIN).expect("the minimum");
         assert_eq!(every.get(), Duration::from_millis(100));
-        assert!(RelayPollEveryMs::try_from(99).is_err());
+        assert!(RelayPollEveryMicros::try_from(99_999).is_err());
         assert_eq!(
-            RelayPollEveryMs::try_from(250).map(|ms| ms.poll_every().get()),
+            RelayPollEveryMicros::try_from(250_000).map(|every| every.poll_every().get()),
             Ok(Duration::from_millis(250))
         );
     }
@@ -405,11 +408,12 @@ mod tests {
             assert_eq!(parsed.relay_wake(), wake, "{text}");
         }
         let poll: RelayWakeManifest =
-            serde_json::from_str(r#"{"kind":"POLL","every_ms":100}"#).expect("poll");
+            serde_json::from_str(r#"{"kind":"POLL","every_micros":100000}"#).expect("poll");
         assert!(matches!(poll, RelayWakeManifest::Poll { .. }));
-        assert!(
-            serde_json::from_str::<RelayWakeManifest>(r#"{"kind":"POLL","every_ms":99}"#).is_err()
-        );
+        assert!(serde_json::from_str::<RelayWakeManifest>(
+            r#"{"kind":"POLL","every_micros":99999}"#
+        )
+        .is_err());
         assert!(serde_json::from_str::<RelayWakeManifest>(r#"{"kind":"NOTIFY"}"#).is_err());
     }
 

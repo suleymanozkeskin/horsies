@@ -27,10 +27,10 @@ use crate::manifest_schema::{ItemType, ManifestValue, ValueType};
 mod separate;
 
 pub use separate::{
-    OutboxSchema, OutboxSchemaRefused, RelayPollEvery, RelayPollEveryMs, RelayPollEveryRefused,
+    OutboxSchema, OutboxSchemaRefused, RelayPollEvery, RelayPollEveryMicros, RelayPollEveryRefused,
     RelayWake, RelayWakeManifest, SeparateAppDatabase, DEFAULT_OUTBOX_SCHEMA,
-    OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MIN, RELAY_POLL_EVERY_MS_MAX,
-    RELAY_POLL_EVERY_MS_MIN,
+    OUTBOX_SCHEMA_MAX_BYTES, RELAY_POLL_EVERY_MICROS_MAX, RELAY_POLL_EVERY_MICROS_MIN,
+    RELAY_POLL_EVERY_MIN,
 };
 
 /// The longest app database name in bytes: `NAMEDATALEN` − 1 of PostgreSQL.
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn a_separate_entry_carries_its_outbox_schema_and_its_relay_wake_through_the_manifest() {
         let text = r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://app@db/orders",
-            "schema":"App Outbox","relay_wake":{"kind":"POLL","every_ms":250}}}"#;
+            "schema":"App Outbox","relay_wake":{"kind":"POLL","every_micros":250000}}}"#;
         let parsed: AppDatabasesManifest = serde_json::from_str(text).expect("manifest");
         let databases = parsed.app_databases();
         let (_, orders) = databases
@@ -660,7 +660,7 @@ mod tests {
             r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"",
                 "relay_wake":{"kind":"LISTEN_ON_DATABASE_URL"}}}"#,
             r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"public",
-                "relay_wake":{"kind":"POLL","every_ms":99}}}"#,
+                "relay_wake":{"kind":"POLL","every_micros":99999}}}"#,
             r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o","schema":"public"}}"#,
             r#"{"orders":{"kind":"SEPARATE","database_url":"postgresql://db/o",
                 "relay_wake":{"kind":"LISTEN_ON_DATABASE_URL"}}}"#,

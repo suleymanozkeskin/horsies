@@ -387,7 +387,7 @@ fn signal_refusal(workflow_run_id: Uuid, refusal: SignalRefusal) -> CallRefusedA
         SignalRefusal::RunEnding => {
             CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnding { workflow_run_id })
         }
-        SignalRefusal::RunEnded => {
+        SignalRefusal::RunEnded { .. } => {
             CallRefusedAtApply::Signal(SignalRefusedAtApply::RunEnded { workflow_run_id })
         }
         SignalRefusal::RunOfAnotherDefinition => CallRefusedAtApply::RunOfAnotherDefinition {

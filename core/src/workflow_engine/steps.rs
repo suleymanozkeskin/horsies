@@ -3542,7 +3542,7 @@ fn build_upstream_outcome_map(
     signal_payloads: &HashMap<i32, Vec<u8>>,
     cancelled_causes: &HashMap<i32, CancelCause>,
     rank_bound: i32,
-) -> HashMap<i32, UpstreamStepOutcome> {
+) -> Result<HashMap<i32, UpstreamStepOutcome>, QuarantineDetail> {
     let mut map = HashMap::with_capacity(steps.len());
     for node in &shape.nodes {
         let Some(step) = steps.get(&node.step_seq) else {
@@ -3601,10 +3601,25 @@ fn build_upstream_outcome_map(
                     cancel_cause: cancelled_causes.get(&node.step_seq).copied(),
                     deadline_cause: None,
                 },
-                8 => UpstreamStepOutcome::Released {
-                    node_id: node.node_id.clone(),
-                    step_seq: node.step_seq,
-                },
+                8 => {
+                    let (Some(child_run), Some(released_at)) =
+                        (step.child_workflow_run_id, step.ended_at)
+                    else {
+                        return Err(QuarantineDetail::record_unreadable(
+                            UnreadableRecord::StepOutcome,
+                            &format!(
+                                "released step {} names no child run or no release time",
+                                node.step_seq
+                            ),
+                        ));
+                    };
+                    UpstreamStepOutcome::Released {
+                        node_id: node.node_id.clone(),
+                        step_seq: node.step_seq,
+                        child_run,
+                        released_at,
+                    }
+                }
                 _ => UpstreamStepOutcome::NotEnded {
                     node_id: node.node_id.clone(),
                     step_seq: node.step_seq,
@@ -3613,7 +3628,7 @@ fn build_upstream_outcome_map(
         };
         map.insert(node.step_seq, val);
     }
-    map
+    Ok(map)
 }
 
 fn skip_all_unstarted_steps(
@@ -5720,3 +5735,105 @@ mod set_writes_tests;
 
 #[cfg(test)]
 mod signal_wait_tests;
+
+#[cfg(test)]
+mod upstream_outcome_tests {
+    use super::*;
+    use crate::workflow_engine::graph_runtime::{GraphEndRule, GraphNodeKind, ShapeNodeMeta};
+
+    const RELEASED: i16 = 8;
+
+    fn shape() -> DecodedGraphShape {
+        DecodedGraphShape {
+            shape_id: 1,
+            shape_digest: Uuid::nil(),
+            created_at: DateTime::from_timestamp_micros(0).expect("time"),
+            nodes: vec![ShapeNodeMeta {
+                step_seq: 1,
+                node_id: "child".to_owned(),
+                kind: GraphNodeKind::Join,
+                waits_for: None,
+                hook_target_ids: Vec::new(),
+            }],
+            outgoing_edges: BTreeMap::new(),
+            policy: GraphEndRule::all_of(None, Vec::new()),
+        }
+    }
+
+    fn released_step(
+        child_workflow_run_id: Option<Uuid>,
+        ended_at: Option<DateTime<Utc>>,
+    ) -> BTreeMap<i32, StepRow> {
+        let step = StepRow {
+            step_seq: 1,
+            kind: 4,
+            state: RELEASED,
+            state_in_leaf: RELEASED,
+            task_run_id: None,
+            child_workflow_run_id,
+            due_at: None,
+            started_at: None,
+            ended_at,
+            ended_rank: Some(0),
+            input_rank_bound: None,
+            remaining_dependencies: 0,
+            succeeded_dependencies: 0,
+            failed_dependencies: 0,
+            static_input: None,
+            signal_wait: None,
+            dirty: false,
+        };
+        BTreeMap::from([(1, step)])
+    }
+
+    fn outcomes_of(
+        steps: &BTreeMap<i32, StepRow>,
+    ) -> Result<HashMap<i32, UpstreamStepOutcome>, QuarantineDetail> {
+        build_upstream_outcome_map(
+            &shape(),
+            steps,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            1,
+        )
+    }
+
+    #[test]
+    fn a_released_step_is_an_upstream_outcome_with_its_child_run_and_release_time() {
+        let child_run = Uuid::from_u128(9);
+        let released_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        let steps = released_step(Some(child_run), Some(released_at));
+        let map = outcomes_of(&steps).expect("readable");
+        assert_eq!(
+            map[&1],
+            UpstreamStepOutcome::Released {
+                node_id: "child".to_owned(),
+                step_seq: 1,
+                child_run,
+                released_at,
+            }
+        );
+    }
+
+    #[test]
+    fn a_released_step_without_its_child_run_or_release_time_is_an_unreadable_record() {
+        let released_at = DateTime::from_timestamp_micros(1_700_000_000_000_001).expect("time");
+        for steps in [
+            released_step(None, Some(released_at)),
+            released_step(Some(Uuid::from_u128(9)), None),
+        ] {
+            let refused = outcomes_of(&steps).expect_err("a refusal");
+            assert!(
+                matches!(
+                    refused,
+                    QuarantineDetail::RecordUnreadable {
+                        record: UnreadableRecord::StepOutcome,
+                        ..
+                    }
+                ),
+                "{refused:?}"
+            );
+        }
+    }
+}

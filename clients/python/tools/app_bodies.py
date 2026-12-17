@@ -22,7 +22,6 @@ import asyncio
 import functools
 import inspect
 import signal as _signal_mod
-import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from types import TracebackType
@@ -268,29 +267,29 @@ SEND_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retent
 START_ARGS = 'deadline=deadline, delay=delay, priority=priority, retention=retention'
 
 
-def _send(key: str, keyed: str) -> str:
+def _send(key: str) -> str:
     return f"""\
 _ = give_up_after
 return await _run(
     self._core,
     build_send_task_call(task, input, key={key}, {SEND_ARGS}),
     NotSent,
-    _decoder(decode_send_task_reply, task, keyed={keyed}),
+    _decoder(decode_send_task_reply, task),
 )"""
 
 
-def _send_batch(keyed: str) -> str:
+def _send_batch() -> str:
     return f"""\
 _ = give_up_after
 return await _run(
     self._core,
     build_send_batch_call(task, items),
     NotSent,
-    _decoder(decode_send_batch_reply, task, keyed={keyed}),
+    _decoder(decode_send_batch_reply, task),
 )"""
 
 
-def _start_impl(name: str, key_param: str, key_value: str, keyed: str) -> str:
+def _start_impl(name: str, key_param: str, key_value: str) -> str:
     return f'''\
 async def {name}(
     self,
@@ -308,11 +307,11 @@ async def {name}(
         self._core,
         build_start_workflow_call(workflow, input, key={key_value}, {START_ARGS}),
         NotStarted,
-        _decoder(decode_start_workflow_reply, workflow, keyed={keyed}),
+        _decoder(decode_start_workflow_reply, workflow),
     )'''
 
 
-def _start_batch_impl(name: str, item_type: str, keyed: str) -> str:
+def _start_batch_impl(name: str, item_type: str) -> str:
     return f'''\
 async def {name}(
     self, workflow: WorkflowDefinition, items: Sequence[{item_type}[Any]], *, give_up_after: timedelta | None = None
@@ -322,7 +321,7 @@ async def {name}(
         self._core,
         build_start_batch_call(workflow, items),
         NotStarted,
-        _decoder(decode_start_batch_reply, workflow, keyed={keyed}),
+        _decoder(decode_start_batch_reply, workflow),
     )'''
 
 
@@ -417,14 +416,14 @@ APP_BODIES: dict[tuple[str, str], str] = {}
 
 # ---------------------------------------------------------------------------------------------- AsyncNoWaitApp
 _NW = 'AsyncNoWaitApp'
-APP_BODIES[(_NW, 'send')] = _send('None', 'False')
-APP_BODIES[(_NW, 'send_keyed')] = _send('key', 'True')
-APP_BODIES[(_NW, 'send_batch')] = _send_batch('False')
-APP_BODIES[(_NW, 'send_batch_keyed')] = _send_batch('True')
-APP_BODIES[(_NW, 'start')] = _start_impl('start', '', 'None', 'False')
-APP_BODIES[(_NW, 'start_keyed')] = _start_impl('start_keyed', 'key: Once, ', 'key', 'True')
-APP_BODIES[(_NW, 'start_batch')] = _start_batch_impl('start_batch', 'StartItem', 'False')
-APP_BODIES[(_NW, 'start_batch_keyed')] = _start_batch_impl('start_batch_keyed', 'KeyedStartItem', 'True')
+APP_BODIES[(_NW, 'send')] = _send('None')
+APP_BODIES[(_NW, 'send_keyed')] = _send('key')
+APP_BODIES[(_NW, 'send_batch')] = _send_batch()
+APP_BODIES[(_NW, 'send_batch_keyed')] = _send_batch()
+APP_BODIES[(_NW, 'start')] = _start_impl('start', '', 'None')
+APP_BODIES[(_NW, 'start_keyed')] = _start_impl('start_keyed', 'key: Once, ', 'key')
+APP_BODIES[(_NW, 'start_batch')] = _start_batch_impl('start_batch', 'StartItem')
+APP_BODIES[(_NW, 'start_batch_keyed')] = _start_batch_impl('start_batch_keyed', 'KeyedStartItem')
 APP_BODIES[(_NW, 'signal')] = '''\
 async def signal(
     self,
@@ -440,7 +439,7 @@ async def signal(
         self._core,
         build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
         NotSignaled,
-        _decoder(decode_signal_reply, run, payload, keyed=dedup_key is not None),
+        _decoder(decode_signal_reply, run, payload),
     )'''
 APP_BODIES[(_NW, 'signal_or_start')] = '''\
 async def signal_or_start(
@@ -612,13 +611,13 @@ async def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | No
     _ = give_up_after
     meta, values = build_rerun_call(source, reason=reason, key=None)
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-    return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=False)'''
+    return decode_rerun_reply(answered, ans_meta, ans_values, source)'''
 APP_BODIES[(_H, 'rerun_keyed')] = '''\
 async def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
     _ = give_up_after
     meta, values = build_rerun_call(source, reason=reason, key=key)
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-    return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=True)'''
+    return decode_rerun_reply(answered, ans_meta, ans_values, source)'''
 APP_BODIES[(_H, 'run_for_key')] = '''\
 async def run_for_key(self, definition: Any, key: str) -> Any:
     meta, values = build_run_for_key_call(definition, key)

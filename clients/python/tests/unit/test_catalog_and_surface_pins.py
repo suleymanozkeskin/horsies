@@ -66,8 +66,6 @@ _CATALOG_ENUMS = _catalog_enum_classes()
 _IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
     # WAITS FOR the core package that names `create` and `check` as calls of a refusal.
     'CallName': {'CREATE', 'CHECK'},
-    # WAITS FOR the core package of the end codes (the end of a body that left a failed outcome unlooked at or returned it).
-    'BuiltInCode': {'FAILED_OUTCOME_RETURNED', 'UNHANDLED_FAILED_OUTCOME'},
     # WAITS FOR a later core package that adds these three codes (the client produces them: `client_only_problems`).
     'CheckProblemCode': {
         'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
@@ -311,3 +309,13 @@ def test_session_database_fixture_url_and_prefix_guards(
         url, prefix = _admin_url_and_prefix()
         assert url == env_url
         assert prefix == expected_prefix
+
+
+def test_signal_refusal_alias_names_resolve() -> None:
+    """Every member of the signal target alias in `_outcomes` is bound; an unbound name raises `NameError`, and an ended
+    run is answered by `RunAlreadyEnded`."""
+    import horsies._outcomes as outcomes_module
+
+    members = outcomes_module._SignalTarget.__value__  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+    assert 'RunAlreadyEnded' in repr(members.__args__)  # pyright: ignore[reportUnknownMemberType]
+    assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'

@@ -134,10 +134,7 @@ def render_data_class(cls: ast.ClassDef) -> str:
     # parameters in an argument that the type checker reads as a write, so that a frozen dataclass stays invariant. With
     # a written `__init__` the checker infers the covariance that the stub's read-only properties have.
     generic = bool(cls.type_params)
-    # A non-generic outcome with one fixed reason class writes `reason` as a property over `_reason`, as the stub does: a reader
-    # of the class body that lists its direct definitions (the parity checker) then finds the reason that the class gives.
-    backed = (not generic) and 'reason' in properties
-    dataclass_line = '@dataclass(frozen=True, slots=True, match_args=False, eq=True' + (', init=False' if generic or backed else '') + (', repr=False)' if backed else ')')
+    dataclass_line = '@dataclass(frozen=True, slots=True, match_args=False, eq=True' + (', init=False)' if generic else ')')
     lines = ['@final', dataclass_line]
     bases = ''
     meta = ''
@@ -151,18 +148,8 @@ def render_data_class(cls: ast.ClassDef) -> str:
     if doc is not None:
         lines.append(quote_docstring(doc))
     lines.append(f'    __match_args__ = {tuple(declared or ())!r}')
-    if backed:
-        for name in order:
-            lines.append(f'    _{name}: {properties[name]}')
-        lines.append(f"    def __init__(self, {', '.join(f'{n}: {properties[n]}' for n in order)}) -> None:")
-        lines.extend(f"        object.__setattr__(self, '_{n}', {n})" for n in order)
-        for name in order:
-            lines.extend(['    @property', f'    def {name}(self) -> {properties[name]}:', f'        return self._{name}'])
-        shown = ', '.join(f'{n}={{self._{n}!r}}' for n in order)
-        lines.extend(['    def __repr__(self) -> str:', f"        return f'{cls.name}({shown})'"])
     for name in order:
-        if not backed:
-            lines.append(f'    {name}: {properties[name]}')
+        lines.append(f'    {name}: {properties[name]}')
     for extra in outcome_methods.EXTRA_FIELDS.get(cls.name, ()):
         lines.append(f'    {extra}')
     if generic:

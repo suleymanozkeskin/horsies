@@ -271,6 +271,20 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     assert.deepEqual(skipped, { ok: false, kind: "NODE_SKIPPED", node: "charge_step" });
 
+    const released = fromWireJsonValue(outcomeSchema, {
+      kind: "released",
+      code: "CHILD_STEP_RELEASED",
+      node_id: "child_step",
+      step_seq: 2,
+      child_run: "01a280de-3852-7000-9c5d-fc8707f5100c",
+      released_at: "2026-06-15T10:06:00.000006Z",
+    });
+
+    assert.equal(released.ok, false);
+    assert.equal(released.kind, "CHILD_STEP_RELEASED");
+    // SAFETY: the kind check above narrows the outcome to the released child step.
+    assert.equal((released as unknown as { releasedAt: Date }).releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
       cancel_cause: "CANCELLED_BY_OPERATOR",

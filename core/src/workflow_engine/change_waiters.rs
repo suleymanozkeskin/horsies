@@ -232,6 +232,16 @@ pub struct EndFailure {
     pub message: FailureMessage,
 }
 
+/// Why a task run ended FAILED: its code and message, and the declared error
+/// data in its stored (codec-framed) form. `stored_error_data` is `None` when
+/// the run stored no error data. Held by an ended fact exactly when the run
+/// failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskEndFailure {
+    pub failure: EndFailure,
+    pub stored_error_data: Option<Vec<u8>>,
+}
+
 /// A fact of a target that answered a member, as the wait returns it. Stored
 /// values of published/ended facts stay in their stored form; `codec_root`
 /// names their codec context. `WorkflowState` holds the full public state.
@@ -265,7 +275,7 @@ pub enum ObservedFact {
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
         /// Held exactly when `outcome` is `Failed`.
-        failure: Option<EndFailure>,
+        failure: Option<TaskEndFailure>,
         stored_result: Option<Vec<u8>>,
     },
     TaskPublished {
@@ -893,22 +903,23 @@ async fn read_task_end(
     }))
 }
 
-/// The failure of a task run that ended FAILED: its code and its message,
-/// from the full stored state (a workflow step keeps its message on its
-/// outcome row).
+/// The failure of a task run that ended FAILED: its code, its message and its
+/// stored error data, from the full stored state (a workflow step keeps its
+/// message and its error data on its outcome row).
 async fn read_task_failure_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &TaskRunLeaves,
     location: TaskRunLocation,
     deadline: WorkDeadline,
-) -> Result<EndFailure, BrokerError> {
+) -> Result<TaskEndFailure, BrokerError> {
     let stored = read_stored_task_run_state_in_tx(tx, log, location, leaves.meta, deadline).await?;
-    let ended = match stored {
+    let (ended, stored_error_data) = match stored {
         Some(StoredTaskRunState {
             state: PublicTaskRunLifecycle::Ended(ended),
+            stored_error_data,
             ..
-        }) => ended,
+        }) => (ended, stored_error_data),
         other => {
             return Err(shape(
                 TASK_END,
@@ -918,9 +929,12 @@ async fn read_task_failure_in(
         }
     };
     match ended.error_code {
-        Some(code) => Ok(EndFailure {
-            code,
-            message: FailureMessage::of_stored(ended.error_message),
+        Some(code) => Ok(TaskEndFailure {
+            failure: EndFailure {
+                code,
+                message: FailureMessage::of_stored(ended.error_message),
+            },
+            stored_error_data,
         }),
         None => Err(shape(TASK_END, "a failed task run has no error code".to_owned()).into()),
     }

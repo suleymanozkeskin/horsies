@@ -63,7 +63,7 @@ from horsies.core.outcome_map import (
     not_read,
     not_written,
 )
-from horsies.core.refusals import NoV10ReasonWire, WireRefusal, decode_refusal
+from horsies.core.refusals import WireRefusal, decode_refusal
 
 if TYPE_CHECKING:
     from horsies._app import KeyedSendItem, KeyedStartItem, SendItem, StartItem
@@ -251,13 +251,12 @@ def build_send_task_call(
 
 
 def decode_send_task_reply(
-    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
+    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
 ) -> Any:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: decode_repeat_task_send(raw, task, first)),
             WriteVerb.SEND,
-            keyed=keyed,
             refs_of=_task_refs(task),
             conflict_ref_of=lambda run: task.ref(_as_task_run(run)),
         )
@@ -300,13 +299,12 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
 
 
 def decode_send_batch_reply(
-    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any], *, keyed: bool
+    answered: bool, meta: bytes, values: bytes, task: Task[Any, Any, Any]
 ) -> Any:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_task_batch(raw, task, first)),
             WriteVerb.SEND_BATCH,
-            keyed=keyed,
             refs_of=_task_refs(task),
         )
     ans = wo.decode_send_task_batch_answer(meta, values)
@@ -356,13 +354,12 @@ def build_start_workflow_call(
 
 
 def decode_start_workflow_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
 ) -> Any:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: decode_repeat_workflow_start(raw, workflow, first)),
             WriteVerb.START,
-            keyed=keyed,
             refs_of=_workflow_refs(workflow),
             conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
         )
@@ -407,13 +404,12 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
 
 
 def decode_start_batch_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, *, keyed: bool
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition
 ) -> Any:
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_wf_batch(raw, workflow, first)),
             WriteVerb.START_BATCH,
-            keyed=keyed,
             refs_of=_workflow_refs(workflow),
         )
     ans = wo.decode_start_workflow_batch_answer(meta, values)
@@ -460,13 +456,11 @@ def decode_signal_reply(
     values: bytes,
     run: AnyWorkflowRunRef,
     payload: Signal[Any],
-    *,
-    keyed: bool,
 ) -> Any:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
         refusal = decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_signal(raw, run.id, reply_tp))
-        return failed_write(refusal, WriteVerb.SIGNAL, keyed=keyed)
+        return failed_write(refusal, WriteVerb.SIGNAL)
     ans = wo.decode_signal_workflow_answer(meta, values)
     return Signaled(_signal_from_wire_ans(ans, run.id, reply_tp))
 
@@ -542,7 +536,6 @@ def decode_signal_or_start_reply(
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_sos(raw, workflow, reply_tp)),
             WriteVerb.SIGNAL_OR_START,
-            keyed=True,
             refs_of=_workflow_refs(workflow),
             conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
         )
@@ -608,8 +601,6 @@ def decode_rerun_reply(
     meta: bytes,
     values: bytes,
     source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
-    *,
-    keyed: bool,
 ) -> Any:
     def refs_of(ids: RunIds) -> tuple[Any, ...]:
         if isinstance(source, TaskRunRef):
@@ -624,7 +615,6 @@ def decode_rerun_reply(
             return failed_write(
                 decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_task_rerun(raw, source, first)),
                 WriteVerb.RERUN,
-                keyed=keyed,
                 refs_of=refs_of,
                 conflict_ref_of=conflict_ref_of,
             )
@@ -638,7 +628,6 @@ def decode_rerun_reply(
         return failed_write(
             decode_refusal(meta, lost_decoder=lambda raw, first: _decode_repeat_wf_rerun(raw, source, first)),
             WriteVerb.RERUN,
-            keyed=keyed,
             refs_of=refs_of,
             conflict_ref_of=conflict_ref_of,
         )
@@ -1122,7 +1111,6 @@ def decode_repeat_reply(answered: bool, meta: bytes, values: bytes, maybe: Any, 
         return failed_write(
             decode_refusal(meta, lost_decoder=decoder),
             verb,
-            keyed=False,
             refs_of=lambda _ids: refs,
         )
     ans = wo.decode_repeat_answer(meta, values)
@@ -1143,14 +1131,9 @@ def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, seq:
     return wo.encode_write_output(req)
 
 
-def is_missing_retention_slot(refusal: WireRefusal | None) -> bool:
-    """True for the refusal that a call to the wrong retention class gets (the attempt names no class of its own)."""
-    return isinstance(refusal, NoV10ReasonWire) and refusal.refusal_class == 'AttemptLostClaim'
-
-
 def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> WireRefusal | None:
-    """`output.write` gives no outcome: a refusal is recorded by the core (WAITS FOR the core), and the attempt goes on.
-    The refusal comes back so that the caller can tell a wrong retention class from the rest."""
+    """`output.write` gives no outcome: the core answers nothing, and a refusal is recorded by the core. The refusal
+    comes back so that the caller does not count the chunk."""
     if not answered:
         return decode_refusal(meta)
     wo.decode_write_output_answer(meta, values)
@@ -1173,8 +1156,7 @@ def build_attempt_publish_call(
 
 
 def decode_attempt_publish_reply(answered: bool, meta: bytes, values: bytes) -> WireRefusal | None:
-    """`attempt.publish` gives no outcome: a refusal is recorded by the core (WAITS FOR the core), and the attempt goes
-    on. The refusal comes back so that the caller can tell a wrong retention class from the rest."""
+    """`attempt.publish` gives no outcome: the core answers nothing, and a refusal is recorded by the core."""
     if not answered:
         return decode_refusal(meta)
     wo.decode_publish_from_attempt_answer(meta, values)
@@ -1195,10 +1177,7 @@ def decode_attempt_read_published_reply(
     answered: bool, meta: bytes, values: bytes, published: PublishedValue[Any]
 ) -> Any:
     if not answered:
-        refusal = decode_refusal(meta)
-        if is_missing_retention_slot(refusal):
-            return refusal
-        return not_read(refusal, CallName.READ_PUBLISHED)
+        return not_read(decode_refusal(meta), CallName.READ_PUBLISHED)
     ans = wo.decode_read_published_from_attempt_answer(meta, values)
     if isinstance(ans, wo.ReadPublishedFromAttemptAnsNotPublishedYet):
         return NotPublishedYet()

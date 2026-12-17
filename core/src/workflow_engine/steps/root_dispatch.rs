@@ -643,6 +643,10 @@ async fn assemble_root_input_in(
         &cancelled_causes,
         rank_bound,
     );
+    let upstream = match upstream {
+        Ok(upstream) => upstream,
+        Err(detail) => return Ok(Err(detail)),
+    };
     let static_input = steps
         .get(&spec.step_seq)
         .and_then(|s| s.static_input.as_deref());

@@ -15,12 +15,12 @@ use super::*;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, CancelGraceMs,
+    encode_child_frame, encode_parent_frame, AsyncSeats, BlockedWhere, CancelGraceMicros,
     ChildAfterFrame, ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DispatchNumber,
     ExecutorThreads, InitFrame, LeftoverName, LoopBlockedFrame, LoopCulprit, ParentFrame,
     PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame, ResultEnvelopeText, RssReading, RunEnd,
     RunRef, RunStuckFrame, SeatEnd, SharedAsyncChild, SharedResultFrame, SharedRunFrame,
-    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskTimeoutMs, ThreadSeats,
+    SharedThreadChild, SharedWork, StuckWork, TaskInputText, TaskTimeoutMicros, ThreadSeats,
 };
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
@@ -164,8 +164,8 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
             seats: AsyncSeats::new(2).unwrap(),
             pool: child_pool(),
             executor_threads: ExecutorThreads::new(2).unwrap(),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
-                super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+                super::scripted::SCRIPTED_MAX_DRAIN_TIME_MICROS,
             )
             .expect("a drain time"),
             database_step_connections:
@@ -175,8 +175,8 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
         SharedChildKindOfTest::Thread => ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(2).unwrap(),
             pool: child_pool(),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(
-                super::scripted::SCRIPTED_MAX_DRAIN_TIME_MS,
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+                super::scripted::SCRIPTED_MAX_DRAIN_TIME_MICROS,
             )
             .expect("a drain time"),
             database_step_connections:
@@ -206,18 +206,18 @@ enum SharedChildKindOfTest {
     Thread,
 }
 
-fn timeout() -> TaskTimeoutMs {
-    TaskTimeoutMs::new(1_000).unwrap()
+fn timeout() -> TaskTimeoutMicros {
+    TaskTimeoutMicros::new(1_000_000).unwrap()
 }
 
 fn work_of(kind: SharedChildKindOfTest) -> SharedWork {
     match kind {
         SharedChildKindOfTest::Async => SharedWork::AsyncTask {
-            timeout_ms: timeout(),
-            cancel_grace_ms: CancelGraceMs::new(100).unwrap(),
+            timeout_micros: timeout(),
+            cancel_grace_micros: CancelGraceMicros::new(100_000).unwrap(),
         },
         SharedChildKindOfTest::Thread => SharedWork::ThreadTask {
-            timeout_ms: timeout(),
+            timeout_micros: timeout(),
         },
     }
 }
@@ -414,7 +414,7 @@ async fn a_stuck_async_run_ends_at_its_timeout_and_retries_isolated() {
 async fn a_blocked_loop_kills_the_child_and_names_its_holder() {
     let blocked = ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit: LoopCulprit::Run(run_ref()),
-        blocked_ms: 5_100,
+        blocked_micros: 5100000,
         location: BlockedWhere::cut("app/tasks.py:12"),
     });
     match run_one(

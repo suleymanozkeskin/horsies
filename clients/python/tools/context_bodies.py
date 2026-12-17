@@ -19,7 +19,6 @@ Do not edit.
 
 from __future__ import annotations
 
-import sys
 import typing
 import uuid
 from collections.abc import Callable, Sequence
@@ -54,12 +53,7 @@ from horsies.core.wire_sends import (
     decode_attempt_publish_reply,
     decode_attempt_read_published_reply,
     decode_write_output_reply,
-    is_missing_retention_slot,
 )
-
-_RETENTION_CLASSES: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
-"""The retention classes that an attempt tries when the core attempt does not name its own."""
-
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
     text = core_attempt.task_run_id
@@ -69,9 +63,13 @@ def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
         raise HorsiesDefect('attempt.run', f'the core gave the task run id {text!r}, which is not a UUID') from err
 
 
-def _attempt_retention_class(core_attempt: _core.CoreAttempt) -> int:
+def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
+    """The retention class of the claim of the attempt. A core attempt that names none is a defect: the client does
+    not try classes to find one."""
     value = core_attempt.retention_class_id
-    return value if value >= 1 else 0
+    if value < 1:
+        raise HorsiesDefect(call, 'core fact missing: this attempt names no retention class of its claim')
+    return value
 
 
 def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoStopRequest:
@@ -210,15 +208,13 @@ _CTX = 'AsyncWorkflowContext'
 
 EXTRAS: dict[str, str] = {
     _OUT: '''\
-__slots__ = ('_core', '_next_seq', '_resolved_retention')
+__slots__ = ('_core', '_next_seq')
 _core: _core.CoreAttempt
 _next_seq: int
-_resolved_retention: int
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
     self._core = core_attempt
     self._next_seq = 1
-    self._resolved_retention = _attempt_retention_class(core_attempt)
 ''',
     _ATT: '''\
 __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
@@ -254,16 +250,12 @@ def __init__(self, engine: DurableContextEngine) -> None:
 # ---- output writer
 BODIES[(_OUT, 'write')] = '''\
 seq = self._next_seq
-candidates = (self._resolved_retention,) if self._resolved_retention >= 1 else _RETENTION_CLASSES
-for ret_class in candidates:
-    meta, values = build_write_output_call(_attempt_task_uuid(self._core), ret_class, seq, chunk)
-    answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-    refusal = decode_write_output_reply(answered, ans_meta, ans_values)
-    if not is_missing_retention_slot(refusal):
-        self._resolved_retention = ret_class
-        if refusal is None:
-            self._next_seq += 1
-        return
+retention_class = _attempt_retention_class(self._core, 'attempt.output.write')
+meta, values = build_write_output_call(_attempt_task_uuid(self._core), retention_class, seq, chunk)
+answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+refusal = decode_write_output_reply(answered, ans_meta, ans_values)
+if refusal is None:
+    self._next_seq += 1
 '''
 
 # ---- attempt
@@ -295,27 +287,19 @@ return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
 BODIES[(_ATT, 'publish')] = '''\
-known = _attempt_retention_class(self._core)
-candidates = (known,) if known >= 1 else _RETENTION_CLASSES
-for ret_class in candidates:
-    built = build_attempt_publish_call(self._run._uuid, ret_class, published, value)
-    if isinstance(built, InvalidCall):
-        raise HorsiesDefect('attempt.publish', built.detail)
-    answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
-    refusal = decode_attempt_publish_reply(answered, ans_meta, ans_values)
-    if not is_missing_retention_slot(refusal):
-        return
+retention_class = _attempt_retention_class(self._core, 'attempt.publish')
+built = build_attempt_publish_call(self._run._uuid, retention_class, published, value)
+if isinstance(built, InvalidCall):
+    raise HorsiesDefect('attempt.publish', built.detail)
+answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
+_ = decode_attempt_publish_reply(answered, ans_meta, ans_values)
 '''
 BODIES[(_ATT, 'read_published')] = '''\
-known = _attempt_retention_class(self._core)
-candidates = (known,) if known >= 1 else _RETENTION_CLASSES
-for ret_class in candidates:
-    meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
-    answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-    result = decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
-    if not is_missing_retention_slot(result):
-        return track_if_failed(result, CallName.READ_PUBLISHED.value)
-raise HorsiesDefect('attempt.read_published', 'no retention class of the registry names this task run')
+retention_class = _attempt_retention_class(self._core, 'attempt.read_published')
+meta, values = build_attempt_read_published_call(self._run._uuid, retention_class, published)
+answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+result = decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
+return track_if_failed(result, CallName.READ_PUBLISHED.value)
 '''
 
 

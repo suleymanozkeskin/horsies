@@ -28,7 +28,7 @@ use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDi
 
 /// The recovery turn of the worker under test, in milliseconds (the least
 /// that the manifest accepts).
-const RECOVERY_EVERY_MS: u64 = 1_000;
+const RECOVERY_EVERY_MICROS: u64 = 1_000_000;
 /// The longest wait for one step of the retention of the worker.
 const STEP_WAIT: Duration = Duration::from_secs(60);
 /// Days that the test clock moves to pass the end of a leaf of 1 day.
@@ -109,7 +109,7 @@ async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_pas
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
     let mut document = worker_document_on(database.url(), &command);
-    document["recovery"]["check_interval_ms"] = json!(RECOVERY_EVERY_MS);
+    document["recovery"]["check_interval_micros"] = json!(RECOVERY_EVERY_MICROS);
     let worker = RunningWorker::start(parsed(&document), definitions());
 
     let class = registered_class(&database).await;

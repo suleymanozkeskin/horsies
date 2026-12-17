@@ -14,6 +14,7 @@ import type {
   CodecRoot,
   DatabaseStepTaskDefinition,
   DeadlineCause,
+  ChildStepReleased,
   DeadlinePassed,
   EndJoinNotMet,
   ErrorDefinition,
@@ -605,6 +606,26 @@ function reviveNodeOutcome(
       total,
       endedAt: parseDateOpt(rawEndedAt),
     } as EndJoinNotMet as unknown as NodeOutcome<unknown, unknown>;
+  }
+
+  if (kind === "RELEASED") {
+    const childText = obj["child_run"];
+    const releasedAt = obj["released_at"];
+
+    if (typeof childText !== "string" || typeof releasedAt !== "string") {
+      throw new HorsiesDefect(
+        "h.nodeOutcome",
+        "core NodeOutcome JSON omits child_run / released_at on RELEASED",
+      );
+    }
+
+    // SAFETY: a released child step belongs to the node outcome union of a child workflow node.
+    return {
+      ok: false,
+      kind: "CHILD_STEP_RELEASED",
+      child: makeWorkflowRunIdFromWire(childText),
+      releasedAt: parseDateOpt(releasedAt),
+    } as ChildStepReleased as unknown as NodeOutcome<unknown, unknown>;
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {

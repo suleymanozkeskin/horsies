@@ -55,7 +55,8 @@ pub use crate::core::PostgresConfigError;
 // The app databases of a client (v9 `AppDatabase`), as boundary data.
 pub use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
-    AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMs, RelayWakeManifest,
+    AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMicros,
+    RelayWakeManifest,
 };
 // What the close of the pools of a client found.
 pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
@@ -68,8 +69,8 @@ pub use connected::{Connected, RegisteredNameCache, RegistryId, Remembered};
 pub(crate) use connected::{ConnectedScope, ListenerAccess};
 pub use creating::{run_creation_of, RunCreation};
 pub use defaults::{
-    ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults, WorkerDefaults,
-    WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
+    CallDefaults, ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults,
+    WorkerDefaults, WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
 };
 pub use faults::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
@@ -77,7 +78,6 @@ pub use faults::{
 };
 pub use give_up::{
     GiveUpAfter, GiveUpAfterRefused, RepairCounts, RepairCountsSnapshot, RepairEvent,
-    DEFAULT_GIVE_UP_AFTER_MILLISECONDS,
 };
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
 pub use serve::{ServeStopped, WorkerStopCause};

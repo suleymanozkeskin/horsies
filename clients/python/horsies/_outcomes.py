@@ -588,18 +588,11 @@ class NotApplied[R: Reason = Reason](metaclass=FailedOutcomeKind):
         object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False, repr=False)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeApplied(metaclass=FailedOutcomeKind):
     """The command may have been applied. The same command again is safe (`retry` is `SAME_CALL_AGAIN`)."""
     __match_args__ = ('reason',)
-    _reason: LostReplyCallAgain
-    def __init__(self, reason: LostReplyCallAgain) -> None:
-        object.__setattr__(self, '_reason', reason)
-    @property
-    def reason(self) -> LostReplyCallAgain:
-        return self._reason
-    def __repr__(self) -> str:
-        return f'MaybeApplied(reason={self._reason!r})'
+    reason: LostReplyCallAgain
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -653,18 +646,11 @@ class NotCreated[R: Reason = Reason]:
         object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False, repr=False)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeCreated:
     """The create may have committed. The name is a key, so the same call again is safe."""
     __match_args__ = ('reason',)
-    _reason: LostReplyCallAgain
-    def __init__(self, reason: LostReplyCallAgain) -> None:
-        object.__setattr__(self, '_reason', reason)
-    @property
-    def reason(self) -> LostReplyCallAgain:
-        return self._reason
-    def __repr__(self) -> str:
-        return f'MaybeCreated(reason={self._reason!r})'
+    reason: LostReplyCallAgain
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -693,18 +679,11 @@ class NotFired[R: Reason = Reason]:
         object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False, repr=False)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeFired:
     """The fire may have committed. The name and the fire time make the same call again safe."""
     __match_args__ = ('reason',)
-    _reason: LostReplyCallAgain
-    def __init__(self, reason: LostReplyCallAgain) -> None:
-        object.__setattr__(self, '_reason', reason)
-    @property
-    def reason(self) -> LostReplyCallAgain:
-        return self._reason
-    def __repr__(self) -> str:
-        return f'MaybeFired(reason={self._reason!r})'
+    reason: LostReplyCallAgain
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -730,18 +709,11 @@ class NotRegistered[R: Reason = Reason]:
         object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False, repr=False)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeRegistered:
     """The register may have committed. The same call again is safe."""
     __match_args__ = ('reason',)
-    _reason: LostReplyCallAgain
-    def __init__(self, reason: LostReplyCallAgain) -> None:
-        object.__setattr__(self, '_reason', reason)
-    @property
-    def reason(self) -> LostReplyCallAgain:
-        return self._reason
-    def __repr__(self) -> str:
-        return f'MaybeRegistered(reason={self._reason!r})'
+    reason: LostReplyCallAgain
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -765,18 +737,11 @@ class NotRemoved[R: Reason = Reason]:
         object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False, repr=False)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeRemoved:
     """The remove may have committed. The same call again is safe."""
     __match_args__ = ('reason',)
-    _reason: LostReplyCallAgain
-    def __init__(self, reason: LostReplyCallAgain) -> None:
-        object.__setattr__(self, '_reason', reason)
-    @property
-    def reason(self) -> LostReplyCallAgain:
-        return self._reason
-    def __repr__(self) -> str:
-        return f'MaybeRemoved(reason={self._reason!r})'
+    reason: LostReplyCallAgain
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -795,19 +760,12 @@ class FeedEmpty:
     position: FeedPosition
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False, repr=False)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeRead:
     """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ('reason',)
-    _reason: LostReplyCallAgain
-    def __init__(self, reason: LostReplyCallAgain) -> None:
-        object.__setattr__(self, '_reason', reason)
-    @property
-    def reason(self) -> LostReplyCallAgain:
-        return self._reason
-    def __repr__(self) -> str:
-        return f'MaybeRead(reason={self._reason!r})'
+    reason: LostReplyCallAgain
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)

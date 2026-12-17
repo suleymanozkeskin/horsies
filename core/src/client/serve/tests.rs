@@ -40,7 +40,7 @@ fn one_isolated_child() -> Value {
             "per_queue_per_pass": {"kind": "TASKS", "tasks": 1},
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
-        "drain_timeout_ms": 5000,
+        "drain_timeout_micros": 5_000_000,
         "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
@@ -51,7 +51,7 @@ fn one_isolated_child() -> Value {
 pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
     let mut document = manifest(&json!({ "only": one_isolated_child() }), &named("only"));
     document["database"]["database_url"] = json!(url);
-    document["database"]["pool_timeout_ms"] = json!(10_000);
+    document["database"]["pool_timeout_micros"] = json!(10_000_000);
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["claim"]["cluster_wide_cap"] = json!({"kind": "NO_LIMIT"});
     document["retention"]["queue_retention"] = json!({});
@@ -355,8 +355,8 @@ async fn serve_self_stop_exit_probe() {
     let dir = TestDir::new();
     let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
     let mut document = worker_document_on(&url, &command);
-    document["recovery"]["beat_interval_ms"] = json!(1_000);
-    document["recovery"]["self_stop_after_ms"] = json!(5_000);
+    document["recovery"]["beat_interval_micros"] = json!(1_000_000);
+    document["recovery"]["self_stop_after_micros"] = json!(5_000_000);
     let client = client_from_with_exit(
         small_config(&url),
         parsed(&document),

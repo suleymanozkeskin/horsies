@@ -21,9 +21,6 @@ use std::time::Duration;
 
 use rand::RngExt;
 
-/// The default of `give_up_after`, in whole milliseconds.
-pub const DEFAULT_GIVE_UP_AFTER_MILLISECONDS: u32 = 5_000;
-
 /// The pause before the first retry of a call.
 pub const RETRY_PAUSE_INITIAL: Duration = Duration::from_millis(25);
 
@@ -38,27 +35,27 @@ const RETRY_PAUSE_DOUBLINGS_LIMIT: u32 = 5;
 /// Why a length of time is no `give_up_after`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GiveUpAfterRefused {
-    /// The length has a part below a millisecond.
-    #[error("give_up_after has a part below a millisecond")]
-    NotWholeMilliseconds,
-    /// The length in milliseconds does not fit 32 bits, the form that every
-    /// other length of the client settings has.
-    #[error("give_up_after is above {} milliseconds", u32::MAX)]
+    /// The length has a part below a microsecond.
+    #[error("give_up_after has a part below a microsecond")]
+    NotWholeMicroseconds,
+    /// The length in microseconds does not fit 64 bits.
+    #[error("give_up_after is above {} microseconds", u64::MAX)]
     AboveMaximum,
 }
 
 /// How long the client core works on one app call before it answers with
-/// what it has: whole milliseconds, 0 to [`u32::MAX`]. A bound of 0 is one
+/// what it has: whole microseconds, 0 to [`u64::MAX`]. A bound of 0 is one
 /// try, with no retry and no repair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GiveUpAfter {
-    milliseconds: u32,
+    microseconds: u64,
 }
 
 impl Default for GiveUpAfter {
     fn default() -> Self {
-        Self {
-            milliseconds: DEFAULT_GIVE_UP_AFTER_MILLISECONDS,
+        match Self::new(crate::client::defaults::CLIENT_DEFAULTS.call.give_up_after) {
+            Ok(bound) => bound,
+            Err(refused) => unreachable!("the default give_up_after is a whole length: {refused}"),
         }
     }
 }
@@ -73,36 +70,36 @@ pub enum TimeLeft {
 }
 
 impl GiveUpAfter {
-    /// The bound of `milliseconds`.
-    pub const fn from_millis(milliseconds: u32) -> Self {
-        Self { milliseconds }
+    /// The bound of `microseconds`.
+    pub const fn from_micros(microseconds: u64) -> Self {
+        Self { microseconds }
     }
 
     /// The bound of `length`.
     ///
     /// Errors: [`GiveUpAfterRefused`] for a length with a part below a
-    /// millisecond, or above [`u32::MAX`] milliseconds. Pure.
+    /// microsecond, or above [`u64::MAX`] microseconds. Pure.
     pub fn new(length: Duration) -> Result<Self, GiveUpAfterRefused> {
-        if !length.subsec_nanos().is_multiple_of(1_000_000) {
-            return Err(GiveUpAfterRefused::NotWholeMilliseconds);
+        if !length.subsec_nanos().is_multiple_of(1_000) {
+            return Err(GiveUpAfterRefused::NotWholeMicroseconds);
         }
-        u32::try_from(length.as_millis())
-            .map(Self::from_millis)
+        u64::try_from(length.as_micros())
+            .map(Self::from_micros)
             .map_err(|_above| GiveUpAfterRefused::AboveMaximum)
     }
 
     /// The bound as a length of time.
     pub fn length(self) -> Duration {
-        Duration::from_millis(u64::from(self.milliseconds))
+        Duration::from_micros(self.microseconds)
     }
 
-    /// The shorter of this bound and `length`, in whole milliseconds (a
-    /// part below a millisecond is dropped). A call with a bound of its own,
-    /// shorter than `give_up_after`, keeps its own. Pure.
+    /// The shorter of this bound and `length` (a part below a microsecond
+    /// is dropped). A call with a bound of its own, shorter than
+    /// `give_up_after`, keeps its own. Pure.
     pub fn shortened_to(self, length: Duration) -> Self {
-        let milliseconds = u32::try_from(length.as_millis()).unwrap_or(u32::MAX);
+        let microseconds = u64::try_from(length.as_micros()).unwrap_or(u64::MAX);
         Self {
-            milliseconds: self.milliseconds.min(milliseconds),
+            microseconds: self.microseconds.min(microseconds),
         }
     }
 
@@ -242,34 +239,38 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_of_whole_milliseconds_is_taken_and_any_other_is_refused() {
+    fn a_bound_of_whole_microseconds_is_taken_and_any_other_is_refused() {
         assert_eq!(
             GiveUpAfter::new(Duration::from_millis(1_500)),
-            Ok(GiveUpAfter::from_millis(1_500))
+            Ok(GiveUpAfter::from_micros(1_500_000))
         );
         assert_eq!(
             GiveUpAfter::new(Duration::from_micros(1_500)),
-            Err(GiveUpAfterRefused::NotWholeMilliseconds)
+            Ok(GiveUpAfter::from_micros(1_500))
         );
         assert_eq!(
-            GiveUpAfter::new(Duration::from_millis(u64::from(u32::MAX) + 1)),
+            GiveUpAfter::new(Duration::from_nanos(1_500)),
+            Err(GiveUpAfterRefused::NotWholeMicroseconds)
+        );
+        assert_eq!(
+            GiveUpAfter::new(Duration::from_secs(u64::MAX)),
             Err(GiveUpAfterRefused::AboveMaximum)
         );
     }
 
     #[test]
     fn a_shorter_bound_of_the_call_wins_and_a_longer_one_does_not() {
-        let bound = GiveUpAfter::from_millis(5_000);
+        let bound = GiveUpAfter::from_micros(5_000_000);
         assert_eq!(
             bound.shortened_to(Duration::from_micros(300_900)),
-            GiveUpAfter::from_millis(300)
+            GiveUpAfter::from_micros(300_900)
         );
         assert_eq!(bound.shortened_to(Duration::from_secs(60)), bound);
     }
 
     #[test]
     fn time_left_is_left_until_the_bound_and_passed_from_it() {
-        let bound = GiveUpAfter::from_millis(100);
+        let bound = GiveUpAfter::from_micros(100_000);
         assert_eq!(
             bound.time_left(Duration::from_millis(40)),
             TimeLeft::Left(Duration::from_millis(60))
@@ -283,7 +284,7 @@ mod tests {
             TimeLeft::Passed
         );
         assert_eq!(
-            GiveUpAfter::from_millis(0).time_left(Duration::ZERO),
+            GiveUpAfter::from_micros(0).time_left(Duration::ZERO),
             TimeLeft::Passed
         );
     }

@@ -716,6 +716,12 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
             horsies_core::catalog::BuiltInCode::ChildDepthLimitReached
         }
         BuiltInCode::SignalWaitTimedOut => horsies_core::catalog::BuiltInCode::SignalWaitTimedOut,
+        BuiltInCode::UnhandledFailedOutcome => {
+            horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome
+        }
+        BuiltInCode::FailedOutcomeReturned => {
+            horsies_core::catalog::BuiltInCode::FailedOutcomeReturned
+        }
     }
 }
 
@@ -778,6 +784,12 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
             BuiltInCode::ChildDepthLimitReached
         }
         horsies_core::catalog::BuiltInCode::SignalWaitTimedOut => BuiltInCode::SignalWaitTimedOut,
+        horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome => {
+            BuiltInCode::UnhandledFailedOutcome
+        }
+        horsies_core::catalog::BuiltInCode::FailedOutcomeReturned => {
+            BuiltInCode::FailedOutcomeReturned
+        }
     }
 }
 
@@ -2233,9 +2245,6 @@ pub(crate) fn refusal_code_to_core(value: RefusalCode) -> horsies_core::refusal:
         RefusalCode::SignalRefusedWorkflowRunEnding => {
             horsies_core::refusal::RefusalCode::SignalRefusedWorkflowRunEnding
         }
-        RefusalCode::SignalRefusedWorkflowRunEnded => {
-            horsies_core::refusal::RefusalCode::SignalRefusedWorkflowRunEnded
-        }
         RefusalCode::AttemptLostClaim => horsies_core::refusal::RefusalCode::AttemptLostClaim,
         RefusalCode::OutputAfterLimit => horsies_core::refusal::RefusalCode::OutputAfterLimit,
         RefusalCode::InlineStepHasNoOutput => {
@@ -2299,6 +2308,9 @@ pub(crate) fn refusal_code_to_core(value: RefusalCode) -> horsies_core::refusal:
         RefusalCode::OutcomeUnknowable => horsies_core::refusal::RefusalCode::OutcomeUnknowable,
         RefusalCode::CallerTransactionFailed => {
             horsies_core::refusal::RefusalCode::CallerTransactionFailed
+        }
+        RefusalCode::TransactionAlreadyAborted => {
+            horsies_core::refusal::RefusalCode::TransactionAlreadyAborted
         }
         RefusalCode::OutcomeUnknown => horsies_core::refusal::RefusalCode::OutcomeUnknown,
     }

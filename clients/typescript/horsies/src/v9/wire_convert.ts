@@ -553,6 +553,8 @@ const KNOWN_WF_FAILURE_CODES: ReadonlySet<string> = new Set([
   "RUN_LIMIT_FULL",
   "CHILD_DEPTH_LIMIT_REACHED",
   "SIGNAL_WAIT_TIMED_OUT",
+  "UNHANDLED_FAILED_OUTCOME",
+  "FAILED_OUTCOME_RETURNED",
 ]);
 
 function isKnownBuiltInOrWfFailureCode(code: string): boolean {

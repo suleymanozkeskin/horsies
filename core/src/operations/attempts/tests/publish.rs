@@ -96,16 +96,33 @@ async fn a_name_that_the_task_does_not_declare_is_refused_as_a_value_not_declare
 }
 
 #[tokio::test]
-async fn a_publish_after_a_newer_claim_is_refused_as_a_lost_claim() {
+async fn a_name_that_the_task_does_not_declare_is_still_refused_under_the_test_runtime_seam() {
+    let attempt = started_attempt("pub-undeclared-seam", plain_codec()).await;
+    let hooks = Arc::new(LostReplies::default());
+    let refusal = attempt
+        .handle_with(&hooks)
+        .run(publish(&attempt, "progress", b"1"))
+        .await
+        .expect_err("the name is not declared: a code defect is not a recorded failure");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::PublishedValueNotDeclared,
+            field: CallField::Published,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_publish_after_a_newer_claim_is_recorded_and_answers_success_and_stores_nothing() {
     let attempt = started_attempt("pub-lost-claim", plain_codec()).await;
     let value_name_id = attempt.declare_value("progress").await;
     attempt.give_newer_claim().await;
-    let refusal = attempt
+    attempt
         .handle()
         .run(publish(&attempt, "progress", b"1"))
         .await
-        .expect_err("the claim is lost");
-    assert_eq!(refusal.kind, RefusalKind::AttemptLostClaim);
+        .expect("a failed progress write answers success");
     let read = read_published_value(
         &attempt.fixture.core,
         StatementLog::Off,
@@ -143,17 +160,17 @@ async fn a_value_above_the_registered_limit_of_the_cluster_is_refused_as_a_deplo
 }
 
 #[tokio::test]
-async fn a_lost_reply_answers_call_again_and_the_same_call_again_sets_the_value() {
+async fn a_lost_reply_is_recorded_and_the_publish_answers_success_and_the_same_call_again_sets_the_value(
+) {
     let attempt = started_attempt("pub-lost-reply", plain_codec()).await;
     let value_name_id = attempt.declare_value("progress").await;
     let hooks = Arc::new(LostReplies::default());
     hooks.arm(CallName::Publish);
     let handle = attempt.handle_with(&hooks);
-    let refusal = handle
+    handle
         .run(publish(&attempt, "progress", b"7"))
         .await
-        .expect_err("the reply is lost");
-    assert_eq!(refusal.kind, RefusalKind::OutcomeUnknownCallAgain);
+        .expect("a lost reply of a progress write answers success");
     handle
         .run(publish(&attempt, "progress", b"7"))
         .await

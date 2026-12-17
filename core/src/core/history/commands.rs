@@ -10,9 +10,9 @@ use crate::core::defaults::{
 };
 use crate::db::SqlIdentifier;
 
-/// Default session `lock_timeout` in milliseconds for `DETACH PARTITION ... CONCURRENTLY`
+/// Default session `lock_timeout` in microseconds for `DETACH PARTITION ... CONCURRENTLY`
 /// and `DETACH PARTITION ... FINALIZE`.
-pub const DETACH_STATEMENT_TIMEOUT_MS: u64 = 5_000;
+pub const DETACH_STATEMENT_TIMEOUT_MICROS: u64 = 5_000_000;
 
 /// Checks whether `name` is an unquoted lowercase PostgreSQL identifier fitting
 /// within 63 bytes.
@@ -70,10 +70,10 @@ impl Default for CloseOptions {
 /// Options governing an expired-range and expired-feed-leaf drop pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DropOptions {
-    /// Session `lock_timeout` in milliseconds for `DETACH PARTITION ... CONCURRENTLY`
+    /// Session `lock_timeout` in microseconds for `DETACH PARTITION ... CONCURRENTLY`
     /// and `DETACH PARTITION ... FINALIZE`. Must be positive; defaults to
-    /// [`DETACH_STATEMENT_TIMEOUT_MS`] (`5_000` ms).
-    pub detach_lock_timeout_ms: u64,
+    /// [`DETACH_STATEMENT_TIMEOUT_MICROS`] (`5_000_000` microseconds).
+    pub detach_lock_timeout_micros: u64,
     /// Minimum age of a full feed leaf's newest sequenced group before drop
     /// eligibility. Defaults to [`FEED_KEEP_DAYS`] (7 days).
     pub feed_keep: Duration,
@@ -86,7 +86,7 @@ pub struct DropOptions {
 impl Default for DropOptions {
     fn default() -> Self {
         Self {
-            detach_lock_timeout_ms: DETACH_STATEMENT_TIMEOUT_MS,
+            detach_lock_timeout_micros: DETACH_STATEMENT_TIMEOUT_MICROS,
             feed_keep: Duration::from_secs(u64::from(FEED_KEEP_DAYS) * 86_400),
             max_ranges_per_pass: None,
             max_feed_leaves_per_pass: None,
@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(close.max_id_skew, Duration::from_secs(300));
 
         let drop = DropOptions::default();
-        assert_eq!(drop.detach_lock_timeout_ms, 5_000);
+        assert_eq!(drop.detach_lock_timeout_micros, 5_000_000);
         assert_eq!(drop.feed_keep, Duration::from_secs(7 * 86_400));
 
         let analyze = AnalyzeOptions::default();

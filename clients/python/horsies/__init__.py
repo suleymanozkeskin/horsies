@@ -6,9 +6,6 @@ Written by tools/gen_init.py from the public names of the v10 stubs. Do not edit
 
 from __future__ import annotations
 
-# The generated catalog repeats public names; a reader of the module tree that lets the last class of a name win
-# must reach it first, so the public classes come after it.
-import horsies._catalog.catalog  # pyright: ignore[reportUnusedImport]
 import horsies._core as _core
 import horsies._outcomes
 from horsies._app import (
@@ -856,6 +853,8 @@ from horsies._runs import (
     StepKind as StepKind,
     StepOpen as StepOpen,
     StepRecordedEvent as StepRecordedEvent,
+    StepReleased as StepReleased,
+    StepSkipped as StepSkipped,
     StepState as StepState,
     StepStateCode as StepStateCode,
     StopCause as StopCause,
@@ -1606,6 +1605,8 @@ __all__ = [
     'StepOutcome',
     'StepReadOutcome',
     'StepRecordedEvent',
+    'StepReleased',
+    'StepSkipped',
     'StepState',
     'StepStateCode',
     'StepsReadOutcome',

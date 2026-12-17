@@ -479,7 +479,7 @@ fn the_v9_database_settings_give_the_pool_config_of_their_values() {
     assert_eq!(config.pool_size, 7);
     assert_eq!(
         config.pool_timeout,
-        crate::manifest::WholeMilliseconds::from_secs(12)
+        crate::manifest::WholeMicroseconds::from_secs(12)
     );
     assert_eq!(
         config.pool_recycle,
@@ -488,7 +488,7 @@ fn the_v9_database_settings_give_the_pool_config_of_their_values() {
     assert_eq!(
         config.tcp_user_timeout,
         crate::core::config::socket::input::TcpUserTimeoutConfig::After {
-            milliseconds: 15_000
+            microseconds: 15_000_000
         }
     );
     assert_eq!(
@@ -501,40 +501,44 @@ fn the_v9_database_settings_give_the_pool_config_of_their_values() {
 }
 
 #[test]
-fn subsecond_database_durations_keep_their_milliseconds_end_to_end() {
+fn database_durations_with_a_part_below_one_millisecond_keep_their_microseconds_end_to_end() {
     let settings = DatabaseSettings {
-        acquire_timeout: Duration::from_millis(500),
-        recycle_after: Duration::from_millis(1_500),
-        tcp_user_timeout: Duration::from_millis(250),
+        acquire_timeout: Duration::from_micros(500),
+        recycle_after: Duration::from_micros(1_500),
+        tcp_user_timeout: Duration::from_micros(250),
         ..v9_database()
     };
-    let inputs = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("500 ms is valid");
+    let inputs = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("500 us is valid");
     let config = inputs.config();
     assert_eq!(
         config.pool_timeout.as_duration(),
-        Duration::from_millis(500)
+        Duration::from_micros(500)
     );
     assert_eq!(
         config.pool_recycle,
-        crate::manifest::PoolRecycle::after_millis(1_500)
+        crate::manifest::PoolRecycle::after_micros(1_500)
+    );
+    assert_eq!(
+        config.tcp_user_timeout,
+        crate::core::config::socket::input::TcpUserTimeoutConfig::After { microseconds: 250 }
     );
     let plan = crate::broker::pools::main_pool_plan(config, PoolProfile::Producer)
         .expect("pool plan builds");
-    assert_eq!(plan.checkout_wait, Duration::from_millis(500));
+    assert_eq!(plan.checkout_wait, Duration::from_micros(500));
     assert_eq!(
         plan.max_age,
-        crate::db::ConnectionAge::ReplaceAfter(Duration::from_millis(1_500))
+        crate::db::ConnectionAge::ReplaceAfter(Duration::from_micros(1_500))
     );
 }
 
 #[test]
-fn a_database_length_with_a_part_below_its_unit_is_refused_with_its_field() {
+fn a_database_length_with_a_part_below_one_microsecond_is_refused_with_its_field() {
     let settings = DatabaseSettings {
-        acquire_timeout: Duration::from_micros(500),
+        acquire_timeout: Duration::from_nanos(500),
         ..v9_database()
     };
     let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
-        .expect_err("a fraction of a millisecond is refused");
+        .expect_err("a fraction of a microsecond is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Duration {
@@ -545,18 +549,18 @@ fn a_database_length_with_a_part_below_its_unit_is_refused_with_its_field() {
 }
 
 #[test]
-fn a_database_length_above_32_bits_of_its_unit_is_refused_with_its_field() {
+fn a_database_length_above_64_bits_of_microseconds_is_refused_with_its_field() {
     let settings = DatabaseSettings {
-        tcp_user_timeout: Duration::from_millis(u64::from(u32::MAX) + 1),
+        tcp_user_timeout: Duration::from_secs(u64::MAX),
         ..v9_database()
     };
     let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
-        .expect_err("the milliseconds do not fit 32 bits");
+        .expect_err("the microseconds do not fit 64 bits");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Duration {
             field: DatabaseDurationField::TcpUserTimeout,
             cause: DurationSettingRefused::AboveMaximum { maximum },
-        } if maximum == u64::from(u32::MAX)
+        } if maximum == u64::MAX
     ));
 }

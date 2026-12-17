@@ -1065,15 +1065,12 @@ class StepOpen:
 @final
 @dataclass(frozen=True)
 class StepEnded:
-    """A step that ended, with its end."""
+    """A step whose run ended, with its end (`run` is `None` for a step with no run of its own, such as a sleep)."""
 
     number: int
     node: str | None
     kind: StepKind
-    state: Literal[
-        StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.SKIPPED, StepStateCode.CANCELLED,
-        StepStateCode.RELEASED,
-    ]
+    state: Literal[StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.CANCELLED]
     run: TaskRunId | WorkflowRunId | None
     recorded_at: datetime
     end: RunEndKind
@@ -1083,8 +1080,42 @@ class StepEnded:
         return f'ENDED {self.state.value} {self.end.value}'
 
 
-type StepFacts = StepOpen | StepEnded
-"""One step of a workflow run: open, or ended."""
+@final
+@dataclass(frozen=True)
+class StepSkipped:
+    """A step that never ran: it has no run and no end."""
+
+    number: int
+    node: str | None
+    kind: StepKind
+    state: Literal[StepStateCode.SKIPPED]
+    recorded_at: datetime
+
+    def __str__(self) -> str:
+        """The text form: `SKIPPED`."""
+        return self.state.value
+
+
+@final
+@dataclass(frozen=True)
+class StepReleased:
+    """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
+
+    number: int
+    node: str | None
+    kind: StepKind
+    state: Literal[StepStateCode.RELEASED]
+    child: WorkflowRunId
+    recorded_at: datetime
+    released_at: datetime
+
+    def __str__(self) -> str:
+        """The text form: `RELEASED`."""
+        return self.state.value
+
+
+type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
+"""One step of a workflow run: open, ended, skipped or released."""
 
 type TaskStepReadEnd = (
     NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]]

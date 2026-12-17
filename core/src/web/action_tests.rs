@@ -71,7 +71,7 @@ fn state_with_one_try(url: &str) -> WebState {
         AppDatabasesManifest::try_from(std::collections::BTreeMap::new())
             .expect("no app database is a valid set"),
         crate::client::FaultSeam::Production,
-        crate::client::GiveUpAfter::from_millis(0),
+        crate::client::GiveUpAfter::from_micros(0),
     );
     WebState {
         client: Arc::new(client),
@@ -723,6 +723,7 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
         CallName::CancelRun,
         BoundedRunIds::new(vec![]).expect("empty run ids"),
         LostCallText::new("{}".to_owned()).expect("lost call text"),
+        crate::operations::LostCallKeying::Unkeyed,
     );
     let cases = [
         (

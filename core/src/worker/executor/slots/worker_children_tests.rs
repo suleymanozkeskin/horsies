@@ -128,8 +128,8 @@ async fn the_children_of_a_profile_start_one_process_each_and_end_at_the_stop() 
     ));
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2},
-        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
     }));
     let children = start(&profile, command, &spawner);
 
@@ -198,16 +198,18 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2},
-        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
     }));
     let isolated = task(1, ExecutionMode::Isolated);
     let shared_async = ClaimedTask {
-        options: read_stored_options(Some(r#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#)),
+        options: read_stored_options(Some(
+            r#"{"timeout_micros": 5000000, "cancel_grace_micros": 500000}"#,
+        )),
         ..task(2, ExecutionMode::SharedAsync)
     };
     let shared_thread = ClaimedTask {
-        options: read_stored_options(Some(r#"{"timeout_ms": 5000}"#)),
+        options: read_stored_options(Some(r#"{"timeout_micros": 5000000}"#)),
         ..task(3, ExecutionMode::SharedThread)
     };
     let answers = [
@@ -244,7 +246,7 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
 async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
-        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
     }));
     let children = start(&profile, idle_child_of_any_kind(), &spawner);
 
@@ -270,11 +272,13 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
-        "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 2}
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
     }));
     let isolated = task(1, ExecutionMode::Isolated);
     let shared_async = ClaimedTask {
-        options: read_stored_options(Some(r#"{"timeout_ms": 60000, "cancel_grace_ms": 500}"#)),
+        options: read_stored_options(Some(
+            r#"{"timeout_micros": 60000000, "cancel_grace_micros": 500000}"#,
+        )),
         ..task(2, ExecutionMode::SharedAsync)
     };
     let script = format!(

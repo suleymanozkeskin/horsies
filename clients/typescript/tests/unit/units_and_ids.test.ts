@@ -27,9 +27,8 @@ import {
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
 import {
   durationFromMicros,
-  durationFromMs,
   durationToMicros,
-  durationToMs,
+  DurationNotWholeMicroseconds,
 } from "../../horsies/src/v9/units.ts";
 
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
@@ -67,10 +66,27 @@ describe("Duration unit constructors and validation", () => {
     assert.equal(day.milliseconds, 604_800_000);
     assert.ok(Object.isFrozen(sec));
 
-    assert.equal(durationToMs(sec), 5_000);
     assert.equal(durationToMicros(sec), 5_000_000);
-    assert.equal(durationFromMs(42).milliseconds, 42);
-    assert.equal(durationFromMicros(42_999).milliseconds, 42);
+    assert.equal(durationFromMicros(42_999).milliseconds, 42.999);
+    assert.equal(durationToMicros(durationFromMicros(42_999)), 42_999);
+  });
+
+  it("holds a length with a part below one millisecond as whole microseconds", () => {
+    assert.equal(durationToMicros(Duration.milliseconds(1.5)), 1_500);
+    assert.equal(durationToMicros(Duration.milliseconds(0.1)), 100);
+    assert.equal(Duration.milliseconds(1.5).milliseconds, 1.5);
+  });
+
+  it("answers a part below one microsecond with DURATION_NOT_WHOLE_MICROSECONDS, not a RangeError", () => {
+    const fine = Duration.milliseconds(0.0005);
+
+    assert.throws(
+      () => durationToMicros(fine),
+      (error: Error) =>
+        error instanceof DurationNotWholeMicroseconds &&
+        error.code === "DURATION_NOT_WHOLE_MICROSECONDS" &&
+        !(error instanceof RangeError),
+    );
   });
 
   it("rejects non-finite values with RangeError", () => {
@@ -83,15 +99,14 @@ describe("Duration unit constructors and validation", () => {
     }
   });
 
-  it("rejects non-integer millisecond values with RangeError", () => {
-    assert.throws(() => Duration.milliseconds(1.5), RangeError);
-    assert.throws(() => Duration.milliseconds(-0.25), RangeError);
-    assert.throws(() => Duration.seconds(0.0005), RangeError);
+  it("builds a length with a part below one microsecond without a RangeError", () => {
+    assert.doesNotThrow(() => Duration.milliseconds(-0.0005));
+    assert.doesNotThrow(() => Duration.seconds(0.0000005));
   });
 
-  it("rejects values outside safe integer millisecond range with RangeError", () => {
-    assert.throws(() => Duration.milliseconds(Number.MAX_SAFE_INTEGER + 1), RangeError);
-    assert.throws(() => Duration.milliseconds(-(Number.MAX_SAFE_INTEGER + 1)), RangeError);
+  it("rejects values outside safe integer microsecond range with RangeError", () => {
+    assert.throws(() => Duration.milliseconds(Number.MAX_SAFE_INTEGER), RangeError);
+    assert.throws(() => Duration.milliseconds(-Number.MAX_SAFE_INTEGER), RangeError);
     assert.throws(() => Duration.days(1e12), RangeError);
   });
 

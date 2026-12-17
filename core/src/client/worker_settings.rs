@@ -92,7 +92,7 @@ pub struct SharedProcessSettings {
     pub count: u32,
     pub seats_per_process: u32,
     /// The longest time a draining child process runs before the worker
-    /// kills it: whole milliseconds.
+    /// kills it: whole microseconds.
     pub max_drain_time: Duration,
     /// Connections of each child process for database steps (0: none).
     pub database_step_connections: u32,
@@ -122,7 +122,7 @@ pub enum WorkflowPolicySettings {
     /// The worker has no workflow policy: an app with workflows is refused
     /// by the check (`WORKFLOW_POLICY_MISSING`).
     NoPolicy,
-    /// v9 `WorkflowPolicy`. Each length is whole milliseconds.
+    /// v9 `WorkflowPolicy`. Each length is whole microseconds.
     Policy {
         wake_up_crash_limit: u32,
         wake_up_time_limit: Duration,
@@ -233,7 +233,7 @@ pub struct ChildLaunchSettings {
 }
 
 /// The v9 `Worker` of a client, with the queues that it serves and how its
-/// child processes start. Each length of time is whole milliseconds.
+/// child processes start. Each length of time is whole microseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSettings {
     /// The name of the worker profile (v9 `Worker(name)`).

@@ -18,6 +18,7 @@ from horsies._outcome_support import (
     track_if_failed,
     UnhandledFailedOutcome,
     BodyEndClean,
+    FailedOutcomeReturned,
 )
 
 
@@ -90,7 +91,7 @@ def _tracked_declared_error() -> tuple[tuple[object, object], object]:
 def test_a_declared_error_that_nobody_looked_at_ends_the_body_as_unhandled() -> None:
     (ledger, token), _error = _tracked_declared_error()  # type: ignore[misc]
     try:
-        assert judge_body_end(None, ledger) == UnhandledFailedOutcome(calls=('RUN_STEP',))
+        assert judge_body_end(None, ledger) == UnhandledFailedOutcome(call='RUN_STEP', outcome_type='_Declined')
     finally:
         end_ledger(token)
 
@@ -222,5 +223,46 @@ def test_a_look_at_any_time_before_the_body_ends_counts_also_after_the_outcome_w
                 case _:
                     pytest.fail('the class pattern did not match')
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
+def test_the_first_outcome_that_nobody_looked_at_is_named_with_its_call_and_class() -> None:
+    ledger, token = begin_ledger()
+    try:
+        first = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
+        _ = track_failed_outcome(first, 'WAIT')
+        _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'RUN_STEP')  # type: ignore[arg-type]
+        assert judge_body_end(None, ledger) == UnhandledFailedOutcome(call='WAIT', outcome_type='NotCompleted')
+    finally:
+        end_ledger(token)
+
+
+def test_a_returned_failed_outcome_ends_as_returned_with_its_call_class_and_reason_code() -> None:
+    from horsies import CallName, ReasonSubject, RunNotFound
+
+    ledger, token = begin_ledger()
+    try:
+        reason = RunNotFound(subject=ReasonSubject(call=CallName.WAIT, target=None), detail='no such run')
+        returned = horsies.NotRead(reason)
+        _ = track_failed_outcome(returned, 'WAIT')
+        assert judge_body_end(returned, ledger) == FailedOutcomeReturned(
+            call='WAIT', outcome_type='NotRead', reason_code='RUN_NOT_FOUND'
+        )
+    finally:
+        end_ledger(token)
+
+
+def test_the_end_of_a_task_body_names_the_core_end_kinds() -> None:
+    from horsies.core.compile import _encode_task_end  # pyright: ignore[reportPrivateUsage]
+
+    ledger, token = begin_ledger()
+    try:
+        _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'WAIT')  # type: ignore[arg-type]
+        assert _encode_task_end(None, ledger) == {
+            'kind': 'UNHANDLED_FAILED_OUTCOME',
+            'call': 'WAIT',
+            'outcome': 'NotCompleted',
+        }
     finally:
         end_ledger(token)

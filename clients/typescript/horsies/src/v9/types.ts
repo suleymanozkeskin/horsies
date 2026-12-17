@@ -479,11 +479,6 @@ export interface RunAlreadyEnded extends FlatRefusal<"RUN_ALREADY_ENDED", "NEVER
 /** The run is ending; it will never read this signal. */
 export interface SignalRefusedWorkflowRunEnding extends FlatRefusal<"SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"> {}
 
-/** The run has ended. `runKey` is its idempotency key (absent: it had none; `ValueErased`: its codec key was destroyed). */
-export interface SignalRefusedWorkflowRunEnded extends FlatRefusal<"SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", "NEVER"> {
-  readonly runKey?: string | ValueErased | undefined;
-}
-
 /** This attempt no longer holds its task run; its write is refused. Stop the body. */
 export interface AttemptLostClaim extends FlatRefusal<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
 
@@ -669,7 +664,7 @@ export type Refusal =
   | RunDroppedByRetention
   | RunAlreadyEnded
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | AttemptLostClaim
   | OutputAfterLimit
   | InlineStepHasNoOutput
@@ -852,7 +847,9 @@ export type BuiltInCode =
   | "STEP_INPUT_REFUSED"
   | "RUN_LIMIT_FULL"
   | "CHILD_DEPTH_LIMIT_REACHED"
-  | "SIGNAL_WAIT_TIMED_OUT";
+  | "SIGNAL_WAIT_TIMED_OUT"
+  | "UNHANDLED_FAILED_OUTCOME"
+  | "FAILED_OUTCOME_RETURNED";
 
 /** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
@@ -2286,7 +2283,7 @@ export interface TaskDeclaration<I, O, X extends AnyErrorDefinition> {
   readonly name: string;
   readonly signature: Signature<I, O, X>;
   readonly execution: Execution;
-  /** 1 s to 49.7 days, whole milliseconds. */
+  /** 1 s to 49.7 days, whole microseconds. */
   readonly timeout: Duration;
   readonly retry: Retry<NoInfer<X>>;
   readonly retention: Retention;
@@ -2520,7 +2517,7 @@ type SignalRepeatRefusal =
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | SignalBufferFull
   | SignalDedupKeyConflict;
 
@@ -2882,7 +2879,7 @@ type RecordedSignalRefusal =
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | SignalBufferFull
   | SignalDedupKeyConflict
   | InvalidCall;
@@ -3658,7 +3655,7 @@ type SignalApplyRefusal =
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | SignalBufferFull
   | SignalDedupKeyConflict
   | ValueErased;

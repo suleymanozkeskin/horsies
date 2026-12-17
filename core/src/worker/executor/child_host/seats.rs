@@ -118,17 +118,18 @@ use super::run_work::{
 use super::shared_wake_ups::{SeatStart, SeatWakeUpHosts, SharedSeatKind};
 use super::wake_up_seat::{serve_isolated_wake_up, WakeUpServed};
 use crate::client::AttemptHandle;
+use crate::core::length::micros_of_millis;
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
 use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
-    AttemptOccupant, BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMs, CancelRunCause,
+    AttemptOccupant, BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMicros, CancelRunCause,
     CancelTarget, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber,
     FailureDetail, IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame,
     LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork,
     ParentFrame, ResultFrame, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
     SharedResultFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal, TaskInputText,
-    TaskTimeoutMs, LOOP_BLOCK_LIMIT,
+    TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
 };
 use crate::worker::executor::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
@@ -1041,8 +1042,8 @@ pub(super) fn end_seat_run_blocking<C: Clone>(
 /// The work of a seat of a shared async child.
 pub(super) enum AsyncSeatWork {
     Task {
-        timeout: TaskTimeoutMs,
-        grace: CancelGraceMs,
+        timeout: TaskTimeoutMicros,
+        grace: CancelGraceMicros,
     },
     Refusal(StoredOptionsRefusal),
 }
@@ -1137,11 +1138,11 @@ pub(super) async fn serve_shared_async(
         };
         let work = match run.work.clone() {
             SharedWork::AsyncTask {
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
             } => AsyncSeatWork::Task {
-                timeout: timeout_ms,
-                grace: cancel_grace_ms,
+                timeout: timeout_micros,
+                grace: cancel_grace_micros,
             },
             SharedWork::Refusal(refusal) => AsyncSeatWork::Refusal(refusal),
             SharedWork::ThreadTask { .. } => return TaskServeEnd::BadParentFrame,
@@ -1309,8 +1310,8 @@ struct SeatBody<'a> {
 /// The deadline and the cancel grace of a shared async run.
 #[derive(Debug, Clone, Copy)]
 struct SeatLimits {
-    timeout: TaskTimeoutMs,
-    grace: CancelGraceMs,
+    timeout: TaskTimeoutMicros,
+    grace: CancelGraceMicros,
 }
 
 /// A cancel came after the start write and before the body started: the
@@ -1369,7 +1370,7 @@ async fn async_body(
     });
     let body = async_body_in(task, input, open.span(), calls);
     let mut handle = scope.spawn_body(&facts.task_name, body);
-    let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
+    let deadline = tokio::time::sleep(Duration::from_micros(timeout.get()));
     tokio::pin!(deadline);
     let cancel = scope.cancel_signal();
     let mut progress = AsyncProgress::new(run_ref, cancel.clone());
@@ -1476,13 +1477,13 @@ async fn after_return(
     run_ref: RunRef,
     scope: &RunScope,
     end: RunEnd,
-    grace: CancelGraceMs,
+    grace: CancelGraceMicros,
     started_at: DateTime<Utc>,
 ) -> (SeatEnd, PostBodyCheck) {
     if let Alive::Nothing = scope.close_when_idle() {
         return (SeatEnd::Finished(end), PostBodyCheck::CheckCore);
     }
-    let grace = Duration::from_millis(grace.get());
+    let grace = Duration::from_micros(grace.get());
     if scope.wait_idle_then_close(grace).await == WorkWait::Done {
         return (SeatEnd::Finished(end), PostBodyCheck::CheckCore);
     }
@@ -1521,7 +1522,7 @@ async fn stop_after_cancel(
     context: &HostContext,
     run_ref: RunRef,
     scope: &RunScope,
-    grace: CancelGraceMs,
+    grace: CancelGraceMicros,
 ) -> (SeatEnd, PostBodyCheck) {
     context.writer.send(ChildFrame::CancelFired(run_ref)).await;
     stop_after_signal(context, run_ref, scope, grace).await;
@@ -1538,9 +1539,9 @@ async fn stop_after_signal(
     context: &HostContext,
     run_ref: RunRef,
     scope: &RunScope,
-    grace: CancelGraceMs,
+    grace: CancelGraceMicros,
 ) {
-    let grace = Duration::from_millis(grace.get());
+    let grace = Duration::from_micros(grace.get());
     if scope.wait_idle_then_close(grace).await == WorkWait::Done {
         return;
     }
@@ -1661,7 +1662,7 @@ impl PollWatch {
         };
         ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit,
-            blocked_ms,
+            blocked_micros: micros_of_millis(blocked_ms),
             location: BlockedWhere::cut(HOST_LOOP_LOCATION),
         })
     }
@@ -1733,7 +1734,7 @@ impl PollWatch {
                 };
                 frames.push(ChildFrame::LoopBlocked(LoopBlockedFrame {
                     culprit,
-                    blocked_ms,
+                    blocked_micros: micros_of_millis(blocked_ms),
                     location,
                 }));
             }
@@ -1781,7 +1782,7 @@ impl TimedBodies for PollWatch {
 
 /// The work of a seat of a shared thread child.
 enum ThreadSeatWork {
-    Task { timeout: TaskTimeoutMs },
+    Task { timeout: TaskTimeoutMicros },
     Refusal(StoredOptionsRefusal),
 }
 
@@ -1899,8 +1900,8 @@ pub(super) async fn serve_shared_thread(
             ) => return TaskServeEnd::BadParentFrame,
         };
         let work = match run.work.clone() {
-            SharedWork::ThreadTask { timeout_ms } => ThreadSeatWork::Task {
-                timeout: timeout_ms,
+            SharedWork::ThreadTask { timeout_micros } => ThreadSeatWork::Task {
+                timeout: timeout_micros,
             },
             SharedWork::Refusal(refusal) => ThreadSeatWork::Refusal(refusal),
             SharedWork::AsyncTask { .. } => return TaskServeEnd::BadParentFrame,
@@ -2354,7 +2355,7 @@ struct ThreadBody<'a> {
     facts: &'a RunFacts,
     input: &'a TaskInputText,
     span: SpanSource<'a>,
-    timeout: TaskTimeoutMs,
+    timeout: TaskTimeoutMicros,
 }
 
 /// The body of a shared thread run on the seat thread, inside the span of
@@ -2396,7 +2397,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
     let timer_signal = cancel.signal.clone();
     let writer = context.writer.clone();
     let timer = runtime.spawn(async move {
-        tokio::time::sleep(Duration::from_millis(timeout.get())).await;
+        tokio::time::sleep(Duration::from_micros(timeout.get())).await;
         match timer_gate.fire_deadline() {
             DeadlineFire::Won => {
                 #[cfg(test)]

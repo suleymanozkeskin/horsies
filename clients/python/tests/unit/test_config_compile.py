@@ -143,7 +143,7 @@ def _compile_cfg(
     [
         pytest.param(RelayWake.listen_on_database_url(), {'kind': 'LISTEN_ON_DATABASE_URL'}, id='relay_wake_listen_db'),
         pytest.param(RelayWake.listen_on_session_url(_SESSION_URL), {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': _SESSION_URL}, id='relay_wake_listen_session'),
-        pytest.param(RelayWake.poll(timedelta(milliseconds=500)), {'kind': 'POLL', 'every_ms': 500}, id='relay_wake_poll'),
+        pytest.param(RelayWake.poll(timedelta(milliseconds=500)), {'kind': 'POLL', 'every_micros': 500_000}, id='relay_wake_poll'),
     ],
 )
 def test_compile_app_database_relay_wake_modes(wake: RelayWake, expected: dict[str, object]) -> None:

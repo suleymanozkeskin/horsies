@@ -49,6 +49,7 @@ use crate::core::history::purge::tree_sql::{
 use crate::core::history::purge::trees::{
     pack_batches, BatchLimits, DeleteUnit, TaskMember, TreeMembers, WorkflowMember,
 };
+use crate::core::length::postgres_millis_setting;
 use crate::db::{IsolationLevel, ParameterType, Transaction};
 
 const ROOT_PAGE: &str = "purge_read_root_page";
@@ -488,7 +489,7 @@ pub(super) async fn set_statement_timeout(
     job: RangeJob<'_>,
     deadline: crate::db::WorkDeadline,
 ) -> Result<(), HistoryError> {
-    let timeout = format!("{}ms", job.options.batch_statement_timeout.as_millis());
+    let timeout = postgres_millis_setting(job.options.batch_statement_timeout);
     let _rows = query_unnamed_in(
         tx,
         job.log,

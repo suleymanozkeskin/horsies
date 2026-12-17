@@ -25,6 +25,9 @@ use crate::refusal::{
     RefusalOf,
 };
 
+/// The answer of a progress write that failed or lost its reply: nothing.
+pub(super) fn acknowledged() {}
+
 /// The defect of a broken invariant of `call`.
 pub(super) fn contract_defect(call: CallName, what: ContractDefect) -> Failure {
     Failure::Defect(HorsiesDefect {

@@ -76,10 +76,6 @@ def _td_us(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
-def _td_ms(td: timedelta) -> int:
-    return _td_us(td) // 1_000
-
-
 def _td_days(td: timedelta) -> int:
     return int(td.total_seconds() // 86_400)
 
@@ -276,8 +272,8 @@ def compile_app_definitions(
                     'queue_name': t._execution.queue.name,
                     'execution_mode': t._execution.kind.value,
                     'run_limit': _run_limit_binding(t._run_limit),
-                    'timeout_ms': _td_ms(t._timeout),
-                    'cancel_grace_ms': None if t._execution._cancel_grace is None else _td_ms(t._execution._cancel_grace),
+                    'timeout_micros': _td_us(t._timeout),
+                    'cancel_grace_micros': None if t._execution._cancel_grace is None else _td_us(t._execution._cancel_grace),
                     'retry': _retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
@@ -298,7 +294,7 @@ def compile_app_definitions(
                 {
                     'kind': 'DATABASE_STEP',
                     'name': t.name,
-                    'timeout_ms': _td_ms(t._timeout),
+                    'timeout_micros': _td_us(t._timeout),
                     'retry': _retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [],
@@ -507,19 +503,18 @@ def wrap_database_step_body(
 
 
 def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
-    """The end of a task body: the result, or the failure of a failed outcome that the body left unlooked at or returned.
-
-    WAITS FOR the core package that gives the end codes `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED`: the
-    bridge has no kind for them yet, so the body ends `UNHANDLED` with a message that names the intended code.
-    """
+    """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
+    unlooked at (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`)."""
     match judge_body_end(res, ledger):
-        case UnhandledFailedOutcome(calls=calls):
+        case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
+            return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
+        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
             return {
-                'kind': 'UNHANDLED',
-                'message': f'UNHANDLED_FAILED_OUTCOME: a failed outcome of {", ".join(calls)} was never looked at',
+                'kind': 'FAILED_OUTCOME_RETURNED',
+                'call': call,
+                'outcome': outcome_type,
+                'reason_code': reason_code,
             }
-        case FailedOutcomeReturned(outcome_type=outcome_type):
-            return {'kind': 'UNHANDLED', 'message': f'FAILED_OUTCOME_RETURNED: the body returned a {outcome_type}'}
         case BodyEndClean():
             return _encode_task_result(res)
 
@@ -698,7 +693,7 @@ def compile_client_config(
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:
-            rw_dict = {'kind': 'POLL', 'every_ms': _td_ms(rw._every) if rw._every is not None else 100}
+            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every) if rw._every is not None else 100_000}
         app_dbs[adb._name] = {
             'kind': 'SEPARATE',
             'url': adb._url,
@@ -772,7 +767,7 @@ def compile_client_config(
         'scheduler': sched_dict,
         'telemetry': tel_dict,
         'sends_and_starts_allowed': not refuse_sends_and_starts,
-        'give_up_after_ms': None if give_up_after is None else _td_ms(give_up_after),
+        'give_up_after_micros': None if give_up_after is None else _td_us(give_up_after),
     }
 
 
@@ -981,14 +976,13 @@ def config_problem_of_client_only(problem: ClientOnlyProblem) -> ConfigProblem:
     )
 
 
-GIVE_UP_AFTER_MAXIMUM_MILLISECONDS: Final[int] = 4_294_967_295
-"""The most that the core stores for `give_up_after`: whole milliseconds that fit 32 bits (`GiveUpAfter::new`)."""
+GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
+"""The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
 
 
 def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:
-    """A `VALUE_OUT_OF_BOUND` problem when `give_up_after` is negative, has a part below a millisecond or is above
-    `GIVE_UP_AFTER_MAXIMUM_MILLISECONDS`. Zero is allowed: it means one try (the meaning of the core). `None` is the
-    default of the core. Pure."""
+    """A `VALUE_OUT_OF_BOUND` problem when `give_up_after` is negative or above `GIVE_UP_AFTER_MAXIMUM_MICROSECONDS`.
+    Zero is allowed: it means one try (the meaning of the core). `None` is the default of the core. Pure."""
     from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
 
     if give_up_after is None:
@@ -997,10 +991,8 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
     detail: str
     if microseconds < 0:
         detail = f'give_up_after is {give_up_after}; the least is 0 (one try)'
-    elif microseconds % 1_000 != 0:
-        detail = f'give_up_after is {give_up_after}; it takes whole milliseconds'
-    elif microseconds // 1_000 > GIVE_UP_AFTER_MAXIMUM_MILLISECONDS:
-        detail = f'give_up_after is {give_up_after}; the most is {GIVE_UP_AFTER_MAXIMUM_MILLISECONDS} milliseconds'
+    elif microseconds > GIVE_UP_AFTER_MAXIMUM_MICROSECONDS:
+        detail = f'give_up_after is {give_up_after}; the most is {GIVE_UP_AFTER_MAXIMUM_MICROSECONDS} microseconds'
     else:
         return None
     return PublicConfigProblem(

@@ -6,7 +6,7 @@ import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
-import { durationToMicros, durationToMs } from "./units.ts";
+import { durationToMicros } from "./units.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -54,7 +54,7 @@ function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number
 }
 
 function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number): number {
-  const secs = value !== undefined ? Math.trunc(durationToMs(value) / 1_000) : defaultSeconds;
+  const secs = value !== undefined ? Math.trunc(durationToMicros(value) / US_PER_SECOND) : defaultSeconds;
 
   return Math.max(1, Math.trunc(secs / SECONDS_PER_DAY));
 }
@@ -320,14 +320,14 @@ export function serializeDefinitions(
         errorCodes.add(code);
       }
 
-      const cancelGraceMs =
+      const cancelGraceMicros =
         def._execution._mode === "ISOLATED"
           ? def._execution._onStopRequest === "KILL_AFTER_GRACE" &&
             def._execution._grace !== undefined
-            ? durationToMs(def._execution._grace)
+            ? durationToMicros(def._execution._grace)
             : null
           : def._execution._mode === "SHARED_ASYNC" && def._execution._grace !== undefined
-            ? durationToMs(def._execution._grace)
+            ? durationToMicros(def._execution._grace)
             : null;
 
       tasksDto.push({
@@ -336,8 +336,8 @@ export function serializeDefinitions(
         queue_name: def._execution._queue.name,
         execution_mode: def._execution._mode,
         run_limit: serializeRunLimitBinding(def._runLimit),
-        timeout_ms: durationToMs(def._timeout),
-        cancel_grace_ms: cancelGraceMs,
+        timeout_micros: durationToMicros(def._timeout),
+        cancel_grace_micros: cancelGraceMicros,
         retry: serializeRetry(def._retry),
         published_value_names: def._published.map((p) => p.name),
       });
@@ -376,8 +376,8 @@ export function serializeDefinitions(
       queue_name: null,
       execution_mode: null,
       run_limit: null,
-      timeout_ms: durationToMs(def._timeout),
-      cancel_grace_ms: null,
+      timeout_micros: durationToMicros(def._timeout),
+      cancel_grace_micros: null,
       retry: serializeRetry(def._retry),
       published_value_names: [],
     });
@@ -804,7 +804,7 @@ export function serializeClientConfig(
           ? { kind: "LISTEN_ON_DATABASE_URL" }
           : entry.relayWake.kind === "LISTEN_ON_SESSION_URL"
             ? { kind: "LISTEN_ON_SESSION_URL", session_url: entry.relayWake.url }
-            : { kind: "POLL", every_ms: durationToMs(entry.relayWake.every) };
+            : { kind: "POLL", every_micros: durationToMicros(entry.relayWake.every) };
 
       appDatabases[entry.name] = {
         kind: "SEPARATE",

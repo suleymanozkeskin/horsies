@@ -17,7 +17,7 @@ from horsies._catalog.catalog import CrashPoint as CrashPoint
 from horsies._context import AsyncAttempt
 from horsies._definitions import DatabaseStepTask, Definitions, Error, Task
 from horsies._outcomes import Err, Ok, TaskResult
-from horsies._reasons import CallName, DeployError, InvalidCall, StepLimitReached, TransientError
+from horsies._reasons import CallName, DeployError, HorsiesDefect, InvalidCall, StepLimitReached, TransientError
 from horsies.core.compile import (
     compile_test_runtime_inputs,
     client_refusal,
@@ -159,6 +159,19 @@ class TestRuntime:
         so the caller sees the committed answer. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one
         is a test-setup defect."""
         self._core.lose_next_reply(call.value)
+
+    def lose_reply_until_give_up(self, call: CallName) -> None:
+        """Commits the next call of `call` and loses the reply of every try until the bound of `give_up_after` passes:
+        the app sees the Maybe outcome of the call (with `LostReply`). `lose_next_reply` loses one reply, which the
+        in-call repair repairs, so the app sees the success. Naming `SERVE`, `PARSE` or `TEST_RUNTIME` is a test-setup
+        defect.
+
+        WAITS FOR the core package C4a: the test runtime of the core has no such arming yet, so the call raises a
+        defect that says so (it never arms a lost reply that the repair would repair)."""
+        raise HorsiesDefect(
+            'test_runtime.lose_reply_until_give_up',
+            f'core fact missing: the test runtime cannot lose every reply of {call.value} until `give_up_after` yet',
+        )
 
     async def step(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
         meta, values = wt.encode_test_step()

@@ -3,35 +3,33 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::error::TaskErrorCode;
-use super::execution::{ExecutionMode, MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
+use super::execution::{ExecutionMode, MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::python_text::python_isoformat_utc;
 
 /// The cancel grace of a `SHARED_ASYNC` task that names none, in
-/// milliseconds (Python `DEFAULT_CANCEL_GRACE_MS`).
-pub const DEFAULT_CANCEL_GRACE_MS: u64 = 1_000;
+/// microseconds: one second.
+pub const DEFAULT_CANCEL_GRACE_MICROS: u64 = 1_000_000;
 
 /// A cancel grace outside its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "cancel_grace_ms must be from {MIN_CANCEL_GRACE_MS} to {MAX_CANCEL_GRACE_MS} ms, got {value}"
+    "cancel_grace_micros must be from {MIN_CANCEL_GRACE_MICROS} to {MAX_CANCEL_GRACE_MICROS} microseconds, got {value}"
 )]
 pub struct CancelGraceOutOfRange {
     pub value: u64,
 }
 
-/// The cancel grace `milliseconds` when it is from [`MIN_CANCEL_GRACE_MS`]
-/// to [`MAX_CANCEL_GRACE_MS`]. A client checks the grace of a task once,
+/// The cancel grace `micros` when it is from [`MIN_CANCEL_GRACE_MICROS`]
+/// to [`MAX_CANCEL_GRACE_MICROS`]. A client checks the grace of a task once,
 /// when it registers or declares the task. Pure.
 ///
 /// Errors: [`CancelGraceOutOfRange`] outside the bounds.
-pub fn check_cancel_grace_ms(milliseconds: u64) -> Result<u64, CancelGraceOutOfRange> {
-    let within = i64::try_from(milliseconds)
-        .is_ok_and(|ms| (MIN_CANCEL_GRACE_MS..=MAX_CANCEL_GRACE_MS).contains(&ms));
+pub fn check_cancel_grace_micros(micros: u64) -> Result<u64, CancelGraceOutOfRange> {
+    let within = i64::try_from(micros)
+        .is_ok_and(|value| (MIN_CANCEL_GRACE_MICROS..=MAX_CANCEL_GRACE_MICROS).contains(&value));
     match within {
-        true => Ok(milliseconds),
-        false => Err(CancelGraceOutOfRange {
-            value: milliseconds,
-        }),
+        true => Ok(micros),
+        false => Err(CancelGraceOutOfRange { value: micros }),
     }
 }
 
@@ -317,7 +315,7 @@ pub struct TaskOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_policy: Option<RetryPolicy>,
 
-    /// Per-task execution time limit in milliseconds (minimum 1000), measured
+    /// Per-task execution time limit in whole microseconds (minimum 1,000,000), measured
     /// around user-code execution. On expiry the task fails with
     /// `OutcomeCode::TaskTimeout`; retry is opt-in by listing `"TASK_TIMEOUT"`
     /// in `retry_for`.
@@ -329,22 +327,22 @@ pub struct TaskOptions {
     ///   worker stops awaiting the thread and finalizes as `TASK_TIMEOUT`, but
     ///   the thread runs to completion and its result is discarded. There is no
     ///   way to forcibly stop synchronous, CPU-bound user code mid-execution
-    ///   inside the process. Use `timeout_ms` on blocking tasks as a
+    ///   inside the process. Use `timeout_micros` on blocking tasks as a
     ///   finalize-deadline, not a guaranteed-stop.
     ///
     /// A `SHARED_ASYNC` or `SHARED_THREAD` task must carry one: a new send
     /// refuses a shared class without it (`check_shared_timeout`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u32>,
+    pub timeout_micros: Option<u64>,
 
     /// How a worker runs the task: in an isolated child (the default), on a
     /// seat of a shared async child, or on a seat of a shared thread child.
     #[serde(default = "isolated")]
     pub execution: ExecutionMode,
 
-    /// The cancel grace of the task in milliseconds, from
-    /// [`MIN_CANCEL_GRACE_MS`] to [`MAX_CANCEL_GRACE_MS`] (Python
-    /// `cancel_grace_ms`):
+    /// The cancel grace of the task in whole microseconds, from
+    /// [`MIN_CANCEL_GRACE_MICROS`] to [`MAX_CANCEL_GRACE_MICROS`] (Python
+    /// `cancel_grace_micros`):
     ///
     /// - `SHARED_ASYNC`: the time from the cancel (at the deadline, or at an
     ///   operator cancel) to the second cancel (Rust: the drop of its
@@ -355,20 +353,20 @@ pub struct TaskOptions {
     /// - `SHARED_THREAD`: the task carries none.
     ///
     /// The client checks the bounds once, when it registers the task
-    /// ([`check_cancel_grace_ms`]). Enqueue refuses a grace on
+    /// ([`check_cancel_grace_micros`]). Enqueue refuses a grace on
     /// `SHARED_THREAD`, a `SHARED_ASYNC` task without one, and a grace
     /// outside the bounds (`stored_execution`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_grace_ms: Option<u64>,
+    pub cancel_grace_micros: Option<u64>,
 }
 
 impl TaskOptions {
     /// What an isolated task does at a stop request, from its stored
-    /// `cancel_grace_ms`: `KillAfterGrace` when a grace is stored,
+    /// `cancel_grace_micros`: `KillAfterGrace` when a grace is stored,
     /// `LeaveToBody` when none is stored. `None` for shared execution modes.
     pub const fn isolated_on_stop_request(&self) -> Option<super::execution::OnStopRequest> {
         match self.execution {
-            ExecutionMode::Isolated => match self.cancel_grace_ms {
+            ExecutionMode::Isolated => match self.cancel_grace_micros {
                 Some(_) => Some(super::execution::OnStopRequest::KillAfterGrace),
                 None => Some(super::execution::OnStopRequest::LeaveToBody),
             },
@@ -384,8 +382,8 @@ impl TaskOptions {
     /// {"retry_policy": {"max_retries": 3, "intervals_micros": [60000000, 300000000, 900000000],
     ///                   "backoff_strategy": "fixed", "jitter_percent": 25,
     ///                   "retry_for": ["STORAGE_ERROR"]},
-    ///  "good_until": null, "timeout_ms": 2000, "execution": "ISOLATED",
-    ///  "cancel_grace_ms": null}
+    ///  "good_until": null, "timeout_micros": 2000000, "execution": "ISOLATED",
+    ///  "cancel_grace_micros": null}
     /// ```
     ///
     /// - `retry_policy` holds the policy with `retry_for` inside it, and
@@ -394,11 +392,11 @@ impl TaskOptions {
     /// - `good_until` is `null`: a task has no deadline of its own. A send
     ///   with a deadline stores [`Self::stored_send_options_text`]; a workflow
     ///   node merges its deadline into this text.
-    /// - `execution` is the class of the task, and `cancel_grace_ms` its
+    /// - `execution` is the class of the task, and `cancel_grace_micros` its
     ///   grace, `null` when it has none. The text holds what the options say:
     ///   a grace on `SHARED_THREAD`, or a `SHARED_ASYNC` task without one, is
     ///   refused at enqueue (`stored_execution`), and a shared class without
-    ///   `timeout_ms` is refused at a new send (`check_shared_timeout`).
+    ///   `timeout_micros` is refused at a new send (`check_shared_timeout`).
     ///
     /// Every task gets the text, as every Python task does: an `ISOLATED`
     /// task with no grace, no retry policy and no timeout stores the text
@@ -438,9 +436,9 @@ impl TaskOptions {
                     .collect(),
             }),
             good_until,
-            timeout_ms: self.timeout_ms,
+            timeout_micros: self.timeout_micros,
             execution: self.execution.as_str(),
-            cancel_grace_ms: self.cancel_grace_ms,
+            cancel_grace_micros: self.cancel_grace_micros,
         };
         // Every field is a plain number, string, bool or list of them, so the
         // encode cannot fail.
@@ -456,14 +454,14 @@ pub struct DatabaseStepOptions {
     pub task_name: String,
     pub retry_for: Option<Vec<TaskErrorCode>>,
     pub retry_policy: Option<RetryPolicy>,
-    pub timeout_ms: u32,
+    pub timeout_micros: u64,
 }
 
 impl DatabaseStepOptions {
     /// The stored `task_options` text of the task: the keys of
     /// [`TaskOptions::stored_options_text`] that a database step has
-    /// (`retry_policy`, `good_until`, `timeout_ms`), with no `execution` and
-    /// no `cancel_grace_ms`. Pure.
+    /// (`retry_policy`, `good_until`, `timeout_micros`), with no `execution` and
+    /// no `cancel_grace_micros`. Pure.
     pub fn stored_options_text(&self) -> String {
         let stored = StoredDatabaseStepOptions {
             retry_policy: self.retry_policy.as_ref().map(|policy| StoredRetryPolicy {
@@ -481,7 +479,7 @@ impl DatabaseStepOptions {
                     .collect(),
             }),
             good_until: None,
-            timeout_ms: self.timeout_ms,
+            timeout_micros: self.timeout_micros,
         };
         // Every field is a plain number, string, bool or list of them, so the
         // encode cannot fail.
@@ -495,7 +493,7 @@ impl DatabaseStepOptions {
 struct StoredDatabaseStepOptions<'a> {
     retry_policy: Option<StoredRetryPolicy<'a>>,
     good_until: Option<String>,
-    timeout_ms: u32,
+    timeout_micros: u64,
 }
 
 /// Python's stored task options, in its key order.
@@ -503,9 +501,9 @@ struct StoredDatabaseStepOptions<'a> {
 struct StoredTaskOptions<'a> {
     retry_policy: Option<StoredRetryPolicy<'a>>,
     good_until: Option<String>,
-    timeout_ms: Option<u32>,
+    timeout_micros: Option<u64>,
     execution: &'static str,
-    cancel_grace_ms: Option<u64>,
+    cancel_grace_micros: Option<u64>,
 }
 
 /// Stored retry policy object inside `task_options`.
@@ -661,9 +659,9 @@ mod tests {
                 )
                 .unwrap(),
             ),
-            timeout_ms: None,
+            timeout_micros: None,
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         };
 
         let json = opts.stored_options_text();
@@ -680,9 +678,9 @@ mod tests {
                     "retry_for": ["STORAGE_ERROR"],
                 },
                 "good_until": null,
-                "timeout_ms": null,
+                "timeout_micros": null,
                 "execution": "ISOLATED",
-                "cancel_grace_ms": null,
+                "cancel_grace_micros": null,
             })
         );
     }
@@ -700,9 +698,9 @@ mod tests {
                 OutcomeCode::TaskTimeout,
             ))]),
             retry_policy: Some(RetryPolicy::exponential(Duration::from_secs(30), 2, 0).unwrap()),
-            timeout_ms: Some(5_000),
+            timeout_micros: Some(5_000_000),
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -739,9 +737,9 @@ mod tests {
                 .with_max_delay(Duration::from_secs(600))
                 .unwrap(),
             ),
-            timeout_ms: Some(2_000),
+            timeout_micros: Some(2_000_000),
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         };
         let json = opts.stored_options_text();
 
@@ -757,8 +755,8 @@ mod tests {
 
     fn options_of(
         execution: ExecutionMode,
-        cancel_grace_ms: Option<u64>,
-        timeout_ms: Option<u32>,
+        cancel_grace_micros: Option<u64>,
+        timeout_micros: Option<u64>,
     ) -> TaskOptions {
         TaskOptions {
             task_name: "my_task".to_owned(),
@@ -766,9 +764,9 @@ mod tests {
             good_until: None,
             retry_for: None,
             retry_policy: None,
-            timeout_ms,
+            timeout_micros,
             execution,
-            cancel_grace_ms,
+            cancel_grace_micros,
         }
     }
 
@@ -788,11 +786,11 @@ mod tests {
         use crate::core::task::execution::stored_execution;
         use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
-        let options = options_of(ExecutionMode::SharedAsync, Some(500), Some(3_000));
+        let options = options_of(ExecutionMode::SharedAsync, Some(500_000), Some(3_000_000));
         let stored = stored_object(&options);
         assert_eq!(stored["execution"], "SHARED_ASYNC");
-        assert_eq!(stored["cancel_grace_ms"], 500);
-        assert_eq!(stored["timeout_ms"], 3_000);
+        assert_eq!(stored["cancel_grace_micros"], 500_000);
+        assert_eq!(stored["timeout_micros"], 3_000_000);
         assert_eq!(
             stored_execution(Some(&stored)),
             Ok(ExecutionMode::SharedAsync)
@@ -816,7 +814,7 @@ mod tests {
 
         let thread = stored_object(&options_of(ExecutionMode::SharedThread, None, None));
         assert_eq!(thread["execution"], "SHARED_THREAD");
-        assert_eq!(thread["cancel_grace_ms"], serde_json::Value::Null);
+        assert_eq!(thread["cancel_grace_micros"], serde_json::Value::Null);
         assert_eq!(
             stored_execution(Some(&thread)),
             Ok(ExecutionMode::SharedThread)
@@ -829,7 +827,7 @@ mod tests {
     fn enqueue_refuses_a_grace_that_does_not_fit_the_class() {
         use crate::core::task::execution::stored_execution;
 
-        let grace = DEFAULT_CANCEL_GRACE_MS;
+        let grace = DEFAULT_CANCEL_GRACE_MICROS;
         let on_thread = stored_object(&options_of(ExecutionMode::SharedThread, Some(grace), None));
         assert!(stored_execution(Some(&on_thread)).is_err());
         let without = stored_object(&options_of(ExecutionMode::SharedAsync, None, Some(1_000)));
@@ -843,10 +841,10 @@ mod tests {
         use crate::core::task::execution::stored_execution;
         use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
-        let options = options_of(ExecutionMode::Isolated, Some(2_000), Some(30_000));
+        let options = options_of(ExecutionMode::Isolated, Some(2_000_000), Some(30_000_000));
         let stored = stored_object(&options);
         assert_eq!(stored["execution"], "ISOLATED");
-        assert_eq!(stored["cancel_grace_ms"], 2_000);
+        assert_eq!(stored["cancel_grace_micros"], 2_000_000);
         assert_eq!(stored_execution(Some(&stored)), Ok(ExecutionMode::Isolated));
 
         let text = options.stored_options_text();
@@ -861,45 +859,51 @@ mod tests {
 
     #[test]
     fn a_cancel_grace_is_above_zero_with_no_maximum_below_the_stored_width() {
-        assert_eq!(check_cancel_grace_ms(1), Ok(1));
-        assert_eq!(check_cancel_grace_ms(10_001), Ok(10_001));
-        assert_eq!(check_cancel_grace_ms(5_184_000_000), Ok(5_184_000_000));
-        assert_eq!(check_cancel_grace_ms(i64::MAX as u64), Ok(i64::MAX as u64));
+        assert_eq!(check_cancel_grace_micros(1), Ok(1));
+        assert_eq!(check_cancel_grace_micros(10_001), Ok(10_001));
+        assert_eq!(check_cancel_grace_micros(5_184_000_000), Ok(5_184_000_000));
         assert_eq!(
-            check_cancel_grace_ms(0),
+            check_cancel_grace_micros(i64::MAX as u64),
+            Ok(i64::MAX as u64)
+        );
+        assert_eq!(
+            check_cancel_grace_micros(0),
             Err(CancelGraceOutOfRange { value: 0 })
         );
         assert_eq!(
-            check_cancel_grace_ms((i64::MAX as u64) + 1),
+            check_cancel_grace_micros((i64::MAX as u64) + 1),
             Err(CancelGraceOutOfRange {
                 value: (i64::MAX as u64) + 1
             })
         );
-        assert_eq!(check_cancel_grace_ms(DEFAULT_CANCEL_GRACE_MS), Ok(1_000));
+        assert_eq!(
+            check_cancel_grace_micros(DEFAULT_CANCEL_GRACE_MICROS),
+            Ok(1_000_000)
+        );
     }
 
     /// serde reads the grace as a plain number, and options with no class
     /// read as `ISOLATED`. The bounds are the check of the registration
-    /// ([`check_cancel_grace_ms`]), not of serde.
+    /// ([`check_cancel_grace_micros`]), not of serde.
     #[test]
     fn serde_reads_the_class_and_the_grace_as_plain_values() {
         let isolated: TaskOptions =
             serde_json::from_str(r#"{"task_name": "t"}"#).expect("the class is optional");
         assert_eq!(isolated.execution, ExecutionMode::Isolated);
-        assert_eq!(isolated.cancel_grace_ms, None);
+        assert_eq!(isolated.cancel_grace_micros, None);
 
         let shared: TaskOptions = serde_json::from_str(
-            r#"{"task_name": "t", "execution": "SHARED_ASYNC", "cancel_grace_ms": 250}"#,
+            r#"{"task_name": "t", "execution": "SHARED_ASYNC", "cancel_grace_micros": 250}"#,
         )
         .expect("a grace inside its bounds");
         assert_eq!(shared.execution, ExecutionMode::SharedAsync);
-        assert_eq!(shared.cancel_grace_ms, Some(250));
+        assert_eq!(shared.cancel_grace_micros, Some(250));
 
         let below: TaskOptions = serde_json::from_str(
-            r#"{"task_name": "t", "execution": "SHARED_ASYNC", "cancel_grace_ms": 50}"#,
+            r#"{"task_name": "t", "execution": "SHARED_ASYNC", "cancel_grace_micros": 50}"#,
         )
         .expect("serde does not check the bounds");
-        assert_eq!(below.cancel_grace_ms, Some(50));
+        assert_eq!(below.cancel_grace_micros, Some(50));
     }
 
     /// Python stores the text for every task: an isolated task with no
@@ -912,19 +916,19 @@ mod tests {
             good_until: None,
             retry_for: None,
             retry_policy: None,
-            timeout_ms: None,
+            timeout_micros: None,
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         };
         assert_eq!(
             opts.stored_options_text(),
-            r#"{"retry_policy":null,"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#
+            r#"{"retry_policy":null,"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#
         );
     }
 
     #[test]
-    fn stored_options_text_emits_timeout_ms_alone() {
-        // timeout_ms must reach the wire even with no retry options set — the
+    fn stored_options_text_emits_timeout_micros_alone() {
+        // timeout_micros must reach the wire even with no retry options set — the
         // bug horsies PR #102 fixed (serializer dropped non-retry fields).
         let opts = TaskOptions {
             task_name: "my_task".to_owned(),
@@ -932,13 +936,37 @@ mod tests {
             good_until: None,
             retry_for: None,
             retry_policy: None,
-            timeout_ms: Some(2000),
+            timeout_micros: Some(2_000_000),
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["timeout_ms"], 2000);
+        assert_eq!(parsed["timeout_micros"], 2_000_000);
+    }
+
+    /// A timeout and a grace with a part below one millisecond are valid
+    /// lengths: the stored text keeps every microsecond, and the dispatch
+    /// reader gives the same length back.
+    #[test]
+    fn a_length_with_a_part_below_one_millisecond_is_stored_and_read_back() {
+        use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
+
+        let options = options_of(ExecutionMode::SharedAsync, Some(1_500), Some(2_000_500));
+        let stored = stored_object(&options);
+        assert_eq!(stored["timeout_micros"], 2_000_500);
+        assert_eq!(stored["cancel_grace_micros"], 1_500);
+        match read_stored_options(Some(&options.stored_options_text())) {
+            StoredOptions::Readable {
+                timeout: crate::worker::retry::StoredTimeout::Limit(limit),
+                cancel_grace: StoredCancelGrace::Grace(grace),
+                ..
+            } => {
+                assert_eq!(limit, std::time::Duration::from_micros(2_000_500));
+                assert_eq!(grace, std::time::Duration::from_micros(1_500));
+            }
+            other => panic!("the dispatch reader refused the stored options: {other:?}"),
+        }
     }
 
     #[test]
@@ -981,9 +1009,9 @@ mod tests {
             good_until: None,
             retry_for: None,
             retry_policy: Some(policy),
-            timeout_ms: None,
+            timeout_micros: None,
             execution: ExecutionMode::Isolated,
-            cancel_grace_ms: None,
+            cancel_grace_micros: None,
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();

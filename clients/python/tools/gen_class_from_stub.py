@@ -23,11 +23,6 @@ class MissingBody(Exception):
     """A member of the stub has no entry in the table of bodies."""
 
 
-IMPLEMENTATION_GUARD = 'if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only'
-"""The line that holds the implementation of an overloaded member: a reader of the class body that lists its direct
-definitions (the parity checker) sees the overloads and not the implementation, which gives `Any`."""
-
-
 def _is_overload(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(isinstance(d, ast.Name) and d.id == 'overload' for d in function.decorator_list)
 
@@ -86,7 +81,7 @@ def _render_member(
         if key not in bodies:
             raise MissingBody(f'{class_name}.{function.name} (implementation of the overloads)')
         implementation = textwrap.dedent(bodies[key]).strip('\n')
-        return out + '\n\n' + IMPLEMENTATION_GUARD + '\n' + textwrap.indent(implementation, '    ')
+        return out + '\n\n' + implementation
     key = (class_name, function.name)
     if key not in bodies:
         raise MissingBody(f'{class_name}.{function.name}')

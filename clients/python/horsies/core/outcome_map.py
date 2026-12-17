@@ -69,16 +69,15 @@ class WriteVerb(Enum):
     FEED_READ = 'FEED_READ'
 
 
-def lost_reply_of(lost: LostWriteWire, *, keyed: bool) -> LostReply:
-    """The reason of a lost reply. `retry` follows the key of the call: a key makes the same call again safe."""
-    retry = RetryCondition.SAME_CALL_AGAIN if keyed else lost.retry
-    match retry:
+def lost_reply_of(lost: LostWriteWire) -> LostReply:
+    """The reason of a lost reply. `retry` is the value that the core gives in `lost_call.keying`."""
+    match lost.retry:
         case RetryCondition.SAME_CALL_AGAIN:
             return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=lost.subject, detail=lost.detail)
         case RetryCondition.ONLY_AS_REPEAT:
             return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=lost.subject, detail=lost.detail)
         case _:
-            raise HorsiesDefect('lost_reply_of', f'a lost reply cannot carry the retry value {retry.value}')
+            raise HorsiesDefect('lost_reply_of', f'a lost reply cannot carry the retry value {lost.retry.value}')
 
 
 def _first[T](values: tuple[T, ...], verb: WriteVerb) -> T:
@@ -151,7 +150,6 @@ def failed_write(
     refusal: WireRefusal,
     verb: WriteVerb,
     *,
-    keyed: bool,
     refs_of: RefsOf | None = None,
     conflict_ref_of: Callable[[TaskRunId | WorkflowRunId], Any] | None = None,
 ) -> Any:
@@ -164,7 +162,7 @@ def failed_write(
         case LostWriteWire() as lost:
             runs = refs_of(lost.new_runs) if refs_of is not None else ()
             return maybe_written(
-                verb, lost_reply_of(lost, keyed=keyed), runs=runs, text=lost.text, decoder=lost.decoder
+                verb, lost_reply_of(lost), runs=runs, text=lost.text, decoder=lost.decoder
             )
         case KeyConflictWire() as conflict:
             if conflict_ref_of is None:

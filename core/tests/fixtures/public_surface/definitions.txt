@@ -10,7 +10,7 @@ use DailySchedule
 use DaySelector
 use DeclaredDatabaseStepOptions
 use DeclaredMaxDelay
-use DeclaredMilliseconds
+use DeclaredMicroseconds
 use DeclaredOptionRefusal
 use DeclaredRetry
 use DeclaredTaskOptions

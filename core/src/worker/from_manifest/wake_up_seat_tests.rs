@@ -54,12 +54,12 @@ const GRAPH_STEP_KINDS: [i16; 4] = [1, 1, 17, 4];
 /// The linger time of the test workers (the recovery default).
 const LINGER: Duration = Duration::from_millis(2_000);
 /// The pause of the step of the linger run that ends within the linger.
-const FAST_STEP_MS: u64 = 1_000;
+const FAST_STEP_MICROS: u64 = 1_000_000;
 /// The pause of the step of the linger run that ends after the linger.
-const SLOW_STEP_MS: u64 = 4_000;
+const SLOW_STEP_MICROS: u64 = 4_000_000;
 /// The pause of the abort-once task before it ends its child: the
 /// wake-up that awaits it lingers on the same child meanwhile.
-const ABORT_AFTER_MS: u64 = 1_000;
+const ABORT_AFTER_MICROS: u64 = 1_000_000;
 
 /// One workflow of a test app: its name, its form, the mode of its
 /// wake-ups, and the targets that its steps may run.
@@ -116,8 +116,10 @@ pub(super) fn app_definitions(
 const fn options_of(mode: ExecutionMode) -> &'static [u8] {
     match mode {
         ExecutionMode::Isolated => b"{}",
-        ExecutionMode::SharedAsync => br#"{"timeout_ms": 30000, "cancel_grace_ms": 1000}"#,
-        ExecutionMode::SharedThread => br#"{"timeout_ms": 30000}"#,
+        ExecutionMode::SharedAsync => {
+            br#"{"timeout_micros": 30000000, "cancel_grace_micros": 1000000}"#
+        }
+        ExecutionMode::SharedThread => br#"{"timeout_micros": 30000000}"#,
     }
 }
 
@@ -214,14 +216,14 @@ fn shared_async_children(count: u32) -> Value {
         "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
         "executor": {"kind": "THREADS", "threads": 2},
-        "max_drain_time_ms": SHARED_MAX_DRAIN_TIME_MS,
+        "max_drain_time_micros": SHARED_MAX_DRAIN_TIME_MICROS,
         "database_step_connections": 0
     })
 }
 
 /// `count` shared thread children of two seats, with a pool of one
 /// connection per seat and no database step connections, drained for at
-/// most [`SHARED_MAX_DRAIN_TIME_MS`].
+/// most [`SHARED_MAX_DRAIN_TIME_MICROS`].
 fn shared_thread_children(count: u32) -> Value {
     json!({
         "kind": "CHILDREN",
@@ -229,13 +231,13 @@ fn shared_thread_children(count: u32) -> Value {
         "seats": 2,
         "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
-        "max_drain_time_ms": SHARED_MAX_DRAIN_TIME_MS,
+        "max_drain_time_micros": SHARED_MAX_DRAIN_TIME_MICROS,
         "database_step_connections": 0
     })
 }
 
 /// The `max_drain_time` of the shared children of the tests.
-pub(super) const SHARED_MAX_DRAIN_TIME_MS: u64 = 5_000;
+pub(super) const SHARED_MAX_DRAIN_TIME_MICROS: u64 = 5_000_000;
 
 /// A worker of the core test child on a new database, with `children`, the
 /// tasks `tasks` and the workflows `workflows`.
@@ -449,7 +451,7 @@ async fn a_step_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up() {
         shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
-    let input = json!({ "ms": FAST_STEP_MS }).to_string();
+    let input = json!({ "micros": FAST_STEP_MICROS }).to_string();
     let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
 
     let detail = ended_workflow_run(&worker.pool, run).await;
@@ -485,7 +487,7 @@ async fn a_step_slower_than_the_linger_time_suspends_the_wake_up_at_the_linger_t
         shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
-    let input = json!({ "ms": SLOW_STEP_MS }).to_string();
+    let input = json!({ "micros": SLOW_STEP_MICROS }).to_string();
     let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
 
     let detail = ended_workflow_run(&worker.pool, run).await;
@@ -501,7 +503,7 @@ async fn a_step_slower_than_the_linger_time_suspends_the_wake_up_at_the_linger_t
     let lengths = wake_up_lengths(&worker.database, run).await;
     let first = lengths.first().copied().expect("the first record");
     assert!(
-        first >= LINGER && first < Duration::from_millis(SLOW_STEP_MS),
+        first >= LINGER && first < Duration::from_micros(SLOW_STEP_MICROS),
         "the first wake-up lingered for its linger time: {lengths:?}"
     );
     let _stopped = worker.stop().await;
@@ -523,7 +525,7 @@ async fn a_step_with_no_free_seat_of_its_mode_suspends_the_wake_up_at_once() {
         shared_thread: 0,
     };
     let worker = TestWorker::start(&children, &tasks, workflows).await;
-    let input = json!({ "ms": FAST_STEP_MS }).to_string();
+    let input = json!({ "micros": FAST_STEP_MICROS }).to_string();
     let run = start_when_open(&worker.pool, LINGER_FLOW, worker.class, input.as_bytes()).await;
 
     let detail = ended_workflow_run(&worker.pool, run).await;
@@ -568,7 +570,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     let flag = flags.file("abort-once");
     std::fs::write(&flag, b"").expect("write the abort flag");
     let worker = TestWorker::start(&children, &tasks, workflows).await;
-    let input = json!({ "ms": ABORT_AFTER_MS, "abort_flag": flag }).to_string();
+    let input = json!({ "micros": ABORT_AFTER_MICROS, "abort_flag": flag }).to_string();
     let run = start_when_open(&worker.pool, NEIGHBOUR_FLOW, worker.class, input.as_bytes()).await;
 
     let detail = ended_workflow_run(&worker.pool, run).await;

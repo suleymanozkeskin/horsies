@@ -233,14 +233,14 @@ pub enum HorsiesErrorCode {
     /// `execution=SHARED_THREAD` on an async function.
     #[code_catalog(value = "HRS-108")]
     TaskSharedThreadRequiresDef,
-    /// `SHARED_ASYNC` or `SHARED_THREAD` without `timeout_ms`.
+    /// `SHARED_ASYNC` or `SHARED_THREAD` without `timeout_micros`.
     #[code_catalog(value = "HRS-109")]
     TaskSharedExecutionRequiresTimeout,
-    /// `cancel_grace_ms` with `execution=SHARED_THREAD`: only `SHARED_ASYNC`
+    /// `cancel_grace_micros` with `execution=SHARED_THREAD`: only `SHARED_ASYNC`
     /// and `ISOLATED` take one, since a thread cannot be stopped.
     #[code_catalog(value = "HRS-110")]
     TaskCancelGraceRequiresSharedAsync,
-    /// `cancel_grace_ms` of 0, or above the stored width of 4,294,967,295 ms.
+    /// `cancel_grace_micros` of 0, or above the stored width of `i64::MAX` microseconds.
     #[code_catalog(value = "HRS-111")]
     TaskCancelGraceOutOfRange,
     /// A code that a task declares fails the code-text rule: it is empty,

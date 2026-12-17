@@ -26,7 +26,7 @@ use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
-use crate::manifest::{DatabaseUrl, PoolRecycle, WholeMilliseconds};
+use crate::manifest::{DatabaseUrl, PoolRecycle, WholeMicroseconds};
 use crate::process_exit::ProcessExit;
 use crate::worker::from_manifest::AppCodec;
 use crate::worker_manifest::WorkerManifest;
@@ -175,13 +175,13 @@ pub struct DatabaseSettings {
     pub session: SessionConnection,
     /// The connections that the pool of the client keeps.
     pub pool_size: u32,
-    /// The longest a call waits for a free connection: whole milliseconds.
+    /// The longest a call waits for a free connection: whole microseconds.
     pub acquire_timeout: Duration,
     /// The age after which a connection is replaced at its next checkout:
-    /// whole milliseconds.
+    /// whole microseconds.
     pub recycle_after: Duration,
     /// How long sent data may stay unacknowledged before the kernel closes
-    /// the connection: whole milliseconds.
+    /// the connection: whole microseconds.
     pub tcp_user_timeout: Duration,
 }
 
@@ -224,11 +224,11 @@ impl DatabaseDurationField {
 /// of the pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DurationSettingRefused {
-    /// The length has a part below a millisecond.
-    #[error("it has a part below a millisecond")]
+    /// The length has a part below a microsecond.
+    #[error("it has a part below a microsecond")]
     NotWholeUnits,
-    /// The length in milliseconds is above its bound.
-    #[error("it is above {maximum} milliseconds")]
+    /// The length in microseconds is above its bound.
+    #[error("it is above {maximum} microseconds")]
     AboveMaximum { maximum: u64 },
 }
 
@@ -276,31 +276,21 @@ pub enum ConnectInputsRefused {
     },
 }
 
-/// `duration` in whole milliseconds, as 64 bits. Pure.
-fn whole_millis_u64(
+/// `duration` in whole microseconds, as 64 bits. Pure.
+///
+/// Errors: [`DurationSettingRefused::NotWholeUnits`] for a part below one
+/// microsecond; [`DurationSettingRefused::AboveMaximum`] above `u64::MAX`
+/// microseconds.
+fn whole_micros_u64(
     duration: Duration,
     field: DatabaseDurationField,
 ) -> Result<u64, ConnectInputsRefused> {
     let refuse = |cause| ConnectInputsRefused::Duration { field, cause };
-    if !duration.subsec_nanos().is_multiple_of(1_000_000) {
+    if !duration.subsec_nanos().is_multiple_of(1_000) {
         return Err(refuse(DurationSettingRefused::NotWholeUnits));
     }
-    u64::try_from(duration.as_millis())
+    u64::try_from(duration.as_micros())
         .map_err(|_above| refuse(DurationSettingRefused::AboveMaximum { maximum: u64::MAX }))
-}
-
-/// `duration` in whole milliseconds, as 32 bits. Pure.
-fn whole_millis_u32(
-    duration: Duration,
-    field: DatabaseDurationField,
-) -> Result<u32, ConnectInputsRefused> {
-    let millis = whole_millis_u64(duration, field)?;
-    u32::try_from(millis).map_err(|_above| ConnectInputsRefused::Duration {
-        field,
-        cause: DurationSettingRefused::AboveMaximum {
-            maximum: u64::from(u32::MAX),
-        },
-    })
 }
 
 /// The broker config of `settings`: the values of v9 `Database` on the
@@ -317,16 +307,16 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
         }
     };
     config.pool_size = settings.pool_size;
-    config.pool_timeout = WholeMilliseconds::from_millis(whole_millis_u64(
+    config.pool_timeout = WholeMicroseconds::from_micros(whole_micros_u64(
         settings.acquire_timeout,
         DatabaseDurationField::AcquireTimeout,
     )?);
-    config.pool_recycle = PoolRecycle::after_millis(whole_millis_u64(
+    config.pool_recycle = PoolRecycle::after_micros(whole_micros_u64(
         settings.recycle_after,
         DatabaseDurationField::RecycleAfter,
     )?);
     config.tcp_user_timeout = TcpUserTimeoutConfig::After {
-        milliseconds: whole_millis_u32(
+        microseconds: whole_micros_u64(
             settings.tcp_user_timeout,
             DatabaseDurationField::TcpUserTimeout,
         )?,

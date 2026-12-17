@@ -475,12 +475,31 @@ def _try_decode_graph_outcome_union(
     if kind == 'err':
         return _decode_graph_err_object(d, members, error_map=error_map)
     if kind == 'released':
+        return _decode_released_node_outcome(d)
+    return _NOT_HANDLED
+
+
+def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepReleased]:
+    child_text = d.get('child_run')
+    if not isinstance(child_text, str):
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries neither the child run id nor the released_at "
-            'instant that `ChildStepReleased` needs',
+            "core fact missing: the 'released' graph node outcome carries no child run id",
         )
-    return _NOT_HANDLED
+    released_at = _optional_instant(d.get('released_at'), 'graph.node_outcome')
+    if released_at is None:
+        raise HorsiesDefect(
+            'graph.node_outcome',
+            "core fact missing: the 'released' graph node outcome carries no released_at instant",
+        )
+    return NotCompleted(
+        ChildStepReleased(
+            child=WorkflowRunId._from_uuid(uuid.UUID(child_text)),
+            released_at=released_at,
+            subject=_END_SUBJECT,
+            detail='the parent run ended and released the child run of this step',
+        )
+    )
 
 
 def _decode_graph_err_object(

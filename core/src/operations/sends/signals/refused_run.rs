@@ -1,7 +1,7 @@
 //! The facts of a run that refused a signal.
 //!
 //! Two refusals name a fact that the refusal itself does not carry: a signal
-//! to an ended run names the run's idempotency key, and a signal to a run of
+//! to an ended run names how and when the run ended, and a signal to a run of
 //! another definition names the workflow that the run belongs to. The live
 //! path and the stored answer of a held signal read them here, once.
 
@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
@@ -24,11 +25,8 @@ use crate::broker::outbox::DeferredRunEntry;
 use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
 };
-use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
+use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
-use crate::refusal::{KeyText, KeyTextRefused, RunKey};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 
 static READ_REFUSED_RUN_CHECKOUT: TypedStatement =
@@ -39,8 +37,17 @@ static READ_REFUSED_RUN_CHECKOUT: TypedStatement =
 pub struct RefusedRunFacts {
     /// The name of the workflow that the run belongs to.
     pub workflow_name: String,
-    /// The idempotency key of the run.
-    pub run_key: RunKey,
+    /// The state of the run when it was read.
+    pub state: WorkflowRunState,
+    /// When the run ended (`None`: it has not ended).
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+impl RefusedRunFacts {
+    /// How and when the run ended (`None`: it has not ended). Pure.
+    pub fn run_end(&self) -> Option<(RunEndKind, DateTime<Utc>)> {
+        Some((self.state.end_kind()?, self.ended_at?))
+    }
 }
 
 /// Why the facts of the refused run were not read.
@@ -52,18 +59,9 @@ pub enum RefusedRunReadError {
     /// The run row is gone: its leaf was dropped between the refusal and the read.
     #[error("workflow run {workflow_run_id} is gone since the refusal")]
     RunGone { workflow_run_id: Uuid },
-    /// The stored key text did not decode: the codec refused it or its key was erased.
-    #[error("the stored key text of workflow run {workflow_run_id} did not decode: {cause}")]
-    KeyTextUndecodable {
-        workflow_run_id: Uuid,
-        cause: ValueCodecError,
-    },
-    /// The decoded key text is not text of a valid key.
-    #[error("the stored key text of workflow run {workflow_run_id} is not a valid key: {cause}")]
-    KeyTextInvalid {
-        workflow_run_id: Uuid,
-        cause: KeyTextRefused,
-    },
+    /// The state column holds a number that is no workflow run state.
+    #[error("workflow run {workflow_run_id} stores the unknown state {state}")]
+    StateUnknown { workflow_run_id: Uuid, state: i16 },
 }
 
 impl From<RowDecodeError> for RefusedRunReadError {
@@ -106,14 +104,13 @@ pub(crate) async fn location_of_refused_run(
     }
 }
 
-/// Reads the workflow name and the key of the run at `location`, in one
-/// short read-only transaction.
+/// Reads the workflow name, the state and the end time of the run at `location`,
+/// in one short read-only transaction.
 ///
 /// Writes nothing. Errors: [`RefusedRunReadError`].
 pub(crate) async fn read_refused_run_facts(
     pool: &CorePool,
     log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
     location: WorkflowRunLocation,
 ) -> Result<RefusedRunFacts, RefusedRunReadError> {
     let deadline = pool.caller_work_deadline();
@@ -130,7 +127,7 @@ pub(crate) async fn read_refused_run_facts(
         });
     };
     let sql = format!(
-        "SELECT wf.name AS workflow_name, w.key_text \
+        "SELECT wf.name AS workflow_name, w.state, w.ended_at \
          FROM horsies.{} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -164,42 +161,17 @@ pub(crate) async fn read_refused_run_facts(
     let workflow_name: String = row
         .try_get("workflow_name")
         .map_err(column_error("workflow_name"))?;
-    let key_text: Option<Vec<u8>> = row.try_get("key_text").map_err(column_error("key_text"))?;
-    let run_key = decode_run_key(codec, location.workflow_run_id, key_text)?;
+    let state_code: i16 = row.try_get("state").map_err(column_error("state"))?;
+    let state =
+        WorkflowRunState::from_db_code(state_code).ok_or(RefusedRunReadError::StateUnknown {
+            workflow_run_id: location.workflow_run_id,
+            state: state_code,
+        })?;
+    let ended_at: Option<DateTime<Utc>> =
+        row.try_get("ended_at").map_err(column_error("ended_at"))?;
     Ok(RefusedRunFacts {
         workflow_name,
-        run_key,
+        state,
+        ended_at,
     })
-}
-
-/// The key of a run from its stored key text (`None`: the run has no key). A
-/// key that the erasure of its run tree destroyed is [`RunKey::Erased`].
-fn decode_run_key(
-    codec: Option<&dyn ValueCodec>,
-    workflow_run_id: Uuid,
-    stored: Option<Vec<u8>>,
-) -> Result<RunKey, RefusedRunReadError> {
-    let Some(stored) = stored else {
-        return Ok(RunKey::Unkeyed);
-    };
-    let context = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(workflow_run_id));
-    let plain = match decode_stored_bytes(codec, &stored, &context) {
-        Ok(plain) => plain,
-        Err(ValueCodecError::Erased(_)) => return Ok(RunKey::Erased),
-        Err(cause) => {
-            return Err(RefusedRunReadError::KeyTextUndecodable {
-                workflow_run_id,
-                cause,
-            })
-        }
-    };
-    let text = String::from_utf8(plain).map_err(|_| RefusedRunReadError::KeyTextInvalid {
-        workflow_run_id,
-        cause: KeyTextRefused::Empty,
-    })?;
-    let key = KeyText::new(text).map_err(|cause| RefusedRunReadError::KeyTextInvalid {
-        workflow_run_id,
-        cause,
-    })?;
-    Ok(RunKey::Keyed(key))
 }

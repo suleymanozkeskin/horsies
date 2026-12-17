@@ -637,9 +637,6 @@ class RefusalCode(Enum):
     SIGNAL_REFUSED_WORKFLOW_RUN_ENDING = 'SIGNAL_REFUSED_WORKFLOW_RUN_ENDING'
     """The code of a domain or recovery class of refusal."""
 
-    SIGNAL_REFUSED_WORKFLOW_RUN_ENDED = 'SIGNAL_REFUSED_WORKFLOW_RUN_ENDED'
-    """The code of a domain or recovery class of refusal."""
-
     ATTEMPT_LOST_CLAIM = 'ATTEMPT_LOST_CLAIM'
     """The code of a domain or recovery class of refusal."""
 
@@ -774,6 +771,12 @@ class RefusalCode(Enum):
 
     CALLER_TRANSACTION_FAILED = 'CALLER_TRANSACTION_FAILED'
     """The code of a domain or recovery class of refusal."""
+
+    TRANSACTION_ALREADY_ABORTED = 'TRANSACTION_ALREADY_ABORTED'
+    """The cause of a `CallerTransactionFailed` refusal: the caller's
+    transaction was aborted before this call, by an earlier failed call or
+    by a failed statement of the caller.
+    """
 
 
 class DefectCauseCode(Enum):
@@ -1318,6 +1321,10 @@ class BuiltInCode(Enum):
     CHILD_DEPTH_LIMIT_REACHED = 'CHILD_DEPTH_LIMIT_REACHED'
 
     SIGNAL_WAIT_TIMED_OUT = 'SIGNAL_WAIT_TIMED_OUT'
+
+    UNHANDLED_FAILED_OUTCOME = 'UNHANDLED_FAILED_OUTCOME'
+
+    FAILED_OUTCOME_RETURNED = 'FAILED_OUTCOME_RETURNED'
 
 
 class WorkflowFailureCause(Enum):

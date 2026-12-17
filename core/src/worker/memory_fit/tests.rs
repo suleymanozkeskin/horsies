@@ -53,7 +53,7 @@ fn shared_async(count: u32, seats: u32, above: MemoryLimitSetting) -> SharedAsyn
         ..SharedAsyncChildren::new(
             bounded(count),
             bounded(seats),
-            std::num::NonZeroU64::new(15_000).expect("15 s"),
+            std::num::NonZeroU64::new(15_000_000).expect("15 s"),
         )
     })
 }
@@ -67,7 +67,7 @@ fn shared_thread(count: u32, seats: u32, above: MemoryLimitSetting) -> SharedThr
         ..SharedThreadChildren::new(
             bounded(count),
             bounded(seats),
-            std::num::NonZeroU64::new(15_000).expect("15 s"),
+            std::num::NonZeroU64::new(15_000_000).expect("15 s"),
         )
     })
 }

@@ -392,6 +392,10 @@ pub enum BuiltInCode {
     ChildDepthLimitReached,
     /// Graph `SignalWaitNode` reached `until` before a matching signal arrived.
     SignalWaitTimedOut,
+    /// The code never looked at a failed outcome.
+    UnhandledFailedOutcome,
+    /// The code returned a failed outcome of one of its calls.
+    FailedOutcomeReturned,
 }
 
 /// The codes of an attempt that a process loss ended and that the attempt did not cause.

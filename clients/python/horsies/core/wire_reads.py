@@ -152,6 +152,8 @@ from horsies._runs import (
     StepEnded,
     StepFacts,
     StepOpen,
+    StepReleased,
+    StepSkipped,
     StepKind,
     StepState,
     StepStateCode,
@@ -517,47 +519,29 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
     elif item.target_workflow_run_id is not None:
         run_id = WorkflowRunId._from_uuid(item.target_workflow_run_id)
     state = StepStateCode(item.state)
-    if item.end is None:
-        return StepOpen(
-            number=item.step_seq,
-            node=item.node_id,
-            kind=StepKind(item.kind),
-            state=_open_step_state(state),
-            run=run_id,
-            recorded_at=item.recorded_at,
-        )
-    return StepEnded(
-        number=item.step_seq,
-        node=item.node_id,
-        kind=StepKind(item.kind),
-        state=_ended_step_state(state),
-        run=run_id,
-        recorded_at=item.recorded_at,
-        end=RunEndKind(item.end),
-    )
-
-
-def _open_step_state(state: StepStateCode) -> Literal[StepStateCode.PENDING, StepStateCode.READY, StepStateCode.STARTED]:
+    number, node, kind, recorded_at = item.step_seq, item.node_id, StepKind(item.kind), item.recorded_at
     match state:
         case StepStateCode.PENDING | StepStateCode.READY | StepStateCode.STARTED:
-            return state
-        case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.SKIPPED | StepStateCode.CANCELLED | StepStateCode.RELEASED:
-            raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
-
-
-def _ended_step_state(
-    state: StepStateCode,
-) -> Literal[
-    StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.SKIPPED, StepStateCode.CANCELLED, StepStateCode.RELEASED
-]:
-    match state:
-        case (
-            StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.SKIPPED | StepStateCode.CANCELLED
-            | StepStateCode.RELEASED
-        ):
-            return state
-        case StepStateCode.PENDING | StepStateCode.READY | StepStateCode.STARTED:
-            raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has an end')
+            if item.end is not None:
+                raise HorsiesDefect('wire.step', f'core fact broken: a step in state {state.value} has an end')
+            return StepOpen(number=number, node=node, kind=kind, state=state, run=run_id, recorded_at=recorded_at)
+        case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.CANCELLED:
+            if item.end is None:
+                raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
+            return StepEnded(
+                number=number, node=node, kind=kind, state=state, run=run_id, recorded_at=recorded_at,
+                end=RunEndKind(item.end),
+            )
+        case StepStateCode.SKIPPED:
+            return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
+        case StepStateCode.RELEASED:
+            released = item.outcome
+            if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepReleased, wo.ReadStepAnsOutcomeChildStepReleased)):
+                raise HorsiesDefect('wire.step', 'core fact missing: a released step carries no child run and release time')
+            return StepReleased(
+                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(released.child),
+                recorded_at=recorded_at, released_at=released.released_at,
+            )
 
 
 def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> Any:
@@ -984,7 +968,7 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Any:
 
 def decode_command_applied_reply(answered: bool, meta: bytes, values: bytes, decode_fn: Any) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
     ans = decode_fn(meta, values)
     if hasattr(ans, 'applied_at'):
         return Applied(applied_at=ans.applied_at)
@@ -993,7 +977,7 @@ def decode_command_applied_reply(answered: bool, meta: bytes, values: bytes, dec
 
 def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
     ans = wo.decode_request_workflow_end_answer(meta, values)
     if ans.earlier_request_kept:
         return EarlierEndRequestKept(window_ends_at=ans.window_ends_at)
@@ -1002,7 +986,7 @@ def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> Any:
 
 def decode_move_to_version_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
     ans = wo.decode_move_workflow_to_version_answer(meta, values)
     return VersionMoveRecorded(version=ans.version)
 
@@ -1091,14 +1075,14 @@ def decode_create_schedule_reply(answered: bool, meta: bytes, values: bytes, nam
         refusal = decode_refusal(meta)
         if isinstance(refusal, ScheduleNameTakenWire):
             return ScheduleNameTaken()
-        return failed_write(refusal, WriteVerb.CREATE_SCHEDULE, keyed=True)
+        return failed_write(refusal, WriteVerb.CREATE_SCHEDULE)
     ans = wo.decode_create_schedule_answer(meta, values)
     return Created(ScheduleCreated(name=name, first_fire_at=ans.first_fire_at))
 
 
 def decode_fire_schedule_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.FIRE_SCHEDULE, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.FIRE_SCHEDULE)
     ans = wo.decode_fire_schedule_answer(meta, values)
     run_id: TaskRunId | WorkflowRunId = (
         TaskRunId._from_uuid(ans.run.id) if ans.run.kind == 'task' else WorkflowRunId._from_uuid(ans.run.id)
@@ -1162,7 +1146,7 @@ def decode_queue_state_reply(answered: bool, meta: bytes, values: bytes) -> Any:
 
 def decode_set_max_open_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.APPLY, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.APPLY)
     ans = wo.decode_set_max_open_answer(meta, values)
     return MaxOpenChanged(max_open=ans.max_open, holders_above=ans.holders_above)
 
@@ -1296,7 +1280,7 @@ def build_register_feed_call(name: str, *, start: FeedStart | FeedPosition, max_
 
 def decode_register_feed_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.REGISTER_READER, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.REGISTER_READER)
     ans = wo.decode_register_feed_reader_answer(meta, values)
     position = _parse_feed_pos_trusted(ans.position)
     if ans.already_registered:
@@ -1306,7 +1290,7 @@ def decode_register_feed_reply(answered: bool, meta: bytes, values: bytes) -> An
 
 def decode_unregister_feed_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return failed_write(decode_refusal(meta), WriteVerb.REMOVE, keyed=True)
+        return failed_write(decode_refusal(meta), WriteVerb.REMOVE)
     ans = wo.decode_unregister_feed_reader_answer(meta, values)
     if ans.already_absent:
         return ReaderAlreadyAbsent()
@@ -1317,7 +1301,7 @@ def decode_read_feed_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
         refusal = decode_refusal(meta)
         if isinstance(refusal, LostWriteWire):
-            return failed_write(refusal, WriteVerb.FEED_READ, keyed=True)
+            return failed_write(refusal, WriteVerb.FEED_READ)
         return not_read(refusal, CallName.READ_FEED)
     ans = wo.decode_read_feed_answer(meta, values)
     if isinstance(ans, wo.ReadFeedAnsEmpty):

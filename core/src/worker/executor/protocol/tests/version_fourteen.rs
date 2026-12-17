@@ -178,7 +178,7 @@ fn the_lineage_of_each_origin_round_trips_through_the_run_frame_and_the_shared_r
                 RootOrigin::Known(AttemptOrigin::SentByCaller),
             ),
             work: SharedWork::ThreadTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
             },
             trace: run.trace,
             input: run.input,

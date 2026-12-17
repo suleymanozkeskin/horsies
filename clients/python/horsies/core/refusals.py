@@ -16,6 +16,7 @@ from horsies._reasons import (
     BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
+    CallerTransactionCode,
     CallerTransactionFailed,
     CallName,
     CancelRefusedTaskRunning,
@@ -167,7 +168,6 @@ _NO_V10_REASON_CLASSES: Final[frozenset[str]] = frozenset(
         'InlineStepHasNoOutput',
         'VersionMoveOfGraphRun',
         'SignalAlreadyReplied',
-        'SignalRefusedWorkflowRunEnded',
     }
 )
 
@@ -411,12 +411,28 @@ def _parse_batch_item_refusal(item: int, raw: object, subject: ReasonSubject, de
     raise WireDecodeError(f'unknown batch cause class {cls_name!r}')
 
 
-def _parse_caller_cause(raw: object) -> TransientCode | DeployCode:
+def _parse_caller_cause(raw: object) -> TransientCode | DeployCode | CallerTransactionCode:
     text = _req_str(_req_dict(raw).get('code'))
+    if text == CallerTransactionCode.TRANSACTION_ALREADY_ABORTED.value:
+        return CallerTransactionCode.TRANSACTION_ALREADY_ABORTED
     try:
         return TransientCode(text)
     except ValueError:
         return _code_of(DeployCode, text, 'CallerTransactionFailed')
+
+
+def _lost_call_retry(
+    raw: object,
+) -> Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]:
+    """The retry value of a lost reply by the keying that the core gives: `KEYED` makes the same call again safe,
+    `UNKEYED` only a repeat."""
+    match raw:
+        case 'KEYED':
+            return RetryCondition.SAME_CALL_AGAIN
+        case 'UNKEYED':
+            return RetryCondition.ONLY_AS_REPEAT
+        case _:
+            raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
 
 
 def _decode_outcome_unknown(
@@ -434,7 +450,7 @@ def _decode_outcome_unknown(
     return LostWriteWire(
         new_runs=new_runs,
         text=_req_str(d.get('text')),
-        retry=RetryCondition.ONLY_AS_REPEAT,
+        retry=_lost_call_retry(d.get('keying')),
         subject=subject,
         detail=detail,
         decoder=lost_decoder,

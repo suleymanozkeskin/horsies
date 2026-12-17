@@ -30,9 +30,9 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, LiveDispatches, StopCause, StopRouting,
 };
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, CancelGraceMs, CancelRunCause, CancelTarget,
+    encode_child_frame, encode_parent_frame, CancelGraceMicros, CancelRunCause, CancelTarget,
     ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, ParentFrame,
-    TaskTimeoutMs,
+    TaskTimeoutMicros,
 };
 use crate::worker::executor::slots::board::PoolBoard;
 use crate::worker::executor::slots::dispatch::{
@@ -51,8 +51,8 @@ use crate::worker::executor::supervisor::{
     SpawnerStopReport, CHILD_KILL_WAIT,
 };
 
-const TIMEOUT_MS: u64 = 1_000;
-const GRACE_MS: u64 = 500;
+const TIMEOUT_MICROS: u64 = 1_000_000;
+const GRACE_MICROS: u64 = 500_000;
 /// The longest real wait of a test for a step, a stop of the spawner or the
 /// reader.
 const REAL_WAIT: Duration = Duration::from_secs(10);
@@ -74,14 +74,14 @@ fn run_ref(dispatch: u64) -> RunRef {
 
 fn async_work() -> RunWork {
     RunWork::AsyncTask {
-        timeout: TaskTimeoutMs::new(TIMEOUT_MS).unwrap(),
-        grace: CancelGraceMs::new(GRACE_MS).unwrap(),
+        timeout: TaskTimeoutMicros::new(TIMEOUT_MICROS).unwrap(),
+        grace: CancelGraceMicros::new(GRACE_MICROS).unwrap(),
     }
 }
 
 /// The end-path window of an async run: its cancel grace and the margin.
 fn window() -> Duration {
-    ms(GRACE_MS) + SHARED_BACKSTOP_MARGIN
+    Duration::from_micros(GRACE_MICROS) + SHARED_BACKSTOP_MARGIN
 }
 
 fn progress(dispatch: u64, work: u64) -> ChildFrame {

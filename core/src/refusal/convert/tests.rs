@@ -55,6 +55,7 @@ fn record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![RunId::Task(TaskRunId::new(Uuid::nil()))]).expect("one id"),
         LostCallText::new("text".to_owned()).expect("a short text"),
+        crate::operations::LostCallKeying::Unkeyed,
     )
 }
 
@@ -928,4 +929,34 @@ fn the_family_check_and_installation_failures_have_their_own_stored_defects() {
         kind_of(&unreadable),
         &RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable)
     );
+}
+
+#[tokio::test]
+async fn a_statement_in_an_aborted_transaction_is_a_failed_caller_transaction_with_its_own_cause() {
+    let caller = site(
+        StatementAccess::CallerTransaction,
+        LostReplyRepair::ReadOnly,
+    );
+    let answer = database_failure(&refused("25P02").await, &caller);
+    assert_eq!(
+        kind_of(&answer),
+        &RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::TransactionAlreadyAborted
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_statement_in_an_aborted_transaction_on_the_own_pool_is_a_defect() {
+    for access in [StatementAccess::ReadOnly, StatementAccess::Writes] {
+        let at = site(access, LostReplyRepair::CallAgain);
+        let answer = database_failure(&refused("25P02").await, &at);
+        assert!(
+            matches!(
+                defect_cause(answer),
+                DefectCause::UnrecognizedSqlState { .. }
+            ),
+            "{access:?}"
+        );
+    }
 }

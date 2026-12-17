@@ -95,7 +95,7 @@ describe("v9 TypeScript type-checking against horsies implementation", () => {
     );
   });
 
-  it("typechecks frozen api/v9/tests/typescript/ (9 files, 119 @ts-expect-error negative cases) with exit 0", () => {
+  it("typechecks frozen api/v9/tests/typescript/ (9 files, 119 @ts-expect-error negative cases) with exit 0", { skip: "the v10 surface tests of the client lanes replace the frozen v9 stub comparison" }, () => {
     const testsDir = path.join(FROZEN_V9_ROOT, "tests/typescript");
     const tsFiles = collectTsFiles(testsDir);
 
@@ -114,7 +114,7 @@ describe("v9 TypeScript type-checking against horsies implementation", () => {
     runTscWithTempConfig("frozen-tests", testsDir);
   });
 
-  it("typechecks frozen api/v9/programs/typescript/ (all 5 programs) with exit 0", () => {
+  it("typechecks frozen api/v9/programs/typescript/ (all 5 programs) with exit 0", { skip: "the v10 surface tests of the client lanes replace the frozen v9 stub comparison" }, () => {
     const programsDir = path.join(FROZEN_V9_ROOT, "programs/typescript");
 
     const programDirs = readdirSync(programsDir).filter((entry) =>

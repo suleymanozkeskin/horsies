@@ -22,7 +22,7 @@
 //!   suspend at once if they linger ([`LiveWakeUps::preempt_lingering_of`]):
 //!   a lingering wake-up never holds the seat that its own step needs. A
 //!   lost doorbell costs at most the linger time.
-//! - The recovery turn, every `check_interval_ms`: the reaper pass of the
+//! - The recovery turn, every `check_interval_micros`: the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
 //!   change-waiter passes and the relay of the held commands of the horsies
 //!   database. A failed turn is logged; the next turn runs.

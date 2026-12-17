@@ -201,11 +201,6 @@ def _make_invalid(call: CallName, code: str, field: str, detail: str) -> Invalid
     return InvalidCall(code=enum_code, field=field, subject=_subject(call), detail=detail)
 
 
-def _core_fact_missing(call: str, what: str) -> HorsiesDefect:
-    """A defect for a fact that the v10 answer needs and the core does not give yet."""
-    return HorsiesDefect(call, f'core fact missing: {what}')
-
-
 def _handle_unanswered(
     meta: bytes,
     _values: bytes,
@@ -553,8 +548,8 @@ def _decode_workflow_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | No
             'ctx.wait', ended_at=fact.ended_at, cancel_cause=fact.cancel_cause, deadline_cause=fact.deadline_cause
         )
     err_plain: bytes | None = None
-    if fact.stored_result is not None:
-        unwrapped = _stored_or_erased(fact.stored_result, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
+    if fact.failure.stored_error_data is not None:
+        unwrapped = _stored_or_erased(fact.failure.stored_error_data, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
         if isinstance(unwrapped, ValueErased):
             return NotRead(unwrapped)
         err_plain = unwrapped
@@ -585,9 +580,11 @@ def _decode_task_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) 
         return cancelled_ordeadline_passed_end(
             'ctx.wait', ended_at=fact.ended_at, cancel_cause=fact.cancel_cause, deadline_cause=fact.deadline_cause
         )
+    if fact.failure is None:
+        raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a failed run carries no failure')
     t_err_plain: bytes | None = None
-    if fact.stored_result is not None:
-        unwrapped = _stored_or_erased(fact.stored_result, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
+    if fact.failure.stored_error_data is not None:
+        unwrapped = _stored_or_erased(fact.failure.stored_error_data, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
         if isinstance(unwrapped, ValueErased):
             return NotRead(unwrapped)
         t_err_plain = unwrapped
@@ -1665,10 +1662,8 @@ def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallNam
     match sig:
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnding():
             return SignalRefusedWorkflowRunEnding(subject=subj, detail='workflow run ending')
-        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded():
-            raise _core_fact_missing(
-                'ctx.signal', 'the end and the ended_at instant of the run that the signal met (for RunAlreadyEnded)'
-            )
+        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(end=end, ended_at=ended_at):
+            return RunAlreadyEnded(end=RunEndKind(end), ended_at=ended_at, subject=subj, detail='workflow run ended')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition():
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=''), subject=subj, detail='another definition')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared():
@@ -1757,14 +1752,9 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
 
 
 def decode_publish_answer(meta: bytes, values: bytes) -> None:
-    """`ctx.publish` gives no outcome. A value over the protocol maximum is a defect; a value over the registered
-    limit quarantines the run, which the core records."""
-    ans = wc.decode_ctx_publish_answer(meta, values)
-    if isinstance(ans, wc.CtxPublishAnsValueTooLarge) and ans.stored_bytes > CLUSTER_STORED_VALUE_LIMIT_BYTES:
-        raise HorsiesDefect(
-            'ctx.publish',
-            f'the stored value of {ans.stored_bytes} bytes is over the protocol maximum of {CLUSTER_STORED_VALUE_LIMIT_BYTES}',
-        )
+    """`ctx.publish` gives no outcome: the core answers nothing (a value over the limit quarantines the run, which the
+    core records)."""
+    _ = wc.decode_ctx_publish_answer(meta, values)
 
 
 def decode_reply_answer(meta: bytes, values: bytes) -> None:
@@ -1775,20 +1765,18 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
 
 
 def encode_durable_end(result: object, ledger: LookedAtLedger) -> dict[str, object]:
-    """The end of a durable body: its return value, or a defect for a failed outcome that it left unlooked at
-    (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`). WAITS FOR the core package that gives both
-    end codes: until then the wake-up raises and the run takes the path of a raised exception."""
+    """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
+    left unlooked at (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`)."""
     match judge_body_end(result, ledger):
-        case UnhandledFailedOutcome(calls=calls):
-            raise _core_fact_missing(
-                'durable body',
-                f'the end UNHANDLED_FAILED_OUTCOME for a failed outcome of {", ".join(calls)} that was never looked at'
-                ' (the core gives the code)',
-            )
-        case FailedOutcomeReturned(outcome_type=outcome_type):
-            raise _core_fact_missing(
-                'durable body', f'the end FAILED_OUTCOME_RETURNED for a returned {outcome_type} (the core gives the code)'
-            )
+        case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
+            return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
+        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
+            return {
+                'kind': 'FAILED_OUTCOME_RETURNED',
+                'call': call,
+                'outcome': outcome_type,
+                'reason_code': reason_code,
+            }
         case BodyEndClean():
             return encode_durable_return_dict(result)
 

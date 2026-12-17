@@ -38,6 +38,11 @@ class LookedAtLedger:
     def not_looked_at(self) -> tuple[OpenFailedOutcome, ...]:
         return tuple(self._open.values())
 
+    def call_of(self, outcome: object) -> str | None:
+        """The call that gave `outcome`, while the outcome is not looked at; `None` when it is not listed."""
+        entry = self._open.get(id(outcome))
+        return None if entry is None else entry.call
+
 
 _ACTIVE_LEDGER: ContextVar[LookedAtLedger | None] = ContextVar('horsies_looked_at_ledger', default=None)
 
@@ -193,16 +198,22 @@ _NUMBERED_ANSWERS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class UnhandledFailedOutcome:
-    """The body ended with failed outcomes that no code of it looked at. `calls` names the calls, in order."""
+    """The body ended with a failed outcome that no code of it looked at. `call` is the call that gave it and
+    `outcome_type` the class of the outcome. When several were never looked at, the first one is named (the core
+    names one call)."""
 
-    calls: tuple[str, ...]
+    call: str
+    outcome_type: str
 
 
 @dataclass(frozen=True, slots=True)
 class FailedOutcomeReturned:
-    """The body returned a failed outcome (`Not...` or `Maybe...`) of one of its calls."""
+    """The body returned a failed outcome (`Not...` or `Maybe...`) of one of its calls: `call` gave it, `outcome_type`
+    is its class and `reason_code` the code of its reason (the code of a declared error for a declared error)."""
 
+    call: str
     outcome_type: str
+    reason_code: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,16 +224,27 @@ class BodyEndClean:
 type BodyEnd = UnhandledFailedOutcome | FailedOutcomeReturned | BodyEndClean
 
 
-def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
-    """What the end of a body means for its run: failed outcomes that nobody looked at come first, then a returned
-    failed outcome. A returned failed outcome counts as looked at (it is the answer of the body).
+def reason_code_of_failed_outcome(outcome: object) -> str:
+    """The code of the reason of a failed outcome, or the code of a declared error."""
+    from horsies._errors import ERROR_CODE_ATTR, _DeclaredErrorKind  # pyright: ignore[reportPrivateUsage]
 
-    The core codes of the two failures (`UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`) come with a core
-    package; the callers mark that place.
-    """
-    open_calls = tuple(entry.call for entry in ledger.not_looked_at() if entry.outcome is not returned)
-    if open_calls:
-        return UnhandledFailedOutcome(calls=open_calls)
+    if isinstance(type(outcome), _DeclaredErrorKind):
+        return str(getattr(outcome, ERROR_CODE_ATTR))
+    reason: Any = typing_cast('Any', outcome).reason
+    return str(reason.code.value)
+
+
+def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
+    """What the end of a body means for its run: a failed outcome that nobody looked at comes first (the first one),
+    then a returned failed outcome. A returned failed outcome counts as looked at (it is the answer of the body).
+    The core gives the two end codes (`UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`) and their messages."""
+    for entry in ledger.not_looked_at():
+        if entry.outcome is not returned:
+            return UnhandledFailedOutcome(call=entry.call, outcome_type=type(entry.outcome).__name__)
     if is_failed_outcome(returned):
-        return FailedOutcomeReturned(outcome_type=type(returned).__name__)
+        return FailedOutcomeReturned(
+            call=ledger.call_of(returned) or type(returned).__name__,
+            outcome_type=type(returned).__name__,
+            reason_code=reason_code_of_failed_outcome(returned),
+        )
     return BodyEndClean()

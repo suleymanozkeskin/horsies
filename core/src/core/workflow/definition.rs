@@ -12,9 +12,10 @@ use crate::broker::registries::{
 };
 use crate::catalog::{GraphBuildStage, InvalidCallCode};
 use crate::core::defaults::{
-    DEFAULT_WAKE_UP_LINGER_MS, DEFAULT_WAKE_UP_TIME_LIMIT_MS, DEFAULT_WAKE_UP_TIME_SLICE_MS,
-    DEFINITION_NAME_MAX_BYTES, HOOKS_PER_SUBJECT_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
-    QUEUE_NAME_MAX_BYTES, SIGNAL_BUFFER_LIMIT_MAXIMUM, WORKFLOW_DEFINITION_LIST_MAXIMUM,
+    DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
+    DEFAULT_WAKE_UP_TIME_SLICE_MICROS, DEFINITION_NAME_MAX_BYTES, HOOKS_PER_SUBJECT_MAXIMUM,
+    MAX_STEPS_PER_SEGMENT_MAXIMUM, QUEUE_NAME_MAX_BYTES, SIGNAL_BUFFER_LIMIT_MAXIMUM,
+    WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 
 /// Minimum allowed workflow version number.
@@ -143,9 +144,9 @@ impl WorkflowWakeUpPolicy {
     pub const fn new(wake_up_crash_limit: i16) -> Self {
         Self {
             wake_up_crash_limit,
-            wake_up_time_limit: Duration::from_millis(DEFAULT_WAKE_UP_TIME_LIMIT_MS),
-            wake_up_time_slice: Duration::from_millis(DEFAULT_WAKE_UP_TIME_SLICE_MS),
-            wake_up_linger: Duration::from_millis(DEFAULT_WAKE_UP_LINGER_MS),
+            wake_up_time_limit: Duration::from_micros(DEFAULT_WAKE_UP_TIME_LIMIT_MICROS),
+            wake_up_time_slice: Duration::from_micros(DEFAULT_WAKE_UP_TIME_SLICE_MICROS),
+            wake_up_linger: Duration::from_micros(DEFAULT_WAKE_UP_LINGER_MICROS),
         }
     }
 
@@ -591,7 +592,7 @@ mod tests {
         assert_eq!(policy.wake_up_crash_limit, 7);
         assert_eq!(
             policy.wake_up_time_limit,
-            Duration::from_millis(DEFAULT_WAKE_UP_TIME_LIMIT_MS)
+            Duration::from_micros(DEFAULT_WAKE_UP_TIME_LIMIT_MICROS)
         );
         let durable = WorkflowDefinitionDecl::durable_function(
             "orders.durable",

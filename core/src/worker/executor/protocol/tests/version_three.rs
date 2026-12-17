@@ -151,7 +151,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 work: SharedWork::ThreadTask {
-                    timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                    timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
                 },
                 trace: carrier_trace(),
                 input: TaskInputText::new("{}".to_owned()),
@@ -165,7 +165,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
-                r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
+                r#""work":{"kind":"thread_task","timeout_micros":5000000},"#,
                 r#""trace":{"kind":"carrier","text":"#,
                 r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
@@ -302,7 +302,7 @@ fn a_shared_run_frame_without_its_trace_is_refused() {
         "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "thread_task", "timeout_ms": 5000},
+        "work": {"kind": "thread_task", "timeout_micros": 5000000},
     });
     assert_eq!(
         malformed_parent_meta(&meta, b"{}"),
@@ -369,7 +369,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 work: SharedWork::ThreadTask {
-                    timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                    timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
                 },
                 trace: RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
@@ -383,7 +383,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#""task_name":"app.tasks.fetch","queue_name":"emails","attempt":2,"max_retries":0,"#,
                 r#""worker_id":1,"claim_generation":7,"#,
                 r#""begun_at":"2026-11-16T09:30:00Z","retention_class_id":1,"tree_root":"00000000-0000-0000-0000-000000007007","operation_chain_root":"00000000-0000-0000-0000-000000007007","origin":1,"lineage":{"rerun_epoch":null,"origin":{"kind":"sent_by_caller"},"root_origin":{"kind":"sent_by_caller"}},"#,
-                r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
+                r#""work":{"kind":"thread_task","timeout_micros":5000000},"#,
                 r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
@@ -434,7 +434,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             work: SharedWork::ThreadTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
             },
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -474,7 +474,7 @@ fn shared_run_meta() -> Value {
         "operation_chain_root": "00000000-0000-0000-0000-000000007007",
         "origin": 1,
         "lineage": {"rerun_epoch": null, "origin": {"kind": "sent_by_caller"}, "root_origin": {"kind": "sent_by_caller"}},
-        "work": {"kind": "thread_task", "timeout_ms": 5000},
+        "work": {"kind": "thread_task", "timeout_micros": 5000000},
         "trace": {"kind": "no_carrier"},
         "run_lease": {"kind": "not_enforced"},
     })
@@ -791,7 +791,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""milliseconds":30000},"server_sessions":{"kind":"kept"}}},"#,
+                r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-handlers","#,
                 r#""child_kind":{"kind":"handler"},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded"}"#,

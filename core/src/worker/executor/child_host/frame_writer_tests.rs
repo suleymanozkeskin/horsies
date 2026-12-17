@@ -63,7 +63,7 @@ fn result_of(number: u64) -> ChildFrame {
 fn child_wide_frame() -> ChildFrame {
     ChildFrame::LoopBlocked(LoopBlockedFrame {
         culprit: LoopCulprit::Unknown,
-        blocked_ms: 5_000,
+        blocked_micros: 5000000,
         location: BlockedWhere::cut("the event loop of the host program"),
     })
 }

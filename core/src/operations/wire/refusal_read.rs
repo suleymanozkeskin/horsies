@@ -28,12 +28,12 @@ use crate::catalog::{
 use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
 };
-use crate::operations::{CallName, LostCallRecord, LostCallText};
+use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
-    CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalDetail,
-    RefusalKind, RefusalSubject, RegisteredName, RunId, RunKey, RunStateCode, RunsToReconcile,
-    SchemaVersions, SubjectTarget, WorkflowRunId,
+    CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalCode,
+    RefusalDetail, RefusalKind, RefusalSubject, RegisteredName, RunId, RunStateCode,
+    RunsToReconcile, SchemaVersions, SubjectTarget, WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -217,7 +217,10 @@ fn lost_call_of(from: &Reader<'_>) -> Result<LostCallRecord, ReadFailure> {
         .map_err(|error| broken(from, &error.to_string()))?;
     let text = LostCallText::new(from.member("text")?.text()?.to_owned())
         .map_err(|error| broken(from, &error.to_string()))?;
-    Ok(LostCallRecord::new(call, runs, text))
+    let keying_member = from.member("keying")?;
+    let keying = LostCallKeying::from_wire_text(keying_member.text()?)
+        .ok_or_else(|| keying_member.shape(ShapeCause::VariantUnknown))?;
+    Ok(LostCallRecord::new(call, runs, text, keying))
 }
 
 fn runs_to_reconcile_of(from: &Reader<'_>) -> Result<RunsToReconcile, ReadFailure> {
@@ -243,9 +246,6 @@ fn value_payload_kind(
         "RunAlreadyEnded" => RefusalKind::RunAlreadyEnded {
             end: RunEndKind::read(&record.member("end")?)?,
             ended_at: instant_of(record, "ended_at")?,
-        },
-        "SignalRefusedWorkflowRunEnded" => RefusalKind::SignalRefusedWorkflowRunEnded {
-            run_key: run_key_of(&record.member("run_key")?)?,
         },
         "RunLimitFull" => RefusalKind::RunLimitFull {
             limit: name_of(record, "limit")?,
@@ -280,18 +280,6 @@ fn value_payload_kind(
         },
         _ => return Ok(None),
     }))
-}
-
-fn run_key_of(from: &Reader<'_>) -> Result<RunKey, ReadFailure> {
-    let kind = from.member("kind")?;
-    match kind.text()? {
-        "keyed" => KeyText::new(from.member("key")?.text()?.to_owned())
-            .map(RunKey::Keyed)
-            .map_err(|error| broken(from, &error.to_string())),
-        "unkeyed" => Ok(RunKey::Unkeyed),
-        "erased" => Ok(RunKey::Erased),
-        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
-    }
 }
 
 fn feed_position_of(from: &Reader<'_>) -> Result<FeedPositionText, ReadFailure> {
@@ -350,6 +338,12 @@ fn apply_cause_of(from: &Reader<'_>) -> Result<ApplyRefusedCause, ReadFailure> {
     }
 }
 
+/// `Some` when `text` is the code of the cause "the transaction was aborted
+/// before the call".
+fn transaction_already_aborted_of(text: &str) -> Option<()> {
+    (text == RefusalCode::TransactionAlreadyAborted.wire_value()).then_some(())
+}
+
 fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailure> {
     let class = from.member("class")?;
     match class.text()? {
@@ -359,6 +353,8 @@ fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailur
         "Deploy" => {
             code_of(from, "code", DeployCode::from_str_code).map(CallerStatementCause::Deploy)
         }
+        "CallerTransaction" => code_of(from, "code", transaction_already_aborted_of)
+            .map(|()| CallerStatementCause::TransactionAlreadyAborted),
         _ => Err(class.shape(ShapeCause::VariantUnknown)),
     }
 }

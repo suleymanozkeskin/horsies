@@ -7,7 +7,7 @@ use horsies_core::client::{
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat,
     MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu,
     PreloadSettings, ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMs, RelayWakeManifest, SchedulerSettings,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
     SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
     TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
@@ -106,18 +106,18 @@ fn app_databases_manifest(
                 session_url: core_database_url(url),
             },
             RelayWake::Poll(interval) => {
-                if interval.subsec_nanos() % 1_000_000 != 0 {
+                if interval.subsec_nanos() % 1_000 != 0 {
                     return Err(ConfigRefusal::new(
                         &subject,
-                        "relay poll interval has a part below one millisecond",
+                        "relay poll interval has a part below one microsecond",
                     ));
                 }
-                let millis = u64::try_from(interval.as_millis()).map_err(|_| {
+                let micros = u64::try_from(interval.as_micros()).map_err(|_| {
                     ConfigRefusal::new(&subject, "relay poll interval is above bound")
                 })?;
-                let every_ms = RelayPollEveryMs::try_from(millis)
+                let every_micros = RelayPollEveryMicros::try_from(micros)
                     .map_err(|refused| ConfigRefusal::new(&subject, refused.to_string()))?;
-                RelayWakeManifest::Poll { every_ms }
+                RelayWakeManifest::Poll { every_micros }
             }
         };
         entries.insert(

@@ -134,7 +134,7 @@ fn the_refusals_of_the_call_are_the_v9_signal_or_start_union() {
         assert!(codes.contains(&code), "{code:?} is in the union");
     }
     assert!(!codes.contains(&RefusalCode::RunNotFound));
-    assert!(!codes.contains(&RefusalCode::SignalRefusedWorkflowRunEnded));
+    assert!(!codes.contains(&RefusalCode::RunAlreadyEnded));
 }
 
 #[tokio::test]
@@ -378,14 +378,20 @@ fn a_failure_that_the_key_row_makes_is_a_defect() {
     };
     let facts = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
-        refusal: SignalRefusal::RunEnded,
+        refusal: SignalRefusal::RunEnded {
+            end: crate::catalog::RunEndKind::Completed,
+            ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
+        },
     });
     for error in [no_row, facts] {
         assert!(matches!(error.failure(&site), Failure::Defect(_)));
     }
     let Failure::Defect(defect) = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
-        refusal: SignalRefusal::RunEnded,
+        refusal: SignalRefusal::RunEnded {
+            end: crate::catalog::RunEndKind::Completed,
+            ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
+        },
     })
     .failure(&site) else {
         panic!("a defect");
@@ -404,6 +410,7 @@ fn a_lost_commit_reply_answers_outcome_unknown_with_the_record_of_the_call() {
         CallName::SignalOrStart,
         BoundedRunIds::new(Vec::new()).expect("no ids"),
         LostCallText::new("ou_x".to_owned()).expect("text"),
+        crate::operations::LostCallKeying::Unkeyed,
     );
     let site = CallSite {
         call: CallName::SignalOrStart,

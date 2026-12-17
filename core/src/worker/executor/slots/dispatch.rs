@@ -15,7 +15,7 @@ use crate::events::{
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, TaskInputText,
-    TaskTimeoutMs,
+    TaskTimeoutMicros,
 };
 use crate::worker::retry::StoredOptions;
 
@@ -293,7 +293,7 @@ pub enum AttemptEnd {
     /// says whether the child reported the timeout in a result frame, with
     /// its start, or the worker killed the child at the deadline.
     TimedOut {
-        timeout: TaskTimeoutMs,
+        timeout: TaskTimeoutMicros,
         retry: RetryPlacement,
         cancel: TimeoutCancel,
         seen: TimeoutSeen,

@@ -21,6 +21,7 @@ use std::fmt;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::codec::{check_json_text, object_members};
@@ -408,8 +409,14 @@ pub enum UpstreamStepOutcome {
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
     },
-    /// Upstream child workflow step was released (`ChildStepReleased`).
-    Released { node_id: String, step_seq: i32 },
+    /// Upstream child workflow step was released (`ChildStepReleased`): the
+    /// parent ended and the child run keeps running.
+    Released {
+        node_id: String,
+        step_seq: i32,
+        child_run: Uuid,
+        released_at: DateTime<Utc>,
+    },
     /// Upstream join member has not ended yet at `input_rank_bound`.
     NotEnded { node_id: String, step_seq: i32 },
 }
@@ -557,7 +564,16 @@ pub fn decode_opaque_input_bag(stored: &[u8]) -> Result<GraphOpaqueInputBag, Arg
                                 deadline_cause,
                             }
                         }
-                        5 => UpstreamStepOutcome::Released { node_id, step_seq },
+                        5 => {
+                            let child_run = cursor.read_uuid("child_run")?;
+                            let released_at = cursor.read_instant("released_at")?;
+                            UpstreamStepOutcome::Released {
+                                node_id,
+                                step_seq,
+                                child_run,
+                                released_at,
+                            }
+                        }
                         _ => UpstreamStepOutcome::NotEnded { node_id, step_seq },
                     }
                 }
@@ -641,10 +657,17 @@ fn encode_opaque_input_bag(static_input: Option<&[u8]>, fields: &[OpaqueInputFie
                     out.extend_from_slice(&step_seq.to_be_bytes());
                     push_opt_ended_meta(&mut out, *ended_at, *cancel_cause, *deadline_cause);
                 }
-                UpstreamStepOutcome::Released { node_id, step_seq } => {
+                UpstreamStepOutcome::Released {
+                    node_id,
+                    step_seq,
+                    child_run,
+                    released_at,
+                } => {
                     out.push(5);
                     push_len_prefixed(&mut out, node_id.as_bytes());
                     out.extend_from_slice(&step_seq.to_be_bytes());
+                    out.extend_from_slice(child_run.as_bytes());
+                    out.extend_from_slice(&released_at.timestamp_micros().to_be_bytes());
                 }
                 UpstreamStepOutcome::NotEnded { node_id, step_seq } => {
                     out.push(6);
@@ -1125,13 +1148,25 @@ fn write_plain_outcome_json(
             write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
             out.push(b'}');
         }
-        UpstreamStepOutcome::Released { node_id, step_seq } => {
+        UpstreamStepOutcome::Released {
+            node_id,
+            step_seq,
+            child_run,
+            released_at,
+        } => {
             out.extend_from_slice(br#"{"kind":"released","code":"#);
             write_json_string(out, CHILD_STEP_RELEASED_CODE);
             out.extend_from_slice(br#","node_id":"#);
             write_json_string(out, node_id);
             out.extend_from_slice(br#","step_seq":"#);
             out.extend_from_slice(step_seq.to_string().as_bytes());
+            out.extend_from_slice(br#","child_run":"#);
+            write_json_string(out, &child_run.to_string());
+            out.extend_from_slice(br#","released_at":"#);
+            write_json_string(
+                out,
+                &released_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+            );
             out.push(b'}');
         }
         UpstreamStepOutcome::NotEnded { node_id, step_seq } => {
@@ -1232,6 +1267,27 @@ impl<'a> ByteCursor<'a> {
                 reason: format!("truncated {label}"),
             })?;
         Ok(i32::from_be_bytes(arr))
+    }
+
+    #[cfg(test)]
+    fn read_uuid(&mut self, label: &str) -> Result<Uuid, ArgsMergeError> {
+        let slice = self.read_exact(16, label)?;
+        let bytes: [u8; 16] = slice
+            .try_into()
+            .map_err(|_| ArgsMergeError::MalformedEnvelope {
+                reason: format!("truncated {label}"),
+            })?;
+        Ok(Uuid::from_bytes(bytes))
+    }
+
+    #[cfg(test)]
+    fn read_instant(&mut self, label: &str) -> Result<DateTime<Utc>, ArgsMergeError> {
+        let micros = self.read_i64(label)?;
+        DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(|| {
+            ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid {label} micros {micros}"),
+            }
+        })
     }
 
     #[cfg(test)]
@@ -1712,5 +1768,39 @@ mod tests {
         assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
         assert_eq!(bag.fields[1].entries[0], outcomes[&2]);
         assert_eq!(bag.fields[2].entries[0], outcomes[&3]);
+    }
+    #[test]
+    fn a_released_node_outcome_carries_its_child_run_and_release_time_in_both_forms() {
+        let released_at = DateTime::from_timestamp_micros(1_700_000_003_000_007).expect("time");
+        let child_run = Uuid::from_u128(0x5eed);
+        let outcomes = HashMap::from([(
+            1,
+            UpstreamStepOutcome::Released {
+                node_id: "child".to_owned(),
+                step_seq: 1,
+                child_run,
+                released_at,
+            },
+        )]);
+        let bindings = [NodeInputBinding::NodeOutcome {
+            field: "child".to_owned(),
+            source_step_seq: 1,
+        }];
+
+        let assembled = assemble_step_input(None, &bindings, &outcomes, 1_048_576).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&assembled[1..]).unwrap();
+        assert_eq!(parsed["child"]["kind"], "released");
+        assert_eq!(parsed["child"]["child_run"], child_run.to_string());
+        assert_eq!(
+            parsed["child"]["released_at"],
+            released_at.to_rfc3339_opts(SecondsFormat::Micros, true)
+        );
+
+        let mut custom_static = vec![CODEC_HEADER_CUSTOM];
+        custom_static.extend_from_slice(b"ciphertext");
+        let opaque =
+            assemble_step_input(Some(&custom_static), &bindings, &outcomes, 1_048_576).unwrap();
+        let bag = decode_opaque_input_bag(&opaque).unwrap();
+        assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
     }
 }

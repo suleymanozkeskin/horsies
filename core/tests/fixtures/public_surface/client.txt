@@ -25,6 +25,7 @@ use AttemptHandle
 use AttemptTransport
 use BoundedRows
 use CLIENT_DEFAULTS
+use CallDefaults
 use CallerColumn
 use CallerResult
 use CallerRow
@@ -45,7 +46,6 @@ use ConnectInputsRefused
 use ConnectWait
 use Connected
 use CrashOr
-use DEFAULT_GIVE_UP_AFTER_MILLISECONDS
 use DatabaseDefaults
 use DatabaseDurationField
 use DatabaseSettings
@@ -89,7 +89,7 @@ use RelayCalls
 use RelayFuture
 use RelayLink
 use RelayOutcome
-use RelayPollEveryMs
+use RelayPollEveryMicros
 use RelayWakeManifest
 use Remembered
 use RepairCounts

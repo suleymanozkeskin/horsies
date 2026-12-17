@@ -14,7 +14,7 @@ use super::host_link::{
 };
 use super::run_lease::LeaseState;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ParentFrame, ParentFrameRefusal, RunLease, RunLeaseMs,
+    encode_parent_frame, ParentFrame, ParentFrameRefusal, RunLease, RunLeaseMicros,
     MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD, PROTOCOL_VERSION,
 };
 
@@ -48,9 +48,9 @@ fn framed(meta: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn lease_ms(milliseconds: u64) -> RunLease {
+fn lease_micros(micros: u64) -> RunLease {
     RunLease::Until {
-        remaining_ms: RunLeaseMs::new(milliseconds).unwrap(),
+        remaining_micros: RunLeaseMicros::new(micros).unwrap(),
     }
 }
 
@@ -92,7 +92,7 @@ fn a_task_child_gets_its_runs_and_the_link_keeps_its_renewals() {
     assert_eq!(link.lease_state(), LeaseState::NoneReceived);
 
     let before = Instant::now();
-    write_frame(&parent, &ParentFrame::RunLease(lease_ms(60_000)));
+    write_frame(&parent, &ParentFrame::RunLease(lease_micros(60_000_000)));
     write_frame(&parent, &ParentFrame::Stop);
     assert_eq!(next_frame(&link), ParentFrame::Stop);
     match link.lease_state() {
@@ -115,8 +115,11 @@ fn the_handler_child_gets_a_lease_frame() {
     let (link, parent) = link_pair();
     write_bytes(&parent, &init_bytes(HANDLER_KIND));
     assert!(matches!(next_frame(&link), ParentFrame::Init(_)));
-    write_frame(&parent, &ParentFrame::RunLease(lease_ms(5)));
-    assert_eq!(next_frame(&link), ParentFrame::RunLease(lease_ms(5)));
+    write_frame(&parent, &ParentFrame::RunLease(lease_micros(5_000)));
+    assert_eq!(
+        next_frame(&link),
+        ParentFrame::RunLease(lease_micros(5_000))
+    );
     assert_eq!(link.lease_state(), LeaseState::NoneReceived);
 }
 
@@ -124,8 +127,11 @@ fn the_handler_child_gets_a_lease_frame() {
 #[test]
 fn before_the_init_frame_every_frame_is_handed_on() {
     let (link, parent) = link_pair();
-    write_frame(&parent, &ParentFrame::RunLease(lease_ms(5)));
-    assert_eq!(next_frame(&link), ParentFrame::RunLease(lease_ms(5)));
+    write_frame(&parent, &ParentFrame::RunLease(lease_micros(5_000)));
+    assert_eq!(
+        next_frame(&link),
+        ParentFrame::RunLease(lease_micros(5_000))
+    );
     assert_eq!(link.lease_state(), LeaseState::NoneReceived);
 }
 

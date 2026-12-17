@@ -1,5 +1,5 @@
-"""`give_up_after` of `create`: sent to the core as whole milliseconds; zero is one try and is not refused; a value
-that the core cannot store is refused with `VALUE_OUT_OF_BOUND`."""
+"""`give_up_after` of `create`: sent to the core as whole microseconds; zero is one try and is not refused; a negative
+value and one above the 64 bits of the core are refused with `VALUE_OUT_OF_BOUND`."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 
 import horsies
-from horsies.core.compile import GIVE_UP_AFTER_MAXIMUM_MILLISECONDS, compile_client_inputs, give_up_after_problem
+from horsies.core.compile import GIVE_UP_AFTER_MAXIMUM_MICROSECONDS, compile_client_inputs, give_up_after_problem
 
 _DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:55433/gua_never_connected')
 
@@ -27,29 +27,34 @@ def _wire_of(give_up_after: timedelta | None) -> object:
     )
     config = inputs['config']
     assert isinstance(config, dict)
-    return config['give_up_after_ms']
+    return config['give_up_after_micros']
 
 
 @pytest.mark.parametrize(
-    ('give_up_after', 'milliseconds'),
+    ('give_up_after', 'microseconds'),
     [
         pytest.param(None, None, id='default_of_the_core'),
         pytest.param(timedelta(0), 0, id='zero_is_one_try'),
-        pytest.param(timedelta(milliseconds=1500), 1500, id='whole_milliseconds'),
-        pytest.param(timedelta(milliseconds=GIVE_UP_AFTER_MAXIMUM_MILLISECONDS), GIVE_UP_AFTER_MAXIMUM_MILLISECONDS, id='the_most'),
+        pytest.param(timedelta(milliseconds=1500), 1_500_000, id='whole_milliseconds'),
+        pytest.param(timedelta(microseconds=1500), 1500, id='microseconds'),
+        pytest.param(
+            timedelta(microseconds=GIVE_UP_AFTER_MAXIMUM_MICROSECONDS),
+            GIVE_UP_AFTER_MAXIMUM_MICROSECONDS,
+            id='the_most',
+        ),
     ],
 )
-def test_give_up_after_goes_to_the_core_as_whole_milliseconds(give_up_after: timedelta | None, milliseconds: int | None) -> None:
+def test_give_up_after_goes_to_the_core_as_whole_microseconds(give_up_after: timedelta | None, microseconds: int | None) -> None:
     assert give_up_after_problem(give_up_after) is None
-    assert _wire_of(give_up_after) == milliseconds
+    assert _wire_of(give_up_after) == microseconds
 
 
 @pytest.mark.parametrize(
     'give_up_after',
     [
         pytest.param(timedelta(milliseconds=-1), id='negative'),
-        pytest.param(timedelta(microseconds=1500), id='part_below_a_millisecond'),
-        pytest.param(timedelta(milliseconds=GIVE_UP_AFTER_MAXIMUM_MILLISECONDS + 1), id='above_the_most'),
+        pytest.param(timedelta(microseconds=-1), id='negative_by_one_microsecond'),
+        pytest.param(timedelta(microseconds=GIVE_UP_AFTER_MAXIMUM_MICROSECONDS + 1), id='above_the_most'),
     ],
 )
 def test_a_give_up_after_that_the_core_cannot_store_is_refused_at_create(give_up_after: timedelta) -> None:

@@ -537,37 +537,6 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(alreadyEnded.endedAt.getTime(), Math.trunc(tsUs / 1_000));
     }
 
-    const sigEndedKeyed = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
-        run_key: { kind: "keyed", key: "k-1" },
-      }),
-    );
-
-    assert.equal(sigEndedKeyed.kind, "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED");
-
-    if (sigEndedKeyed.kind === "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED") {
-      assert.equal(sigEndedKeyed.runKey, "k-1");
-    }
-
-    const sigEndedErased = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
-        run_key: { kind: "erased" },
-      }),
-    );
-
-    assert.equal(sigEndedErased.kind, "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED");
-
-    if (sigEndedErased.kind === "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED") {
-      assert.deepEqual(sigEndedErased.runKey, {
-        ok: false,
-        kind: "VALUE_ERASED",
-        code: "VALUE_ERASED",
-        retry: "NEVER",
-        subject: { call: "SEND" },
-        detail: "detail for SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-      });
-    }
-
     const sigReplied = refusalFromRecord(
       makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at_us: tsUs }),
     );
