@@ -50,7 +50,6 @@ export type {
   SchedulePatternNamespace,
   SendResult,
   SignalAlreadyReplied,
-  SignalRefusedWorkflowRunEnded,
   SignaledOrStarted,
   StartResult,
   TaskDeclaration,

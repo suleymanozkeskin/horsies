@@ -215,11 +215,6 @@ export interface GraphRunRefusesEndRequest extends FlatRefusal<"GRAPH_RUN_REFUSE
 /** (`moveToVersion`) A graph run cannot move to another version. */
 export interface VersionMoveOfGraphRun extends FlatRefusal<"VERSION_MOVE_OF_GRAPH_RUN", "AFTER_CALL_CHANGE"> {}
 
-/** The run has ended. `runKey` is its idempotency key (absent: it had none; `ValueErased`: its codec key was destroyed). */
-export interface SignalRefusedWorkflowRunEnded extends FlatRefusal<"SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", "NEVER"> {
-  readonly runKey?: string | ValueErased | undefined;
-}
-
 /** This attempt no longer holds its task run; its write is refused. Stop the body. */
 export interface AttemptLostClaim extends FlatRefusal<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
 
@@ -282,7 +277,6 @@ export type Refusal =
   | RunDroppedByRetention
   | RunAlreadyEnded
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
   | AttemptLostClaim
   | OutputAfterLimit
   | InlineStepHasNoOutput
