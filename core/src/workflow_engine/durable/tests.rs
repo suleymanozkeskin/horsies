@@ -1159,7 +1159,7 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
         r2.outcome,
         DurableTurnOutcome::NewSegment {
             new_segment: 2,
-            new_segment_first_seq: 1,
+            new_segment_first_seq: 2,
             ..
         }
     ));
@@ -1189,7 +1189,11 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
         |ctx| {
             Box::pin(async move {
                 assert_eq!(ctx.segment(), 2);
-                assert_eq!(ctx.segment_first_seq(), 1);
+                assert_eq!(
+                    ctx.segment_first_seq(),
+                    2,
+                    "the step and the record of the refused call are the first segment"
+                );
                 assert_eq!(ctx.loaded_step_count(), 0);
                 assert_eq!(ctx.input(), b"{\"round\":2}");
                 let r = ctx.record(|| b"\"carried-ok\"".to_vec()).await?;
