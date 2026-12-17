@@ -1420,7 +1420,7 @@ impl Ops {
     /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
     /// is a defect (a panic with `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        crate::surfaces::on_notice(&self.shared, handler)
+        crate::surfaces::on_notice(&self.shared, handler);
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
         WebUi { allow_commands, handler: crate::surfaces::web_ui_handler(&self.shared, allow_commands) }
@@ -1554,6 +1554,11 @@ impl Client {
             host: Arc::clone(&self.shared.host),
             give_up_after: Some(bound),
         }))
+    }
+    /// The runner of this client's calls: the one place that the app calls of a client, a no-wait app and a recorded
+    /// call of a workflow context share.
+    pub(crate) fn runner(&self) -> crate::link::CallRunner {
+        crate::link::CallRunner::client(self.shared.link.clone())
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -1765,7 +1770,7 @@ impl Client {
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        R::state(&self.shared, run).await
+        R::state(&self.runner(), run).await
     }
     pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
         R::input(&self.shared, run).await
@@ -1776,7 +1781,7 @@ impl Client {
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
-        R::published(&self.shared, run, value).await
+        R::published(&self.runner(), run, value).await
     }
     /// The attempts of a task run, in attempt order.
     pub async fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
@@ -1818,13 +1823,13 @@ impl Client {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<R::CancelReason>> {
-        R::cancel(&self.shared, run, how, reason).await
+        R::cancel(&self.runner(), run, how, reason).await
     }
     pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        crate::commands::pause_workflow(&self.shared, run.id(), run.definition_name(), reason).await
+        crate::commands::pause_workflow(&self.runner(), run.id(), run.definition_name(), reason).await
     }
     pub async fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        crate::commands::resume_workflow(&self.shared, run.id(), run.definition_name(), reason).await
+        crate::commands::resume_workflow(&self.runner(), run.id(), run.definition_name(), reason).await
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
     pub async fn unblock<W: WorkflowRef>(
@@ -1833,7 +1838,7 @@ impl Client {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<UnblockReason>> {
-        crate::commands::unblock_workflow(&self.shared, run.id(), run.definition_name(), quarantine, reason).await
+        crate::commands::unblock_workflow(&self.runner(), run.id(), run.definition_name(), quarantine, reason).await
     }
     /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -1842,7 +1847,7 @@ impl Client {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        crate::commands::fail_workflow(&self.shared, run.id(), run.definition_name(), running_steps, reason).await
+        crate::commands::fail_workflow(&self.runner(), run.id(), run.definition_name(), running_steps, reason).await
     }
     /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
     /// takes only a `DurableRunRef`, so a graph run here fails the build.
@@ -1852,7 +1857,7 @@ impl Client {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestAnswer, CommandError<RequestEndReason>> {
-        crate::commands::request_end(&self.shared, run.id(), run.workflow_name(), window, reason).await
+        crate::commands::request_end(&self.runner(), run.id(), run.workflow_name(), window, reason).await
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
     pub async fn move_to_version<In, T, E>(
@@ -1861,7 +1866,7 @@ impl Client {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, CommandError<VersionMoveReason>> {
-        crate::commands::move_to_version(&self.shared, run.id(), run.workflow_name(), version, reason).await
+        crate::commands::move_to_version(&self.runner(), run.id(), run.workflow_name(), version, reason).await
     }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a

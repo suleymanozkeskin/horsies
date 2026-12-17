@@ -17,6 +17,7 @@ use horsies_core::operations::reads::{
 };
 use serde::de::DeserializeOwned;
 
+use crate::link::CallRunner;
 use crate::calls::reason_of_invalid;
 use crate::client::{ClientShared, PageRequest};
 use crate::code_sets::*;
@@ -204,18 +205,18 @@ pub(crate) async fn wait_workflow<T: DeserializeOwned, E: StoredError, N: EndRea
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// `Client::state` of a task run.
-pub(crate) async fn state_task(shared: &ClientShared, id: &TaskRunId, name: &str) -> Result<TaskRunState, ReadReason> {
+pub(crate) async fn state_task(runner: &CallRunner, id: &TaskRunId, name: &str) -> Result<TaskRunState, ReadReason> {
     let expected = checked!(expected_for(CallName::State, name), ReadReason);
-    match shared.link.run::<ReadTaskState>(ReadTaskState { run: id.to_core(), expected }).await {
+    match runner.run::<ReadTaskState>(ReadTaskState { run: id.to_core(), expected }).await {
         Ok(state) => Ok(task_run_state_of(&state)),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
 
 /// `Client::state` of a workflow run.
-pub(crate) async fn state_workflow(shared: &ClientShared, id: &WorkflowRunId, name: &str) -> Result<WorkflowRunState, ReadReason> {
+pub(crate) async fn state_workflow(runner: &CallRunner, id: &WorkflowRunId, name: &str) -> Result<WorkflowRunState, ReadReason> {
     let expected = checked!(expected_for(CallName::State, name), ReadReason);
-    match shared.link.run::<ReadWorkflowState>(ReadWorkflowState { run: id.to_core(), expected }).await {
+    match runner.run::<ReadWorkflowState>(ReadWorkflowState { run: id.to_core(), expected }).await {
         Ok(state) => Ok(workflow_run_state_of(&state)),
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -260,7 +261,7 @@ fn published_answer<V: Value>(read: PublishedRead) -> PublishedAnswer<V> {
 
 /// `Client::published` of a task run.
 pub(crate) async fn published_task<V: Value>(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &TaskRunId,
     name: &str,
     value: PublishedValue<V>,
@@ -268,9 +269,7 @@ pub(crate) async fn published_task<V: Value>(
     let call = CallName::Published;
     let expected = checked!(expected_for(call, name), PublishedReadReason);
     let value_name = checked!(wire::registered_name(call, "value", value.name()), PublishedReadReason);
-    match shared
-        .link
-        .run::<ReadTaskPublished>(ReadTaskPublished { run: id.to_core(), expected, value: value_name })
+    match runner.run::<ReadTaskPublished>(ReadTaskPublished { run: id.to_core(), expected, value: value_name })
         .await
     {
         Ok(read) => Ok(published_answer(read)),
@@ -280,7 +279,7 @@ pub(crate) async fn published_task<V: Value>(
 
 /// `Client::published` of a workflow run.
 pub(crate) async fn published_workflow<V: Value>(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     value: PublishedValue<V>,
@@ -288,9 +287,7 @@ pub(crate) async fn published_workflow<V: Value>(
     let call = CallName::Published;
     let expected = checked!(expected_for(call, name), PublishedReadReason);
     let value_name = checked!(wire::registered_name(call, "value", value.name()), PublishedReadReason);
-    match shared
-        .link
-        .run::<ReadWorkflowPublished>(ReadWorkflowPublished { run: id.to_core(), expected, value: value_name })
+    match runner.run::<ReadWorkflowPublished>(ReadWorkflowPublished { run: id.to_core(), expected, value: value_name })
         .await
     {
         Ok(read) => Ok(published_answer(read)),
@@ -483,7 +480,7 @@ pub(crate) async fn wait_reply<R: Value>(
     use horsies_core::operations::reads::{ReplyAnswer, ReplyNotComingCause as CoreCause};
     let call = CallName::WaitReply;
     let max_wait = checked!(wire::max_wait(call, max_wait), ReplyWaitReason);
-    match shared.link.run::<WaitReply>(WaitReply { sent: signaled.sent.clone(), max_wait }).await {
+    match shared.link.run::<WaitReply>(WaitReply { sent: signaled.sent, max_wait }).await {
         Ok(ReplyAnswer::Replied(plain)) => Ok(ReplyWaitAnswer::Replied(decoded(call, plain.as_bytes()))),
         Ok(ReplyAnswer::NotComing { cause, receiver_end }) => Ok(ReplyWaitAnswer::ReplyNotComing(ReplyNotComing {
             cause: match cause {

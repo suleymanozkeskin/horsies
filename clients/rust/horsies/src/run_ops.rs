@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::calls::BoxedCall;
 use crate::client::{Client, ClientShared};
+use crate::link::CallRunner;
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError, PublishedValue, Value};
 use crate::outcomes::{StepError, CommandApplied, CommandError, PublishedAnswer, PublishedWaitAnswer, WaitAnswer, WaitError};
@@ -98,10 +99,10 @@ pub trait RunOps: Sized {
         run: &'a Self,
         max_wait: Duration,
     ) -> BoxedCall<'a, Result<WaitAnswer<Self::OpsOut, Self::OpsCode>, WaitError<Self::OpsFail, Self::OpsEnd>>>;
-    fn state<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<Self::OpsState, ReadReason>>;
+    fn state<'a>(shared: &'a CallRunner, run: &'a Self) -> BoxedCall<'a, Result<Self::OpsState, ReadReason>>;
     fn input<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<Self::OpsIn, ValueReadReason>>;
     fn published<'a, V: Value>(
-        shared: &'a ClientShared,
+        shared: &'a CallRunner,
         run: &'a Self,
         value: PublishedValue<V>,
     ) -> BoxedCall<'a, Result<PublishedAnswer<V>, PublishedReadReason>>;
@@ -119,7 +120,7 @@ pub trait RunOps: Sized {
         max_wait: Duration,
     ) -> BoxedCall<'a, Result<PublishedWaitAnswer<V, Self::OpsCode>, PublishedWaitAfterReason>>;
     fn cancel<'a>(
-        shared: &'a ClientShared,
+        shared: &'a CallRunner,
         run: &'a Self,
         how: Self::OpsHow,
         reason: &'a str,
@@ -177,13 +178,13 @@ macro_rules! run_ops_impl {
                 -> BoxedCall<'a, Result<WaitAnswer<$out, $code>, WaitError<$fail, $end>>> {
                 Box::pin($wait(shared, run.id(), run.$name(), max_wait))
             }
-            fn state<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<$state, ReadReason>> {
+            fn state<'a>(shared: &'a CallRunner, run: &'a Self) -> BoxedCall<'a, Result<$state, ReadReason>> {
                 Box::pin($state_fn(shared, run.id(), run.$name()))
             }
             fn input<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<$in, ValueReadReason>> {
                 Box::pin($input(shared, run.id(), run.$name()))
             }
-            fn published<'a, V: Value>(shared: &'a ClientShared, run: &'a Self, value: PublishedValue<V>)
+            fn published<'a, V: Value>(shared: &'a CallRunner, run: &'a Self, value: PublishedValue<V>)
                 -> BoxedCall<'a, Result<PublishedAnswer<V>, PublishedReadReason>> {
                 Box::pin($published(shared, run.id(), run.$name(), value))
             }
@@ -195,7 +196,7 @@ macro_rules! run_ops_impl {
                 -> BoxedCall<'a, Result<PublishedWaitAnswer<V, $code>, PublishedWaitAfterReason>> {
                 Box::pin($wait_after(shared, run.id(), run.$name(), value, after, max_wait))
             }
-            fn cancel<'a>(shared: &'a ClientShared, run: &'a Self, how: $how, reason: &'a str)
+            fn cancel<'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)
                 -> BoxedCall<'a, Result<CommandApplied, CommandError<$cancel>>> {
                 Box::pin($cancel_fn(shared, run.id(), run.$name(), how, reason))
             }

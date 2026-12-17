@@ -421,18 +421,16 @@ pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
     let number = narrowed::<_, u32>("attempts", entry.attempt);
     let worker = WorkerId::of_core(horsies_core::text_forms::WorkerIdText(entry.worker_id.unwrap_or(0)));
     let claims = narrowed::<_, u32>("attempts", entry.claims);
-    let claimed_at = match entry.claimed_at.or(entry.began_at).or(entry.ended_at) {
-        Some(at) => at,
-        None => defect("attempts".to_owned(), "an attempt record has no timestamp".to_owned()),
+    let Some(claimed_at) = entry.claimed_at.or(entry.began_at).or(entry.ended_at) else {
+        defect("attempts".to_owned(), "an attempt record has no timestamp".to_owned())
     };
     match entry.status {
         TaskAttemptEntryStatus::Live(_) => {
             AttemptFacts::Open(AttemptOpen { number, worker, claims, claimed_at, began_at: entry.began_at })
         }
         TaskAttemptEntryStatus::Superseded | TaskAttemptEntryStatus::Final(_) => {
-            let ended_at = match entry.ended_at {
-                Some(at) => at,
-                None => defect("attempts".to_owned(), "an ended attempt record is missing ended_at".to_owned()),
+            let Some(ended_at) = entry.ended_at else {
+                defect("attempts".to_owned(), "an ended attempt record is missing ended_at".to_owned())
             };
             AttemptFacts::Ended(AttemptEnded {
                 number,

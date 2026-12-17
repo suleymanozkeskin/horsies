@@ -17,12 +17,11 @@ use crate::registry::Registry;
 
 /// The problem of the client for a core check problem. A code that API v10 does not list is a defect of the core.
 pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
-    let code = match crate::mirror::check_problem_code_of_core(problem.code) {
-        Some(code) => code,
-        None => crate::link::defect(
+    let Some(code) = crate::mirror::check_problem_code_of_core(problem.code) else {
+        crate::link::defect(
             "check".to_owned(),
             format!("the core gave the check problem code {:?}, which API v10 does not list", problem.code),
-        ),
+        )
     };
     ConfigProblem {
         code,

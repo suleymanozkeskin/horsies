@@ -25,7 +25,7 @@ use crate::runs::*;
 /// The facts of a lost reply that only a repeatable write keeps: the runs that the lost call may have made and the
 /// core text of the lost call, which a later `repeat` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LostCallFacts {
+pub struct LostCallFacts {
     /// The runs that the lost call made if it committed, in order.
     pub(crate) run_ids: Vec<RunId>,
     /// The core text of the lost call.

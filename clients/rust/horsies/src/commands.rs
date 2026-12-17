@@ -18,6 +18,7 @@ use horsies_core::operations::wire::families::commands::{
 };
 use serde_json::{json, Value};
 
+use crate::link::CallRunner;
 use crate::calls::reason_of_invalid;
 use crate::client::{ClientShared, LimitKey, PageRequest};
 use crate::code_sets::*;
@@ -203,7 +204,7 @@ pub(crate) async fn limit_list_runs(
 
 /// `Client::cancel` of a task run.
 pub(crate) async fn cancel_task(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &TaskRunId,
     name: &str,
     how: CancelScope,
@@ -221,7 +222,7 @@ pub(crate) async fn cancel_task(
         .plain("reason", json!(reason))
         .read::<CancelTaskRunArgs>(call);
     let request = request_of::<_, TaskCancelReason>(read)?;
-    match shared.link.run::<CancelTaskRun>(request).await {
+    match runner.run::<CancelTaskRun>(request).await {
         Ok(answer) => Ok(command_applied_of(answer)),
         Err(refusal) => Err(command_error(refusal)),
     }
@@ -243,7 +244,7 @@ fn running_steps_text(steps: RunningSteps) -> &'static str {
 
 /// `Client::cancel` of a workflow run.
 pub(crate) async fn cancel_workflow(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     how: RunningSteps,
@@ -251,7 +252,7 @@ pub(crate) async fn cancel_workflow(
 ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
     let args = workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(how)));
     let request = request_of::<_, WorkflowCommandReason>(args.read::<EndingArgs>(CallName::CancelRun))?;
-    match shared.link.run::<CancelWorkflowRun>(request).await {
+    match runner.run::<CancelWorkflowRun>(request).await {
         Ok(answer) => Ok(command_applied_of(answer)),
         Err(refusal) => Err(command_error(refusal)),
     }
@@ -259,7 +260,7 @@ pub(crate) async fn cancel_workflow(
 
 /// `Client::fail`.
 pub(crate) async fn fail_workflow(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     running_steps: RunningSteps,
@@ -267,7 +268,7 @@ pub(crate) async fn fail_workflow(
 ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
     let args = workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(running_steps)));
     let request = request_of::<_, WorkflowCommandReason>(args.read::<EndingArgs>(CallName::FailWorkflowRun))?;
-    match shared.link.run::<FailWorkflowRun>(request).await {
+    match runner.run::<FailWorkflowRun>(request).await {
         Ok(answer) => Ok(command_applied_of(answer)),
         Err(refusal) => Err(command_error(refusal)),
     }
@@ -275,14 +276,14 @@ pub(crate) async fn fail_workflow(
 
 /// `Client::pause`.
 pub(crate) async fn pause_workflow(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
     let read = workflow_args(id, name, reason).read::<WorkflowRunArgs>(CallName::PauseWorkflowRun);
     let request = request_of::<_, WorkflowCommandReason>(read)?;
-    match shared.link.run::<PauseWorkflowRun>(request).await {
+    match runner.run::<PauseWorkflowRun>(request).await {
         Ok(answer) => Ok(command_applied_of(answer)),
         Err(refusal) => Err(command_error(refusal)),
     }
@@ -290,14 +291,14 @@ pub(crate) async fn pause_workflow(
 
 /// `Client::resume`.
 pub(crate) async fn resume_workflow(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
     let read = workflow_args(id, name, reason).read::<WorkflowRunArgs>(CallName::ResumeWorkflowRun);
     let request = request_of::<_, WorkflowCommandReason>(read)?;
-    match shared.link.run::<ResumeWorkflowRun>(request).await {
+    match runner.run::<ResumeWorkflowRun>(request).await {
         Ok(answer) => Ok(command_applied_of(answer)),
         Err(refusal) => Err(command_error(refusal)),
     }
@@ -305,7 +306,7 @@ pub(crate) async fn resume_workflow(
 
 /// `Client::unblock`.
 pub(crate) async fn unblock_workflow(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     quarantine: &QuarantineId,
@@ -313,7 +314,7 @@ pub(crate) async fn unblock_workflow(
 ) -> Result<CommandApplied, CommandError<UnblockReason>> {
     let args = workflow_args(id, name, reason).typed("quarantine", &quarantine.to_core());
     let request = request_of::<_, UnblockReason>(args.read::<UnblockArgs>(CallName::UnblockWorkflowRun))?;
-    match shared.link.run::<UnblockWorkflowRun>(request).await {
+    match runner.run::<UnblockWorkflowRun>(request).await {
         Ok(answer) => Ok(command_applied_of(answer)),
         Err(refusal) => Err(command_error(refusal)),
     }
@@ -321,7 +322,7 @@ pub(crate) async fn unblock_workflow(
 
 /// `Client::request_end`. The window is sent in microseconds, as the wire holds it.
 pub(crate) async fn request_end(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     window: Duration,
@@ -331,7 +332,7 @@ pub(crate) async fn request_end(
     let window = wire::duration_micros(call, "window", window).map_err(not_applied::<RequestEndReason>)?;
     let args = workflow_args(id, name, reason).plain("window", window);
     let request = request_of::<_, RequestEndReason>(args.read::<RequestEndArgs>(call))?;
-    match shared.link.run::<RequestWorkflowEnd>(request).await {
+    match runner.run::<RequestWorkflowEnd>(request).await {
         Ok(CoreEndRequestRecorded { window_ends_at, earlier_request_kept, .. }) => Ok(match earlier_request_kept {
             true => EndRequestAnswer::EarlierEndRequestKept { window_ends_at },
             false => EndRequestAnswer::EndRequestRecorded { window_ends_at },
@@ -342,7 +343,7 @@ pub(crate) async fn request_end(
 
 /// `Client::move_to_version`.
 pub(crate) async fn move_to_version(
-    shared: &ClientShared,
+    runner: &CallRunner,
     id: &WorkflowRunId,
     name: &str,
     version: u16,
@@ -350,7 +351,7 @@ pub(crate) async fn move_to_version(
 ) -> Result<VersionMoveRecorded, CommandError<VersionMoveReason>> {
     let args = workflow_args(id, name, reason).plain("version", json!(version));
     let request = request_of::<_, VersionMoveReason>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion))?;
-    match shared.link.run::<MoveWorkflowToVersion>(request).await {
+    match runner.run::<MoveWorkflowToVersion>(request).await {
         Ok(CoreVersionMoveRecorded { version, .. }) => Ok(VersionMoveRecorded { version: version.get() }),
         Err(refusal) => Err(command_error(refusal)),
     }

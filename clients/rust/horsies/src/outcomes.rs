@@ -27,11 +27,15 @@ use crate::runs::{
 };
 use crate::sealed::Sealed;
 
+/// `Display` and `Error` of a failure enum: the variant name, then the text of its reason (`NotSent: SEND_...: detail`).
+/// `$reason` is an expression over the payload that gives a value with `Display`.
 macro_rules! failure_display {
-    ($name:ident < $($param:ident),* > where $($bound:tt)*) => {
+    ($name:ident < $($param:ident),* > { $($variant:ident($payload:ident) => $reason:expr),+ $(,)? } where $($bound:tt)*) => {
         impl<$($param),*> fmt::Display for $name<$($param),*> where $($bound)* {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{self:?}")
+                match self {
+                    $(Self::$variant($payload) => write!(f, "{}: {}", stringify!($variant), $reason),)+
+                }
             }
         }
         impl<$($param),*> std::error::Error for $name<$($param),*> where $($bound)* {}
@@ -113,8 +117,8 @@ pub enum StartError<R, N = StartReason, M = LostReply> {
     MaybeStarted(MaybeStarted<R, M>),
 }
 
-failure_display!(SendError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
-failure_display!(StartError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(SendError<R, N, M> { NotSent(reason) => reason, MaybeSent(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(StartError<R, N, M> { NotStarted(reason) => reason, MaybeStarted(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Batches: an unkeyed batch and a keyed batch are two calls, so a keyed item never reaches `send_batch`.
@@ -166,8 +170,8 @@ pub enum BatchStartError<R, N = BatchStartReason, M = LostReply> {
     MaybeBatchStarted(MaybeBatchStarted<R, M>),
 }
 
-failure_display!(BatchSendError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
-failure_display!(BatchStartError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(BatchSendError<R, N, M> { NotSent(reason) => reason, MaybeBatchSent(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(BatchStartError<R, N, M> { NotStarted(reason) => reason, MaybeBatchStarted(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // signal, signal_or_start
@@ -230,7 +234,7 @@ pub enum SignalError<R, N = SignalReason, M = LostReply> {
     MaybeSignaled(MaybeSignaled<R, M>),
 }
 
-failure_display!(SignalError<R, N, M> where N: Reason, M: Reason, R: fmt::Debug);
+failure_display!(SignalError<R, N, M> { NotSignaled(reason) => reason, MaybeSignaled(maybe) => &maybe.reason } where N: Reason, M: Reason, R: fmt::Debug);
 
 /// The key named an open run; the signal went to it.
 #[derive(Debug, Clone)]
@@ -274,7 +278,7 @@ pub enum SignalOrStartError<W, R, N = SignalOrStartReason, M = LostReply<RepairB
     MaybeSignaledOrStarted(MaybeSignaledOrStarted<W, R, M>),
 }
 
-failure_display!(SignalOrStartError<W, R, N, M> where W: fmt::Debug, R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(SignalOrStartError<W, R, N, M> { NotSignaledOrStarted(reason) => reason, MaybeSignaledOrStarted(maybe) => &maybe.reason } where W: fmt::Debug, R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // rerun, rerun_keyed
@@ -311,7 +315,7 @@ pub enum RerunError<R, N, M = LostReply> {
     MaybeRerun(MaybeRerun<R, M>),
 }
 
-failure_display!(RerunError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(RerunError<R, N, M> { NotRerun(reason) => reason, MaybeRerun(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // repeat and the stored text of a lost call
@@ -676,7 +680,7 @@ pub enum CallAnswerError<F> {
     NotRead(CallAnswerReadReason),
 }
 
-failure_display!(CallAnswerError<F> where F: fmt::Debug);
+failure_display!(CallAnswerError<F> { Apply(facts) => format!("{facts:?}"), NotRead(reason) => reason } where F: fmt::Debug);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Commands
@@ -729,7 +733,7 @@ pub enum CommandError<N> {
     MaybeApplied(MaybeApplied),
 }
 
-failure_display!(CommandError<N> where N: Reason);
+failure_display!(CommandError<N> { NotApplied(reason) => reason, MaybeApplied(maybe) => &maybe.reason } where N: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Steps, waits, node outcomes
@@ -779,7 +783,7 @@ impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deseria
     }
 }
 
-failure_display!(StepError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
+failure_display!(StepError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason } where E: HorsiesError + fmt::Debug, N: Reason);
 
 /// `max_wait` passed and the run is still open. `state` is its state then.
 #[derive(Debug, Clone)]
@@ -805,7 +809,7 @@ pub enum WaitError<E, N> {
     NotRead(WaitReadReason),
 }
 
-failure_display!(WaitError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
+failure_display!(WaitError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason, NotRead(reason) => reason } where E: HorsiesError + fmt::Debug, N: Reason);
 
 /// The answer of `wait_change` and `wait_change_after`: the state that the reader saw, or no newer state within
 /// `max_wait` (`state`: the run's state then).
@@ -976,7 +980,7 @@ pub enum ScheduleCreateError {
     MaybeCreated(MaybeCreated),
 }
 
-failure_display!(ScheduleCreateError<> where);
+failure_display!(ScheduleCreateError<> { NotCreated(reason) => reason, MaybeCreated(maybe) => &maybe.reason } where);
 
 /// The answer of `schedules().fire`: the fire time made a run, or it had fired already (`run` is its run).
 #[derive(Debug, Clone)]
@@ -1000,7 +1004,7 @@ pub enum FireError {
     MaybeFired(MaybeFired),
 }
 
-failure_display!(FireError<> where);
+failure_display!(FireError<> { NotFired(reason) => reason, MaybeFired(maybe) => &maybe.reason } where);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The feed
@@ -1029,7 +1033,7 @@ pub enum RegisterError {
     MaybeRegistered(MaybeRegistered),
 }
 
-failure_display!(RegisterError<> where);
+failure_display!(RegisterError<> { NotRegistered(reason) => reason, MaybeRegistered(maybe) => &maybe.reason } where);
 
 /// The answer of `feed().unregister`: the reader was removed, or no reader had this name.
 #[derive(Debug, Clone)]
@@ -1053,7 +1057,7 @@ pub enum UnregisterError {
     MaybeRemoved(MaybeRemoved),
 }
 
-failure_display!(UnregisterError<> where);
+failure_display!(UnregisterError<> { NotRemoved(reason) => reason, MaybeRemoved(maybe) => &maybe.reason } where);
 
 /// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
@@ -1070,7 +1074,7 @@ pub enum FeedReadError {
     MaybeRead(MaybeRead),
 }
 
-failure_display!(FeedReadError<> where);
+failure_display!(FeedReadError<> { NotRead(reason) => reason, MaybeRead(maybe) => &maybe.reason } where);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The replay test, the live check and the worker

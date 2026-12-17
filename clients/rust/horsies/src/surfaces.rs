@@ -490,7 +490,7 @@ async fn form_and_pause_of(
     if let (Some(form), false) = (listed, need_pause) {
         return (form, None);
     }
-    match crate::reads::state_workflow(shared, run, "").await {
+    match crate::reads::state_workflow(&crate::link::CallRunner::client(shared.link.clone()), run, "").await {
         Ok(state) => {
             let pause = match state.state {
                 WorkflowRunStatus::Paused(paused) => Some(paused.pause_reason),
