@@ -1,28 +1,23 @@
-//! Definitions that the mechanism tests and the negative cases use.
+//! The definitions that the negative cases use. With no feature on, this crate must compile with no error and no
+//! warning: it is the control of every case.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::NoError;
-
 use horsies::{
-    blocking, Attempt, BlockingBody, BlockingDatabaseStepTask, BlockingDurableFunction,
-    BlockingTask, CallerConnection, CallerStatementError, CallerTransaction, Cap, DatabaseStepTask,
-    DatabaseStepTaskDefinitionSpec, DurableFunction, DurableFunctionDefinitionSpec, EndHook,
-    Execution, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, HorsiesError, OnStopRequest,
-    Patch, PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, Signal,
-    StepEndHookInput, Task, TaskDefinitionSpec, WhenFull, WorkflowContext, WorkflowExecution,
-    WorkflowResult, PROCESS_LOSS_CODES,
+    Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingTask, BlockingTaskSpec,
+    CallerConnection, CallerStatementError, CallerTransaction, Cap, DatabaseStepSpec, DatabaseStepTask,
+    DurableFunction, DurableFunctionSpec, EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput,
+    GraphSpec, HorsiesError, NoError, OnStopRequest, PROCESS_LOSS_CODES, Patch, PublishedValue, Queue, Retention,
+    Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext,
+    blocking,
 };
 use serde::{Deserialize, Serialize};
 
-pub const QUEUE: Queue = Queue::new("work", 1).cap(Cap::at_most(100));
-pub const UNLIMITED_QUEUE: Queue = Queue::new("unlimited", 2).cap(Cap::Unlimited);
-pub const LIMIT: RunLimit =
-    RunLimit::new("per_account", 2, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(1));
+pub const QUEUE: Queue = Queue::new("work", 1).cap(Cap::AtMost(100));
+pub const LIMIT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(1));
 pub const PROGRESS: PublishedValue<u8> = PublishedValue::new("progress");
 pub const STAGE: PublishedValue<String> = PublishedValue::new("stage");
-pub const RECEIPT_VALUE: PublishedValue<Receipt> = PublishedValue::new("receipt");
 pub const NEW_PRICING: Patch = Patch::new("new_pricing");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,58 +65,23 @@ pub enum OrderError {
     Rejected(String),
 }
 
-pub fn execution() -> Execution<horsies::AsyncBody> {
-    Execution::shared_async(QUEUE, Duration::from_secs(1))
-}
-
-pub fn workflow_execution() -> WorkflowExecution<horsies::AsyncBody> {
-    WorkflowExecution::shared_async(QUEUE)
-}
-
 pub fn account_of(order: &Order) -> String {
     order.account.clone()
 }
 
-/// The caller's driver connection of the tests.
+/// The caller's driver connection of the cases.
 pub struct TestConnection;
 
 impl CallerConnection for TestConnection {
-    async fn execute(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<u64, CallerStatementError> {
-        Err(CallerStatementError {
-            sqlstate: "08006".to_string(),
-            message: statement.to_string(),
-        })
+    async fn execute(&mut self, statement: &str, _params: &[&str]) -> Result<u64, CallerStatementError> {
+        Err(CallerStatementError { sqlstate: "08006".to_string(), message: statement.to_string() })
     }
-    async fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+    async fn query(&mut self, _statement: &str, _params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         Ok(Vec::new())
     }
 }
 
-/// A blocking driver connection of the tests.
-pub struct BlockingTestConnection;
-
-impl blocking::CallerConnection for BlockingTestConnection {
-    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        Ok(0)
-    }
-    fn query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        Ok(Vec::new())
-    }
-}
-
-/// An async task with declared errors.
+/// An async task with declared errors and a keyed run limit.
 pub struct Charge;
 
 impl Task for Charge {
@@ -129,25 +89,24 @@ impl Task for Charge {
     type Input = Order;
     type Output = Receipt;
     type Error = ChargeError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        let retry = Retry::exponential(3, Duration::from_secs(1), Duration::from_secs(60), 20)
-            .on_error(ChargeError::GATEWAY_TIMEOUT)
+    fn spec() -> TaskSpec<Self> {
+        let retry = Retry::exponential(3, Duration::from_secs(1), Duration::from_secs(60))
+            .jitter_pct(20)
+            .on(ChargeError::GATEWAY_TIMEOUT)
             .on_built_in(PROCESS_LOSS_CODES);
-        TaskDefinitionSpec::new(
-            execution(),
-            Duration::from_secs(30),
-            retry,
-            Retention::days(7),
-        )
-        .publish(PROGRESS)
-        .run_limit(LIMIT.per_key("account", account_of))
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(QUEUE)
+            .retry(retry)
+            .retention(Retention::days(7))
+            .publish(PROGRESS)
+            .run_limit(LIMIT.per_key("account", account_of))
     }
-    async fn run(attempt: Attempt, input: Order) -> Result<Receipt, ChargeError> {
-        Err(ChargeError::GatewayTimeout)
+    async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<ChargeError>> {
+        Err(ChargeError::GatewayTimeout.into())
     }
 }
 
-/// An async task with no declared error, on an isolated execution.
+/// An async task with no declared error, on an isolated child process.
 pub struct Notify;
 
 impl Task for Notify {
@@ -155,19 +114,26 @@ impl Task for Notify {
     type Input = Nudge;
     type Output = ();
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        let isolated =
-            Execution::isolated(QUEUE, Duration::from_secs(5), OnStopRequest::KillAfterGrace);
-        TaskDefinitionSpec::new(
-            isolated,
-            Duration::from_secs(5),
-            Retry::none(),
-            Retention::forever(),
-        )
-        .run_limit(LIMIT.per_creating_run())
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(5))
+            .queue(QUEUE)
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retention(Retention::forever())
+            .run_limit(LIMIT.per_creating_run())
     }
-    async fn run(attempt: Attempt, input: Nudge) -> Result<(), NoError> {
-        Ok(())
+    async fn run(attempt: Attempt, input: Nudge) -> Result<(), AttemptStop<NoError>> {
+        // `?` returns the failed outcome of an attempt read (the attempt fails with FailedOutcomeReturned).
+        let _progress = attempt.read_published(PROGRESS).await?;
+        // A write gives a flat outcome enum: `?` does not compile on it, and a `match` names `MaybeSent`.
+        match attempt.app().send(Notify::call(input)).await {
+            SendOutcome::Sent(_sent) => Ok(()),
+            SendOutcome::NotSent(reason) => Err(reason.into()),
+            SendOutcome::MaybeSent(maybe) => {
+                // A send with no key is repaired by `repeat` with the same run id, never by a retry of the body.
+                let _repaired = attempt.app().repeat(maybe).await;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -179,18 +145,14 @@ impl BlockingTask for Resize {
     type Input = Order;
     type Output = Receipt;
     type Error = ChargeError;
-    fn spec() -> TaskDefinitionSpec<Self, BlockingBody> {
-        let thread = Execution::shared_thread(QUEUE);
-        TaskDefinitionSpec::new_blocking(
-            thread,
-            Duration::from_secs(5),
-            Retry::fixed(2, Duration::from_secs(1)).jitter_pct(10),
-            Retention::days(1),
-        )
-        .publish(PROGRESS)
-        .run_limit(LIMIT)
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(5))
+            .queue(QUEUE)
+            .retry(Retry::fixed(2, Duration::from_secs(1)).jitter_pct(10).on(ChargeError::GATEWAY_TIMEOUT))
+            .publish(PROGRESS)
+            .run_limit(LIMIT)
     }
-    fn run(attempt: blocking::Attempt, input: Order) -> Result<Receipt, ChargeError> {
+    fn run(_attempt: blocking::Attempt, input: Order) -> Result<Receipt, AttemptStop<ChargeError>> {
         Ok(Receipt { id: input.account })
     }
 }
@@ -203,10 +165,10 @@ impl DatabaseStepTask for Ledger {
     type Input = Order;
     type Output = u64;
     type Error = NoError;
-    fn spec() -> DatabaseStepTaskDefinitionSpec<Self> {
-        DatabaseStepTaskDefinitionSpec::new(Duration::from_secs(5)).retry(Retry::none())
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(5))
     }
-    async fn run(tx: &mut CallerTransaction<'_>, input: Order) -> Result<u64, NoError> {
+    async fn run(tx: &mut CallerTransaction<'_>, _input: Order) -> Result<u64, NoError> {
         let _ = tx.connection().query("SELECT 1", &[]).await;
         Ok(1)
     }
@@ -220,10 +182,10 @@ impl BlockingDatabaseStepTask for BlockingLedger {
     type Input = Order;
     type Output = u64;
     type Error = NoError;
-    fn spec() -> DatabaseStepTaskDefinitionSpec<Self, BlockingBody> {
-        DatabaseStepTaskDefinitionSpec::new_blocking(Duration::from_secs(5)).retry(Retry::none())
+    fn spec() -> BlockingDatabaseStepSpec<Self> {
+        BlockingDatabaseStepSpec::new(Duration::from_secs(5))
     }
-    fn run(tx: &mut blocking::CallerTransaction<'_>, input: Order) -> Result<u64, NoError> {
+    fn run(tx: &mut blocking::CallerTransaction<'_>, _input: Order) -> Result<u64, NoError> {
         let _ = blocking::CallerConnection::query(tx.connection(), "SELECT 1", &[]);
         Ok(1)
     }
@@ -237,15 +199,10 @@ impl Task for FulfillEnded {
     type Input = RunEndHookInput<Order, Receipt, OrderError>;
     type Output = ();
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            execution(),
-            Duration::from_secs(5),
-            Retry::none(),
-            Retention::days(1),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(5))
     }
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<(), NoError> {
+    async fn run(_attempt: Attempt, _input: Self::Input) -> Result<(), AttemptStop<NoError>> {
         Ok(())
     }
 }
@@ -258,36 +215,26 @@ impl Task for ChargeStepEnded {
     type Input = StepEndHookInput<Order, Receipt, ChargeError>;
     type Output = ();
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            execution(),
-            Duration::from_secs(5),
-            Retry::none(),
-            Retention::days(1),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(5))
     }
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<(), NoError> {
+    async fn run(_attempt: Attempt, _input: Self::Input) -> Result<(), AttemptStop<NoError>> {
         Ok(())
     }
 }
 
-/// A run end hook of `Batch` (a graph: its error type is `NoError`).
+/// A run end hook of `Batch` (a graph).
 pub struct BatchEnded;
 
 impl Task for BatchEnded {
     const NAME: &'static str = "batch_ended";
-    type Input = RunEndHookInput<Vec<Order>, Receipt, NoError>;
+    type Input = GraphRunEndHookInput<Vec<Order>, Receipt>;
     type Output = ();
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            execution(),
-            Duration::from_secs(5),
-            Retry::none(),
-            Retention::days(1),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(5))
     }
-    async fn run(attempt: Attempt, input: Self::Input) -> Result<(), NoError> {
+    async fn run(_attempt: Attempt, _input: Self::Input) -> Result<(), AttemptStop<NoError>> {
         Ok(())
     }
 }
@@ -295,88 +242,96 @@ impl Task for BatchEnded {
 /// An async durable function.
 pub struct Fulfill;
 
+#[horsies::workflow]
 impl DurableFunction for Fulfill {
     const NAME: &'static str = "fulfill";
     const VERSION: u16 = 1;
     type Input = Order;
     type Output = Receipt;
     type Error = OrderError;
-    fn spec() -> DurableFunctionDefinitionSpec<Self> {
-        DurableFunctionDefinitionSpec::new(
-            workflow_execution(),
-            Some(Duration::from_secs(3_600)),
-            Retention::days(30),
-        )
-        .signal(APPROVAL)
-        .signal(NUDGE)
-        .publish(STAGE)
-        .end_hook(EndHook::task(
-            FulfillEnded::definition(),
-            Some(Duration::from_secs(60)),
-        ))
-        .run_limit(LIMIT.per_key("account", account_of))
-        .patch(NEW_PRICING)
-        .max_steps_per_segment(500)
-        .waits_on(Charge::definition())
-    }
-    async fn run(ctx: WorkflowContext, input: Order) -> WorkflowResult<Receipt, OrderError> {
-        crate::context_calls::workflow_calls(ctx, input).await
-    }
-}
-
-/// A blocking durable function on thread wake-ups.
-pub struct Reconcile;
-
-impl BlockingDurableFunction for Reconcile {
-    const NAME: &'static str = "reconcile";
-    const VERSION: u16 = 2;
-    type Input = Order;
-    type Output = Receipt;
-    type Error = OrderError;
-    fn spec() -> DurableFunctionDefinitionSpec<Self, BlockingBody> {
-        let thread = WorkflowExecution::shared_thread(QUEUE);
-        DurableFunctionDefinitionSpec::new_blocking(thread, None, Retention::days(30))
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(3_600))
+            .queue(QUEUE)
+            .retention(Retention::days(30))
+            .signal(APPROVAL)
             .signal(NUDGE)
             .publish(STAGE)
-            .run_limit(LIMIT)
+            .end_hook(EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60))))
+            .run_limit(LIMIT.per_key("account", account_of))
             .patch(NEW_PRICING)
-            .max_steps_per_segment(1_000)
-            .waits_on(Fulfill::definition())
+            .max_steps_per_segment(500)
+            .waits_on(Charge::definition())
     }
-    fn run(ctx: blocking::WorkflowContext, input: Order) -> WorkflowResult<Receipt, OrderError> {
-        crate::blocking_calls::blocking_workflow(ctx, input)
+    async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
+        match ctx.run_step(Charge::call(input)).await {
+            Ok(receipt) => Ok(receipt),
+            Err(horsies::StepError::Failed(ChargeError::CardDeclined { code })) => Err(OrderError::Rejected(code).into()),
+            Err(horsies::StepError::Failed(ChargeError::GatewayTimeout)) => {
+                Err(OrderError::Rejected("gateway".to_string()).into())
+            }
+            Err(horsies::StepError::NotCompleted(failure)) => Err(failure.into()),
+        }
     }
 }
 
 /// A graph.
 pub struct Batch;
 
+#[horsies::workflow]
 impl Graph for Batch {
     const NAME: &'static str = "batch";
     const VERSION: u16 = 1;
     type Input = Vec<Order>;
     type Output = Receipt;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        let check = vec![Order {
-            account: "a".to_string(),
-            cents: 1,
-        }];
-        GraphDefinitionSpec::new(
-            workflow_execution(),
-            None,
-            Retention::days(1),
-            (check, Vec::new()),
-        )
-        .signal(NUDGE)
-        .publish(STAGE)
-        .end_hook(EndHook::task(
-            BatchEnded::definition(),
-            Some(Duration::from_secs(60)),
-        ))
-        .run_limit(LIMIT)
-        .waits_on(Fulfill::definition())
+    fn spec() -> GraphSpec<Self> {
+        let check = vec![Order { account: "a".to_string(), cents: 1 }];
+        GraphSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline, check)
+            .signal(NUDGE)
+            .publish(STAGE)
+            .end_hook(EndHook::task(BatchEnded::definition(), Some(Duration::from_secs(60))))
+            .run_limit(LIMIT)
+            .waits_on(Fulfill::definition())
     }
     fn build(g: &mut GraphBuilder, input: Vec<Order>) -> GraphEnd<Receipt> {
-        crate::context_calls::build_batch(g, input)
+        let first = Order { account: input.len().to_string(), cents: 0 };
+        let node = g.task("charge", Charge::call(first));
+        g.end(&node, horsies::AllOf::new().completed(&node))
+    }
+}
+
+/// Controls of the negative cases, compiled with no feature.
+pub mod controls {
+    use super::*;
+    use horsies::{KeyedSendOutcome, OpenStepRun, Once, RunId, StepFacts, StepRun, StepStateCode};
+
+    /// Control of t35: the Maybe of a KEYED send converts into `AttemptStop` (the same call again is safe), and so
+    /// does the reason of a `NotSent`. A body may return both.
+    pub async fn keyed_maybe_is_returnable(attempt: &Attempt, order: Order) -> Result<(), AttemptStop<NoError>> {
+        let key = Once::keep("k", Duration::from_secs(60));
+        match attempt.app().send_keyed(Charge::call(order), key).await {
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) => Ok(()),
+            KeyedSendOutcome::NotSent(reason) => Err(reason.into()),
+            KeyedSendOutcome::MaybeSent(maybe) => Err(maybe.into()),
+        }
+    }
+
+    /// Control of t37: the run of an ended step is read after a match, and the state word of an ended step comes from
+    /// its end.
+    pub fn run_of_an_ended_step(step: &StepFacts) -> Option<(&RunId, StepStateCode)> {
+        match step {
+            StepFacts::Ended(ended) => match &ended.run {
+                StepRun::StepHasRun(made) => Some((&made.run, step.state())),
+                StepRun::StepHasNoRun => None,
+            },
+            StepFacts::Open(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => None,
+        }
+    }
+
+    /// Control of t38: the run of an open step is read after a match.
+    pub fn run_of_an_open_step(run: &OpenStepRun) -> Option<&RunId> {
+        match run {
+            OpenStepRun::StepHasRun(made) => Some(&made.run),
+            OpenStepRun::StepHasNoRun | OpenStepRun::StepRunNotMadeYet => None,
+        }
     }
 }
