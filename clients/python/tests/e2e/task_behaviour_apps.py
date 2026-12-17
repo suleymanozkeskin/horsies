@@ -446,6 +446,19 @@ async def child_hook_pid(attempt: horsies.AsyncAttempt, value: int) -> horsies.T
     return horsies.Ok(os.getpid())
 
 
+@horsies.graph(
+    'lv_timeout_graph',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    retention=horsies.Retention.days(7),
+    check_inputs=(Hold(seconds=1, path='/tmp/unused'),),
+)
+def timeout_graph(g: horsies.GraphBuilder, hold: Hold) -> horsies.GraphEnd[int]:
+    node = g.task('slow_node', hold_isolated_timeout_1s, hold)
+    return g.end(output=node, completes_when=horsies.AllOf(node))
+
+
 LIVE_DEFS = horsies.Definitions(
     tasks=(
         loop_report,
@@ -486,7 +499,7 @@ LIVE_DEFS = horsies.Definitions(
         declared_failure,
         child_hook_pid,
     ),
-    workflows=(chain_graph, left_work_graph),
+    workflows=(chain_graph, left_work_graph, timeout_graph),
 )
 
 
@@ -504,6 +517,7 @@ def _build(
     shared_thread: int = 1,
     shutdown_wait_limit: timedelta = timedelta(seconds=10),
     isolated_memory_bytes: int | None = None,
+    telemetry: horsies.Telemetry | None = None,
     **worker_kwargs: Any,
 ) -> horsies.AsyncHorsies:
     worker = horsies.Worker(
@@ -520,7 +534,10 @@ def _build(
         **worker_kwargs,
     )
     created = horsies.AsyncHorsies.create(
-        LIVE_DEFS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
+        LIVE_DEFS,
+        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        worker=worker,
+        telemetry=telemetry if telemetry is not None else horsies.Telemetry(),
     )
     assert isinstance(created, horsies.Ok), created
     return created.value
@@ -536,6 +553,12 @@ def __getattr__(name: str) -> Any:
             return _build('lv-four', isolated=4)
         case 'live_only_one_isolated_app':
             return _build('lv-only-one', isolated=1, shared_async=0, shared_thread=0)
+        case 'live_spans_app':
+            return _build(
+                'lv-spans',
+                isolated=1,
+                telemetry=horsies.Telemetry(otlp_trace_endpoint=os.environ['HORSIES_OTLP_ENDPOINT']),
+            )
         case 'live_drain_app':
             return _build('lv-drain', isolated=1, shutdown_wait_limit=timedelta(seconds=2))
         case 'live_slow_beat_app':
