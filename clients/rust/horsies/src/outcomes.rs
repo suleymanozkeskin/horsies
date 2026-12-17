@@ -858,12 +858,43 @@ pub enum PublishedAnswer<V> {
     NotPublishedYet,
 }
 
-/// The run that an idempotency key names now, and its end so far (`None`: open).
+/// The run that an idempotency key names now: open, or ended.
+#[derive(Debug, Clone)]
+pub enum KeyedRun<R> {
+    Open(KeyedRunOpen<R>),
+    Ended(KeyedRunEnded<R>),
+}
+
+impl<R> fmt::Display for KeyedRun<R> {
+    /// The text form: `OPEN` or `ENDED <end>` (`ENDED COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<R> KeyedRun<R> {
+    /// The run that the key names, open or ended.
+    pub fn run(&self) -> &R {
+        match self {
+            Self::Open(keyed) => &keyed.run,
+            Self::Ended(keyed) => &keyed.run,
+        }
+    }
+}
+
+/// The run that an idempotency key names, not ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct KeyedRun<R> {
+pub struct KeyedRunOpen<R> {
     pub run: R,
-    pub end: Option<RunEndKind>,
+}
+
+/// The run that an idempotency key names, ended with `end`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyedRunEnded<R> {
+    pub run: R,
+    pub end: RunEndKind,
 }
 
 /// The answer of `run_for_key`: the run that the key names, or no run holds the key (never used, or past its keep

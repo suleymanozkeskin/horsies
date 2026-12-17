@@ -47,11 +47,12 @@ macro_rules! opaque_id {
             }
         }
         impl FromStr for $name {
-            type Err = InvalidCall;
-            fn from_str(text: &str) -> Result<$name, InvalidCall> {
+            type Err = InvalidCall<ParseInvalid>;
+            /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
+            fn from_str(text: &str) -> Result<$name, InvalidCall<ParseInvalid>> {
                 match <$core>::parse(text) {
                     Ok(core) => Ok($name::of_text_form(core)),
-                    Err(error) => Err(crate::link::invalid_text(&error)),
+                    Err(error) => Err(crate::link::invalid_parse_text(&error)),
                 }
             }
         }
@@ -681,6 +682,13 @@ pub enum TaskRunStatus {
     Ended(RunEnded),
 }
 
+impl fmt::Display for TaskRunStatus {
+    /// The text form: `OPEN <code>` or `ENDED <end>` (`OPEN RUNNING`, `ENDED COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
 /// A task run that has not ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -730,6 +738,14 @@ pub enum WorkflowRunStatus {
     Quarantined(WorkflowRunQuarantined),
     QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused),
     Ended(RunEnded),
+}
+
+impl fmt::Display for WorkflowRunStatus {
+    /// The text form: `OPEN <code>`, `PAUSED <reason>`, `<code> <quarantine reason>`, `QUARANTINED_WHILE_PAUSED
+    /// <quarantine reason> <pause reason>` or `ENDED <end>` (`OPEN ACTIVE`, `QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
 }
 
 /// A workflow run that runs (`Active`) or is ending (`Ending`).
@@ -882,25 +898,88 @@ pub enum EndedBy {
     Recovery,
 }
 
-/// How an attempt ended.
+/// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
 #[derive(Debug, Clone)]
 pub enum AttemptEnd {
     Completed { ended_at: Timestamp },
     Failed { error: EncodedError, ended_at: Timestamp },
     EndedByHorsies { code: BuiltInCode, ended_by: EndedBy, ended_at: Timestamp },
-    Cancelled {
-        cause: CancelCause,
-        ended_at: Timestamp,
-        ended_how: Option<BuiltInCode>,
-        exit_kind: Option<ChildProcessExitKind>,
-        exit_value: Option<i32>,
-    },
+    Cancelled { cause: CancelCause, ended_at: Timestamp },
 }
 
-/// One attempt of a task run. `number` is 1-based. `end`: `None` while it runs.
+/// One attempt of a task run, open or ended. An open attempt has no end and no exit facts; they exist only in an
+/// ended attempt.
+#[derive(Debug, Clone)]
+pub enum AttemptFacts {
+    Open(AttemptOpen),
+    Ended(AttemptEnded),
+}
+
+impl fmt::Display for AttemptFacts {
+    /// The text form: `OPEN`, or `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`,
+    /// `ENDED CANCELLED <cause>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl AttemptFacts {
+    /// The number of the attempt (1-based), open or ended.
+    pub fn number(&self) -> u32 {
+        match self {
+            Self::Open(open) => open.number,
+            Self::Ended(ended) => ended.number,
+        }
+    }
+
+    /// The worker that claimed the attempt.
+    pub fn worker(&self) -> &WorkerId {
+        match self {
+            Self::Open(open) => &open.worker,
+            Self::Ended(ended) => &ended.worker,
+        }
+    }
+
+    /// How many times the attempt was claimed.
+    pub fn claims(&self) -> u32 {
+        match self {
+            Self::Open(open) => open.claims,
+            Self::Ended(ended) => ended.claims,
+        }
+    }
+
+    /// When the worker claimed the attempt.
+    pub fn claimed_at(&self) -> Timestamp {
+        match self {
+            Self::Open(open) => open.claimed_at,
+            Self::Ended(ended) => ended.claimed_at,
+        }
+    }
+
+    /// When the body started; `None` before it started.
+    pub fn began_at(&self) -> Option<Timestamp> {
+        match self {
+            Self::Open(open) => open.began_at,
+            Self::Ended(ended) => ended.began_at,
+        }
+    }
+}
+
+/// An attempt that has not ended. `number` is 1-based. `began_at`: `None` until the body starts.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct AttemptFacts {
+pub struct AttemptOpen {
+    pub number: u32,
+    pub worker: WorkerId,
+    pub claims: u32,
+    pub claimed_at: Timestamp,
+    pub began_at: Option<Timestamp>,
+}
+
+/// An attempt that ended: how (`end`), and the exit facts that the end gave (`None`: none).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AttemptEnded {
     pub number: u32,
     pub worker: WorkerId,
     pub claims: u32,
@@ -909,7 +988,7 @@ pub struct AttemptFacts {
     pub ended_how: Option<BuiltInCode>,
     pub exit_kind: Option<ChildProcessExitKind>,
     pub exit_value: Option<i32>,
-    pub end: Option<AttemptEnd>,
+    pub end: AttemptEnd,
 }
 
 /// Where a step of a workflow run is in its life.
@@ -949,19 +1028,146 @@ pub enum StepKind {
     RecordedCommand,
 }
 
-/// One step of a workflow run, with no decoded value. `number` is 1-based; `node`: its node id (graph); `run`: the
-/// run that it made.
+/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or released
+/// (a child step whose run keeps running).
+#[derive(Debug, Clone)]
+pub enum StepFacts {
+    Open(StepOpen),
+    Ended(StepEnded),
+    Skipped(StepSkipped),
+    Released(StepReleased),
+}
+
+impl fmt::Display for StepFacts {
+    /// The text form: `OPEN <state>`, `ENDED <state> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`, `ENDED SUCCEEDED
+    /// COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl StepFacts {
+    /// The number of the step (1-based).
+    pub fn number(&self) -> u32 {
+        match self {
+            Self::Open(step) => step.number,
+            Self::Ended(step) => step.number,
+            Self::Skipped(step) => step.number,
+            Self::Released(step) => step.number,
+        }
+    }
+
+    /// The node id of a graph step; `None` for a durable-function step.
+    pub fn node(&self) -> Option<&str> {
+        match self {
+            Self::Open(step) => step.node.as_deref(),
+            Self::Ended(step) => step.node.as_deref(),
+            Self::Skipped(step) => step.node.as_deref(),
+            Self::Released(step) => step.node.as_deref(),
+        }
+    }
+
+    /// What the step is.
+    pub fn kind(&self) -> StepKind {
+        match self {
+            Self::Open(step) => step.kind,
+            Self::Ended(step) => step.kind,
+            Self::Skipped(step) => step.kind,
+            Self::Released(step) => step.kind,
+        }
+    }
+
+    /// Where the step is in its life: the code of every variant (`Skipped` and `Released` carry no field for it).
+    pub fn state(&self) -> StepStateCode {
+        match self {
+            Self::Open(step) => step.state.into(),
+            Self::Ended(step) => step.state.into(),
+            Self::Skipped(_) => StepStateCode::Skipped,
+            Self::Released(_) => StepStateCode::Released,
+        }
+    }
+
+    /// When the step was recorded.
+    pub fn recorded_at(&self) -> Timestamp {
+        match self {
+            Self::Open(step) => step.recorded_at,
+            Self::Ended(step) => step.recorded_at,
+            Self::Skipped(step) => step.recorded_at,
+            Self::Released(step) => step.recorded_at,
+        }
+    }
+}
+
+/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made so far.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct StepFacts {
+pub struct StepOpen {
     pub number: u32,
-    pub state: StepStateCode,
+    pub state: StepOpenCode,
     pub node: Option<String>,
     pub kind: StepKind,
     pub run: Option<RunId>,
     pub recorded_at: Timestamp,
-    pub end: Option<RunEndKind>,
 }
+
+/// The state code of a step that has not ended: a `StepStateCode` that is not an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepOpenCode {
+    Pending,
+    Ready,
+    Started,
+}
+
+/// A step whose run ended, with its end. `run`: `None` for a step with no run of its own (for example a sleep).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepEnded {
+    pub number: u32,
+    pub state: StepEndedCode,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub run: Option<RunId>,
+    pub recorded_at: Timestamp,
+    pub end: RunEndKind,
+}
+
+/// The state code of a step whose run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepEndedCode {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// A step that never ran: it has no run and no end. Its state is `StepStateCode::Skipped` (the variant
+/// `StepFacts::Skipped` is that state).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepSkipped {
+    pub number: u32,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub recorded_at: Timestamp,
+}
+
+/// A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
+/// `released_at`: when the parent released it. Its state is `StepStateCode::Released` (the variant
+/// `StepFacts::Released` is that state).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepReleased {
+    pub number: u32,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub child: WorkflowRunId,
+    pub recorded_at: Timestamp,
+    pub released_at: Timestamp,
+}
+
+code_into!(
+    StepOpenCode => StepStateCode { Pending, Ready, Started };
+    StepEndedCode => StepStateCode { Succeeded, Failed, Cancelled };
+);
 
 /// One step read with its definition: its facts and its typed outcome (`None`: not ended).
 #[derive(Debug, Clone)]
@@ -985,6 +1191,32 @@ pub enum RunForm {
 pub enum RunSummary {
     Task(TaskRunSummary),
     Workflow(WorkflowRunSummary),
+}
+
+impl RunSummary {
+    /// The run of the row, of either kind.
+    pub fn run(&self) -> RunId {
+        match self {
+            Self::Task(row) => RunId::Task(row.run.clone()),
+            Self::Workflow(row) => RunId::Workflow(row.run.clone()),
+        }
+    }
+
+    /// The name of the task or the workflow.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Task(row) => &row.name,
+            Self::Workflow(row) => &row.name,
+        }
+    }
+
+    /// When the run was sent.
+    pub fn sent_at(&self) -> Timestamp {
+        match self {
+            Self::Task(row) => row.sent_at,
+            Self::Workflow(row) => row.sent_at,
+        }
+    }
 }
 
 /// One task run of a list. The variant `RunSummary::Task` names its form, so a tool makes its ref with

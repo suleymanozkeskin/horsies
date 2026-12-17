@@ -88,6 +88,18 @@ pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
     }
 }
 
+/// The `InvalidCall` of a text that does not parse, with the codes of the parse calls. A code outside `ParseInvalid` is a
+/// defect of the core.
+pub(crate) fn invalid_parse_text(error: &TextFormError) -> InvalidCall<crate::code_sets::ParseInvalid> {
+    match invalid_text(error).narrow::<crate::code_sets::ParseInvalid>() {
+        Ok(narrow) => narrow,
+        Err(other) => defect(
+            "parse".to_owned(),
+            format!("the core refused a text with the code {:?}, which the parse calls do not list", other.code),
+        ),
+    }
+}
+
 /// The defect of a core defect payload. A payload of another kind goes on as it is.
 fn defect_of(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any + Send> {
     match payload.downcast::<horsies_core::refusal::HorsiesDefect>() {
