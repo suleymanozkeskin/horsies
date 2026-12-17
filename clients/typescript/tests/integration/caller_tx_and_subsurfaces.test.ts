@@ -454,7 +454,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const stepRead = assertOk(await rt.app.step(okRun.run, 1, ledgerDbStep));
         assert.equal(stepRead.facts.kind, "DATABASE_STEP");
-        assert.equal(stepRead.facts.state, "SUCCEEDED");
+        assert.equal(stepRead.facts.state, "ENDED");
+        assert.equal(stepRead.facts.text, "ENDED SUCCEEDED COMPLETED");
 
         const rowsAfterOk = await pg.query<{ readonly entry_id: string; readonly amount: number }>(
           "SELECT entry_id, amount FROM ledger_entries WHERE entry_id = $1",
@@ -1024,7 +1025,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const stepsPage = assertOk(await rt.app.steps(parentStarted.run, { pageSize: 20 }));
         assert.ok(stepsPage.items.length >= 2);
         const step1 = assertOk(await rt.app.step(parentStarted.run, 1, childSpawnedTask));
-        assert.equal(step1.facts.state, "SUCCEEDED");
+        assert.equal(step1.facts.state, "ENDED");
+        assert.equal(step1.facts.text, "ENDED SUCCEEDED COMPLETED");
         const endHooksRes = assertOk(await rt.app.endHooks(parentStarted.run));
         assert.equal(endHooksRes.runs.length, 1);
         const histPage = assertOk(await rt.app.history(parentStarted.run, { pageSize: 50 }));

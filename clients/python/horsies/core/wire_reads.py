@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never
 from zoneinfo import ZoneInfo
 
@@ -150,10 +151,15 @@ from horsies._runs import (
     SentByCaller,
     SentByRun,
     SignalAwaitingReply,
+    OpenStepRun,
     StepEnded,
     StepFacts,
+    StepHasNoRun,
+    StepHasRun,
     StepOpen,
     StepReleased,
+    StepRun,
+    StepRunNotMadeYet,
     StepSkipped,
     StepKind,
     StepState,
@@ -543,26 +549,92 @@ def _decode_attempt_end(
     return AttemptEndedByHorsies(code=code, ended_by=ended_by, ended_at=ended_at)
 
 
-def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> StepFacts:
-    run_id: TaskRunId | WorkflowRunId | None = None
+class StepRunRule(Enum):
+    """What the run of a step of one kind is. The core's step read decides it: see `step_run_rule_of`."""
+
+    ALWAYS_MAKES_A_RUN = 'ALWAYS_MAKES_A_RUN'
+    NEVER_MAKES_A_RUN = 'NEVER_MAKES_A_RUN'
+    MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED = 'MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED'
+
+
+def step_run_rule_of(kind: StepKind) -> StepRunRule:
+    """The run rule of a step kind (an exhaustive match: a new kind fails the type check).
+
+    - A task, an inline task, a database step and a child workflow always make a run.
+    - A send, a start, a signal, a signal-or-start and a recorded command make a run (or name the run they
+      act on) when the core accepts the call; a refused call records no run.
+    - Every other kind (a sleep, a signal wait, a join, ...) has no run.
+    """
+    match kind:
+        case StepKind.TASK | StepKind.INLINE_TASK | StepKind.DATABASE_STEP | StepKind.CHILD:
+            return StepRunRule.ALWAYS_MAKES_A_RUN
+        case (
+            StepKind.SEND | StepKind.START | StepKind.SIGNAL | StepKind.SIGNAL_OR_START | StepKind.RECORDED_COMMAND
+        ):
+            return StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED
+        case (
+            StepKind.SLEEP | StepKind.SIGNAL_WAIT | StepKind.JOIN | StepKind.PUBLISHED_VALUE
+            | StepKind.RECORDED_VALUE | StepKind.WAIT_FOR_FIRST | StepKind.WAIT_FOR_ALL | StepKind.STOP_STEPS
+            | StepKind.RECORDED_READ | StepKind.REPLY
+        ):
+            return StepRunRule.NEVER_MAKES_A_RUN
+
+
+def _run_id_of_step(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> TaskRunId | WorkflowRunId | None:
     if item.task_run_id is not None:
-        run_id = TaskRunId._from_uuid(item.task_run_id)
-    elif item.child_workflow_run_id is not None:
-        run_id = WorkflowRunId._from_uuid(item.child_workflow_run_id)
-    elif item.target_workflow_run_id is not None:
-        run_id = WorkflowRunId._from_uuid(item.target_workflow_run_id)
+        return TaskRunId._from_uuid(item.task_run_id)
+    if item.child_workflow_run_id is not None:
+        return WorkflowRunId._from_uuid(item.child_workflow_run_id)
+    if item.target_workflow_run_id is not None:
+        return WorkflowRunId._from_uuid(item.target_workflow_run_id)
+    return None
+
+
+def _ended_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunId | None) -> StepRun:
+    rule = step_run_rule_of(kind)
+    match (rule, run_id):
+        case (StepRunRule.NEVER_MAKES_A_RUN, None):
+            return StepHasNoRun()
+        case (StepRunRule.NEVER_MAKES_A_RUN, _):
+            raise HorsiesDefect('wire.step', f'core fact broken: step {number} of kind {kind.value} has no run, but the core named one')
+        case (StepRunRule.ALWAYS_MAKES_A_RUN, None):
+            raise HorsiesDefect('wire.step', f'core fact missing: ended step {number} of kind {kind.value} always makes a run, but the core named none')
+        case (StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, None):
+            return StepHasNoRun()
+        case (StepRunRule.ALWAYS_MAKES_A_RUN | StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, run):
+            return StepHasRun(run=run)
+
+
+def _open_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunId | None) -> OpenStepRun:
+    rule = step_run_rule_of(kind)
+    match (rule, run_id):
+        case (StepRunRule.NEVER_MAKES_A_RUN, None):
+            return StepHasNoRun()
+        case (StepRunRule.NEVER_MAKES_A_RUN, _):
+            raise HorsiesDefect('wire.step', f'core fact broken: step {number} of kind {kind.value} has no run, but the core named one')
+        case (StepRunRule.ALWAYS_MAKES_A_RUN | StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, None):
+            return StepRunNotMadeYet()
+        case (StepRunRule.ALWAYS_MAKES_A_RUN | StepRunRule.MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED, run):
+            return StepHasRun(run=run)
+
+
+def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> StepFacts:
+    run_id = _run_id_of_step(item)
     state = StepStateCode(item.state)
     number, node, kind, recorded_at = item.step_seq, item.node_id, StepKind(item.kind), item.recorded_at
     match state:
         case StepStateCode.PENDING | StepStateCode.READY | StepStateCode.STARTED:
             if item.end is not None:
                 raise HorsiesDefect('wire.step', f'core fact broken: a step in state {state.value} has an end')
-            return StepOpen(number=number, node=node, kind=kind, state=state, run=run_id, recorded_at=recorded_at)
+            return StepOpen(
+                number=number, node=node, kind=kind, state=state, run=_open_step_run(kind, number, run_id),
+                recorded_at=recorded_at,
+            )
         case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.CANCELLED:
             if item.end is None:
                 raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
             return StepEnded(
-                number=number, node=node, kind=kind, state=state, run=run_id, recorded_at=recorded_at,
+                number=number, node=node, kind=kind, run=_ended_step_run(kind, number, run_id), recorded_at=recorded_at,
                 end=RunEndKind(item.end),
             )
         case StepStateCode.SKIPPED:
