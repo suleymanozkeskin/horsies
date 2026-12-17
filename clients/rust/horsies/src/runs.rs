@@ -396,6 +396,8 @@ pub enum BuiltInCode {
     UnhandledFailedOutcome,
     /// The code returned a failed outcome of one of its calls.
     FailedOutcomeReturned,
+    /// The code never looked at a Maybe outcome.
+    UnhandledMaybeOutcome,
 }
 
 /// The codes of an attempt that a process loss ended and that the attempt did not cause.

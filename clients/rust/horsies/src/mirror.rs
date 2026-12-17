@@ -700,6 +700,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::FailedOutcomeReturned => {
             horsies_core::catalog::BuiltInCode::FailedOutcomeReturned
         }
+        BuiltInCode::UnhandledMaybeOutcome => {
+            horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
+        }
     }
 }
 
@@ -767,6 +770,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         }
         horsies_core::catalog::BuiltInCode::FailedOutcomeReturned => {
             BuiltInCode::FailedOutcomeReturned
+        }
+        horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome => {
+            BuiltInCode::UnhandledMaybeOutcome
         }
     }
 }
@@ -1473,6 +1479,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::RetryCodeNamedTwice => {
             horsies_core::check::CheckProblemCode::RetryCodeNamedTwice
         }
+        CheckProblemCode::RetryOnUnhandledMaybeOutcome => {
+            horsies_core::check::CheckProblemCode::RetryOnUnhandledMaybeOutcome
+        }
         CheckProblemCode::ValueOutOfBound => horsies_core::check::CheckProblemCode::ValueOutOfBound,
         CheckProblemCode::DurationNotWholeMicroseconds => {
             horsies_core::check::CheckProblemCode::DurationNotWholeMicroseconds
@@ -1871,6 +1880,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::RetryCodeNamedTwice => {
             CheckProblemCode::RetryCodeNamedTwice
         }
+        horsies_core::check::CheckProblemCode::RetryOnUnhandledMaybeOutcome => {
+            CheckProblemCode::RetryOnUnhandledMaybeOutcome
+        }
         horsies_core::check::CheckProblemCode::ValueOutOfBound => CheckProblemCode::ValueOutOfBound,
         horsies_core::check::CheckProblemCode::DurationNotWholeMicroseconds => {
             CheckProblemCode::DurationNotWholeMicroseconds
@@ -2239,6 +2251,9 @@ pub(crate) fn refusal_code_to_core(value: RefusalCode) -> horsies_core::refusal:
         }
         RefusalCode::ScheduleOwnedByCode => horsies_core::refusal::RefusalCode::ScheduleOwnedByCode,
         RefusalCode::BatchItemRefused => horsies_core::refusal::RefusalCode::BatchItemRefused,
+        RefusalCode::BatchItemKeyConflict => {
+            horsies_core::refusal::RefusalCode::BatchItemKeyConflict
+        }
         RefusalCode::RunNotFound => horsies_core::refusal::RefusalCode::RunNotFound,
         RefusalCode::RunDroppedByRetention => {
             horsies_core::refusal::RefusalCode::RunDroppedByRetention
@@ -2303,6 +2318,7 @@ pub(crate) fn refusal_code_to_core(value: RefusalCode) -> horsies_core::refusal:
         RefusalCode::FeedReaderNotRegistered => {
             horsies_core::refusal::RefusalCode::FeedReaderNotRegistered
         }
+        RefusalCode::ChildStepReleased => horsies_core::refusal::RefusalCode::ChildStepReleased,
         RefusalCode::ApplyRefused => horsies_core::refusal::RefusalCode::ApplyRefused,
         RefusalCode::OutcomeUnknownCallAgain => {
             horsies_core::refusal::RefusalCode::OutcomeUnknownCallAgain

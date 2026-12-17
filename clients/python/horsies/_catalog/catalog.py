@@ -694,6 +694,9 @@ class RefusalCode(Enum):
     BATCH_ITEM_REFUSED = 'BATCH_ITEM_REFUSED'
     """The code of a domain or recovery class of refusal."""
 
+    BATCH_ITEM_KEY_CONFLICT = 'BATCH_ITEM_KEY_CONFLICT'
+    """The code of a domain or recovery class of refusal."""
+
     BATCH_ITEM_RUN_LIMIT_FULL = 'BATCH_ITEM_RUN_LIMIT_FULL'
     """The code of a domain or recovery class of refusal."""
 
@@ -743,6 +746,9 @@ class RefusalCode(Enum):
     """The code of a domain or recovery class of refusal."""
 
     FEED_READER_NOT_REGISTERED = 'FEED_READER_NOT_REGISTERED'
+    """The code of a domain or recovery class of refusal."""
+
+    CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
     """The code of a domain or recovery class of refusal."""
 
     OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
@@ -928,6 +934,11 @@ class CheckProblemCode(Enum):
 
     RETRY_CODE_NAMED_TWICE = 'RETRY_CODE_NAMED_TWICE'
     """The check problem `RETRY_CODE_NAMED_TWICE`."""
+
+    RETRY_ON_UNHANDLED_MAYBE_OUTCOME = 'RETRY_ON_UNHANDLED_MAYBE_OUTCOME'
+    """The check problem `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`: a retry policy
+    names `UNHANDLED_MAYBE_OUTCOME`.
+    """
 
     VALUE_OUT_OF_BOUND = 'VALUE_OUT_OF_BOUND'
     """The check problem `VALUE_OUT_OF_BOUND`."""
@@ -1322,6 +1333,8 @@ class BuiltInCode(Enum):
     UNHANDLED_FAILED_OUTCOME = 'UNHANDLED_FAILED_OUTCOME'
 
     FAILED_OUTCOME_RETURNED = 'FAILED_OUTCOME_RETURNED'
+
+    UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
 
 
 class WorkflowFailureCause(Enum):

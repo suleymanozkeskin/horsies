@@ -2386,6 +2386,7 @@ pub enum CheckProblemCode {
     TypeCannotCrossWire,
     RetryCodeNotDeclaredByTask,
     RetryCodeNamedTwice,
+    RetryOnUnhandledMaybeOutcome,
     /// A number is outside its bound (for example above the maximum).
     ValueOutOfBound,
     /// A duration has a part below one microsecond. PostgreSQL stores a duration in whole microseconds.
