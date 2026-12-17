@@ -219,6 +219,10 @@ mod tests {
     /// The retry rule retries the code only when `retry_for` lists it.
     #[test]
     fn the_code_is_retried_only_when_the_retry_policy_lists_it() {
+        let error_code = outcome()
+            .into_task_error()
+            .built_in_code()
+            .expect("the error carries a built-in code");
         let decide = |retry_for: &str| {
             let options = format!(
                 r#"{{"retry_policy": {{"max_retries": 3, "intervals_micros": [1000000], "backoff_strategy": "fixed", "retry_for": [{retry_for}]}}}}"#
@@ -229,7 +233,7 @@ mod tests {
                 1,
                 4,
                 SeatEndCode::BodyEnded,
-                BuiltInCode::UnhandledFailedOutcome.as_str(),
+                error_code.as_str(),
                 None,
                 Utc::now(),
                 None,
@@ -290,6 +294,10 @@ mod tests {
 
     #[test]
     fn the_returned_code_is_retried_only_when_the_retry_policy_lists_it() {
+        let error_code = returned()
+            .into_task_error()
+            .built_in_code()
+            .expect("the error carries a built-in code");
         let decide = |retry_for: &str| {
             let options = format!(
                 r#"{{"retry_policy": {{"max_retries": 3, "intervals_micros": [1000000], "backoff_strategy": "fixed", "retry_for": [{retry_for}]}}}}"#
@@ -300,7 +308,7 @@ mod tests {
                 1,
                 4,
                 SeatEndCode::BodyEnded,
-                BuiltInCode::FailedOutcomeReturned.as_str(),
+                error_code.as_str(),
                 None,
                 Utc::now(),
                 None,
