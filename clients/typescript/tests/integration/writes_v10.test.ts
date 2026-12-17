@@ -164,6 +164,18 @@ describe("send and sendKeyed", () => {
 });
 
 describe("lost reply and repeat", () => {
+  test("loseReplyUntilGiveUp is a defect that names the missing core part (the core has no such operation yet)", async () => {
+    await withApp("loseuntil", async (_app, rt) => {
+      assert.throws(
+        () => rt.loseReplyUntilGiveUp("SEND"),
+        (error: unknown) =>
+          error instanceof Error &&
+          error.name === "HorsiesDefect" &&
+          error.message.includes("waits for the core"),
+      );
+    });
+  });
+
   test("MAYBE_SENT without a key: ONLY_AS_REPEAT with the run; repeat gives SENT of the same run", async () => {
     await withApp("lost", async (app, rt) => {
       rt.loseNextReply("SEND");

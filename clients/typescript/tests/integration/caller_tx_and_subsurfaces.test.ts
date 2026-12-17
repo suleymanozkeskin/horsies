@@ -950,14 +950,19 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const attempts = assertOk(await rt.app.attempts(streamSent.run));
         assert.equal(attempts.length, 1);
-        assert.equal(attempts[0]?.end?.kind, "ATTEMPT_COMPLETED");
+        const firstAttempt = attempts[0];
+        assert.ok(firstAttempt !== undefined && firstAttempt.kind === "ENDED");
+        assert.equal(firstAttempt.end.kind, "ATTEMPT_COMPLETED");
+        assert.equal(firstAttempt.text, "ENDED COMPLETED");
 
         const readIn = assertOk(await rt.app.input(streamSent.run));
         assert.deepEqual(readIn, { tag: "stream1", fail: false });
 
         const keyedLookup = assertOk(await rt.app.runForKey(streamingTask, "stream-key-1"));
         assert.equal(keyedLookup.run.id.toText(), streamSent.run.id.toText());
+        assert.ok(keyedLookup.kind === "ENDED");
         assert.equal(keyedLookup.end, "COMPLETED");
+        assert.equal(keyedLookup.text, "ENDED COMPLETED");
 
         const noKey = await rt.app.runForKey(streamingTask, "missing-key");
         assert.equal(noKey.kind, "NO_RUN_FOR_KEY");

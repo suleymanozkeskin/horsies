@@ -646,14 +646,14 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
 /** The state of a task run as a status: open with its state code, or ended with its end. */
 export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefined, subject: string): TaskRunStatus {
   if (code !== "ENDED") {
-    return { kind: "OPEN", code };
+    return { kind: "OPEN", code, text: `OPEN ${code}` };
   }
 
   if (end === undefined) {
     throw new HorsiesDefect(subject, "the core read an ended task run and named no end");
   }
 
-  return { kind: "ENDED", end };
+  return { kind: "ENDED", end, text: `ENDED ${end}` };
 }
 
 /** Where a task run waits. A run that is not queued is an inline step run: the core's answer does not tell it from a
@@ -679,32 +679,37 @@ export function workflowRunStatus(
   switch (code) {
     case "ACTIVE":
     case "ENDING":
-      return { kind: "OPEN", code };
+      return { kind: "OPEN", code, text: `OPEN ${code}` };
     case "PAUSED":
       if (facts.pauseReason === undefined) {
         throw missing("pause reason");
       }
 
-      return { kind: "PAUSED", pauseReason: facts.pauseReason };
+      return { kind: "PAUSED", pauseReason: facts.pauseReason, text: `PAUSED ${facts.pauseReason}` };
     case "QUARANTINED":
     case "QUARANTINED_WHILE_ENDING":
       if (facts.quarantine === undefined) {
         throw missing("quarantine");
       }
 
-      return { kind: "QUARANTINED", code, quarantine: facts.quarantine };
+      return { kind: "QUARANTINED", code, quarantine: facts.quarantine, text: `${code} ${facts.quarantine.reason}` };
     case "QUARANTINED_WHILE_PAUSED":
       if (facts.quarantine === undefined || facts.pauseReason === undefined) {
         throw missing("quarantine and pause reason");
       }
 
-      return { kind: "QUARANTINED_WHILE_PAUSED", quarantine: facts.quarantine, pauseReason: facts.pauseReason };
+      return {
+        kind: "QUARANTINED_WHILE_PAUSED",
+        quarantine: facts.quarantine,
+        pauseReason: facts.pauseReason,
+        text: `QUARANTINED_WHILE_PAUSED ${facts.quarantine.reason} ${facts.pauseReason}`,
+      };
     case "ENDED":
       if (facts.end === undefined) {
         throw missing("end");
       }
 
-      return { kind: "ENDED", end: facts.end };
+      return { kind: "ENDED", end: facts.end, text: `ENDED ${facts.end}` };
   }
 }
 

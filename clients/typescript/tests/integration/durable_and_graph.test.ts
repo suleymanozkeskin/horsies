@@ -323,7 +323,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         // The started child with CANCEL should now be CANCELLED
         const cancelSteps = assertOk(await rt.app.steps(pCancel.run, { pageSize: 20 }));
         const cancelledChildStep = cancelSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        assert.ok(cancelledChildStep !== undefined && cancelledChildStep.run !== undefined);
+        assert.ok(cancelledChildStep !== undefined && "run" in cancelledChildStep);
+        assert.ok(cancelledChildStep.run !== undefined);
         assert.equal(cancelledChildStep.run.kind, "WORKFLOW_RUN_ID");
         const cancelledChildRef = slowChild.ref(cancelledChildStep.run);
         const cancelledChildOut = await rt.app.wait(cancelledChildRef, { maxWait: Duration.seconds(5) });
@@ -341,10 +342,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         const keepSteps = assertOk(await rt.app.steps(pKeep.run, { pageSize: 20 }));
         const releasedStep = keepSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        assert.ok(releasedStep !== undefined && releasedStep.run !== undefined);
-        assert.equal(releasedStep.state, "RELEASED");
-        assert.equal(releasedStep.run.kind, "WORKFLOW_RUN_ID");
-        const releasedChildRef = slowChild.ref(releasedStep.run);
+        assert.ok(releasedStep !== undefined && releasedStep.state === "RELEASED");
+        assert.equal(releasedStep.text, "RELEASED");
+        assert.equal(releasedStep.child.kind, "WORKFLOW_RUN_ID");
+        const releasedChildRef = slowChild.ref(releasedStep.child);
 
         // Child is still ACTIVE after parent ended, and completes once its 30s sleep elapses
         const releasedMid = assertOk(await rt.app.state(releasedChildRef));

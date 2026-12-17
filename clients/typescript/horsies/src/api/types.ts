@@ -963,11 +963,15 @@ export type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHoo
 export interface TaskRunOpen {
   readonly kind: "OPEN";
   readonly code: Exclude<TaskRunStateCode, "ENDED">;
+  /** The text form: `OPEN` and the code (`OPEN RUNNING`). */
+  readonly text: string;
 }
 /** A run that ended; `end` is how. The one place where an end exists in a state read. */
 export interface RunEnded {
   readonly kind: "ENDED";
   readonly end: RunEndKind;
+  /** The text form: `ENDED` and the end (`ENDED COMPLETED`). */
+  readonly text: string;
 }
 /** The state of a task run: open (with its state code), or ended (with its end). */
 export type TaskRunStatus = TaskRunOpen | RunEnded;
@@ -1054,11 +1058,15 @@ export type PauseReason = "OPERATOR" | "RUN" | "PARENT";
 export interface WorkflowRunOpen {
   readonly kind: "OPEN";
   readonly code: "ACTIVE" | "ENDING";
+  /** The text form: `OPEN` and the code (`OPEN ACTIVE`). */
+  readonly text: string;
 }
 /** A paused workflow run; `pauseReason` says who paused it. */
 export interface WorkflowRunPaused {
   readonly kind: "PAUSED";
   readonly pauseReason: PauseReason;
+  /** The text form: `PAUSED` and the reason (`PAUSED OPERATOR`). */
+  readonly text: string;
 }
 /** A quarantined workflow run that was running (`QUARANTINED`) or ending (`QUARANTINED_WHILE_ENDING`); `unblock`
  * returns it there. */
@@ -1066,12 +1074,16 @@ export interface WorkflowRunQuarantined {
   readonly kind: "QUARANTINED";
   readonly code: "QUARANTINED" | "QUARANTINED_WHILE_ENDING";
   readonly quarantine: Quarantine;
+  /** The text form: the code and the quarantine reason (`QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`). */
+  readonly text: string;
 }
 /** A quarantined workflow run that was paused; `unblock` returns it to `PAUSED` with `pauseReason`. */
 export interface WorkflowRunQuarantinedWhilePaused {
   readonly kind: "QUARANTINED_WHILE_PAUSED";
   readonly quarantine: Quarantine;
   readonly pauseReason: PauseReason;
+  /** The text form: `QUARANTINED_WHILE_PAUSED`, the quarantine reason and the pause reason. */
+  readonly text: string;
 }
 /** The state of a workflow run, with the data that only that state has. */
 export type WorkflowRunStatus =
@@ -1127,13 +1139,22 @@ export interface AttemptCancelled {
   readonly kind: "ATTEMPT_CANCELLED";
   readonly cause: CancelCause;
   readonly endedAt: Date;
-  readonly endedHow?: BuiltInCode | undefined;
-  readonly exitKind?: ChildProcessExitKind | undefined;
-  readonly exitValue?: number | undefined;
 }
-/** One attempt (1-based `number`): who ran it, claim count, timing, exit facts, and how it ended (`end`: absent while
- * it runs). */
-export interface AttemptFacts {
+/** An attempt that has not ended (1-based `number`): who ran it, claim count and timing. `beganAt` is absent until the
+ * body starts. */
+export interface AttemptOpen {
+  readonly kind: "OPEN";
+  readonly number: number;
+  readonly worker: WorkerId;
+  readonly claims: number;
+  readonly claimedAt: Date;
+  readonly beganAt?: Date | undefined;
+  /** The text form: `OPEN`. */
+  readonly text: string;
+}
+/** An attempt that ended: how it ended (`end`) and the exit facts that the end gave (absent: none). */
+export interface AttemptEnded {
+  readonly kind: "ENDED";
   readonly number: number;
   readonly worker: WorkerId;
   readonly claims: number;
@@ -1142,8 +1163,12 @@ export interface AttemptFacts {
   readonly endedHow?: BuiltInCode | undefined;
   readonly exitKind?: ChildProcessExitKind | undefined;
   readonly exitValue?: number | undefined;
-  readonly end?: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | undefined;
+  readonly end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled;
+  /** The text form: `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
+  readonly text: string;
 }
+/** One attempt of a task run: open, or ended. */
+export type AttemptFacts = AttemptOpen | AttemptEnded;
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
 export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
@@ -1169,20 +1194,66 @@ export type StepKind =
   | "REPLY"
   | "RECORDED_COMMAND";
 
-/** One step of a workflow run (`number` is 1-based). `node`: the node id of a graph step. `run`: the task run or child
- * run of the step. */
-export interface StepFacts {
+/** A step of a workflow run that has not ended (`number` is 1-based). `node`: the node id of a graph step. `run`: the
+ * task run or child run of the step. */
+export interface StepOpen {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
-  readonly state: StepStateCode;
+  readonly state: "PENDING" | "READY" | "STARTED";
   readonly run?: TaskRunId | WorkflowRunId | undefined;
   readonly recordedAt: Date;
-  readonly end?: RunEndKind | undefined;
+  /** The text form: `OPEN` and the state (`OPEN STARTED`). */
+  readonly text: string;
 }
-/** One step read with its definition: its facts and how it ended (absent: not ended). `N`: the run-end reasons of the
- * step (a child step adds `ChildStepReleased`). */
-export interface StepState<O, E, N extends RunEndReason = StepEndReason> {
+/** A step whose run ended, with its end. `state` tells it from the other `StepFacts`: `StepFacts` is discriminated by
+ * `state` because `kind` is the kind of the step. `run` is absent for a step with no run of its own (for example a
+ * sleep). */
+export interface StepEnded {
+  readonly number: number;
+  readonly node?: string | undefined;
+  readonly kind: StepKind;
+  readonly state: "SUCCEEDED" | "FAILED" | "CANCELLED";
+  readonly run?: TaskRunId | WorkflowRunId | undefined;
+  readonly recordedAt: Date;
+  readonly end: RunEndKind;
+  /** The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`). */
+  readonly text: string;
+}
+/** A step that never ran: it has no run and no end. */
+export interface StepSkipped {
+  readonly number: number;
+  readonly node?: string | undefined;
+  readonly kind: StepKind;
+  readonly state: "SKIPPED";
+  readonly recordedAt: Date;
+  /** The text form: `SKIPPED`. */
+  readonly text: string;
+}
+/** A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
+ * `releasedAt`: when the parent released it. */
+export interface StepReleased {
+  readonly number: number;
+  readonly node?: string | undefined;
+  readonly kind: StepKind;
+  readonly state: "RELEASED";
+  readonly child: WorkflowRunId;
+  readonly recordedAt: Date;
+  readonly releasedAt: Date;
+  /** The text form: `RELEASED`. */
+  readonly text: string;
+}
+/** One step of a workflow run: open, ended, skipped or released. */
+export type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased;
+/** The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`). */
+export type TaskStepReadEnd = NodeEndReason | NodeSkipped;
+/** The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`). */
+export type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepReleased;
+/** The ends of a child graph that `app.step` reads (the codes of the profile `child_end`). */
+export type GraphStepReadEnd = DurableFunctionStepReadEnd | EndJoinNotMet;
+/** One step read with its definition: its facts and how it ended (absent: not ended). `N`: the end reasons of the
+ * definition's kind (`TaskStepReadEnd`, `DurableFunctionStepReadEnd`, `GraphStepReadEnd`). */
+export interface StepState<O, E, N extends RunEndReason = TaskStepReadEnd> {
   readonly facts: StepFacts;
   readonly outcome?: Completed<O> | E | NotCompleted<N> | undefined;
 }
@@ -1225,11 +1296,23 @@ export interface RunPage {
   readonly position: FeedPosition;
   readonly scanLimitReached: boolean;
 }
-/** The run that an idempotency key names, and its end so far (absent: open). */
-export interface KeyedRun<R> {
+/** The run that an idempotency key names, not ended. */
+export interface KeyedRunOpen<R> {
+  readonly kind: "OPEN";
   readonly run: R;
-  readonly end?: RunEndKind | undefined;
+  /** The text form: `OPEN`. */
+  readonly text: string;
 }
+/** The run that an idempotency key names, ended with `end`. */
+export interface KeyedRunEnded<R> {
+  readonly kind: "ENDED";
+  readonly run: R;
+  readonly end: RunEndKind;
+  /** The text form: `ENDED` and the end (`ENDED COMPLETED`). */
+  readonly text: string;
+}
+/** The run that an idempotency key names now: open, or ended. */
+export type KeyedRun<R> = KeyedRunOpen<R> | KeyedRunEnded<R>;
 /** One chunk of live attempt output (`number` is 1-based within the attempt). */
 export interface OutputChunk {
   readonly number: number;
@@ -5045,12 +5128,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     run: AnyDurableRunRef,
     step: number,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, ChildStepEndReason>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<DurableStepReason>>;
   step<I, O>(
     run: AnyDurableRunRef,
     step: number,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, ChildStepEndReason | EndJoinNotMet>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<DurableStepReason>>;
   /** One node of a graph run by its node id, typed by its definition. */
   step<I, O, E>(
     run: AnyGraphRunRef,
@@ -5061,12 +5144,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     run: AnyGraphRunRef,
     node: string,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, ChildStepEndReason>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<GraphStepReason>>;
   step<I, O>(
     run: AnyGraphRunRef,
     node: string,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, ChildStepEndReason | EndJoinNotMet>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
   /** The runs that the end hooks of the run started. */
   endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. v10 decision: the
@@ -5163,6 +5246,10 @@ export interface TestRuntime {
    * sees the repair. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
    * defect. */
   loseNextReply(call: CallName): void;
+  /** The next call of this name commits, and the reply of every try is lost until the bound of `giveUpAfter` passes:
+   * the app sees the Maybe outcome (with `LostReply`). `loseNextReply` loses one reply, which the in-call repair
+   * repairs, so the app sees the success. Naming `SERVE`, `CREATE`, `CHECK`, `PARSE` or `TEST_RUNTIME` is a defect. */
+  loseReplyUntilGiveUp(call: CallName): void;
   /** Runs one due item (an attempt, a wake-up, a timer or a fire). `ok(false)`: nothing was due. */
   step(): Promise<Ok<boolean> | Err<TestRunFaults>>;
   /** The worker in this process dies with its claims; the next step recovers as a new worker would. */

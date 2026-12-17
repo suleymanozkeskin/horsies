@@ -1473,6 +1473,20 @@ function decodeAttemptEnd(
   return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER", endedAt };
 }
 
+/** The text form of the end of an attempt: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
+function attemptEndText(end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled): string {
+  switch (end.kind) {
+    case "ATTEMPT_COMPLETED":
+      return "ENDED COMPLETED";
+    case "ATTEMPT_FAILED":
+      return "ENDED FAILED";
+    case "ATTEMPT_ENDED_BY_HORSIES":
+      return `ENDED BY_HORSIES ${end.code}`;
+    case "ATTEMPT_CANCELLED":
+      return `ENDED CANCELLED ${end.cause}`;
+  }
+}
+
 function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): StepFacts {
   let run: TaskRunId | WorkflowRunId | undefined;
 
@@ -1484,15 +1498,47 @@ function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): StepFacts {
     run = makeWorkflowRunIdFromUuid(item.targetWorkflowRunId);
   }
 
-  return {
+  const common = {
     number: item.stepSeq,
     ...(item.nodeId !== null ? { node: item.nodeId } : {}),
     kind: item.kind,
-    state: item.state,
-    ...(run !== undefined ? { run } : {}),
     recordedAt: microsToDate(item.recordedAt),
-    ...(item.end !== null ? { end: item.end } : {}),
   };
+
+  switch (item.state) {
+    case "PENDING":
+    case "READY":
+    case "STARTED":
+      return { ...common, state: item.state, ...(run !== undefined ? { run } : {}), text: `OPEN ${item.state}` };
+    case "SUCCEEDED":
+    case "FAILED":
+    case "CANCELLED":
+      if (item.end === null) {
+        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in ${item.state} and named no end`);
+      }
+
+      return {
+        ...common,
+        state: item.state,
+        ...(run !== undefined ? { run } : {}),
+        end: item.end,
+        text: `ENDED ${item.state} ${item.end}`,
+      };
+    case "SKIPPED":
+      return { ...common, state: item.state, text: "SKIPPED" };
+    case "RELEASED":
+      if (item.childWorkflowRunId === null || item.endedAt === null) {
+        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in RELEASED and named no child run or release time`);
+      }
+
+      return {
+        ...common,
+        state: item.state,
+        child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
+        releasedAt: microsToDate(item.endedAt),
+        text: "RELEASED",
+      };
+  }
 }
 
 function decodeStepOutcome(
@@ -2943,7 +2989,10 @@ export function createHorsiesApp(
           ? definition.ref(makeTaskRunIdFromUuid(ans.run))
           : definition.ref(makeWorkflowRunIdFromUuid(ans.run));
 
-      const keyed: KeyedRun<unknown> = { run, ...(ans.end !== null ? { end: ans.end } : {}) };
+      const keyed: KeyedRun<unknown> =
+        ans.end !== null
+          ? { kind: "ENDED", run, end: ans.end, text: `ENDED ${ans.end}` }
+          : { kind: "OPEN", run, text: "OPEN" };
 
       // SAFETY: the answer is `FOUND` of the overload.
       return makeOutcome("FOUND", { value: keyed }, undefined, "app.runForKey") as never;
@@ -3437,18 +3486,28 @@ export function createHorsiesApp(
       const ans = decodeReadAttemptsAnswer(reply.meta, reply.values);
 
       const list: AttemptFacts[] = ans.attempts.map((item): AttemptFacts => {
-        const end = item.endedAt !== null && item.status.kind !== "live" ? decodeAttemptEnd(item) : undefined;
-
-        return {
+        const common = {
           number: item.attempt,
           worker: makeWorkerId(item.workerId ?? 0),
           claims: item.claims,
           claimedAt: item.claimedAt !== null ? microsToDate(item.claimedAt) : new Date(0),
           ...(item.beganAt !== null ? { beganAt: microsToDate(item.beganAt) } : {}),
+        };
+
+        if (item.endedAt === null || item.status.kind === "live") {
+          return { kind: "OPEN", ...common, text: "OPEN" };
+        }
+
+        const end = decodeAttemptEnd(item);
+
+        return {
+          kind: "ENDED",
+          ...common,
           ...(item.endedHow !== null ? { endedHow: item.endedHow } : {}),
           ...(item.exitKind !== null ? { exitKind: item.exitKind } : {}),
           ...(item.exitValue !== null ? { exitValue: item.exitValue } : {}),
-          ...(end !== undefined ? { end } : {}),
+          end,
+          text: attemptEndText(end),
         };
       });
 
