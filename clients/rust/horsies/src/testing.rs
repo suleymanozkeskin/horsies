@@ -556,10 +556,13 @@ mod tests {
                     counted.fetch_add(1, Ordering::SeqCst);
                     async move { Ok(input) }
                 });
+                assert_eq!(rt.runtime.lost_reply_armed(), None);
                 rt.lose_next_reply(CallName::Send);
+                assert_eq!(rt.runtime.lost_reply_armed(), Some(horsies_core::operations::CallName::Send));
                 // The reply is lost after the commit: the answer is a sent run or a `MaybeSent`, never `NotSent`.
                 let answer = rt.app().send(Echo::call(7)).await;
                 assert!(!matches!(answer, Err(crate::SendError::NotSent(_))), "{answer:?}");
+                assert_eq!(rt.runtime.lost_reply_armed(), None, "the next call of the name used the fault");
                 rt.run_until_idle(100).await.expect("the engine goes idle");
                 Ok(())
             })
@@ -615,5 +618,54 @@ mod tests {
         let again: Result<(), TestRuntimeReason> =
             TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |_rt| Ok(())).await;
         again.expect("a second scope opens on the same database");
+    }
+}
+
+#[cfg(test)]
+mod stand_in_mapping_tests {
+    use super::*;
+    use crate::definitions::NoError;
+    use crate::outcomes::OutcomeKind;
+
+    fn failure() -> crate::context::AttemptCallFailure {
+        crate::context::AttemptCallFailure::Not {
+            outcome: OutcomeKind::NotSent,
+            reason: crate::context::ReasonFacts {
+                code: ReasonCode::from(TransientCode::DatabaseUnreachable),
+                retry: RetryCondition::AfterCallerTransactionRestart,
+                subject: ReasonSubject { call: CallName::Send, target: None },
+                detail: "no route".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_stand_in_that_returns_a_failed_outcome_ends_with_failed_outcome_returned() {
+        match stand_in_result_of::<u32, NoError>(Err(AttemptStop::CallFailed(failure()))) {
+            StandInResult::Failed(failed) => assert_eq!(failed.error_code, "FAILED_OUTCOME_RETURNED"),
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stand_in_output_that_does_not_encode_is_a_return_type_mismatch() {
+        struct Unencodable;
+        impl serde::Serialize for Unencodable {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("never encodes"))
+            }
+        }
+        match stand_in_result_of::<Unencodable, NoError>(Ok(Unencodable)) {
+            StandInResult::Failed(failed) => assert_eq!(failed.error_code, "RETURN_TYPE_MISMATCH"),
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stand_in_output_that_encodes_is_its_json() {
+        match stand_in_result_of::<u32, NoError>(Ok(5)) {
+            StandInResult::Completed(bytes) => assert_eq!(bytes, b"5"),
+            other => panic!("not completed: {other:?}"),
+        }
     }
 }
