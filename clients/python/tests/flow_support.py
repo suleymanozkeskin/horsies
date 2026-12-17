@@ -183,3 +183,16 @@ async def task_run_count(db_url: str) -> int:
         row = await cursor.fetchone()
         assert row is not None
         return int(row[0])
+
+
+async def table_count(db_url: str, table: str) -> int:
+    """The number of rows of one table of the `horsies` schema (a fixed name of the test, never user input)."""
+    import psycopg
+    from psycopg import sql
+
+    query = sql.SQL('SELECT count(*) FROM horsies.{}').format(sql.Identifier(table))
+    async with await psycopg.AsyncConnection.connect(db_url) as conn:
+        cursor = await conn.execute(query)
+        row = await cursor.fetchone()
+        assert row is not None
+        return int(row[0])
