@@ -43,29 +43,39 @@ use crate::runs::{
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
 #[derive(Debug, Clone)]
 pub struct Database {
-    url: String,
+    pub(crate) url: String,
+    pub(crate) pool_size: Option<u32>,
+    pub(crate) acquire_timeout: Option<Duration>,
+    pub(crate) recycle_after: Option<Duration>,
+    pub(crate) tcp_user_timeout: Option<Duration>,
+    pub(crate) pooler_session_url: Option<String>,
 }
 
 impl Database {
     pub fn new(url: impl Into<String>) -> Database {
-        unimplemented!("API v10 design crate")
+        Database { url: url.into(), pool_size: None, acquire_timeout: None, recycle_after: None, tcp_user_timeout: None, pooler_session_url: None }
     }
-    pub fn pool_size(self, size: u32) -> Database {
-        unimplemented!("API v10 design crate")
+    pub fn pool_size(mut self, size: u32) -> Database {
+        self.pool_size = Some(size);
+        self
     }
-    pub fn acquire_timeout(self, timeout: Duration) -> Database {
-        unimplemented!("API v10 design crate")
+    pub fn acquire_timeout(mut self, timeout: Duration) -> Database {
+        self.acquire_timeout = Some(timeout);
+        self
     }
-    pub fn recycle_after(self, age: Duration) -> Database {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_after(mut self, age: Duration) -> Database {
+        self.recycle_after = Some(age);
+        self
     }
-    pub fn tcp_user_timeout(self, timeout: Duration) -> Database {
-        unimplemented!("API v10 design crate")
+    pub fn tcp_user_timeout(mut self, timeout: Duration) -> Database {
+        self.tcp_user_timeout = Some(timeout);
+        self
     }
     /// A transaction pooler is in front of the database; `url` is the pooler, and this is a session-mode URL for
     /// the statements that need a session (advisory locks, notices).
-    pub fn pooler_session_url(self, url: impl Into<String>) -> Database {
-        unimplemented!("API v10 design crate")
+    pub fn pooler_session_url(mut self, url: impl Into<String>) -> Database {
+        self.pooler_session_url = Some(url.into());
+        self
     }
 }
 
@@ -74,17 +84,21 @@ impl Database {
 /// app declares at most 64 app databases.
 #[derive(Debug, Clone)]
 pub struct AppDatabase {
-    name: String,
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) relay_wake: RelayWake,
+    pub(crate) schema: Option<String>,
 }
 
 impl AppDatabase {
     /// The outbox table lives in schema `public` unless [`AppDatabase::schema`] names another.
     pub fn new(name: impl Into<String>, url: impl Into<String>, relay_wake: RelayWake) -> AppDatabase {
-        unimplemented!("API v10 design crate")
+        AppDatabase { name: name.into(), url: url.into(), relay_wake, schema: None }
     }
     /// The schema of the app database that holds the outbox table (1 to 63 bytes).
-    pub fn schema(self, schema: impl Into<String>) -> AppDatabase {
-        unimplemented!("API v10 design crate")
+    pub fn schema(mut self, schema: impl Into<String>) -> AppDatabase {
+        self.schema = Some(schema.into());
+        self
     }
 }
 
@@ -105,33 +119,55 @@ pub enum RelayWake {
 /// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
 #[derive(Debug, Clone)]
 pub struct Cluster {
-    stored_value_limit_bytes: u64,
+    pub(crate) stored_value_limit_bytes: u64,
+    pub(crate) repeat_records: Duration,
+    pub(crate) worker_snapshots: Duration,
+    pub(crate) incident_records: Duration,
+    pub(crate) batches_at_once: u32,
+    pub(crate) lock_entries_for_other_apps: u32,
+    pub(crate) cluster_cap: Cap,
 }
 
 impl Cluster {
     pub fn new() -> Cluster {
-        unimplemented!("API v10 design crate")
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        Cluster {
+            stored_value_limit_bytes: 8_388_608,
+            repeat_records: DAY,
+            worker_snapshots: 7 * DAY,
+            incident_records: 30 * DAY,
+            batches_at_once: 4,
+            lock_entries_for_other_apps: 1_000,
+            cluster_cap: Cap::Unlimited,
+        }
     }
-    pub fn stored_value_limit_bytes(self, bytes: u64) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn stored_value_limit_bytes(mut self, bytes: u64) -> Cluster {
+        self.stored_value_limit_bytes = bytes;
+        self
     }
-    pub fn repeat_records(self, keep: Duration) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn repeat_records(mut self, keep: Duration) -> Cluster {
+        self.repeat_records = keep;
+        self
     }
-    pub fn worker_snapshots(self, keep: Duration) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn worker_snapshots(mut self, keep: Duration) -> Cluster {
+        self.worker_snapshots = keep;
+        self
     }
-    pub fn incident_records(self, keep: Duration) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn incident_records(mut self, keep: Duration) -> Cluster {
+        self.incident_records = keep;
+        self
     }
-    pub fn batches_at_once(self, count: u32) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn batches_at_once(mut self, count: u32) -> Cluster {
+        self.batches_at_once = count;
+        self
     }
-    pub fn lock_entries_for_other_apps(self, count: u32) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn lock_entries_for_other_apps(mut self, count: u32) -> Cluster {
+        self.lock_entries_for_other_apps = count;
+        self
     }
-    pub fn cluster_cap(self, cap: Cap) -> Cluster {
-        unimplemented!("API v10 design crate")
+    pub fn cluster_cap(mut self, cap: Cap) -> Cluster {
+        self.cluster_cap = cap;
+        self
     }
 }
 
@@ -139,21 +175,32 @@ impl Cluster {
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
 #[derive(Debug, Clone)]
 pub struct WorkflowPolicy {
-    wake_up_crash_limit: u32,
+    pub(crate) wake_up_crash_limit: u32,
+    pub(crate) wake_up_time_limit: Duration,
+    pub(crate) wake_up_time_slice: Duration,
+    pub(crate) linger: Duration,
 }
 
 impl WorkflowPolicy {
     pub fn new(wake_up_crash_limit: u32) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+        WorkflowPolicy {
+            wake_up_crash_limit,
+            wake_up_time_limit: Duration::from_secs(60),
+            wake_up_time_slice: Duration::from_secs(10),
+            linger: Duration::from_secs(2),
+        }
     }
-    pub fn wake_up_time_limit(self, limit: Duration) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+    pub fn wake_up_time_limit(mut self, limit: Duration) -> WorkflowPolicy {
+        self.wake_up_time_limit = limit;
+        self
     }
-    pub fn wake_up_time_slice(self, slice: Duration) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+    pub fn wake_up_time_slice(mut self, slice: Duration) -> WorkflowPolicy {
+        self.wake_up_time_slice = slice;
+        self
     }
-    pub fn linger(self, linger: Duration) -> WorkflowPolicy {
-        unimplemented!("API v10 design crate")
+    pub fn linger(mut self, linger: Duration) -> WorkflowPolicy {
+        self.linger = linger;
+        self
     }
 }
 
@@ -170,21 +217,27 @@ pub struct SharedProcessSpec {
 /// `database_step_connections` 0; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedAsyncProcesses {
-    spec: SharedProcessSpec,
+    pub(crate) spec: SharedProcessSpec,
+    pub(crate) database_step_connections: u32,
+    pub(crate) recycle_after_count: Option<u32>,
+    pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
 
 impl SharedAsyncProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+        SharedAsyncProcesses { spec, database_step_connections: 0, recycle_after_count: None, recycle_above_memory_bytes: None }
     }
-    pub fn database_step_connections(self, per_process: u32) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn database_step_connections(mut self, per_process: u32) -> SharedAsyncProcesses {
+        self.database_step_connections = per_process;
+        self
     }
-    pub fn recycle_after_count(self, attempts: u32) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_after_count(mut self, attempts: u32) -> SharedAsyncProcesses {
+        self.recycle_after_count = Some(attempts);
+        self
     }
-    pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedAsyncProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedAsyncProcesses {
+        self.recycle_above_memory_bytes = Some(bytes);
+        self
     }
 }
 
@@ -192,21 +245,27 @@ impl SharedAsyncProcesses {
 /// `database_step_connections` 0; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedThreadProcesses {
-    spec: SharedProcessSpec,
+    pub(crate) spec: SharedProcessSpec,
+    pub(crate) database_step_connections: u32,
+    pub(crate) recycle_after_count: Option<u32>,
+    pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
 
 impl SharedThreadProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+        SharedThreadProcesses { spec, database_step_connections: 0, recycle_after_count: None, recycle_above_memory_bytes: None }
     }
-    pub fn database_step_connections(self, per_process: u32) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn database_step_connections(mut self, per_process: u32) -> SharedThreadProcesses {
+        self.database_step_connections = per_process;
+        self
     }
-    pub fn recycle_after_count(self, attempts: u32) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_after_count(mut self, attempts: u32) -> SharedThreadProcesses {
+        self.recycle_after_count = Some(attempts);
+        self
     }
-    pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedThreadProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedThreadProcesses {
+        self.recycle_above_memory_bytes = Some(bytes);
+        self
     }
 }
 
@@ -214,31 +273,42 @@ impl SharedThreadProcesses {
 /// Default: no recycle.
 #[derive(Debug, Clone)]
 pub struct IsolatedProcesses {
-    count: u32,
+    pub(crate) count: u32,
+    pub(crate) recycle_after_count: Option<u32>,
+    pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
 
 impl IsolatedProcesses {
     pub fn new(count: u32) -> IsolatedProcesses {
-        unimplemented!("API v10 design crate")
+        IsolatedProcesses { count, recycle_after_count: None, recycle_above_memory_bytes: None }
     }
-    pub fn recycle_after_count(self, attempts: u32) -> IsolatedProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_after_count(mut self, attempts: u32) -> IsolatedProcesses {
+        self.recycle_after_count = Some(attempts);
+        self
     }
-    pub fn recycle_above_memory_bytes(self, bytes: u64) -> IsolatedProcesses {
-        unimplemented!("API v10 design crate")
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> IsolatedProcesses {
+        self.recycle_above_memory_bytes = Some(bytes);
+        self
     }
 }
 
 /// A function that runs once in each new child process before any work, within `max_duration` (a panic or a
 /// timeout keeps the child from taking work: `DeployError` `ChildStartHookFailed`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChildProcessStart {
-    max_duration: Duration,
+    pub(crate) function: std::sync::Arc<dyn Fn() + Send + Sync>,
+    pub(crate) max_duration: Duration,
 }
 
 impl ChildProcessStart {
     pub fn new(function: impl Fn() + Send + Sync + 'static, max_duration: Duration) -> ChildProcessStart {
-        unimplemented!("API v10 design crate")
+        ChildProcessStart { function: std::sync::Arc::new(function), max_duration }
+    }
+}
+
+impl std::fmt::Debug for ChildProcessStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildProcessStart").field("max_duration", &self.max_duration).finish()
     }
 }
 
@@ -248,52 +318,93 @@ impl ChildProcessStart {
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
 #[derive(Debug, Clone)]
 pub struct Worker {
-    name: String,
+    pub(crate) name: String,
+    pub(crate) shared_async: Option<SharedAsyncProcesses>,
+    pub(crate) shared_thread: Option<SharedThreadProcesses>,
+    pub(crate) isolated: Option<IsolatedProcesses>,
+    pub(crate) workflows: Option<WorkflowPolicy>,
+    pub(crate) prefetch_buffer: u32,
+    pub(crate) child_process_start: Option<ChildProcessStart>,
+    pub(crate) cluster: Cluster,
+    pub(crate) claim_lease: Duration,
+    pub(crate) beat_interval: Duration,
+    pub(crate) self_stop_after: Duration,
+    pub(crate) liveness_margin: Duration,
+    pub(crate) shutdown_wait_limit: Duration,
+    pub(crate) parent_cpu: ParentCpu,
 }
 
 impl Worker {
     pub fn new(name: impl Into<String>) -> Worker {
-        unimplemented!("API v10 design crate")
+        Worker {
+            name: name.into(),
+            shared_async: None,
+            shared_thread: None,
+            isolated: None,
+            workflows: None,
+            prefetch_buffer: 0,
+            child_process_start: None,
+            cluster: Cluster::new(),
+            claim_lease: Duration::from_secs(60),
+            beat_interval: Duration::from_secs(30),
+            self_stop_after: Duration::from_secs(120),
+            liveness_margin: Duration::from_secs(30),
+            shutdown_wait_limit: Duration::from_secs(300),
+            parent_cpu: ParentCpu::Shared,
+        }
     }
-    pub fn shared_async(self, processes: SharedAsyncProcesses) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn shared_async(mut self, processes: SharedAsyncProcesses) -> Worker {
+        self.shared_async = Some(processes);
+        self
     }
-    pub fn shared_thread(self, processes: SharedThreadProcesses) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn shared_thread(mut self, processes: SharedThreadProcesses) -> Worker {
+        self.shared_thread = Some(processes);
+        self
     }
-    pub fn isolated(self, processes: IsolatedProcesses) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn isolated(mut self, processes: IsolatedProcesses) -> Worker {
+        self.isolated = Some(processes);
+        self
     }
-    pub fn workflows(self, policy: WorkflowPolicy) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn workflows(mut self, policy: WorkflowPolicy) -> Worker {
+        self.workflows = Some(policy);
+        self
     }
     /// Attempts claimed ahead (never with a cluster cap).
-    pub fn prefetch_buffer(self, attempts: u32) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn prefetch_buffer(mut self, attempts: u32) -> Worker {
+        self.prefetch_buffer = attempts;
+        self
     }
-    pub fn child_process_start(self, start: ChildProcessStart) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn child_process_start(mut self, start: ChildProcessStart) -> Worker {
+        self.child_process_start = Some(start);
+        self
     }
-    pub fn cluster(self, cluster: Cluster) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn cluster(mut self, cluster: Cluster) -> Worker {
+        self.cluster = cluster;
+        self
     }
-    pub fn claim_lease(self, lease: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn claim_lease(mut self, lease: Duration) -> Worker {
+        self.claim_lease = lease;
+        self
     }
-    pub fn beat_interval(self, interval: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn beat_interval(mut self, interval: Duration) -> Worker {
+        self.beat_interval = interval;
+        self
     }
-    pub fn self_stop_after(self, after: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn self_stop_after(mut self, after: Duration) -> Worker {
+        self.self_stop_after = after;
+        self
     }
-    pub fn liveness_margin(self, margin: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn liveness_margin(mut self, margin: Duration) -> Worker {
+        self.liveness_margin = margin;
+        self
     }
-    pub fn shutdown_wait_limit(self, limit: Duration) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn shutdown_wait_limit(mut self, limit: Duration) -> Worker {
+        self.shutdown_wait_limit = limit;
+        self
     }
-    pub fn parent_cpu(self, placement: ParentCpu) -> Worker {
-        unimplemented!("API v10 design crate")
+    pub fn parent_cpu(mut self, placement: ParentCpu) -> Worker {
+        self.parent_cpu = placement;
+        self
     }
 }
 
@@ -309,15 +420,16 @@ pub enum ParentCpu {
 /// 1 to 60 (default 1 s).
 #[derive(Debug, Clone)]
 pub struct Scheduler {
-    check_interval: Duration,
+    pub(crate) check_interval: Duration,
 }
 
 impl Scheduler {
     pub fn new() -> Scheduler {
-        unimplemented!("API v10 design crate")
+        Scheduler { check_interval: Duration::from_secs(1) }
     }
-    pub fn check_interval(self, interval: Duration) -> Scheduler {
-        unimplemented!("API v10 design crate")
+    pub fn check_interval(mut self, interval: Duration) -> Scheduler {
+        self.check_interval = interval;
+        self
     }
 }
 
@@ -330,21 +442,26 @@ pub enum LogFormat {
 /// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
-    logs: LogFormat,
+    pub(crate) logs: LogFormat,
+    pub(crate) metrics_port: Option<u16>,
+    pub(crate) otlp_trace_endpoint: Option<String>,
 }
 
 impl Telemetry {
     pub fn new() -> Telemetry {
-        unimplemented!("API v10 design crate")
+        Telemetry { logs: LogFormat::Text, metrics_port: None, otlp_trace_endpoint: None }
     }
-    pub fn logs(self, format: LogFormat) -> Telemetry {
-        unimplemented!("API v10 design crate")
+    pub fn logs(mut self, format: LogFormat) -> Telemetry {
+        self.logs = format;
+        self
     }
-    pub fn metrics_port(self, port: u16) -> Telemetry {
-        unimplemented!("API v10 design crate")
+    pub fn metrics_port(mut self, port: u16) -> Telemetry {
+        self.metrics_port = Some(port);
+        self
     }
-    pub fn otlp_trace_endpoint(self, endpoint: impl Into<String>) -> Telemetry {
-        unimplemented!("API v10 design crate")
+    pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry {
+        self.otlp_trace_endpoint = Some(endpoint.into());
+        self
     }
 }
 
@@ -379,7 +496,13 @@ pub enum CodecRoot {
 
 impl std::fmt::Display for CodecRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        unimplemented!("API v10 design crate")
+        let core = match self {
+            CodecRoot::TaskRun(id) => horsies_core::values::CodecRoot::TaskRun(id.to_core()),
+            CodecRoot::WorkflowRun(id) => horsies_core::values::CodecRoot::WorkflowRun(id.to_core()),
+            CodecRoot::Schedule(id) => horsies_core::values::CodecRoot::Schedule(*id),
+            CodecRoot::HeldCall(id) => horsies_core::values::CodecRoot::HeldCall(*id),
+        };
+        f.write_str(&core.to_text())
     }
 }
 
@@ -412,37 +535,60 @@ pub trait ValueCodec: Send + Sync + 'static {
 /// `give_up_after` 5 s, no scheduler, no app database, the [`Telemetry`] defaults, no value codec, sends and starts
 /// allowed.
 pub struct Config {
-    database: Database,
+    pub(crate) database: Database,
+    pub(crate) give_up_after: Option<Duration>,
+    pub(crate) worker: Option<Worker>,
+    pub(crate) scheduler: Option<Scheduler>,
+    pub(crate) app_databases: Vec<AppDatabase>,
+    pub(crate) telemetry: Telemetry,
+    pub(crate) value_codec: Option<std::sync::Arc<dyn ValueCodec>>,
+    pub(crate) sends_and_starts_allowed: bool,
 }
 
 impl Config {
     pub fn new(database: Database) -> Config {
-        unimplemented!("API v10 design crate")
+        Config {
+            database,
+            give_up_after: None,
+            worker: None,
+            scheduler: None,
+            app_databases: Vec::new(),
+            telemetry: Telemetry::new(),
+            value_codec: None,
+            sends_and_starts_allowed: true,
+        }
     }
     /// A write repeats a lost reply and retries a passing fault for at most this long (above 0), always with the same
     /// run id. No call: 5 seconds.
-    pub fn give_up_after(self, bound: Duration) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn give_up_after(mut self, bound: Duration) -> Config {
+        self.give_up_after = Some(bound);
+        self
     }
-    pub fn worker(self, worker: Worker) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn worker(mut self, worker: Worker) -> Config {
+        self.worker = Some(worker);
+        self
     }
-    pub fn scheduler(self, scheduler: Scheduler) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn scheduler(mut self, scheduler: Scheduler) -> Config {
+        self.scheduler = Some(scheduler);
+        self
     }
-    pub fn app_database(self, database: AppDatabase) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn app_database(mut self, database: AppDatabase) -> Config {
+        self.app_databases.push(database);
+        self
     }
-    pub fn telemetry(self, telemetry: Telemetry) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn telemetry(mut self, telemetry: Telemetry) -> Config {
+        self.telemetry = telemetry;
+        self
     }
-    pub fn value_codec(self, codec: impl ValueCodec) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn value_codec(mut self, codec: impl ValueCodec) -> Config {
+        self.value_codec = Some(std::sync::Arc::new(codec));
+        self
     }
     /// Every send and start of this client gives `NotSent` / `NotStarted` with `DeployError`
     /// `SendsAndStartsTurnedOff`, for a rolling deploy.
-    pub fn refuse_sends_and_starts(self) -> Config {
-        unimplemented!("API v10 design crate")
+    pub fn refuse_sends_and_starts(mut self) -> Config {
+        self.sends_and_starts_allowed = false;
+        self
     }
 }
 

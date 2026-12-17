@@ -9,9 +9,15 @@
 use std::any::Any;
 
 use horsies_core::operations::wire::families::reads::MaxWait;
+use horsies_core::operations::wire::families::sends::requests::{
+    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
+    SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget,
+    WorkflowVersion,
+};
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, DueWire, OnceWire, RetentionDays, RetentionWire, RunLimitWire, SendOnce, TaskDeadlineWire,
-    TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
+    DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire, SendOnce,
+    TaskDeadlineWire, TaskSendDeadline, TaskSendDue, WorkflowDeadlineWire, WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::{
     micros_of_instant, Int, Items, Span, Text, UserJson,
@@ -19,9 +25,10 @@ use horsies_core::operations::wire::scalars::{
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::RegisteredName;
 
-use crate::definitions::{Deadline, Once};
-use crate::registry::{Bound, KeyFn, RunLimitData, ScopeData};
+use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
+use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
+use crate::runs::{TaskRunId, WorkflowRunId};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The scalars of the core, in one place
@@ -449,17 +456,29 @@ pub(crate) fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, 
     Ok(DueWire(due))
 }
 
-/// The length of a workflow deadline as the core holds it.
+/// The deadline of a workflow start as the core holds it. `call_deadline` is the deadline that the call chose (none:
+/// the deadline of the version); `version_deadline` is the deadline of the started version.
 ///
-/// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
+/// A call with `RunDeadline::NoDeadline` over a version that has a deadline cannot be written: the core's start has
+/// no "no deadline" form for a version that has one.
+///
+/// Errors: the refusals of [`wire_span`] for the field `deadline`; `DurationOutOfRange` for the case above. Pure.
 pub(crate) fn workflow_start_deadline_of(
     call: CallName,
-    after: Option<std::time::Duration>,
+    call_deadline: Option<RunDeadline>,
+    version_deadline: Option<std::time::Duration>,
 ) -> Result<WorkflowStartDeadline, InvalidCall> {
-    match after {
-        Some(after) => wire_span(call, "deadline", after)
-            .map(|span| WorkflowStartDeadline::AfterDue(span.get())),
-        None => Ok(WorkflowStartDeadline::OfVersion),
+    match (call_deadline, version_deadline) {
+        (None, _) | (Some(RunDeadline::NoDeadline), None) => Ok(WorkflowStartDeadline::OfVersion),
+        (Some(RunDeadline::After(after)), _) => {
+            wire_span(call, "deadline", after).map(|span| WorkflowStartDeadline::AfterDue(span.get()))
+        }
+        (Some(RunDeadline::NoDeadline), Some(_)) => Err(invalid_call(
+            call,
+            InvalidCallCode::DurationOutOfRange,
+            "deadline",
+            "the core cannot start a run with no deadline of a version that has a deadline",
+        )),
     }
 }
 
@@ -507,6 +526,257 @@ pub(crate) fn run_limit_wire_of(
             }
         }
     }))
+}
+
+/// The encoded input of a call as a stored-value request member, or why it does not encode.
+fn input_member(call: CallName, encoded: &Result<Vec<u8>, String>) -> Result<UserJson, InvalidCall> {
+    match encoded {
+        Ok(bytes) => user_json(call, "input", bytes.clone()),
+        Err(cause) => Err(invalid_call(call, InvalidCallCode::InputRefused, "input", cause.clone())),
+    }
+}
+
+/// The target and the item of the send of `call`, with the idempotency key `key` when it has one.
+///
+/// Errors: `InvalidCall` for an input that does not encode, a key window outside bounds, or a name that the core
+/// refuses. Pure.
+pub(crate) fn task_target_and_item<In: 'static, T, E>(
+    specs: &CallSpecs,
+    call: &TaskCall<In, T, E>,
+    key: Option<&Once>,
+    name_of_call: CallName,
+) -> Result<(TaskTarget, TaskItem), InvalidCall> {
+    let entry = specs.task(call.task_name());
+    let options = call.options();
+    let input = input_member(name_of_call, call.encoded_input())?;
+    let (retention, run_limit) = match entry {
+        Some(entry) => (
+            options.retention.unwrap_or(entry.retention),
+            run_limit_wire_of(name_of_call, "task", entry.run_limit.as_ref(), call.input() as &dyn Any)?,
+        ),
+        None => (options.retention.unwrap_or(crate::definitions::Retention::forever()), None),
+    };
+    let priority: Option<TaskPriority> = options
+        .priority
+        .map(|priority| int(name_of_call, "priority", i64::from(priority)))
+        .transpose()?;
+    let queue = options.queue.map(|queue| text(name_of_call, "queue", queue.name())).transpose()?;
+    let retention = retention_wire(name_of_call, retention)?;
+    let target = TaskTarget { name: registered_name(name_of_call, "task", call.task_name())? };
+    let item = TaskItem {
+        input,
+        priority,
+        queue,
+        retention,
+        due: due_wire(name_of_call, options.delay)?,
+        deadline: options.deadline.as_ref().map(|deadline| deadline_wire(name_of_call, deadline)).transpose()?,
+        key: key.map(|key| once_wire(name_of_call, key)).transpose()?,
+        run_limit,
+        sent_at: None,
+        run: None,
+    };
+    Ok((target, item))
+}
+
+/// The request of the core for the send of `call`, with the idempotency key `key` when it has one.
+pub(crate) fn send_task_request<In: 'static, T, E>(
+    specs: &CallSpecs,
+    call: &TaskCall<In, T, E>,
+    key: Option<&Once>,
+    name_of_call: CallName,
+) -> Result<SendTaskRequest, InvalidCall> {
+    let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
+    Ok(SendTaskRequest { task, trace: None, item })
+}
+
+/// The request of the core for the send of a batch of `calls`, each with its key. Every item is a call of the task of
+/// the first one.
+pub(crate) fn send_task_batch_request<In: 'static, T, E>(
+    specs: &CallSpecs,
+    calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
+) -> Result<SendTaskBatchRequest, InvalidCall> {
+    let call_name = CallName::SendBatch;
+    let mut target = None;
+    let mut items = Vec::with_capacity(calls.len());
+    for (call, key) in calls {
+        if let Some(first) = calls.first()
+            && first.0.task_name() != call.task_name()
+        {
+            return Err(invalid_call(
+                call_name,
+                InvalidCallCode::BatchItemOfAnotherDefinition,
+                "items",
+                "every item of a batch is a call of one task",
+            ));
+        }
+        let (item_target, item) = task_target_and_item(specs, call, *key, call_name)?;
+        target.get_or_insert(item_target);
+        items.push(item);
+    }
+    match target {
+        Some(task) => Ok(SendTaskBatchRequest { task, trace: None, items: self::items(call_name, "items", items)? }),
+        None => Err(invalid_call(call_name, InvalidCallCode::CountOutOfRange, "items", "a batch holds 1 to 1,000 items")),
+    }
+}
+
+/// The target and the item of the start of `call`, with the idempotency key `key` when it has one.
+pub(crate) fn workflow_target_and_item<S: StartCall>(
+    specs: &CallSpecs,
+    call: &S,
+    key: Option<&Once>,
+    name_of_call: CallName,
+) -> Result<(WorkflowTarget, WorkflowItem), InvalidCall> {
+    let parts = call.start_parts();
+    let entry = specs.workflow(parts.name, parts.version);
+    let options = parts.options;
+    let input = input_member(name_of_call, parts.encoded_input)?;
+    let (retention, run_limit) = match entry {
+        Some(entry) => (
+            options.retention.unwrap_or(entry.retention),
+            run_limit_wire_of(name_of_call, "workflow", entry.run_limit.as_ref(), parts.input)?,
+        ),
+        None => (options.retention.unwrap_or(crate::definitions::Retention::forever()), None),
+    };
+    let priority: Option<WakeUpPriority> = options
+        .priority
+        .map(|priority| int(name_of_call, "priority", i64::from(priority)))
+        .transpose()?;
+    let version: WorkflowVersion = int(name_of_call, "version", i64::from(parts.version))?;
+    let retention = retention_wire(name_of_call, retention)?;
+    let target = WorkflowTarget {
+        name: registered_name(name_of_call, "workflow", parts.name)?,
+        version: Some(version),
+    };
+    let version_deadline = entry.and_then(|entry| entry.deadline);
+    let deadline = WorkflowDeadlineWire(workflow_start_deadline_of(name_of_call, options.deadline, version_deadline)?);
+    let item = WorkflowItem {
+        input,
+        priority,
+        retention,
+        due: due_wire(name_of_call, options.delay)?,
+        deadline,
+        key: key.map(|key| once_wire(name_of_call, key)).transpose()?,
+        run_limit,
+        started_at: None,
+        run: None,
+    };
+    Ok((target, item))
+}
+
+/// The request of the core for the start of `call`, with the idempotency key `key` when it has one.
+pub(crate) fn start_workflow_request<S: StartCall>(
+    specs: &CallSpecs,
+    call: &S,
+    key: Option<&Once>,
+    name_of_call: CallName,
+) -> Result<StartWorkflowRequest, InvalidCall> {
+    let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
+    Ok(StartWorkflowRequest { workflow, trace: None, item })
+}
+
+/// The request of the core for the start of a batch of `calls`, each with its key. Every item is a call of the
+/// workflow version of the first one.
+pub(crate) fn start_workflow_batch_request<S: StartCall>(
+    specs: &CallSpecs,
+    calls: &[(&S, Option<&Once>)],
+) -> Result<StartWorkflowBatchRequest, InvalidCall> {
+    let call_name = CallName::StartBatch;
+    let mut target = None;
+    let mut items = Vec::with_capacity(calls.len());
+    for (call, key) in calls {
+        if let Some(first) = calls.first() {
+            let (first_parts, parts) = (first.0.start_parts(), call.start_parts());
+            if first_parts.name != parts.name || first_parts.version != parts.version {
+                return Err(invalid_call(
+                    call_name,
+                    InvalidCallCode::BatchItemOfAnotherDefinition,
+                    "items",
+                    "every item of a batch is a call of one workflow version",
+                ));
+            }
+        }
+        let (item_target, item) = workflow_target_and_item(specs, *call, *key, call_name)?;
+        target.get_or_insert(item_target);
+        items.push(item);
+    }
+    match target {
+        Some(workflow) => Ok(StartWorkflowBatchRequest {
+            workflow,
+            trace: None,
+            items: self::items(call_name, "items", items)?,
+        }),
+        None => Err(invalid_call(call_name, InvalidCallCode::CountOutOfRange, "items", "a batch holds 1 to 1,000 items")),
+    }
+}
+
+/// The signal member of a request.
+pub(crate) fn signal_wire<P: Value, R, K>(call: CallName, signal: SignalCall<P, R, K>) -> Result<SignalWire, InvalidCall> {
+    let (name, payload, match_key, dedup_key) = signal.parts();
+    let payload_text = serde_json::to_string(&payload)
+        .map_err(|cause| invalid_call(call, InvalidCallCode::PayloadRefused, "signal", cause.to_string()))?;
+    let payload = PayloadWire::new(payload_text).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
+            "signal",
+            refused.to_string(),
+        )
+    })?;
+    Ok(SignalWire {
+        name: text(call, "signal", name)?,
+        payload,
+        match_key: match_key.as_deref().map(|key| text(call, "match_key", key)).transpose()?,
+        dedup_key: dedup_key.as_deref().map(|key| text(call, "dedup_key", key)).transpose()?,
+    })
+}
+
+/// The request of the core for a signal to the run `run` of the workflow `workflow_name`.
+pub(crate) fn signal_workflow_request<P: Value, R, K>(
+    run: &WorkflowRunId,
+    workflow_name: &str,
+    signal: SignalCall<P, R, K>,
+) -> Result<SignalWorkflowRequest, InvalidCall> {
+    let call = CallName::Signal;
+    let workflow = registered_name(call, "run", workflow_name)?;
+    let signal = signal_wire(call, signal)?;
+    Ok(SignalWorkflowRequest { run: run.to_core(), workflow, signal, request: None })
+}
+
+/// The request of the core for a signal to the run that the key `key` names, started by `call` when none exists.
+pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
+    specs: &CallSpecs,
+    call: &S,
+    key: &Once,
+    signal: SignalCall<P, R, K>,
+) -> Result<SignalOrStartWorkflowRequest, InvalidCall> {
+    let call_name = CallName::SignalOrStart;
+    let (workflow, item) = workflow_target_and_item(specs, call, Some(key), call_name)?;
+    let signal = signal_wire(call_name, signal)?;
+    Ok(SignalOrStartWorkflowRequest { workflow, trace: None, item, signal })
+}
+
+/// The request of the core for the rerun of the task run `source`.
+pub(crate) fn rerun_task_request(
+    source: &TaskRunId,
+    key: Option<&Once>,
+    reason: &str,
+) -> Result<RerunTaskRunRequest, InvalidCall> {
+    let call = CallName::Rerun;
+    let reason = text(call, "reason", reason)?;
+    let key = key.map(|key| once_wire(call, key)).transpose()?;
+    Ok(RerunTaskRunRequest { source: source.to_core(), reason, key, trace: None, run: None })
+}
+
+/// The request of the core for the rerun of the workflow run `source`.
+pub(crate) fn rerun_workflow_request(
+    source: &WorkflowRunId,
+    key: Option<&Once>,
+    reason: &str,
+) -> Result<RerunWorkflowRunRequest, InvalidCall> {
+    let call = CallName::Rerun;
+    let reason = text(call, "reason", reason)?;
+    let key = key.map(|key| once_wire(call, key)).transpose()?;
+    Ok(RerunWorkflowRunRequest { source: source.to_core(), reason, key, trace: None, run: None })
 }
 
 #[cfg(test)]
@@ -613,8 +883,211 @@ mod tests {
 
     #[test]
     fn a_workflow_deadline_above_the_wire_range_is_refused() {
-        let refused = workflow_start_deadline_of(CALL, Some(above_wire_range()));
+        let refused = workflow_start_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())), None);
         assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
     }
-}
 
+    // ---- the deadline of a workflow start
+
+    #[test]
+    fn a_workflow_start_without_a_chosen_deadline_takes_the_version_deadline() {
+        let none = workflow_start_deadline_of(CALL, None, Some(Duration::from_secs(60))).expect("accepted");
+        assert!(matches!(none, WorkflowStartDeadline::OfVersion));
+    }
+
+    #[test]
+    fn a_workflow_start_with_a_chosen_length_counts_it_from_the_due_time() {
+        let after = workflow_start_deadline_of(CALL, Some(RunDeadline::After(Duration::from_secs(30))), None).expect("accepted");
+        assert!(matches!(after, WorkflowStartDeadline::AfterDue(length) if length == Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn no_deadline_over_a_version_with_no_deadline_is_the_version_deadline() {
+        let none = workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline), None).expect("accepted");
+        assert!(matches!(none, WorkflowStartDeadline::OfVersion));
+    }
+
+    #[test]
+    fn no_deadline_over_a_version_with_a_deadline_is_refused_not_dropped() {
+        let refused = workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline), Some(Duration::from_secs(60)));
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+    }
+
+    // ---- the requests
+
+    use crate::definitions::{DurableFunctionCall, Retention, Signal};
+    use crate::registry::{TaskCallSpec, WorkflowCallSpec};
+
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct Payment {
+        tenant: String,
+        cents: i64,
+    }
+
+    fn payment() -> Payment {
+        Payment { tenant: "acme".to_owned(), cents: 500 }
+    }
+
+    fn charge() -> TaskCall<Payment, (), crate::definitions::NoError> {
+        TaskCall::new("charge", payment())
+    }
+
+    fn specs() -> CallSpecs {
+        CallSpecs {
+            tasks: vec![TaskCallSpec {
+                name: "charge",
+                retention: Retention::days(14),
+                run_limit: Some(crate::registry::RunLimitData {
+                    name: "gateway",
+                    initial_max_open: 2,
+                    when_full: crate::definitions::WhenFull::Wait,
+                    place_reuse_delay: None,
+                    scope: ScopeData::WholeLimit,
+                }),
+                max_attempts: 1,
+                timeout: Duration::from_secs(30),
+                stored_options: None,
+            }],
+            database_steps: Vec::new(),
+            workflows: vec![WorkflowCallSpec {
+                name: "order",
+                version: 2,
+                deadline: Some(Duration::from_secs(120)),
+                retention: Retention::days(30),
+                run_limit: None,
+            }],
+            stored_value_limit: 1 << 20,
+        }
+    }
+
+    #[test]
+    fn a_task_send_takes_the_retention_and_limit_of_its_definition() {
+        let (target, item) = task_target_and_item(&specs(), &charge(), None, CALL).expect("built");
+        assert_eq!(target.name.as_str(), "charge");
+        assert!(matches!(item.retention, RetentionWire::Days(_)));
+        assert!(matches!(item.run_limit, Some(RunLimitWire::Whole { .. })));
+        assert!(item.priority.is_none() && item.queue.is_none() && item.deadline.is_none() && item.key.is_none());
+        let input = String::from_utf8(item.input.as_bytes().to_vec()).expect("text");
+        assert!(input.contains("\"acme\""));
+    }
+
+    #[test]
+    fn a_task_send_takes_the_options_of_its_call_over_its_definition() {
+        let call = charge()
+            .priority(7)
+            .queue(crate::definitions::Queue::new("fast", 1))
+            .retention(Retention::forever())
+            .delay(Duration::from_secs(5))
+            .deadline(Deadline::every_attempt_start_by(Duration::from_secs(60)));
+        let key = Once::keep("pay-1", Duration::from_secs(3_600));
+        let (_, item) = task_target_and_item(&specs(), &call, Some(&key), CALL).expect("built");
+        assert_eq!(item.priority.map(|priority| priority.get()), Some(7));
+        assert!(item.queue.is_some());
+        assert!(matches!(item.retention, RetentionWire::Forever));
+        assert!(matches!(item.due.0, TaskSendDue::AfterDelay(delay) if delay == Duration::from_secs(5)));
+        assert!(item.deadline.is_some() && item.key.is_some());
+    }
+
+    #[test]
+    fn a_task_send_for_a_task_that_no_definition_lists_has_no_limit_and_keeps_its_retention_forever() {
+        let call = TaskCall::<Payment, (), crate::definitions::NoError>::new("unlisted", payment());
+        let (_, item) = task_target_and_item(&specs(), &call, None, CALL).expect("built");
+        assert!(matches!(item.retention, RetentionWire::Forever));
+        assert!(item.run_limit.is_none());
+    }
+
+    #[test]
+    fn a_task_send_refuses_a_priority_outside_its_range_and_an_input_that_does_not_encode() {
+        let refused = task_target_and_item(&specs(), &charge().priority(101), None, CALL);
+        assert_eq!(code_of(refused.map(|_| ())), InvalidCallCode::CountOutOfRange);
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(vec![1_u8], 1_u8);
+        let call = TaskCall::<_, (), crate::definitions::NoError>::new("charge", map);
+        let refused = task_target_and_item(&specs(), &call, None, CALL);
+        assert_eq!(code_of(refused.map(|_| ())), InvalidCallCode::InputRefused);
+    }
+
+    #[test]
+    fn a_task_batch_is_one_task_and_refuses_another_task_and_an_empty_list() {
+        let calls = [(&charge(), None), (&charge(), None)];
+        let request = send_task_batch_request(&specs(), &calls).expect("built");
+        assert_eq!(request.items.items().len(), 2);
+        let other = TaskCall::<Payment, (), crate::definitions::NoError>::new("refund", payment());
+        let mixed = [(&charge(), None), (&other, None)];
+        let refused = send_task_batch_request(&specs(), &mixed);
+        assert_eq!(code_of(refused), InvalidCallCode::BatchItemOfAnotherDefinition);
+        let empty: [(&TaskCall<Payment, (), crate::definitions::NoError>, Option<&Once>); 0] = [];
+        assert_eq!(code_of(send_task_batch_request(&specs(), &empty)), InvalidCallCode::CountOutOfRange);
+    }
+
+    fn order_call() -> DurableFunctionCall<Payment, (), crate::definitions::NoError> {
+        DurableFunctionCall::new("order", 2, payment())
+    }
+
+    #[test]
+    fn a_workflow_start_takes_its_version_and_the_deadline_of_its_definition() {
+        let request = start_workflow_request(&specs(), &order_call(), None, CallName::Start).expect("built");
+        assert_eq!(request.workflow.name.as_str(), "order");
+        assert_eq!(request.workflow.version.map(|version| version.get()), Some(2));
+        assert!(matches!(request.item.deadline.0, WorkflowStartDeadline::OfVersion));
+        assert!(matches!(request.item.retention, RetentionWire::Days(_)));
+        let chosen = order_call().deadline(RunDeadline::After(Duration::from_secs(10))).priority(3);
+        let request = start_workflow_request(&specs(), &chosen, None, CallName::Start).expect("built");
+        assert!(matches!(request.item.deadline.0, WorkflowStartDeadline::AfterDue(_)));
+        assert_eq!(request.item.priority.map(|priority| priority.get()), Some(3));
+    }
+
+    #[test]
+    fn a_workflow_start_with_no_deadline_over_a_version_with_a_deadline_is_refused() {
+        let call = order_call().deadline(RunDeadline::NoDeadline);
+        let refused = start_workflow_request(&specs(), &call, None, CallName::Start);
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+    }
+
+    #[test]
+    fn a_workflow_batch_is_one_version_and_refuses_another_version_and_an_empty_list() {
+        let first = order_call();
+        let same = order_call();
+        let request = start_workflow_batch_request(&specs(), &[(&first, None), (&same, None)]).expect("built");
+        assert_eq!(request.items.items().len(), 2);
+        let other = DurableFunctionCall::<Payment, (), crate::definitions::NoError>::new("order", 3, payment());
+        let refused = start_workflow_batch_request(&specs(), &[(&first, None), (&other, None)]);
+        assert_eq!(code_of(refused), InvalidCallCode::BatchItemOfAnotherDefinition);
+        let empty: [(&DurableFunctionCall<Payment, (), crate::definitions::NoError>, Option<&Once>); 0] = [];
+        assert_eq!(code_of(start_workflow_batch_request(&specs(), &empty)), InvalidCallCode::CountOutOfRange);
+    }
+
+    #[test]
+    fn a_signal_request_holds_its_name_payload_and_keys() {
+        const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
+        let run = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(9)));
+        let request = signal_workflow_request(&run, "order", PAID.with(payment()).match_key("o-1").dedup_key("d-1"))
+            .expect("built");
+        assert_eq!(request.signal.name.as_str(), "paid");
+        assert!(request.signal.match_key.is_some() && request.signal.dedup_key.is_some());
+        let bare = signal_workflow_request(&run, "order", PAID.with(payment())).expect("built");
+        assert!(bare.signal.match_key.is_none() && bare.signal.dedup_key.is_none());
+    }
+
+    #[test]
+    fn a_signal_or_start_request_holds_the_start_and_the_signal() {
+        const PAID: Signal<Payment, std::convert::Infallible> = Signal::new("paid", 8);
+        let key = Once::forever("order-1");
+        let request = signal_or_start_request(&specs(), &order_call(), &key, PAID.with(payment())).expect("built");
+        assert!(request.item.key.is_some());
+        assert_eq!(request.signal.name.as_str(), "paid");
+    }
+
+    #[test]
+    fn a_rerun_request_holds_the_source_the_reason_and_the_key() {
+        let task = TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(1)));
+        let request = rerun_task_request(&task, Some(&Once::forever("again")), "gateway was down").expect("built");
+        assert_eq!(request.reason.as_str(), "gateway was down");
+        assert!(request.key.is_some());
+        let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(2)));
+        let request = rerun_workflow_request(&workflow, None, "retry").expect("built");
+        assert!(request.key.is_none());
+        let long = "x".repeat(100_000);
+        assert_eq!(code_of(rerun_task_request(&task, None, &long).map(|_| ())), InvalidCallCode::TextSizeOutOfRange);
+    }
+}

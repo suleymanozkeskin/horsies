@@ -166,7 +166,7 @@ pub(crate) fn deadline_cause_from_str(code: &str) -> Option<DeadlineCause> {
 /// One end reason as it crosses the wire, with the whole catalog of each coded class. A set of end reasons `N`
 /// converts to and from it; a code outside the exact set of `N` is refused when it is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum EndWire {
+pub enum EndWire {
     SystemFailure { cause: FailureCause, detail: String, ended_at: Timestampz },
     Cancelled { cause: CancelCause, ended_at: Timestampz },
     DeadlinePassed { cause: DeadlineCause, ended_at: Timestampz },
@@ -183,7 +183,7 @@ pub(crate) fn wire_subject() -> ReasonSubject {
 }
 
 /// A set of end reasons that crosses the wire.
-pub(crate) trait EndReasonWire: Sized {
+pub trait EndReasonWire: Sized {
     fn to_wire(&self) -> EndWire;
     /// Reads the end reason. Refuses a reason or a code that the set does not list.
     fn from_wire(wire: EndWire) -> Result<Self, String>;
@@ -524,6 +524,404 @@ pub(crate) fn decode_value<V: DeserializeOwned>(bytes: &[u8]) -> Result<V, Strin
     serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The placeholder of a node value in a graph node input
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What a stand-in of the graph build binds: the value of a node, or its outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlaceholderOf {
+    Value,
+    Outcome,
+}
+
+/// The JSON that a stand-in writes under [`OUTCOME_PLACEHOLDER_KEY`]: which builder and which node it names.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct OutcomePlaceholderMarker {
+    pub(crate) builder_id: u64,
+    pub(crate) step_seq: i32,
+    pub(crate) of: PlaceholderOf,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The input of an end hook on the wire (the core's `hooks::input_text`, version 2)
+// ---------------------------------------------------------------------------------------------------------------------
+
+const END_HOOK_INPUT_VERSION: u8 = 2;
+const END_JOIN_NOT_MET_CODE: &str = "END_JOIN_NOT_MET";
+
+/// Which end a hook input describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HookSubject {
+    Run,
+    Step,
+}
+
+#[derive(Debug, Deserialize)]
+struct EndCauseWire {
+    kind: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct HookOutcomeWire<T> {
+    kind: String,
+    #[serde(default = "option_none")]
+    value: Option<T>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    data: Option<serde_json::Value>,
+}
+
+/// The end state, end cause, outcome and end time of an end that gave no value and no declared error.
+fn hook_fields_of_end(
+    wire: &EndWire,
+    subject: HookSubject,
+) -> Result<(&'static str, serde_json::Value, serde_json::Value, DateTime<Utc>), String> {
+    let none = serde_json::json!({ "kind": "NONE" });
+    let stored_error = serde_json::json!({ "kind": "STORED_ERROR" });
+    match wire {
+        EndWire::SystemFailure { cause, detail, ended_at } => {
+            let text = ReasonCode::from(*cause).text();
+            if crate::definitions::BuiltInCode::from_text(text).is_some() {
+                Ok((
+                    "FAILED",
+                    stored_error,
+                    serde_json::json!({ "kind": "ERROR", "code": text, "message": detail }),
+                    *ended_at,
+                ))
+            } else {
+                Ok((
+                    "FAILED",
+                    serde_json::json!({ "kind": "WORKFLOW_FAILURE", "code": text, "reason": detail }),
+                    none,
+                    *ended_at,
+                ))
+            }
+        }
+        EndWire::Cancelled { cause, ended_at } => Ok((
+            "CANCELLED",
+            serde_json::json!({ "kind": "CANCEL", "code": ReasonCode::from(*cause).text() }),
+            none,
+            *ended_at,
+        )),
+        EndWire::DeadlinePassed { cause, ended_at } => {
+            let end_cause = serde_json::json!({ "kind": "DEADLINE", "code": ReasonCode::from(*cause).text() });
+            let state = match subject {
+                HookSubject::Run => "DEADLINE_PASSED",
+                HookSubject::Step => "FAILED",
+            };
+            Ok((state, end_cause, none, *ended_at))
+        }
+        EndWire::EndJoinNotMet { not_completed, total, ended_at } => Ok((
+            "FAILED",
+            stored_error,
+            serde_json::json!({
+                "kind": "ERROR",
+                "code": END_JOIN_NOT_MET_CODE,
+                "data": { "not_completed_node_ids": not_completed, "total_not_completed": total },
+            }),
+            *ended_at,
+        )),
+        EndWire::NodeSkipped { node } => Err(format!("a skipped node (`{node}`) has no end hook input")),
+        EndWire::ChildStepReleased { .. } => Err("a released child step is written as RELEASED, not as a failure".to_owned()),
+    }
+}
+
+/// The outcome object of a declared error.
+fn declared_error_outcome<E: Send + Sync + 'static>(err: &E) -> Result<serde_json::Value, String> {
+    let env = encode_any_error(err)?;
+    let mut out = serde_json::Map::new();
+    out.insert("kind".to_owned(), serde_json::json!("ERROR"));
+    out.insert("code".to_owned(), serde_json::json!(env.code));
+    if let Some(message) = env.message {
+        out.insert("message".to_owned(), serde_json::json!(message));
+    }
+    if let Some(data) = env.data {
+        out.insert("data".to_owned(), data);
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+/// The end state, end cause, outcome and end time of an end that is a value, a declared error or an end reason.
+fn hook_fields_of_outcome<T: Serialize, E: Send + Sync + 'static, N: EndReasonWire>(
+    end: &Result<T, StepError<E, N>>,
+    subject: HookSubject,
+) -> Result<(&'static str, serde_json::Value, serde_json::Value, DateTime<Utc>), String> {
+    match end {
+        Ok(value) => {
+            let state = match subject {
+                HookSubject::Run => "COMPLETED",
+                HookSubject::Step => "SUCCEEDED",
+            };
+            let value = serde_json::to_value(value).map_err(|cause| cause.to_string())?;
+            Ok((state, serde_json::json!({ "kind": "NONE" }), serde_json::json!({ "kind": "VALUE", "value": value }), Utc::now()))
+        }
+        Err(StepError::Failed(err)) => {
+            Ok(("FAILED", serde_json::json!({ "kind": "STORED_ERROR" }), declared_error_outcome(err)?, Utc::now()))
+        }
+        Err(StepError::NotCompleted(not_completed)) => hook_fields_of_end(&not_completed.reason.to_wire(), subject),
+    }
+}
+
+/// Writes the end hook input of a workflow run end.
+pub(crate) fn serialize_run_end_hook<In, T, E, N, S>(
+    run: (&WorkflowRunId, &str, u16),
+    input: &In,
+    end: &Result<T, StepError<E, N>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    In: Serialize,
+    T: Serialize,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    S: Serializer,
+{
+    let (end_kind, end_cause, outcome, ended_at) =
+        hook_fields_of_outcome(end, HookSubject::Run).map_err(serde::ser::Error::custom)?;
+    let input = serde_json::to_value(input).map_err(serde::ser::Error::custom)?;
+    serde_json::json!({
+        "end_hook_input": END_HOOK_INPUT_VERSION,
+        "subject": "RUN_END",
+        "run_id": run.0.to_core().uuid().to_string(),
+        "workflow_name": run.1,
+        "workflow_version": run.2,
+        "input": input,
+        "end_kind": end_kind,
+        "end_cause": end_cause,
+        "outcome": outcome,
+        "ended_at": micros(&ended_at),
+        "end_request": { "kind": "NOT_REQUESTED" },
+    })
+    .serialize(serializer)
+}
+
+#[derive(Debug, Deserialize)]
+struct RunEndHookWire<In, T> {
+    end_hook_input: u8,
+    subject: String,
+    run_id: String,
+    workflow_name: String,
+    workflow_version: u16,
+    input: In,
+    end_kind: String,
+    end_cause: EndCauseWire,
+    outcome: HookOutcomeWire<T>,
+    ended_at: DateTime<Utc>,
+}
+
+/// The parts of a run end hook input that was read from the wire.
+pub(crate) struct RunEndHookParts<In, T, E, N> {
+    pub(crate) run_id: WorkflowRunId,
+    pub(crate) workflow_name: String,
+    pub(crate) workflow_version: u16,
+    pub(crate) input: In,
+    pub(crate) end: Result<T, StepError<E, N>>,
+}
+
+/// Reads the end hook input of a workflow run end.
+pub(crate) fn deserialize_run_end_hook<'de, In, T, E, N, D>(
+    deserializer: D,
+) -> Result<RunEndHookParts<In, T, E, N>, D::Error>
+where
+    In: Deserialize<'de>,
+    T: Deserialize<'de>,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    D: Deserializer<'de>,
+{
+    let raw = RunEndHookWire::<In, T>::deserialize(deserializer)?;
+    check_hook_envelope::<D::Error>(raw.end_hook_input, &raw.subject, "RUN_END")?;
+    let run_id = parse_hook_run_id::<D::Error>(&raw.run_id)?;
+    let end = decode_hook_end::<T, E, N, D::Error>(
+        raw.end_kind.as_str(),
+        HookSubject::Run,
+        raw.end_cause,
+        raw.outcome,
+        raw.ended_at,
+    )?;
+    Ok(RunEndHookParts {
+        run_id,
+        workflow_name: raw.workflow_name,
+        workflow_version: raw.workflow_version,
+        input: raw.input,
+        end,
+    })
+}
+
+fn check_hook_envelope<Er: de::Error>(version: u8, subject: &str, expected: &str) -> Result<(), Er> {
+    if version != END_HOOK_INPUT_VERSION {
+        return Err(Er::custom(format!("unsupported end_hook_input version {version}")));
+    }
+    if subject != expected {
+        return Err(Er::custom(format!("expected {expected} hook subject, got `{subject}`")));
+    }
+    Ok(())
+}
+
+fn parse_hook_run_id<Er: de::Error>(text: &str) -> Result<WorkflowRunId, Er> {
+    uuid::Uuid::parse_str(text)
+        .map(|uuid| WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid)))
+        .map_err(|cause| Er::custom(format!("invalid run_id: {cause}")))
+}
+
+/// The end of a hook input as the value, the declared error or the end reason it holds.
+fn decode_hook_end<T, E: Send + Sync + 'static, N: EndReasonWire, Er: de::Error>(
+    state: &str,
+    subject: HookSubject,
+    end_cause: EndCauseWire,
+    outcome: HookOutcomeWire<T>,
+    ended_at: DateTime<Utc>,
+) -> Result<Result<T, StepError<E, N>>, Er> {
+    let value_state = match subject {
+        HookSubject::Run => "COMPLETED",
+        HookSubject::Step => "SUCCEEDED",
+    };
+    let not_completed = |wire: EndWire| -> Result<Result<T, StepError<E, N>>, Er> {
+        let reason = N::from_wire(wire).map_err(Er::custom)?;
+        Ok(Err(StepError::NotCompleted(NotCompleted { reason })))
+    };
+    if state == value_state {
+        if outcome.kind != "VALUE" {
+            return Err(Er::custom(format!("{state} end hook had outcome `{}`", outcome.kind)));
+        }
+        return outcome.value.map(Ok).ok_or_else(|| Er::custom(format!("{state} end hook has no value")));
+    }
+    match (state, end_cause.kind.as_str()) {
+        ("CANCELLED", _) => {
+            let text = need(end_cause.code, "cancel code")?;
+            let cause = cancel_cause_from_str(&text).ok_or_else(|| Er::custom(format!("unknown cancel cause `{text}`")))?;
+            not_completed(EndWire::Cancelled { cause, ended_at })
+        }
+        ("DEADLINE_PASSED", _) | ("FAILED", "DEADLINE") => {
+            let text = need(end_cause.code, "deadline code")?;
+            let cause =
+                deadline_cause_from_str(&text).ok_or_else(|| Er::custom(format!("unknown deadline cause `{text}`")))?;
+            not_completed(EndWire::DeadlinePassed { cause, ended_at })
+        }
+        ("FAILED", "WORKFLOW_FAILURE") => {
+            let text = need(end_cause.code, "workflow failure code")?;
+            let cause = failure_cause_from_str(&text)
+                .ok_or_else(|| Er::custom(format!("unknown workflow failure cause `{text}`")))?;
+            not_completed(EndWire::SystemFailure { cause, detail: end_cause.reason.unwrap_or_default(), ended_at })
+        }
+        ("FAILED", _) => {
+            let code = need(outcome.code.clone(), "error code")?;
+            let data = outcome.data.as_ref().filter(|data| !data.is_null());
+            if let Some(err) = decode_any_error::<E>(&code, data).map_err(Er::custom)? {
+                return Ok(Err(StepError::Failed(err)));
+            }
+            not_completed(end_wire_of_err(&code, outcome.message, data, Some(ended_at))?)
+        }
+        (other, _) => Err(Er::custom(format!("unknown end hook state `{other}`"))),
+    }
+}
+
+/// Writes the end hook input of a workflow step end.
+pub(crate) fn serialize_step_end_hook<In, T, E, N, S>(
+    run: &WorkflowRunId,
+    step: u32,
+    input: &In,
+    end: &crate::context::StepEnd<T, E, N>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    In: Serialize,
+    T: Serialize,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    S: Serializer,
+{
+    let nil = uuid::Uuid::nil().to_string();
+    let task_work = serde_json::json!({ "kind": "TASK_RUN", "id": nil, "superseded_attempts": 0 });
+    let (state, end_cause, work, outcome, ended_at) = match end {
+        crate::context::StepEnd::ChildReleased { child, released_at } => (
+            "RELEASED",
+            serde_json::json!({ "kind": "CHILD_RELEASED" }),
+            serde_json::json!({ "kind": "CHILD_RUN", "id": child.to_core().uuid().to_string() }),
+            serde_json::json!({ "kind": "NONE" }),
+            *released_at,
+        ),
+        crate::context::StepEnd::Ended(outcome) => {
+            let (state, end_cause, outcome, ended_at) =
+                hook_fields_of_outcome(outcome, HookSubject::Step).map_err(serde::ser::Error::custom)?;
+            (state, end_cause, task_work, outcome, ended_at)
+        }
+    };
+    let input = serde_json::to_value(input).map_err(serde::ser::Error::custom)?;
+    serde_json::json!({
+        "end_hook_input": END_HOOK_INPUT_VERSION,
+        "subject": "STEP_END",
+        "run_id": run.to_core().uuid().to_string(),
+        "step_seq": step,
+        "step_state": state,
+        "end_cause": end_cause,
+        "work": work,
+        "input": input,
+        "outcome": outcome,
+        "ended_at": micros(&ended_at),
+    })
+    .serialize(serializer)
+}
+
+#[derive(Debug, Deserialize)]
+struct StepWorkWire {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct StepEndHookWire<In, T> {
+    end_hook_input: u8,
+    subject: String,
+    run_id: String,
+    step_seq: i32,
+    step_state: String,
+    end_cause: EndCauseWire,
+    work: StepWorkWire,
+    input: In,
+    outcome: HookOutcomeWire<T>,
+    ended_at: DateTime<Utc>,
+}
+
+/// Reads the end hook input of a workflow step end: the run, the step, the input and the end.
+pub(crate) fn deserialize_step_end_hook<'de, In, T, E, N, D>(
+    deserializer: D,
+) -> Result<(WorkflowRunId, u32, In, crate::context::StepEnd<T, E, N>), D::Error>
+where
+    In: Deserialize<'de>,
+    T: Deserialize<'de>,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    D: Deserializer<'de>,
+{
+    let raw = StepEndHookWire::<In, T>::deserialize(deserializer)?;
+    check_hook_envelope::<D::Error>(raw.end_hook_input, &raw.subject, "STEP_END")?;
+    let run = parse_hook_run_id::<D::Error>(&raw.run_id)?;
+    let step = u32::try_from(raw.step_seq).map_err(|_| de::Error::custom(format!("invalid step_seq {}", raw.step_seq)))?;
+    let end = if raw.step_state == "RELEASED" {
+        let child = parse_hook_run_id::<D::Error>(&raw.work.id)?;
+        crate::context::StepEnd::ChildReleased { child, released_at: raw.ended_at }
+    } else {
+        crate::context::StepEnd::Ended(decode_hook_end::<T, E, N, D::Error>(
+            raw.step_state.as_str(),
+            HookSubject::Step,
+            raw.end_cause,
+            raw.outcome,
+            raw.ended_at,
+        )?)
+    };
+    Ok((run, step, raw.input, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,5 +1061,283 @@ mod tests {
         assert_eq!(failure_cause_from_str("END_JOIN_NOT_MET"), Some(FailureCause::EndJoinNotMet));
         assert_eq!(cancel_cause_from_str("CANCELLED_BY_RUN"), Some(CancelCause::CancelledByRun));
         assert_eq!(deadline_cause_from_str("WORKFLOW_RUN_DEADLINE_PASSED"), Some(DeadlineCause::WorkflowRunDeadlinePassed));
+    }
+
+    // ---- the input of an end hook
+
+    use crate::context::{GraphRunEndHookInput, RunEndHookInput, StepEnd, StepEndHookInput};
+    use crate::runs::{DurableRunRef, GraphRunRef};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct OrderInput {
+        order: u32,
+    }
+
+    type RunHook = RunEndHookInput<OrderInput, u32, Declined>;
+    type StepHook = StepEndHookInput<OrderInput, u32, Declined, StepEndReason>;
+
+    fn run_id() -> WorkflowRunId {
+        WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(0xA11CE)))
+    }
+
+    fn run_hook(end: Result<u32, StepError<Declined, DurableRunEndReason>>) -> RunHook {
+        RunEndHookInput {
+            run: DurableRunRef::of_parts(run_id(), "order".to_owned(), 3),
+            input: OrderInput { order: 9 },
+            end,
+        }
+    }
+
+    fn run_round_trip(hook: &RunHook) -> RunHook {
+        register_error::<Declined>();
+        let text = serde_json::to_string(hook).expect("a run end hook input writes");
+        serde_json::from_str::<RunHook>(&text).expect("a run end hook input reads")
+    }
+
+    fn not_completed<N>(reason: N) -> Result<u32, StepError<Declined, N>> {
+        Err(StepError::NotCompleted(NotCompleted { reason }))
+    }
+
+    #[test]
+    fn a_run_end_hook_input_has_the_core_shape_and_keeps_its_run_and_input() {
+        register_error::<Declined>();
+        let written: serde_json::Value =
+            serde_json::to_value(run_hook(Ok(12))).expect("writes");
+        assert_eq!(written["end_hook_input"], 2);
+        assert_eq!(written["subject"], "RUN_END");
+        assert_eq!(written["end_kind"], "COMPLETED");
+        assert_eq!(written["outcome"]["kind"], "VALUE");
+        assert_eq!(written["workflow_name"], "order");
+        assert_eq!(written["workflow_version"], 3);
+        assert_eq!(written["input"]["order"], 9);
+        let back = run_round_trip(&run_hook(Ok(12)));
+        assert_eq!(back.end.expect("completed"), 12);
+        assert_eq!((back.run.workflow_name(), back.run.workflow_version()), ("order", 3));
+        assert_eq!(back.run.id().to_string(), run_id().to_string());
+        assert_eq!(back.input, OrderInput { order: 9 });
+    }
+
+    #[test]
+    fn a_declared_error_of_a_run_end_hook_round_trips_by_its_code() {
+        let error = Declined::CardDeclined { reason: "no funds".into() };
+        let back = run_round_trip(&run_hook(Err(StepError::Failed(error.clone()))));
+        match back.end {
+            Err(StepError::Failed(found)) => assert_eq!(found, error),
+            other => panic!("another end: {other:?}"),
+        }
+    }
+
+    /// The codes that the core's catalog lists. `UnhandledFailedOutcome` and `FailedOutcomeReturned` are in the client's
+    /// catalog and not yet in the core's: they are written, and a reader refuses them until the core lists them.
+    fn known_to_the_core(code: impl Into<ReasonCode>) -> bool {
+        failure_cause_from_str(code.into().text()).is_some()
+    }
+
+    #[test]
+    fn every_system_failure_code_of_a_run_end_round_trips() {
+        for code in WorkflowRunEndFailure::ALL.iter().filter(|code| known_to_the_core(**code)) {
+            let reason = DurableRunEndReason::SystemFailure(SystemFailure {
+                code: *code,
+                ended_at: at(),
+                subject: wire_subject(),
+                detail: "boom".into(),
+            });
+            match run_round_trip(&run_hook(not_completed(reason))).end {
+                Err(StepError::NotCompleted(NotCompleted { reason: DurableRunEndReason::SystemFailure(found) })) => {
+                    assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
+                    assert_eq!((found.detail.as_str(), found.ended_at), ("boom", at()));
+                }
+                other => panic!("{code:?} came back as {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_system_failure_code_that_the_core_does_not_list_is_written_and_refused_on_read_with_its_text() {
+        let unknown: Vec<_> = WorkflowRunEndFailure::ALL.iter().filter(|code| !known_to_the_core(**code)).collect();
+        for code in unknown {
+            let text = ReasonCode::from(*code).text();
+            assert!(crate::definitions::BuiltInCode::from_text(text).is_some(), "{text} is a built-in code of the client");
+            let reason = DurableRunEndReason::SystemFailure(SystemFailure {
+                code: *code,
+                ended_at: at(),
+                subject: wire_subject(),
+                detail: "boom".into(),
+            });
+            register_error::<Declined>();
+            let written = serde_json::to_value(run_hook(not_completed(reason))).expect("writes");
+            assert_eq!(written["outcome"]["code"], text);
+            let refused = serde_json::from_value::<RunHook>(written).expect_err("the core does not list it");
+            assert!(refused.to_string().contains(text), "{refused}");
+        }
+    }
+
+    #[test]
+    fn every_cancel_and_deadline_code_of_a_run_end_round_trips() {
+        for code in WorkflowRunEndCancel::ALL {
+            let reason = DurableRunEndReason::Cancelled(Cancelled {
+                code: *code,
+                ended_at: at(),
+                subject: wire_subject(),
+                detail: String::new(),
+            });
+            match run_round_trip(&run_hook(not_completed(reason))).end {
+                Err(StepError::NotCompleted(NotCompleted { reason: DurableRunEndReason::Cancelled(found) })) => {
+                    assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
+                }
+                other => panic!("{code:?} came back as {other:?}"),
+            }
+        }
+        for code in WorkflowRunEndDeadline::ALL {
+            let reason = DurableRunEndReason::DeadlinePassed(DeadlinePassed {
+                code: *code,
+                ended_at: at(),
+                subject: wire_subject(),
+                detail: String::new(),
+            });
+            let written = serde_json::to_value(run_hook(not_completed(reason.clone()))).expect("writes");
+            assert_eq!(written["end_kind"], "DEADLINE_PASSED");
+            match run_round_trip(&run_hook(not_completed(reason))).end {
+                Err(StepError::NotCompleted(NotCompleted { reason: DurableRunEndReason::DeadlinePassed(found) })) => {
+                    assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
+                }
+                other => panic!("{code:?} came back as {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_graph_run_end_with_an_unmet_end_join_round_trips_its_nodes() {
+        register_error::<NoError>();
+        let reason = GraphRunEndReason::EndJoinNotMet(EndJoinNotMet {
+            not_completed: vec!["parse".to_owned(), "load".to_owned()],
+            total: 2,
+            ended_at: at(),
+            subject: wire_subject(),
+            detail: String::new(),
+        });
+        let hook: GraphRunEndHookInput<OrderInput, u32> = GraphRunEndHookInput {
+            run: GraphRunRef::of_parts(run_id(), "nightly".to_owned(), 1),
+            input: OrderInput { order: 1 },
+            end: Err(StepError::NotCompleted(NotCompleted { reason })),
+        };
+        let written = serde_json::to_value(&hook).expect("writes");
+        assert_eq!(written["end_kind"], "FAILED");
+        assert_eq!(written["outcome"]["code"], "END_JOIN_NOT_MET");
+        let back: GraphRunEndHookInput<OrderInput, u32> = serde_json::from_value(written).expect("reads");
+        match back.end {
+            Err(StepError::NotCompleted(NotCompleted { reason: GraphRunEndReason::EndJoinNotMet(found) })) => {
+                assert_eq!((found.not_completed, found.total), (vec!["parse".to_owned(), "load".to_owned()], 2));
+            }
+            other => panic!("another end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_run_end_hook_input_of_another_version_or_subject_is_refused() {
+        register_error::<Declined>();
+        let mut written = serde_json::to_value(run_hook(Ok(1))).expect("writes");
+        written["end_hook_input"] = serde_json::json!(3);
+        let refused = serde_json::from_value::<RunHook>(written.clone()).expect_err("version 3");
+        assert!(refused.to_string().contains("unsupported end_hook_input version 3"));
+        written["end_hook_input"] = serde_json::json!(2);
+        written["subject"] = serde_json::json!("STEP_END");
+        let refused = serde_json::from_value::<RunHook>(written.clone()).expect_err("another subject");
+        assert!(refused.to_string().contains("expected RUN_END"));
+        written["subject"] = serde_json::json!("RUN_END");
+        written["end_kind"] = serde_json::json!("SIDEWAYS");
+        let refused = serde_json::from_value::<RunHook>(written).expect_err("another state");
+        assert!(refused.to_string().contains("SIDEWAYS"));
+    }
+
+    fn step_hook(end: StepEnd<u32, Declined, StepEndReason>) -> StepHook {
+        StepEndHookInput { run: run_id(), step: 4, input: OrderInput { order: 2 }, end }
+    }
+
+    fn step_round_trip(hook: &StepHook) -> StepHook {
+        register_error::<Declined>();
+        let text = serde_json::to_string(hook).expect("a step end hook input writes");
+        serde_json::from_str::<StepHook>(&text).expect("a step end hook input reads")
+    }
+
+    #[test]
+    fn a_step_end_hook_input_has_the_core_shape_and_keeps_its_step() {
+        register_error::<Declined>();
+        let written = serde_json::to_value(step_hook(StepEnd::Ended(Ok(8)))).expect("writes");
+        assert_eq!(written["subject"], "STEP_END");
+        assert_eq!(written["step_state"], "SUCCEEDED");
+        assert_eq!(written["step_seq"], 4);
+        let back = step_round_trip(&step_hook(StepEnd::Ended(Ok(8))));
+        assert_eq!((back.step, back.input), (4, OrderInput { order: 2 }));
+        assert!(matches!(back.end, StepEnd::Ended(Ok(8))));
+        assert_eq!(back.run.to_string(), run_id().to_string());
+    }
+
+    #[test]
+    fn a_step_end_with_a_declared_error_or_an_end_reason_round_trips() {
+        let error = Declined::CardDeclined { reason: "no funds".into() };
+        match step_round_trip(&step_hook(StepEnd::Ended(Err(StepError::Failed(error.clone()))))).end {
+            StepEnd::Ended(Err(StepError::Failed(found))) => assert_eq!(found, error),
+            other => panic!("another end: {other:?}"),
+        }
+        for code in StepEndFailure::ALL.iter().filter(|code| known_to_the_core(**code)) {
+            let reason = failure(*code);
+            match step_round_trip(&step_hook(StepEnd::Ended(not_completed(reason)))).end {
+                StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::SystemFailure(found) }))) => {
+                    assert_eq!(ReasonCode::from(found.code), ReasonCode::from(*code));
+                }
+                other => panic!("{code:?} came back as {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_released_child_step_round_trips_its_child_and_time() {
+        let child = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(0xC0DE)));
+        let hook = step_hook(StepEnd::ChildReleased { child: child.clone(), released_at: at() });
+        let written = serde_json::to_value(&hook).expect("writes");
+        assert_eq!(written["step_state"], "RELEASED");
+        match step_round_trip(&hook).end {
+            StepEnd::ChildReleased { child: found, released_at } => {
+                assert_eq!(found.to_string(), child.to_string());
+                assert_eq!(released_at, at());
+            }
+            other => panic!("another end: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_step_end_hook_input_with_a_wrong_subject_or_step_is_refused() {
+        register_error::<Declined>();
+        let mut written = serde_json::to_value(step_hook(StepEnd::Ended(Ok(1)))).expect("writes");
+        written["step_seq"] = serde_json::json!(-1);
+        let refused = serde_json::from_value::<StepHook>(written.clone()).expect_err("negative step");
+        assert!(refused.to_string().contains("invalid step_seq"));
+        written["step_seq"] = serde_json::json!(1);
+        written["subject"] = serde_json::json!("RUN_END");
+        assert!(serde_json::from_value::<StepHook>(written).expect_err("subject").to_string().contains("expected STEP_END"));
+    }
+
+    #[test]
+    fn a_skipped_node_has_no_end_hook_input() {
+        let skipped = NodeEndReason::NodeSkipped(NodeSkipped { node: "n".into(), subject: wire_subject(), detail: String::new() });
+        register_error::<Declined>();
+        let hook: StepEndHookInput<OrderInput, u32, Declined, NodeEndReason> = StepEndHookInput {
+            run: run_id(),
+            step: 1,
+            input: OrderInput { order: 1 },
+            end: StepEnd::Ended(not_completed(skipped)),
+        };
+        let refused = serde_json::to_string(&hook).expect_err("a skipped node has no hook input");
+        assert!(refused.to_string().contains("skipped node"));
+    }
+
+    #[test]
+    fn a_stand_in_marker_writes_and_reads_its_node_and_form() {
+        let marker = OutcomePlaceholderMarker { builder_id: 7, step_seq: 3, of: PlaceholderOf::Outcome };
+        let text = serde_json::to_string(&marker).expect("writes");
+        assert_eq!(text, r#"{"builder_id":7,"step_seq":3,"of":"outcome"}"#);
+        let back: OutcomePlaceholderMarker = serde_json::from_str(&text).expect("reads");
+        assert_eq!((back.builder_id, back.step_seq, back.of), (7, 3, PlaceholderOf::Outcome));
     }
 }

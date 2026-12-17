@@ -273,8 +273,31 @@ pub enum StopRequestAnswer {
 /// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
 #[derive(Debug)]
 pub struct WaitMember<A> {
-    member: u32,
+    pub(crate) kind: WaitMemberKind,
     answer: PhantomData<fn() -> A>,
+}
+
+/// What a [`WaitMember`] waits for. A wait on a run's change (end, state, published value, reply) has its own variants.
+#[derive(Debug, Clone)]
+pub(crate) enum WaitMemberKind {
+    /// The next signal of this name, with this match key or with none.
+    Signal { name: &'static str, match_key: Option<String> },
+    /// The end request of the run.
+    EndRequest,
+}
+
+impl<P, R> WaitMember<SignalReceived<P, R>> {
+    /// A member that waits for the signal `name` (with `match_key`, or with none).
+    pub(crate) fn of_signal(name: &'static str, match_key: Option<String>) -> WaitMember<SignalReceived<P, R>> {
+        WaitMember { kind: WaitMemberKind::Signal { name, match_key }, answer: PhantomData }
+    }
+}
+
+impl WaitMember<EndRequested> {
+    /// A member that waits for the end request of the run.
+    pub(crate) fn of_end_request() -> WaitMember<EndRequested> {
+        WaitMember { kind: WaitMemberKind::EndRequest, answer: PhantomData }
+    }
 }
 
 /// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
@@ -1159,42 +1182,63 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
     }
 }
 
-impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize> serde::Serialize for RunEndHookInput<In, T, E> {
+impl<In: serde::Serialize, T: serde::Serialize, E: Send + Sync + 'static> serde::Serialize for RunEndHookInput<In, T, E> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        crate::error_codec::serialize_run_end_hook(
+            (self.run.id(), self.run.workflow_name(), self.run.workflow_version()),
+            &self.input,
+            &self.end,
+            serializer,
+        )
     }
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: serde::Deserialize<'de>> serde::Deserialize<'de>
+impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: Send + Sync + 'static> serde::Deserialize<'de>
     for RunEndHookInput<In, T, E>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        let parts = crate::error_codec::deserialize_run_end_hook::<In, T, E, DurableRunEndReason, D>(deserializer)?;
+        Ok(RunEndHookInput {
+            run: DurableRunRef::of_parts(parts.run_id, parts.workflow_name, parts.workflow_version),
+            input: parts.input,
+            end: parts.end,
+        })
     }
 }
 impl<In: serde::Serialize, T: serde::Serialize> serde::Serialize for GraphRunEndHookInput<In, T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        crate::error_codec::serialize_run_end_hook(
+            (self.run.id(), self.run.workflow_name(), self.run.workflow_version()),
+            &self.input,
+            &self.end,
+            serializer,
+        )
     }
 }
 impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>> serde::Deserialize<'de>
     for GraphRunEndHookInput<In, T>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        let parts = crate::error_codec::deserialize_run_end_hook::<In, T, NoError, GraphRunEndReason, D>(deserializer)?;
+        Ok(GraphRunEndHookInput {
+            run: GraphRunRef::of_parts(parts.run_id, parts.workflow_name, parts.workflow_version),
+            input: parts.input,
+            end: parts.end,
+        })
     }
 }
-impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize, N: serde::Serialize> serde::Serialize
-    for StepEndHookInput<In, T, E, N>
+impl<In: serde::Serialize, T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire>
+    serde::Serialize for StepEndHookInput<In, T, E, N>
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        crate::error_codec::serialize_step_end_hook(&self.run, self.step, &self.input, &self.end, serializer)
     }
 }
-impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>>
+impl<'de, In: serde::Deserialize<'de>, T: serde::Deserialize<'de>, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire>
     serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        let (run, step, input, end) = crate::error_codec::deserialize_step_end_hook::<In, T, E, N, D>(deserializer)?;
+        Ok(StepEndHookInput { run, step, input, end })
     }
 }
 

@@ -168,12 +168,15 @@ macro_rules! reason_set {
 }
 
 mod blocking_forms;
+mod bodies;
 mod client;
 mod code_sets;
+mod config_data;
 mod context;
 mod definitions;
 mod error_codec;
 mod graph;
+mod graph_build;
 mod link;
 mod mirror;
 mod outcomes;
@@ -190,6 +193,38 @@ pub(crate) mod sealed {
     /// The time bound that a [`TimeBound`](crate::TimeBound) holds. The trait is unnameable outside the crate.
     pub trait BoundSource {
         fn to_bound(&self) -> crate::registry::Bound;
+    }
+
+    /// What a schedule fires, as plain data. The trait is unnameable outside the crate.
+    pub trait ScheduleTargetSource {
+        fn schedule_target(&self) -> crate::registry::ScheduleTargetData;
+    }
+
+    /// The run limit that a [`RunLimitScope`](crate::RunLimitScope) holds, as plain data for an input type that is
+    /// `'static`. The trait is unnameable outside the crate.
+    /// The registry id of a graph node: its builder and its step number. The trait is unnameable outside the crate.
+    pub trait NodeRef {
+        fn node_ref(&self) -> (u64, i32);
+    }
+
+    /// What a start call (a durable function call or a graph call) holds, for a child node of a graph.
+    pub struct StartParts<'a> {
+        pub name: &'static str,
+        pub version: u16,
+        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub options: &'a crate::registry::WorkflowCallOptions,
+        pub input: &'a dyn std::any::Any,
+    }
+
+    /// The parts of a start call. The trait is unnameable outside the crate.
+    pub trait StartCallData {
+        fn start_parts(&self) -> StartParts<'_>;
+    }
+
+    pub trait LimitSource<In> {
+        fn to_data(&self) -> crate::registry::RunLimitData
+        where
+            In: 'static;
     }
 }
 

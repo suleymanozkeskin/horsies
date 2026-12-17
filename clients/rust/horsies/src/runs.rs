@@ -336,6 +336,13 @@ ref_common!(DurableRunRef<In, T, E>, WorkflowRunId);
 ref_common!(GraphRunRef<In, T>, WorkflowRunId);
 
 impl<In, T, E> TaskRunRef<In, T, E> {
+    /// A ref of the task `task_name` for the run `id`.
+    pub(crate) fn of_parts(id: TaskRunId, task_name: String) -> TaskRunRef<In, T, E> {
+        TaskRunRef { id, task_name, types: PhantomData }
+    }
+}
+
+impl<In, T, E> TaskRunRef<In, T, E> {
     pub fn task_name(&self) -> &str {
         &self.task_name
     }
@@ -349,11 +356,25 @@ impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
 }
 
 impl<In, T, E> DurableRunRef<In, T, E> {
+    /// A ref of the durable function `workflow_name` version `workflow_version` for the run `id`.
+    pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> DurableRunRef<In, T, E> {
+        DurableRunRef { id, workflow_name, workflow_version, types: PhantomData }
+    }
+}
+
+impl<In, T, E> DurableRunRef<In, T, E> {
     pub fn workflow_name(&self) -> &str {
         &self.workflow_name
     }
     pub fn workflow_version(&self) -> u16 {
         self.workflow_version
+    }
+}
+
+impl<In, T> GraphRunRef<In, T> {
+    /// A ref of the graph `workflow_name` version `workflow_version` for the run `id`.
+    pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> GraphRunRef<In, T> {
+        GraphRunRef { id, workflow_name, workflow_version, types: PhantomData }
     }
 }
 
