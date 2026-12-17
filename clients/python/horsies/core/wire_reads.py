@@ -524,8 +524,6 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Any:
                         exit_value=item.exit_value,
                     )
                 )
-            case other:
-                assert_never(other)
     return Found(tuple(out))
 
 

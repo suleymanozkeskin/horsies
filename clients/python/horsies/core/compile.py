@@ -39,7 +39,6 @@ from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_
 from horsies.core.graph import GraphBuildState
 
 if TYPE_CHECKING:
-    from horsies._errors import Error
     from horsies._app import (
         AppDatabase,
         Cluster,

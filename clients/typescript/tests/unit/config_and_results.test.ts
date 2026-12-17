@@ -262,10 +262,12 @@ describe("Horsies.create pure configuration validation", () => {
       retry: Retry.none(),
       retention: Retention.days(1),
     });
+
     const defs = Definitions({
       tasks: [implement(isolated, async (_attempt, input) => ok(input))],
       workflows: [],
     });
+
     const res = Horsies.create(defs, {
       database: { url: VALID_DB_URL },
       worker: {
@@ -275,6 +277,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(res.kind, "ERR");
+
     if (res.kind === "ERR") {
       assert.ok(res.error.problems.some((p) => p.code === "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"));
     }
