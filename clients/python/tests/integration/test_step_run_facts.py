@@ -49,12 +49,14 @@ def _row(
 def test_every_step_kind_has_one_run_rule() -> None:
     rules = {kind: step_run_rule_of(kind) for kind in horsies.StepKind}
     assert len(rules) == len(horsies.StepKind)
-    always = {kind for kind, rule in rules.items() if rule is StepRunRule.ALWAYS_MAKES_A_RUN}
-    assert always == {
+    may = {kind for kind, rule in rules.items() if rule is StepRunRule.MAY_MAKE_A_RUN}
+    assert may == {
         horsies.StepKind.TASK, horsies.StepKind.INLINE_TASK, horsies.StepKind.DATABASE_STEP, horsies.StepKind.CHILD,
+        horsies.StepKind.SEND, horsies.StepKind.START, horsies.StepKind.SIGNAL, horsies.StepKind.SIGNAL_OR_START,
+        horsies.StepKind.RECORDED_COMMAND,
     }
     never = {kind for kind, rule in rules.items() if rule is StepRunRule.NEVER_MAKES_A_RUN}
-    assert horsies.StepKind.SLEEP in never and horsies.StepKind.SIGNAL_WAIT in never and horsies.StepKind.JOIN in never
+    assert never == set(horsies.StepKind) - may
 
 
 def test_an_open_task_step_without_a_run_id_has_not_made_its_run_yet() -> None:
@@ -90,9 +92,12 @@ def test_an_ended_task_step_has_its_run() -> None:
     assert str(facts) == 'ENDED FAILED FAILED'
 
 
-def test_an_ended_task_step_without_a_run_id_is_a_defect_that_names_the_step() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='ended step 3 of kind TASK always makes a run'):
-        _step_facts_from_wire(_row('TASK', 'SUCCEEDED', end='COMPLETED'))
+@pytest.mark.parametrize('kind', ['TASK', 'INLINE_TASK', 'DATABASE_STEP', 'CHILD'])
+def test_an_ended_step_of_a_kind_that_may_make_a_run_has_no_run_when_the_core_named_none(kind: str) -> None:
+    facts = _step_facts_from_wire(_row(kind, 'FAILED', end='FAILED'))
+    assert isinstance(facts, horsies.StepEnded)
+    assert facts.run == horsies.StepHasNoRun()
+    assert str(facts) == 'ENDED FAILED FAILED'
 
 
 def test_a_sleep_step_that_names_a_run_is_a_defect_that_names_the_step() -> None:
@@ -199,7 +204,84 @@ def _sr_graph(b: horsies.GraphBuilder, data: _SrIn) -> horsies.GraphEnd[int]:
     return b.end(output=second, completes_when=horsies.AllOf(second))
 
 
-_DEFS = horsies.Definitions(tasks=(_sr_double,), workflows=(_sr_parent, _sr_child, _sr_graph))
+_CAP_TASK = horsies.RunLimit('sr_cap_task', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+_CAP_CHILD = horsies.RunLimit('sr_cap_child', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+
+
+@horsies.task(
+    'sr_limited',
+    execution=horsies.Execution.SHARED,
+    queue=_Q,
+    cancel_grace=timedelta(seconds=1),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+    run_limit=_CAP_TASK,
+)
+async def _sr_limited(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(x)
+
+
+@horsies.durable_function(
+    'sr_limited_child',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=_Q_WF,
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    run_limit=_CAP_CHILD,
+)
+async def _sr_limited_child(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    await ctx.sleep(timedelta(minutes=30))
+    return horsies.Ok(x)
+
+
+@horsies.durable_function(
+    'sr_refused_parent',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=_Q_WF,
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    waits_on=(_sr_limited, _sr_limited_child),
+)
+async def _sr_refused_parent(ctx: horsies.AsyncWorkflowContext, data: _SrIn) -> horsies.WorkflowResult[int]:
+    if data.mode == 'TASK':
+        refused_task = await ctx.run_step(_sr_limited, 1)
+        assert not isinstance(refused_task, horsies.Completed), refused_task
+        return horsies.Ok(0)
+    refused_child = await ctx.run_child(_sr_limited_child, 1)
+    assert not isinstance(refused_child, horsies.Completed), refused_child
+    return horsies.Ok(0)
+
+
+@dataclass(frozen=True)
+class _SrLateIn:
+    late_at: datetime
+
+
+@horsies.graph(
+    'sr_late_graph',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    queue=_Q_WF,
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    check_inputs=(_SrLateIn(late_at=datetime(2100, 1, 1, tzinfo=timezone.utc)),),
+)
+def _sr_late_graph(b: horsies.GraphBuilder, data: _SrLateIn) -> horsies.GraphEnd[int]:
+    nap = b.sleep('nap', timedelta(minutes=1))
+    late = b.task(
+        'late', _sr_double, 1, waits_for=horsies.AllOf(nap), deadline=horsies.Deadline.first_attempt(data.late_at)
+    )
+    return b.end(output=late, completes_when=horsies.AllOf(late))
+
+
+_DEFS = horsies.Definitions(
+    tasks=(_sr_double, _sr_limited),
+    workflows=(_sr_parent, _sr_child, _sr_graph, _sr_refused_parent, _sr_limited_child, _sr_late_graph),
+)
 
 
 async def _steps_of(rt: horsies.TestRuntime, run: horsies.AnyDurableRunRef | horsies.GraphRunRef[object, object]) -> list[horsies.StepFacts]:
@@ -292,3 +374,78 @@ async def test_a_graph_task_node_is_open_before_its_run_exists_then_has_a_run(db
         for step in after:
             assert isinstance(step, horsies.StepEnded), step
             assert isinstance(step.run, horsies.StepHasRun), step
+
+
+def _assert_ended_without_run(step: horsies.StepFacts, kind: horsies.StepKind) -> None:
+    assert step.kind is kind, step
+    assert isinstance(step, horsies.StepEnded), step
+    assert step.run == horsies.StepHasNoRun(), step
+    assert step.end is horsies.RunEndKind.FAILED, step
+    assert str(step) == 'ENDED FAILED FAILED'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_task_step_refused_by_a_full_run_limit_is_ended_without_a_run(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        assert isinstance(await rt.app.queues.pause('sr_main', reason='keep the limit full'), horsies.Applied)
+        holder = await rt.app.send(_sr_limited, 0)
+        assert isinstance(holder, horsies.Sent), holder
+        started = await rt.app.start(_sr_refused_parent, _SrIn(mode='TASK'))
+        assert isinstance(started, horsies.Started), started
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+
+        steps = await _steps_of(rt, started.run)
+        refused = _step_of_kind(steps, horsies.StepKind.TASK)
+        _assert_ended_without_run(refused, horsies.StepKind.TASK)
+        one = await rt.app.step(started.run, refused.number, _sr_limited)
+        assert isinstance(one, horsies.Found), one
+        _assert_ended_without_run(one.value.facts, horsies.StepKind.TASK)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_child_step_refused_by_a_full_run_limit_is_ended_without_a_run(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        holder = await rt.app.start(_sr_limited_child, 0)
+        assert isinstance(holder, horsies.Started), holder
+        started = await rt.app.start(_sr_refused_parent, _SrIn(mode='CHILD'))
+        assert isinstance(started, horsies.Started), started
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+
+        steps = await _steps_of(rt, started.run)
+        refused = _step_of_kind(steps, horsies.StepKind.CHILD)
+        _assert_ended_without_run(refused, horsies.StepKind.CHILD)
+        one = await rt.app.step(started.run, refused.number, _sr_limited_child)
+        assert isinstance(one, horsies.Found), one
+        _assert_ended_without_run(one.value.facts, horsies.StepKind.CHILD)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_graph_node_whose_deadline_passed_before_its_dispatch_is_ended_without_a_run(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        clock = await rt.clock.now()
+        assert isinstance(clock, horsies.Ok), clock
+        started = await rt.app.start(_sr_late_graph, _SrLateIn(late_at=clock.value + timedelta(seconds=30)))
+        assert isinstance(started, horsies.Started), started
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+        assert isinstance(await rt.clock.advance(timedelta(minutes=2)), horsies.Ok)
+        assert isinstance(await rt.run_until_idle(max_steps=400), horsies.Ok)
+
+        steps = await _steps_of(rt, started.run)
+        late = [s for s in steps if s.node == 'late']
+        assert len(late) == 1, steps
+        assert late[0].kind is horsies.StepKind.TASK
+        assert isinstance(late[0], horsies.StepEnded), late[0]
+        assert late[0].run == horsies.StepHasNoRun(), late[0]
+        assert late[0].end is horsies.RunEndKind.FAILED
+        one = await rt.app.step(started.run, 'late', _sr_double)
+        assert isinstance(one, horsies.Found), one
+        assert isinstance(one.value.facts, horsies.StepEnded) and one.value.facts.run == horsies.StepHasNoRun()

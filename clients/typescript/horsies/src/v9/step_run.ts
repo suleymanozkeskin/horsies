@@ -4,8 +4,8 @@ import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "./ids.ts";
 import { HorsiesDefect } from "./results.ts";
 import { microsToDate } from "./wire_convert.ts";
 
-/** What the run of a step of one kind is. The core's step read decides it (`stepRunRuleOf`). */
-export type StepRunRule = "ALWAYS_MAKES_A_RUN" | "NEVER_MAKES_A_RUN" | "MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED";
+/** What the run of a step of one kind is. The core's step writers decide it (`stepRunRuleOf`). */
+export type StepRunRule = "MAY_MAKE_A_RUN" | "NEVER_MAKES_A_RUN";
 
 /** The run ids of one step row as the core's step read gives them. */
 export interface StepRunColumns {
@@ -18,10 +18,10 @@ export interface StepRunColumns {
 
 /**
  * The run rule of a step kind (an exhaustive switch: a new kind fails the type check).
- * - A task, an inline task, a database step and a child workflow always make a run.
- * - A send, a start, a signal, a signal-or-start and a recorded command make a run (or name the run they act on)
- *   when the core accepts the call; a refused call records no run.
- * - Every other kind (a sleep, a signal wait, a join, ...) has no run.
+ * - A task, an inline task, a database step, a child workflow, a send, a start, a signal, a signal-or-start and a
+ *   recorded command may make a run. The core writes such a step ended with no run when the step ended before it made
+ *   one: its run limit was full, its deadline had passed, its call was refused, or the child was too deep.
+ * - Every other kind (a sleep, a signal wait, a join, ...) never makes a run.
  */
 export function stepRunRuleOf(kind: StepKind): StepRunRule {
   switch (kind) {
@@ -29,13 +29,12 @@ export function stepRunRuleOf(kind: StepKind): StepRunRule {
     case "INLINE_TASK":
     case "DATABASE_STEP":
     case "CHILD":
-      return "ALWAYS_MAKES_A_RUN";
     case "SEND":
     case "START":
     case "SIGNAL":
     case "SIGNAL_OR_START":
     case "RECORDED_COMMAND":
-      return "MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED";
+      return "MAY_MAKE_A_RUN";
     case "SLEEP":
     case "SIGNAL_WAIT":
     case "JOIN":
@@ -70,36 +69,26 @@ function namedRunOfNoRunKind(columns: StepRunColumns): never {
   throw new HorsiesDefect("app.steps", `core fact broken: step ${columns.stepSeq} of kind ${columns.kind} has no run, but the core named one`);
 }
 
-/** The run of an ended step. An absent run id of a kind that always makes a run is a defect that names the step. */
+/** The run of an ended step. An ended step of a kind that may make a run has no run when it ended before it made one. */
 export function endedStepRun(columns: StepRunColumns): StepRun {
   const run = runIdOfStep(columns);
 
   switch (stepRunRuleOf(columns.kind)) {
     case "NEVER_MAKES_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : namedRunOfNoRunKind(columns);
-    case "ALWAYS_MAKES_A_RUN":
-      if (run === undefined) {
-        throw new HorsiesDefect(
-          "app.steps",
-          `core fact missing: ended step ${columns.stepSeq} of kind ${columns.kind} always makes a run, but the core named none`,
-        );
-      }
-
-      return { kind: "RUN", run };
-    case "MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED":
+    case "MAY_MAKE_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : { kind: "RUN", run };
   }
 }
 
-/** The run of an open step. An absent run id of a kind that makes runs is "not made yet". */
+/** The run of an open step. An absent run id of a kind that may make a run is "not made yet". */
 export function openStepRun(columns: StepRunColumns): OpenStepRun {
   const run = runIdOfStep(columns);
 
   switch (stepRunRuleOf(columns.kind)) {
     case "NEVER_MAKES_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : namedRunOfNoRunKind(columns);
-    case "ALWAYS_MAKES_A_RUN":
-    case "MAKES_A_RUN_WHEN_ITS_CALL_IS_ACCEPTED":
+    case "MAY_MAKE_A_RUN":
       return run === undefined ? { kind: "NOT_MADE_YET" } : { kind: "RUN", run };
   }
 }
