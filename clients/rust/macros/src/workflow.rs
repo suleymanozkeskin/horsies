@@ -68,7 +68,9 @@ impl FloorList {
             (FloorList::Network, _, false) => "DURABLE_BODY_CALLS_NETWORK",
             (FloorList::Database, _, false) => "DURABLE_BODY_CALLS_DATABASE",
             (FloorList::File, _, false) => "DURABLE_BODY_READS_FILE",
-            (FloorList::Network | FloorList::Database | FloorList::File, _, true) => "RECORD_FUNCTION_DOES_IO",
+            (FloorList::Network | FloorList::Database | FloorList::File, _, true) => {
+                "RECORD_FUNCTION_DOES_IO"
+            }
             (FloorList::Environment, _, _) => "DURABLE_BODY_READS_ENVIRONMENT",
             (FloorList::Concurrency, _, _) => "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
         }
@@ -105,19 +107,39 @@ struct FloorEntry {
 }
 
 const fn call(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
-    FloorEntry { list, path, wildcard: false, written: Written::Call }
+    FloorEntry {
+        list,
+        path,
+        wildcard: false,
+        written: Written::Call,
+    }
 }
 
 const fn any_under(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
-    FloorEntry { list, path, wildcard: true, written: Written::Call }
+    FloorEntry {
+        list,
+        path,
+        wildcard: true,
+        written: Written::Call,
+    }
 }
 
 const fn macro_call(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
-    FloorEntry { list, path, wildcard: false, written: Written::Macro }
+    FloorEntry {
+        list,
+        path,
+        wildcard: false,
+        written: Written::Macro,
+    }
 }
 
 const fn used(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
-    FloorEntry { list, path, wildcard: false, written: Written::Any }
+    FloorEntry {
+        list,
+        path,
+        wildcard: false,
+        written: Written::Any,
+    }
 }
 
 /// The Rust column of the floor lists. A `Type::f` entry matches any path that ends with these two segments; a
@@ -238,7 +260,11 @@ pub(crate) fn scan_body(
     kind: ImplKind,
     context_name: Option<&str>,
 ) -> Result<BodyScan, ScanFailure> {
-    let mut scanner = Scanner { kind, context_name, scan: BodyScan::default() };
+    let mut scanner = Scanner {
+        kind,
+        context_name,
+        scan: BodyScan::default(),
+    };
     scanner.walk(body, Region::Body, 0)?;
     Ok(scanner.scan)
 }
@@ -299,13 +325,16 @@ fn entry_matches(entry: &FloorEntry, segments: &[String]) -> bool {
     if entry.wildcard {
         let held = wanted.len();
         segments.len() > held
-            && segments
-                .windows(held)
-                .enumerate()
-                .any(|(at, window)| window.iter().map(String::as_str).eq(wanted.iter().copied()) && at + held < segments.len())
+            && segments.windows(held).enumerate().any(|(at, window)| {
+                window.iter().map(String::as_str).eq(wanted.iter().copied())
+                    && at + held < segments.len()
+            })
     } else {
         segments.len() >= wanted.len()
-            && segments[segments.len() - wanted.len()..].iter().map(String::as_str).eq(wanted.iter().copied())
+            && segments[segments.len() - wanted.len()..]
+                .iter()
+                .map(String::as_str)
+                .eq(wanted.iter().copied())
     }
 }
 
@@ -316,16 +345,25 @@ fn path_text(segments: &[String]) -> String {
 /// True when `name` is written in SCREAMING_CASE, as a constant is.
 fn is_constant_name(name: &str) -> bool {
     !name.is_empty()
-        && name.chars().all(|character| character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_')
+        && name.chars().all(|character| {
+            character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+        })
         && name.chars().any(|character| character.is_ascii_uppercase())
 }
 
 fn starts_uppercase(name: &str) -> bool {
-    name.chars().next().is_some_and(|character| character.is_ascii_uppercase())
+    name.chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_uppercase())
 }
 
 impl Scanner<'_> {
-    fn walk(&mut self, stream: TokenStream, region: Region, depth: usize) -> Result<(), ScanFailure> {
+    fn walk(
+        &mut self,
+        stream: TokenStream,
+        region: Region,
+        depth: usize,
+    ) -> Result<(), ScanFailure> {
         let tokens: Vec<TokenTree> = stream.into_iter().collect();
         let mut at = 0;
         while at < tokens.len() {
@@ -335,7 +373,13 @@ impl Scanner<'_> {
     }
 
     /// Reads the token at `at` and answers the index to go on from.
-    fn step(&mut self, tokens: &[TokenTree], at: usize, region: Region, depth: usize) -> Result<usize, ScanFailure> {
+    fn step(
+        &mut self,
+        tokens: &[TokenTree],
+        at: usize,
+        region: Region,
+        depth: usize,
+    ) -> Result<usize, ScanFailure> {
         match &tokens[at] {
             TokenTree::Group(group) => {
                 if depth + 1 > NESTING_BOUND {
@@ -348,7 +392,9 @@ impl Scanner<'_> {
                 self.read_for_loop(tokens, at);
                 Ok(at + 1)
             }
-            TokenTree::Ident(_) if is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.') => {
+            TokenTree::Ident(_)
+                if is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.') =>
+            {
                 self.read_method(tokens, at, region, depth)
             }
             TokenTree::Ident(_) => self.read_path_use(tokens, at, region),
@@ -356,7 +402,12 @@ impl Scanner<'_> {
         }
     }
 
-    fn read_path_use(&mut self, tokens: &[TokenTree], at: usize, region: Region) -> Result<usize, ScanFailure> {
+    fn read_path_use(
+        &mut self,
+        tokens: &[TokenTree],
+        at: usize,
+        region: Region,
+    ) -> Result<usize, ScanFailure> {
         let Some((segments, end)) = read_path(tokens, at) else {
             return Ok(at + 1);
         };
@@ -377,7 +428,11 @@ impl Scanner<'_> {
             if written_as_wanted && listed_for_graph && entry_matches(entry, &segments) {
                 self.scan.findings.push(Finding {
                     code: entry.list.code(self.kind, region == Region::RecordCompute),
-                    detail: format!("the body uses `{}`; {}", path_text(&segments), entry.list.hint()),
+                    detail: format!(
+                        "the body uses `{}`; {}",
+                        path_text(&segments),
+                        entry.list.hint()
+                    ),
                     span,
                 });
                 break;
@@ -389,7 +444,10 @@ impl Scanner<'_> {
         {
             self.scan.findings.push(Finding {
                 code: "DURABLE_BODY_SWALLOWS_SUSPEND",
-                detail: format!("the body calls `{}`, which can catch the suspend; catch a narrower failure", path_text(&segments)),
+                detail: format!(
+                    "the body calls `{}`, which can catch the suspend; catch a narrower failure",
+                    path_text(&segments)
+                ),
                 span,
             });
         }
@@ -398,19 +456,30 @@ impl Scanner<'_> {
 
     /// The uses inside the compute of `record` that call the context or horsies.
     fn read_record_compute_use(&mut self, segments: &[String], span: Span) {
-        let calls_context = self.context_name.is_some_and(|name| segments.len() > 1 && segments[0] == name)
+        let calls_context = self
+            .context_name
+            .is_some_and(|name| segments.len() > 1 && segments[0] == name)
             || segments.first().is_some_and(|first| first == "horsies");
         if calls_context {
             self.scan.findings.push(Finding {
                 code: "RECORD_FUNCTION_CALLS_HORSIES",
-                detail: format!("the compute of `record` uses `{}`; a compute does not call the context", path_text(segments)),
+                detail: format!(
+                    "the compute of `record` uses `{}`; a compute does not call the context",
+                    path_text(segments)
+                ),
                 span,
             });
         }
     }
 
     /// A method call `.name(..)` or `.name::<T>(..)`.
-    fn read_method(&mut self, tokens: &[TokenTree], at: usize, region: Region, depth: usize) -> Result<usize, ScanFailure> {
+    fn read_method(
+        &mut self,
+        tokens: &[TokenTree],
+        at: usize,
+        region: Region,
+        depth: usize,
+    ) -> Result<usize, ScanFailure> {
         let Some(name) = ident_text(tokens.get(at)) else {
             return Ok(at + 1);
         };
@@ -429,7 +498,8 @@ impl Scanner<'_> {
         }
         let self_context_call = region == Region::RecordCompute
             && at >= 2
-            && ident_text(tokens.get(at - 2)).is_some_and(|receiver| self.context_name == Some(receiver.as_str()));
+            && ident_text(tokens.get(at - 2))
+                .is_some_and(|receiver| self.context_name == Some(receiver.as_str()));
         if self_context_call {
             self.scan.findings.push(Finding {
                 code: "RECORD_FUNCTION_CALLS_HORSIES",
@@ -444,9 +514,15 @@ impl Scanner<'_> {
         if STEP_METHODS.contains(&name.as_str()) {
             self.read_step_target(&argument_tokens);
         }
-        let inner_region = if name == "record" { Region::RecordCompute } else { region };
+        let inner_region = if name == "record" {
+            Region::RecordCompute
+        } else {
+            region
+        };
         if depth + 1 > NESTING_BOUND {
-            return Err(ScanFailure::NestedTooDeep { span: arguments.span() });
+            return Err(ScanFailure::NestedTooDeep {
+                span: arguments.span(),
+            });
         }
         self.walk(arguments.stream(), inner_region, depth + 1)?;
         Ok(open + 1)
@@ -456,7 +532,10 @@ impl Scanner<'_> {
         let close = skip_angle_arguments(tokens, open);
         if close > open + 2 {
             let target: TokenStream = tokens[open + 1..close - 1].iter().cloned().collect();
-            self.scan.segment_targets.push(SegmentTarget { target, span: tokens[open + 1].span() });
+            self.scan.segment_targets.push(SegmentTarget {
+                target,
+                span: tokens[open + 1].span(),
+            });
         }
     }
 
@@ -466,7 +545,8 @@ impl Scanner<'_> {
             return;
         };
         let whole_argument = end == argument.len();
-        let is_constant_path = whole_argument && segments.last().is_some_and(|last| is_constant_name(last));
+        let is_constant_path =
+            whole_argument && segments.last().is_some_and(|last| is_constant_name(last));
         let is_patch_new = segments.len() >= 2
             && segments[segments.len() - 2] == "Patch"
             && segments[segments.len() - 1] == "new"
@@ -483,12 +563,20 @@ impl Scanner<'_> {
             return;
         };
         let is_call = matches!(argument.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
-        let names_a_call = segments.last().is_some_and(|last| last == "call" || last == "inline_call");
-        if !is_call || !names_a_call || segments.len() < 2 || !starts_uppercase(&segments[segments.len() - 2]) {
+        let names_a_call = segments
+            .last()
+            .is_some_and(|last| last == "call" || last == "inline_call");
+        if !is_call
+            || !names_a_call
+            || segments.len() < 2
+            || !starts_uppercase(&segments[segments.len() - 2])
+        {
             return;
         }
         // The last segment is the identifier at `end - 1`, and `::` stands before it: the type path is what comes first.
-        self.scan.step_targets.push(argument[..end - 3].iter().cloned().collect());
+        self.scan
+            .step_targets
+            .push(argument[..end - 3].iter().cloned().collect());
     }
 
     /// `for .. in <expression> {`: the written forms of unordered iteration in the expression.
@@ -503,8 +591,12 @@ impl Scanner<'_> {
             return;
         };
         let mut index = in_at + 1;
-        while index < tokens.len() && !matches!(&tokens[index], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace) {
-            let unordered = |name: Option<String>| name.is_some_and(|text| text == "HashSet" || text == "HashMap");
+        while index < tokens.len()
+            && !matches!(&tokens[index], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
+        {
+            let unordered = |name: Option<String>| {
+                name.is_some_and(|text| text == "HashSet" || text == "HashMap")
+            };
             let from_literal = unordered(ident_text(tokens.get(index)))
                 && is_path_separator(tokens, index + 1)
                 && ident_text(tokens.get(index + 3)).is_some_and(|text| text == "from");
@@ -515,7 +607,8 @@ impl Scanner<'_> {
             if from_literal || collected {
                 self.scan.findings.push(Finding {
                     code: "DURABLE_BODY_UNORDERED_ITERATION",
-                    detail: "the body iterates an unordered collection; iterate a sorted list".to_owned(),
+                    detail: "the body iterates an unordered collection; iterate a sorted list"
+                        .to_owned(),
                     span: tokens[index].span(),
                 });
                 return;
@@ -524,7 +617,6 @@ impl Scanner<'_> {
         }
     }
 }
-
 
 /// The parts of the impl that the attribute reads.
 struct ImplParts {
@@ -543,10 +635,16 @@ fn compile_error(span: Span, message: &str) -> TokenStream {
 
 /// The kind of the impl and its self type, from the tokens before the body.
 fn read_head(head: &[TokenTree]) -> Option<(ImplKind, Option<TokenStream>)> {
-    let impl_at = head.iter().position(|token| ident_text(Some(token)).is_some_and(|text| text == "impl"))?;
-    let for_at = head.iter().position(|token| ident_text(Some(token)).is_some_and(|text| text == "for"))?;
+    let impl_at = head
+        .iter()
+        .position(|token| ident_text(Some(token)).is_some_and(|text| text == "impl"))?;
+    let for_at = head
+        .iter()
+        .position(|token| ident_text(Some(token)).is_some_and(|text| text == "for"))?;
     let has_generics = is_punct(head.get(impl_at + 1), '<');
-    let kind = head[impl_at + 1..for_at].iter().rev().find_map(|token| ident_text(Some(token)).and_then(|text| ImplKind::from_trait_name(&text)))?;
+    let kind = head[impl_at + 1..for_at].iter().rev().find_map(|token| {
+        ident_text(Some(token)).and_then(|text| ImplKind::from_trait_name(&text))
+    })?;
     let self_tokens: TokenStream = head[for_at + 1..]
         .iter()
         .take_while(|token| ident_text(Some(token)).is_none_or(|text| text != "where"))
@@ -559,7 +657,8 @@ fn read_head(head: &[TokenTree]) -> Option<(ImplKind, Option<TokenStream>)> {
 /// The text of the literal after `const NAME: .. =` in the impl body.
 fn read_const_literal(body: &[TokenTree], name: &str) -> Option<String> {
     let at = body.windows(2).position(|pair| {
-        ident_text(Some(&pair[0])).is_some_and(|text| text == "const") && ident_text(Some(&pair[1])).is_some_and(|text| text == name)
+        ident_text(Some(&pair[0])).is_some_and(|text| text == "const")
+            && ident_text(Some(&pair[1])).is_some_and(|text| text == name)
     })?;
     let equals = (at + 2..body.len()).find(|&index| is_punct(body.get(index), '='))?;
     match body.get(equals + 1) {
@@ -569,12 +668,18 @@ fn read_const_literal(body: &[TokenTree], name: &str) -> Option<String> {
 }
 
 /// The name of the first parameter of the function, the group of its parameters and the group of its body.
-fn read_body_function(items: &[TokenTree], function: &str) -> Option<(Option<String>, proc_macro2::Group)> {
+fn read_body_function(
+    items: &[TokenTree],
+    function: &str,
+) -> Option<(Option<String>, proc_macro2::Group)> {
     let at = items.windows(2).position(|pair| {
-        ident_text(Some(&pair[0])).is_some_and(|text| text == "fn") && ident_text(Some(&pair[1])).is_some_and(|text| text == function)
+        ident_text(Some(&pair[0])).is_some_and(|text| text == "fn")
+            && ident_text(Some(&pair[1])).is_some_and(|text| text == function)
     })?;
     let parameters = items[at + 2..].iter().find_map(|token| match token {
-        TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => Some(group.clone()),
+        TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
+            Some(group.clone())
+        }
         _ => None,
     })?;
     let body = items[at + 2..].iter().find_map(|token| match token {
@@ -609,7 +714,10 @@ fn read_impl(head: &[TokenTree], items: &[TokenTree]) -> Result<ImplParts, &'sta
 fn finding_message(parts: &ImplParts, finding: &Finding) -> String {
     let workflow = parts.name.as_deref().unwrap_or("(unnamed)");
     match parts.version.as_deref() {
-        Some(version) => format!("{}: workflow {workflow} version {version}: {}", finding.code, finding.detail),
+        Some(version) => format!(
+            "{}: workflow {workflow} version {version}: {}",
+            finding.code, finding.detail
+        ),
         None => format!("{}: workflow {workflow}: {}", finding.code, finding.detail),
     }
 }
@@ -618,7 +726,10 @@ fn finding_message(parts: &ImplParts, finding: &Finding) -> String {
 fn items_after_impl(parts: &ImplParts, scan: &BodyScan) -> TokenStream {
     let mut items = TokenStream::new();
     for finding in &scan.findings {
-        items.extend(compile_error(finding.span, &finding_message(parts, finding)));
+        items.extend(compile_error(
+            finding.span,
+            &finding_message(parts, finding),
+        ));
     }
     let trait_ident = proc_macro2::Ident::new(parts.kind.trait_name(), Span::call_site());
     for segment in &scan.segment_targets {
@@ -643,20 +754,33 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     }
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some((TokenTree::Group(body), head)) = tokens.split_last() else {
-        return compile_error(Span::call_site(), "#[horsies::workflow] goes on an impl block");
+        return compile_error(
+            Span::call_site(),
+            "#[horsies::workflow] goes on an impl block",
+        );
     };
     if body.delimiter() != Delimiter::Brace {
-        return compile_error(Span::call_site(), "#[horsies::workflow] goes on an impl block");
+        return compile_error(
+            Span::call_site(),
+            "#[horsies::workflow] goes on an impl block",
+        );
     }
     let items: Vec<TokenTree> = body.stream().into_iter().collect();
     let parts = match read_impl(head, &items) {
         Ok(parts) => parts,
         Err(message) => return compile_error(body.span(), message),
     };
-    let scan = match scan_body(parts.body_function.clone(), parts.kind, parts.context_name.as_deref()) {
+    let scan = match scan_body(
+        parts.body_function.clone(),
+        parts.kind,
+        parts.context_name.as_deref(),
+    ) {
         Ok(scan) => scan,
         Err(ScanFailure::NestedTooDeep { span }) => {
-            return compile_error(span, "the body nests groups deeper than the scan of #[horsies::workflow] walks");
+            return compile_error(
+                span,
+                "the body nests groups deeper than the scan of #[horsies::workflow] walks",
+            );
         }
     };
     let patches = &scan.patches;
@@ -671,7 +795,10 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     let mut inner = body.stream();
     inner.extend(facts);
     let mut output: TokenStream = head.iter().cloned().collect();
-    output.extend([TokenTree::Group(proc_macro2::Group::new(Delimiter::Brace, inner))]);
+    output.extend([TokenTree::Group(proc_macro2::Group::new(
+        Delimiter::Brace,
+        inner,
+    ))]);
     output.extend(items_after_impl(&parts, &scan));
     output
 }
@@ -692,13 +819,19 @@ mod tests {
 
     #[test]
     fn a_clock_call_is_found_by_its_last_two_segments() {
-        let found = scan(ImplKind::DurableFunction, "{ let now = chrono::Utc::now(); }");
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let now = chrono::Utc::now(); }",
+        );
         assert_eq!(codes(&found), ["DURABLE_BODY_READS_CLOCK"]);
     }
 
     #[test]
     fn a_name_that_only_looks_like_an_entry_is_not_found() {
-        let found = scan(ImplKind::DurableFunction, "{ let a = ctx.now().await; let b = now(); let c = Utc::nowhere(); }");
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let a = ctx.now().await; let b = now(); let c = Utc::nowhere(); }",
+        );
         assert!(found.findings.is_empty(), "{:?}", found.findings);
     }
 
@@ -725,13 +858,19 @@ mod tests {
 
     #[test]
     fn a_graph_builder_is_scanned_for_the_clock_only() {
-        let found = scan(ImplKind::Graph, "{ let a = Utc::now(); let b = Uuid::new_v4(); let c = reqwest::get(u); }");
+        let found = scan(
+            ImplKind::Graph,
+            "{ let a = Utc::now(); let b = Uuid::new_v4(); let c = reqwest::get(u); }",
+        );
         assert_eq!(codes(&found), ["GRAPH_BUILDER_READS_CLOCK"]);
     }
 
     #[test]
     fn a_finding_inside_a_nested_group_is_found() {
-        let found = scan(ImplKind::DurableFunction, "{ if x { for i in 0..3 { let t = Instant::now(); } } }");
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ if x { for i in 0..3 { let t = Instant::now(); } } }",
+        );
         assert_eq!(codes(&found), ["DURABLE_BODY_READS_CLOCK"]);
     }
 
@@ -743,7 +882,11 @@ mod tests {
         );
         assert_eq!(
             codes(&found),
-            ["RECORD_FUNCTION_DOES_IO", "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_CALLS_HORSIES"]
+            [
+                "RECORD_FUNCTION_DOES_IO",
+                "RECORD_FUNCTION_CALLS_HORSIES",
+                "RECORD_FUNCTION_CALLS_HORSIES"
+            ]
         );
     }
 
@@ -753,13 +896,22 @@ mod tests {
             ImplKind::DurableFunction,
             "{ for a in HashSet::from([1]) {} for b in xs.iter().collect::<HashSet<_>>() {} for c in sorted {} }",
         );
-        assert_eq!(codes(&found), ["DURABLE_BODY_UNORDERED_ITERATION", "DURABLE_BODY_UNORDERED_ITERATION"]);
+        assert_eq!(
+            codes(&found),
+            [
+                "DURABLE_BODY_UNORDERED_ITERATION",
+                "DURABLE_BODY_UNORDERED_ITERATION"
+            ]
+        );
     }
 
     #[test]
     fn catch_unwind_is_found_in_a_blocking_body_only() {
         let body = "{ let r = std::panic::catch_unwind(f); }";
-        assert_eq!(codes(&scan(ImplKind::BlockingDurableFunction, body)), ["DURABLE_BODY_SWALLOWS_SUSPEND"]);
+        assert_eq!(
+            codes(&scan(ImplKind::BlockingDurableFunction, body)),
+            ["DURABLE_BODY_SWALLOWS_SUSPEND"]
+        );
         assert!(scan(ImplKind::DurableFunction, body).findings.is_empty());
     }
 
@@ -785,15 +937,29 @@ mod tests {
 
     #[test]
     fn a_new_segment_target_is_a_fact() {
-        let found = scan(ImplKind::DurableFunction, "{ ctx.new_segment::<Next<A>>(input) }");
-        let texts: Vec<String> = found.segment_targets.iter().map(|segment| segment.target.to_string()).collect();
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.new_segment::<Next<A>>(input) }",
+        );
+        let texts: Vec<String> = found
+            .segment_targets
+            .iter()
+            .map(|segment| segment.target.to_string())
+            .collect();
         assert_eq!(texts, ["Next < A >"]);
     }
 
     #[test]
     fn a_body_nested_deeper_than_the_bound_is_refused() {
-        let body = format!("{}{}", "{".repeat(NESTING_BOUND + 2), "}".repeat(NESTING_BOUND + 2));
+        let body = format!(
+            "{}{}",
+            "{".repeat(NESTING_BOUND + 2),
+            "}".repeat(NESTING_BOUND + 2)
+        );
         let tokens = TokenStream::from_str(&body).expect("parses");
-        assert!(matches!(scan_body(tokens, ImplKind::DurableFunction, None), Err(ScanFailure::NestedTooDeep { .. })));
+        assert!(matches!(
+            scan_body(tokens, ImplKind::DurableFunction, None),
+            Err(ScanFailure::NestedTooDeep { .. })
+        ));
     }
 }

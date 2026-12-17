@@ -5,8 +5,10 @@ use std::marker::PhantomData;
 
 use crate::code_sets::*;
 use crate::context::{ChildStepEndHookInput, SignalReceived, StepEndHookInput, WaitMember};
-use crate::definitions::{EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value};
-use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, PlaceholderOf, OutcomePlaceholderMarker};
+use crate::definitions::{
+    EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value,
+};
+use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
 use crate::graph_build::{GraphBuilderInner, JoinData, JoinRuleData};
 use crate::outcomes::{NodeOutcome, StepError};
 use crate::runs::{Origin, RunRef};
@@ -24,13 +26,23 @@ pub struct NodeValue<T> {
 /// A node value is a stand-in while the graph is built, and the real value in the body of the later node.
 #[derive(Debug, Clone)]
 enum NodeValueForm<T> {
-    StandIn { builder_id: u64, step_seq: i32, of: PlaceholderOf },
+    StandIn {
+        builder_id: u64,
+        step_seq: i32,
+        of: PlaceholderOf,
+    },
     Real(T),
 }
 
 impl<T> NodeValue<T> {
     fn stand_in(builder_id: u64, step_seq: i32, of: PlaceholderOf) -> NodeValue<T> {
-        NodeValue { form: NodeValueForm::StandIn { builder_id, step_seq, of } }
+        NodeValue {
+            form: NodeValueForm::StandIn {
+                builder_id,
+                step_seq,
+                of,
+            },
+        }
     }
 
     /// The real value, in the body of the later node. A stand-in has no value: using it outside a node input is a
@@ -52,8 +64,16 @@ impl<T: serde::Serialize> serde::Serialize for NodeValue<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match &self.form {
             NodeValueForm::Real(value) => value.serialize(serializer),
-            NodeValueForm::StandIn { builder_id, step_seq, of } => {
-                let marker = OutcomePlaceholderMarker { builder_id: *builder_id, step_seq: *step_seq, of: *of };
+            NodeValueForm::StandIn {
+                builder_id,
+                step_seq,
+                of,
+            } => {
+                let marker = OutcomePlaceholderMarker {
+                    builder_id: *builder_id,
+                    step_seq: *step_seq,
+                    of: *of,
+                };
                 serde_json::json!({ OUTCOME_PLACEHOLDER_KEY: marker }).serialize(serializer)
             }
         }
@@ -66,7 +86,9 @@ impl<T: serde::Serialize> serde::Serialize for NodeValue<T> {
 impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for NodeValue<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = T::deserialize(deserializer)?;
-        Ok(NodeValue { form: NodeValueForm::Real(value) })
+        Ok(NodeValue {
+            form: NodeValueForm::Real(value),
+        })
     }
 }
 
@@ -84,13 +106,23 @@ pub struct NodeOutcomeValue<T, E, N = NodeEndReason> {
 
 #[derive(Debug, Clone)]
 enum NodeOutcomeValueForm<T, E, N> {
-    StandIn { builder_id: u64, step_seq: i32, of: PlaceholderOf },
+    StandIn {
+        builder_id: u64,
+        step_seq: i32,
+        of: PlaceholderOf,
+    },
     Real(NodeOutcome<T, E, N>),
 }
 
 impl<T, E, N> NodeOutcomeValue<T, E, N> {
     fn stand_in(builder_id: u64, step_seq: i32) -> NodeOutcomeValue<T, E, N> {
-        NodeOutcomeValue { form: NodeOutcomeValueForm::StandIn { builder_id, step_seq, of: PlaceholderOf::Outcome } }
+        NodeOutcomeValue {
+            form: NodeOutcomeValueForm::StandIn {
+                builder_id,
+                step_seq,
+                of: PlaceholderOf::Outcome,
+            },
+        }
     }
 
     /// The real outcome, in the body of the later node. A stand-in has no outcome: using it outside a node input is a
@@ -108,8 +140,8 @@ impl<T, E, N> NodeOutcomeValue<T, E, N> {
 }
 
 /// A stand-in writes the marker that the graph build reads back; a real outcome writes as the core's outcome JSON.
-impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Serialize
-    for NodeOutcomeValue<T, E, N>
+impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire>
+    serde::Serialize for NodeOutcomeValue<T, E, N>
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match &self.form {
@@ -117,8 +149,16 @@ impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndRe
                 serde_json::json!({ "kind": "ok", "value": value }).serialize(serializer)
             }
             NodeOutcomeValueForm::Real(Err(error)) => error.serialize(serializer),
-            NodeOutcomeValueForm::StandIn { builder_id, step_seq, of } => {
-                let marker = OutcomePlaceholderMarker { builder_id: *builder_id, step_seq: *step_seq, of: *of };
+            NodeOutcomeValueForm::StandIn {
+                builder_id,
+                step_seq,
+                of,
+            } => {
+                let marker = OutcomePlaceholderMarker {
+                    builder_id: *builder_id,
+                    step_seq: *step_seq,
+                    of: *of,
+                };
                 serde_json::json!({ OUTCOME_PLACEHOLDER_KEY: marker }).serialize(serializer)
             }
         }
@@ -126,25 +166,41 @@ impl<T: serde::Serialize, E: Send + Sync + 'static, N: crate::error_codec::EndRe
 }
 
 /// Reads the core's outcome JSON. A `kind` that the core does not write is refused.
-impl<'de, T: serde::de::DeserializeOwned, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire>
-    serde::Deserialize<'de> for NodeOutcomeValue<T, E, N>
+impl<
+    'de,
+    T: serde::de::DeserializeOwned,
+    E: Send + Sync + 'static,
+    N: crate::error_codec::EndReasonWire,
+> serde::Deserialize<'de> for NodeOutcomeValue<T, E, N>
 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let raw = serde_json::Value::deserialize(deserializer)?;
-        let kind = raw.get("kind").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let kind = raw
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         let outcome = match kind.as_deref() {
             Some("ok") => {
-                let value = raw.get("value").cloned().ok_or_else(|| D::Error::custom("an `ok` outcome has no `value`"))?;
+                let value = raw
+                    .get("value")
+                    .cloned()
+                    .ok_or_else(|| D::Error::custom("an `ok` outcome has no `value`"))?;
                 Ok(serde_json::from_value::<T>(value).map_err(D::Error::custom)?)
             }
             Some("err" | "cancelled" | "skipped" | "released") => {
                 Err(serde_json::from_value::<StepError<E, N>>(raw).map_err(D::Error::custom)?)
             }
-            Some(other) => return Err(D::Error::custom(format!("the node outcome has the unknown kind `{other}`"))),
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "the node outcome has the unknown kind `{other}`"
+                )));
+            }
             None => return Err(D::Error::custom("the node outcome has no `kind`")),
         };
-        Ok(NodeOutcomeValue { form: NodeOutcomeValueForm::Real(outcome) })
+        Ok(NodeOutcomeValue {
+            form: NodeOutcomeValueForm::Real(outcome),
+        })
     }
 }
 
@@ -165,7 +221,12 @@ pub struct WorkNode<T, E, N = NodeEndReason> {
 
 impl<T, E, N> WorkNode<T, E, N> {
     pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> WorkNode<T, E, N> {
-        WorkNode { builder_id, step_seq, id, types: PhantomData }
+        WorkNode {
+            builder_id,
+            step_seq,
+            id,
+            types: PhantomData,
+        }
     }
 
     /// A stand-in for the node's value, only for a field of another node's input. The later node must wait for
@@ -192,7 +253,12 @@ pub struct SignalWaitNode<P> {
 
 impl<P> SignalWaitNode<P> {
     pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> SignalWaitNode<P> {
-        SignalWaitNode { builder_id, step_seq, id, payload: PhantomData }
+        SignalWaitNode {
+            builder_id,
+            step_seq,
+            id,
+            payload: PhantomData,
+        }
     }
 
     /// A stand-in for the signal's payload, only for a field of another node's input.
@@ -211,7 +277,11 @@ pub struct SleepNode {
 
 impl SleepNode {
     pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> SleepNode {
-        SleepNode { builder_id, step_seq, id }
+        SleepNode {
+            builder_id,
+            step_seq,
+            id,
+        }
     }
 }
 
@@ -225,7 +295,11 @@ pub struct JoinNode {
 
 impl JoinNode {
     pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> JoinNode {
-        JoinNode { builder_id, step_seq, id }
+        JoinNode {
+            builder_id,
+            step_seq,
+            id,
+        }
     }
 }
 
@@ -312,11 +386,13 @@ macro_rules! join_member_builders {
     ($name:ident) => {
         impl $name {
             pub fn completed(mut self, node: &impl Node) -> $name {
-                self.data.push_node(crate::sealed::NodeRef::node_ref(node), false);
+                self.data
+                    .push_node(crate::sealed::NodeRef::node_ref(node), false);
                 self
             }
             pub fn ended(mut self, node: &impl Node) -> $name {
-                self.data.push_node(crate::sealed::NodeRef::node_ref(node), true);
+                self.data
+                    .push_node(crate::sealed::NodeRef::node_ref(node), true);
                 self
             }
             pub fn all_completed<T, E, N>(mut self, nodes: &[WorkNode<T, E, N>]) -> $name {
@@ -351,19 +427,25 @@ join_member_builders!(QuorumOf);
 
 impl AllOf {
     pub fn new() -> AllOf {
-        AllOf { data: JoinData::new(JoinRuleData::AllOf) }
+        AllOf {
+            data: JoinData::new(JoinRuleData::AllOf),
+        }
     }
 }
 
 impl AnyOf {
     pub fn new() -> AnyOf {
-        AnyOf { data: JoinData::new(JoinRuleData::AnyOf) }
+        AnyOf {
+            data: JoinData::new(JoinRuleData::AnyOf),
+        }
     }
 }
 
 impl QuorumOf {
     pub fn new(min_completed: usize) -> QuorumOf {
-        QuorumOf { data: JoinData::new(JoinRuleData::QuorumOf(min_completed)) }
+        QuorumOf {
+            data: JoinData::new(JoinRuleData::QuorumOf(min_completed)),
+        }
     }
 }
 
@@ -388,7 +470,11 @@ pub struct GraphEnd<T> {
 
 impl<T> GraphEnd<T> {
     pub(crate) fn new(builder_id: u64, output_step_seq: i32) -> GraphEnd<T> {
-        GraphEnd { builder_id, output_step_seq, value: PhantomData }
+        GraphEnd {
+            builder_id,
+            output_step_seq,
+            value: PhantomData,
+        }
     }
 
     pub(crate) fn builder_id(&self) -> u64 {
@@ -415,7 +501,9 @@ impl GraphBuilder {
         origin: Origin,
         root_origin: Origin,
     ) -> GraphBuilder {
-        GraphBuilder { inner: GraphBuilderInner::new(specs, origin, root_origin) }
+        GraphBuilder {
+            inner: GraphBuilderInner::new(specs, origin, root_origin),
+        }
     }
 
     /// The blueprint of the nodes and the end rule that the build made, or why the build is refused.
@@ -433,7 +521,8 @@ impl GraphBuilder {
         node_id: impl Into<String>,
         call: TaskCall<In, T, E>,
     ) -> WorkNode<T, E> {
-        self.inner.add_task(node_id.into(), &call, None, Vec::<EndHook<()>>::new())
+        self.inner
+            .add_task(node_id.into(), &call, None, Vec::<EndHook<()>>::new())
     }
     /// As `task`, with 1 to 8 end hooks that start when the node ends.
     pub fn task_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -451,7 +540,12 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
         waits_for: impl Into<Join>,
     ) -> WorkNode<T, E> {
-        self.inner.add_task(node_id.into(), &call, Some(waits_for.into()), Vec::<EndHook<()>>::new())
+        self.inner.add_task(
+            node_id.into(),
+            &call,
+            Some(waits_for.into()),
+            Vec::<EndHook<()>>::new(),
+        )
     }
     /// As `task_after`, with 1 to 8 end hooks.
     pub fn task_after_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -461,11 +555,13 @@ impl GraphBuilder {
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
-        self.inner.add_task(node_id.into(), &call, Some(waits_for.into()), hooks)
+        self.inner
+            .add_task(node_id.into(), &call, Some(waits_for.into()), hooks)
     }
     /// A node that runs a child workflow (a durable function or a graph).
     pub fn child<S: StartCall>(&mut self, node_id: impl Into<String>, call: S) -> ChildNode<S> {
-        self.inner.add_child(node_id.into(), &call, None, Vec::<EndHook<()>>::new())
+        self.inner
+            .add_child(node_id.into(), &call, None, Vec::<EndHook<()>>::new())
     }
     /// As `child`, with 1 to 8 end hooks.
     pub fn child_with_end_hooks<S: StartCall>(
@@ -482,7 +578,12 @@ impl GraphBuilder {
         call: S,
         waits_for: impl Into<Join>,
     ) -> ChildNode<S> {
-        self.inner.add_child(node_id.into(), &call, Some(waits_for.into()), Vec::<EndHook<()>>::new())
+        self.inner.add_child(
+            node_id.into(),
+            &call,
+            Some(waits_for.into()),
+            Vec::<EndHook<()>>::new(),
+        )
     }
     /// As `child_after`, with 1 to 8 end hooks.
     pub fn child_after_with_end_hooks<S: StartCall>(
@@ -492,7 +593,8 @@ impl GraphBuilder {
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> ChildNode<S> {
-        self.inner.add_child(node_id.into(), &call, Some(waits_for.into()), hooks)
+        self.inner
+            .add_child(node_id.into(), &call, Some(waits_for.into()), hooks)
     }
     /// Waits for a signal with no reply (`Signal<P, Infallible>`), or fails `SignalWaitTimedOut` when `until` passes.
     pub fn signal_wait<P>(
@@ -501,7 +603,8 @@ impl GraphBuilder {
         arrival: WaitMember<SignalReceived<P, Infallible>>,
         until: impl TimeBound,
     ) -> SignalWaitNode<P> {
-        self.inner.add_signal_wait(node_id.into(), arrival, &until, None)
+        self.inner
+            .add_signal_wait(node_id.into(), arrival, &until, None)
     }
     pub fn signal_wait_after<P>(
         &mut self,
@@ -510,7 +613,8 @@ impl GraphBuilder {
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SignalWaitNode<P> {
-        self.inner.add_signal_wait(node_id.into(), arrival, &until, Some(waits_for.into()))
+        self.inner
+            .add_signal_wait(node_id.into(), arrival, &until, Some(waits_for.into()))
     }
     /// Waits until `until` (a `Duration` counts from when this node becomes ready; an instant is absolute).
     pub fn sleep(&mut self, node_id: impl Into<String>, until: impl TimeBound) -> SleepNode {
@@ -523,7 +627,8 @@ impl GraphBuilder {
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SleepNode {
-        self.inner.add_sleep(node_id.into(), &until, Some(waits_for.into()))
+        self.inner
+            .add_sleep(node_id.into(), &until, Some(waits_for.into()))
     }
     /// Names a reusable join as a node (it runs no work; it completes when `join` holds).
     pub fn join(&mut self, node_id: impl Into<String>, join: impl Into<Join>) -> JoinNode {
@@ -531,11 +636,21 @@ impl GraphBuilder {
     }
     /// The node's value is published under `value` when the node completes.
     pub fn publish_as<T, E, N>(&mut self, node: &WorkNode<T, E, N>, value: PublishedValue<T>) {
-        self.inner.set_publish_as(node.builder_id, node.step_seq, node.id.as_str(), value.name());
+        self.inner.set_publish_as(
+            node.builder_id,
+            node.step_seq,
+            node.id.as_str(),
+            value.name(),
+        );
     }
     /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`.
-    pub fn end<T, E, N>(&mut self, output: &WorkNode<T, E, N>, completes_when: impl Into<Join>) -> GraphEnd<T> {
-        self.inner.set_end(output.builder_id, output.step_seq, completes_when.into())
+    pub fn end<T, E, N>(
+        &mut self,
+        output: &WorkNode<T, E, N>,
+        completes_when: impl Into<Join>,
+    ) -> GraphEnd<T> {
+        self.inner
+            .set_end(output.builder_id, output.step_seq, completes_when.into())
     }
     /// What made this run.
     pub fn origin(&self) -> &Origin {
@@ -577,14 +692,18 @@ mod node_value_tests {
     #[test]
     fn a_node_value_of_an_outcome_reads_a_completed_outcome_of_the_core() {
         register_error::<Declined>();
-        let outcome = read(r#"{"kind":"ok","value":7}"#).expect("reads").into_inner();
+        let outcome = read(r#"{"kind":"ok","value":7}"#)
+            .expect("reads")
+            .into_inner();
         assert_eq!(outcome.expect("completed"), 7);
     }
 
     #[test]
     fn a_node_value_of_an_outcome_reads_a_declared_error_of_the_core() {
         register_error::<Declined>();
-        let error = Declined::CardDeclined { reason: "no funds".into() };
+        let error = Declined::CardDeclined {
+            reason: "no funds".into(),
+        };
         let text = serde_json::json!({
             "kind": "err", "code": "CARD_DECLINED", "message": "no", "data": serde_json::to_value(&error).expect("writes"),
         })
@@ -598,9 +717,15 @@ mod node_value_tests {
     #[test]
     fn a_node_value_of_an_outcome_reads_a_skipped_node_of_the_core() {
         register_error::<Declined>();
-        match read(r#"{"kind":"skipped","node_id":"fetch"}"#).expect("reads").into_inner() {
+        match read(r#"{"kind":"skipped","node_id":"fetch"}"#)
+            .expect("reads")
+            .into_inner()
+        {
             Err(StepError::NotCompleted(not_completed)) => {
-                assert!(matches!(not_completed.reason, NodeEndReason::NodeSkipped(_)), "{not_completed:?}");
+                assert!(
+                    matches!(not_completed.reason, NodeEndReason::NodeSkipped(_)),
+                    "{not_completed:?}"
+                );
             }
             other => panic!("another outcome: {other:?}"),
         }
@@ -613,8 +738,16 @@ mod node_value_tests {
             kind: String,
             value: u32,
         }
-        let read = serde_json::from_str::<NodeValue<Event>>(r#"{"kind":"ok","value":3}"#).expect("reads").into_inner();
-        assert_eq!(read, Event { kind: "ok".to_owned(), value: 3 });
+        let read = serde_json::from_str::<NodeValue<Event>>(r#"{"kind":"ok","value":3}"#)
+            .expect("reads")
+            .into_inner();
+        assert_eq!(
+            read,
+            Event {
+                kind: "ok".to_owned(),
+                value: 3
+            }
+        );
     }
 
     #[test]
@@ -629,16 +762,21 @@ mod node_value_tests {
     #[test]
     fn a_node_value_of_a_value_never_reads_an_outcome_form() {
         // A value that does not read as `T` is refused; it is not read again in another form.
-        let refused = serde_json::from_str::<NodeValue<u32>>(r#"{"kind":"ok","value":7}"#).expect_err("refused");
+        let refused = serde_json::from_str::<NodeValue<u32>>(r#"{"kind":"ok","value":7}"#)
+            .expect_err("refused");
         assert!(!refused.to_string().is_empty());
     }
 
     #[test]
     fn a_real_outcome_writes_and_reads_back_as_the_same_outcome() {
         register_error::<Declined>();
-        let error = Declined::CardDeclined { reason: "no funds".into() };
-        let written = serde_json::to_string(&Outcome { form: NodeOutcomeValueForm::Real(Err(StepError::Failed(error.clone()))) })
-            .expect("writes");
+        let error = Declined::CardDeclined {
+            reason: "no funds".into(),
+        };
+        let written = serde_json::to_string(&Outcome {
+            form: NodeOutcomeValueForm::Real(Err(StepError::Failed(error.clone()))),
+        })
+        .expect("writes");
         match read(&written).expect("reads").into_inner() {
             Err(StepError::Failed(found)) => assert_eq!(found, error),
             other => panic!("another outcome: {other:?}"),

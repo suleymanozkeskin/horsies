@@ -5,12 +5,12 @@
 use horsies_core::definitions::WorkflowForm as CoreForm;
 use horsies_core::operations::commands::types::CommandApplied as CoreCommandApplied;
 use horsies_core::operations::reads::public_state::{
-    PublicQuarantine, PublicRunOrigin, PublicStepOutcome, PublicTaskAttempt, PublicTaskRunEnd, PublicTaskRunState,
-    PublicWorkflowRunEnd, PublicWorkflowRunState, PublicWorkflowStep,
+    PublicQuarantine, PublicRunOrigin, PublicStepOutcome, PublicTaskAttempt, PublicTaskRunEnd,
+    PublicTaskRunState, PublicWorkflowRunEnd, PublicWorkflowRunState, PublicWorkflowStep,
 };
 use horsies_core::operations::reads::{
-    DecodedValue, RunKeyText, StepFailureCode, TaskAttemptEntryStatus, TaskRunEndCause as CoreEndCause,
-    WorkflowStepKind, WorkflowStepState,
+    DecodedValue, RunKeyText, StepFailureCode, TaskAttemptEntryStatus,
+    TaskRunEndCause as CoreEndCause, WorkflowStepKind, WorkflowStepState,
 };
 
 use crate::code_sets::*;
@@ -44,21 +44,34 @@ pub(crate) fn task_run_of(id: uuid::Uuid) -> TaskRunId {
 pub(crate) fn version_of(version: i16) -> u16 {
     match u16::try_from(version) {
         Ok(version) => version,
-        Err(_) => defect("workflow state".to_owned(), format!("a stored workflow version {version} is below zero")),
+        Err(_) => defect(
+            "workflow state".to_owned(),
+            format!("a stored workflow version {version} is below zero"),
+        ),
     }
 }
 
 pub(crate) fn origin_of(origin: &PublicRunOrigin) -> Origin {
     match origin {
         PublicRunOrigin::SentByCaller => Origin::SentByCaller,
-        PublicRunOrigin::ScheduledFire { schedule, fire_time } => {
-            Origin::ScheduledFire { schedule: schedule.clone(), fire_time: *fire_time }
-        }
-        PublicRunOrigin::SentByRun { run, step } => {
-            Origin::SentByRun { run: crate::refusal_map::run_id_of(*run), step: *step }
-        }
-        PublicRunOrigin::RerunOf { source } => Origin::RerunOf { source: crate::refusal_map::run_id_of(*source) },
-        PublicRunOrigin::EndHookOf { run, step } => Origin::EndHookOf { run: WorkflowRunId::of_core(*run), step: *step },
+        PublicRunOrigin::ScheduledFire {
+            schedule,
+            fire_time,
+        } => Origin::ScheduledFire {
+            schedule: schedule.clone(),
+            fire_time: *fire_time,
+        },
+        PublicRunOrigin::SentByRun { run, step } => Origin::SentByRun {
+            run: crate::refusal_map::run_id_of(*run),
+            step: *step,
+        },
+        PublicRunOrigin::RerunOf { source } => Origin::RerunOf {
+            source: crate::refusal_map::run_id_of(*source),
+        },
+        PublicRunOrigin::EndHookOf { run, step } => Origin::EndHookOf {
+            run: WorkflowRunId::of_core(*run),
+            step: *step,
+        },
     }
 }
 
@@ -90,7 +103,10 @@ fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
         TaskRunStateCode::Claimed => TaskRunOpenCode::Claimed,
         TaskRunStateCode::Running => TaskRunOpenCode::Running,
         TaskRunStateCode::Cancelling => TaskRunOpenCode::Cancelling,
-        TaskRunStateCode::Ended => defect("task run state".to_owned(), "a live run has the state code Ended".to_owned()),
+        TaskRunStateCode::Ended => defect(
+            "task run state".to_owned(),
+            "a live run has the state code Ended".to_owned(),
+        ),
     }
 }
 
@@ -102,15 +118,18 @@ pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
         Lifecycle::Live(live) => TaskRunStatus::Open(TaskRunOpen {
             code: task_open_code(mirror::task_run_state_code_of_core(live.state_code)),
         }),
-        Lifecycle::Ended(ended) => TaskRunStatus::Ended(RunEnded { end: mirror::run_end_kind_of_core(ended.outcome) }),
+        Lifecycle::Ended(ended) => TaskRunStatus::Ended(RunEnded {
+            end: mirror::run_end_kind_of_core(ended.outcome),
+        }),
     };
     let queue = match (&facts.queue, facts.invocation) {
         (horsies_core::operations::reads::RunQueue::Named(name), _) => {
             TaskRunQueue::OnQueue(OnQueue { name: name.clone() })
         }
-        (horsies_core::operations::reads::RunQueue::NotQueued, horsies_core::operations::reads::InvocationKind::DatabaseStep) => {
-            TaskRunQueue::DatabaseStepRun
-        }
+        (
+            horsies_core::operations::reads::RunQueue::NotQueued,
+            horsies_core::operations::reads::InvocationKind::DatabaseStep,
+        ) => TaskRunQueue::DatabaseStepRun,
         (horsies_core::operations::reads::RunQueue::NotQueued, _) => TaskRunQueue::InlineStepRun,
     };
     TaskRunState {
@@ -138,24 +157,40 @@ fn workflow_status_of(state: &PublicWorkflowRunState, run: &WorkflowRunId) -> Wo
     let code = mirror::workflow_run_state_code_of_core(facts.state_code);
     let pause = || match facts.pause_reason {
         Some(reason) => mirror::pause_reason_of_core(reason),
-        None => defect("workflow run state".to_owned(), format!("the run {run} is paused and has no pause reason")),
+        None => defect(
+            "workflow run state".to_owned(),
+            format!("the run {run} is paused and has no pause reason"),
+        ),
     };
     let quarantine = || match &facts.quarantine {
         Some(quarantine) => quarantine_of(run, quarantine),
-        None => defect("workflow run state".to_owned(), format!("the run {run} is quarantined and has no quarantine")),
+        None => defect(
+            "workflow run state".to_owned(),
+            format!("the run {run} is quarantined and has no quarantine"),
+        ),
     };
     match code {
-        WorkflowRunStateCode::Active => WorkflowRunStatus::Open(WorkflowRunOpen { code: WorkflowRunOpenCode::Active }),
-        WorkflowRunStateCode::Ending => WorkflowRunStatus::Open(WorkflowRunOpen { code: WorkflowRunOpenCode::Ending }),
-        WorkflowRunStateCode::Paused => WorkflowRunStatus::Paused(WorkflowRunPaused { pause_reason: pause() }),
-        WorkflowRunStateCode::Quarantined => WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
-            code: WorkflowRunQuarantinedCode::Quarantined,
-            quarantine: quarantine(),
+        WorkflowRunStateCode::Active => WorkflowRunStatus::Open(WorkflowRunOpen {
+            code: WorkflowRunOpenCode::Active,
         }),
-        WorkflowRunStateCode::QuarantinedWhileEnding => WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
-            code: WorkflowRunQuarantinedCode::QuarantinedWhileEnding,
-            quarantine: quarantine(),
+        WorkflowRunStateCode::Ending => WorkflowRunStatus::Open(WorkflowRunOpen {
+            code: WorkflowRunOpenCode::Ending,
         }),
+        WorkflowRunStateCode::Paused => WorkflowRunStatus::Paused(WorkflowRunPaused {
+            pause_reason: pause(),
+        }),
+        WorkflowRunStateCode::Quarantined => {
+            WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+                code: WorkflowRunQuarantinedCode::Quarantined,
+                quarantine: quarantine(),
+            })
+        }
+        WorkflowRunStateCode::QuarantinedWhileEnding => {
+            WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+                code: WorkflowRunQuarantinedCode::QuarantinedWhileEnding,
+                quarantine: quarantine(),
+            })
+        }
         WorkflowRunStateCode::QuarantinedWhilePaused => {
             WorkflowRunStatus::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused {
                 quarantine: quarantine(),
@@ -163,8 +198,13 @@ fn workflow_status_of(state: &PublicWorkflowRunState, run: &WorkflowRunId) -> Wo
             })
         }
         WorkflowRunStateCode::Ended => match facts.end_kind {
-            Some(end) => WorkflowRunStatus::Ended(RunEnded { end: mirror::run_end_kind_of_core(end) }),
-            None => defect("workflow run state".to_owned(), format!("the run {run} is ended and has no end kind")),
+            Some(end) => WorkflowRunStatus::Ended(RunEnded {
+                end: mirror::run_end_kind_of_core(end),
+            }),
+            None => defect(
+                "workflow run state".to_owned(),
+                format!("the run {run} is ended and has no end kind"),
+            ),
         },
     }
 }
@@ -180,7 +220,12 @@ pub(crate) fn workflow_run_state_of(state: &PublicWorkflowRunState) -> WorkflowR
             CoreForm::Graph => WorkflowForm::Graph,
             CoreForm::DurableFunction => WorkflowForm::DurableFunction,
         },
-        allowed_commands: facts.allowed_commands.iter().copied().map(mirror::workflow_command_of_core).collect(),
+        allowed_commands: facts
+            .allowed_commands
+            .iter()
+            .copied()
+            .map(mirror::workflow_command_of_core)
+            .collect(),
         workflow_version: version_of(facts.version),
         origin: origin_of(&facts.origin),
         started_at: facts.started_at,
@@ -210,7 +255,10 @@ pub(crate) fn not_completed_of<N: EndReasonWire>(call: &str, wire: EndWire) -> N
 /// How a stored end reads: the value, the data of the declared error, or the end that gives `NotCompleted`.
 pub(crate) enum EndRead {
     Value(DecodedValue),
-    Declared { code: String, data: DecodedValue },
+    Declared {
+        code: String,
+        data: DecodedValue,
+    },
     Other(EndWire),
     /// A value of the end was erased (its key was destroyed).
     Erased,
@@ -223,33 +271,52 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
         Kind::Completed => match &end.result {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
             Some(value) => EndRead::Value(value.clone()),
-            None => defect("wait".to_owned(), "a completed task run holds no stored value".to_owned()),
+            None => defect(
+                "wait".to_owned(),
+                "a completed task run holds no stored value".to_owned(),
+            ),
         },
         Kind::Failed => match &end.cause {
             CoreEndCause::DeclaredError(code) => match &end.error_data {
                 Some(DecodedValue::Erased(_)) => EndRead::Erased,
-                Some(data) => EndRead::Declared { code: code.code.as_str().to_owned(), data: data.clone() },
-                None => defect("wait".to_owned(), "a declared error holds no data".to_owned()),
+                Some(data) => EndRead::Declared {
+                    code: code.code.as_str().to_owned(),
+                    data: data.clone(),
+                },
+                None => defect(
+                    "wait".to_owned(),
+                    "a declared error holds no data".to_owned(),
+                ),
             },
             CoreEndCause::BuiltIn(code) => EndRead::Other(EndWire::SystemFailure {
                 cause: FailureCause::from(built_in_code_of_core(*code)),
                 detail: end.error_message.clone().unwrap_or_default(),
                 ended_at: end.ended_at,
             }),
-            other => defect("wait".to_owned(), format!("a failed task run has the end cause {other:?}")),
+            other => defect(
+                "wait".to_owned(),
+                format!("a failed task run has the end cause {other:?}"),
+            ),
         },
         Kind::Cancelled => match &end.cause {
-            CoreEndCause::Cancel(cause) => {
-                EndRead::Other(EndWire::Cancelled { cause: mirror::cancel_cause_of_core(*cause), ended_at: end.ended_at })
-            }
-            other => defect("wait".to_owned(), format!("a cancelled task run has the end cause {other:?}")),
+            CoreEndCause::Cancel(cause) => EndRead::Other(EndWire::Cancelled {
+                cause: mirror::cancel_cause_of_core(*cause),
+                ended_at: end.ended_at,
+            }),
+            other => defect(
+                "wait".to_owned(),
+                format!("a cancelled task run has the end cause {other:?}"),
+            ),
         },
         Kind::DeadlinePassed => match &end.cause {
             CoreEndCause::Deadline(cause) => EndRead::Other(EndWire::DeadlinePassed {
                 cause: mirror::deadline_cause_of_core(*cause),
                 ended_at: end.ended_at,
             }),
-            other => defect("wait".to_owned(), format!("a deadline-passed task run has the end cause {other:?}")),
+            other => defect(
+                "wait".to_owned(),
+                format!("a deadline-passed task run has the end cause {other:?}"),
+            ),
         },
     }
 }
@@ -257,7 +324,9 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
 fn failure_cause_of(code: &StepFailureCode) -> FailureCause {
     match code {
         StepFailureCode::BuiltIn(code) => FailureCause::from(built_in_code_of_core(*code)),
-        StepFailureCode::Workflow(cause) => FailureCause::from(mirror::workflow_failure_cause_of_core(*cause)),
+        StepFailureCode::Workflow(cause) => {
+            FailureCause::from(mirror::workflow_failure_cause_of_core(*cause))
+        }
     }
 }
 
@@ -267,26 +336,46 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
         PublicWorkflowRunEnd::Completed { value, .. } => match value {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
             Some(value) => EndRead::Value(value.clone()),
-            None => defect("wait".to_owned(), "a completed workflow run holds no stored value".to_owned()),
+            None => defect(
+                "wait".to_owned(),
+                "a completed workflow run holds no stored value".to_owned(),
+            ),
         },
         PublicWorkflowRunEnd::Failed { code, data, .. } => match data {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
-            Some(data) => EndRead::Declared { code: code.clone(), data: data.clone() },
-            None => defect("wait".to_owned(), "a declared workflow error holds no data".to_owned()),
+            Some(data) => EndRead::Declared {
+                code: code.clone(),
+                data: data.clone(),
+            },
+            None => defect(
+                "wait".to_owned(),
+                "a declared workflow error holds no data".to_owned(),
+            ),
         },
-        PublicWorkflowRunEnd::SystemFailure { code, message, ended_at } => EndRead::Other(EndWire::SystemFailure {
+        PublicWorkflowRunEnd::SystemFailure {
+            code,
+            message,
+            ended_at,
+        } => EndRead::Other(EndWire::SystemFailure {
             cause: failure_cause_of(code),
             detail: message.clone().unwrap_or_default(),
             ended_at: *ended_at,
         }),
-        PublicWorkflowRunEnd::Cancelled { cause, ended_at } => {
-            EndRead::Other(EndWire::Cancelled { cause: mirror::cancel_cause_of_core(*cause), ended_at: *ended_at })
-        }
-        PublicWorkflowRunEnd::DeadlinePassed { cause, ended_at } => EndRead::Other(EndWire::DeadlinePassed {
-            cause: mirror::deadline_cause_of_core(*cause),
+        PublicWorkflowRunEnd::Cancelled { cause, ended_at } => EndRead::Other(EndWire::Cancelled {
+            cause: mirror::cancel_cause_of_core(*cause),
             ended_at: *ended_at,
         }),
-        PublicWorkflowRunEnd::EndJoinNotMet { not_completed, total, ended_at } => EndRead::Other(EndWire::EndJoinNotMet {
+        PublicWorkflowRunEnd::DeadlinePassed { cause, ended_at } => {
+            EndRead::Other(EndWire::DeadlinePassed {
+                cause: mirror::deadline_cause_of_core(*cause),
+                ended_at: *ended_at,
+            })
+        }
+        PublicWorkflowRunEnd::EndJoinNotMet {
+            not_completed,
+            total,
+            ended_at,
+        } => EndRead::Other(EndWire::EndJoinNotMet {
             not_completed: not_completed.clone(),
             total: *total,
             ended_at: *ended_at,
@@ -296,42 +385,68 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
 }
 
 /// The outcome of a stored end of a step, read for the step state: the same facts as an end.
-pub(crate) fn step_end_read(outcome: &PublicStepOutcome, ended_at: crate::runs::Timestamp) -> EndRead {
+pub(crate) fn step_end_read(
+    outcome: &PublicStepOutcome,
+    ended_at: crate::runs::Timestamp,
+) -> EndRead {
     match outcome {
-        PublicStepOutcome::Succeeded { value: DecodedValue::Erased(_) } => EndRead::Erased,
+        PublicStepOutcome::Succeeded {
+            value: DecodedValue::Erased(_),
+        } => EndRead::Erased,
         PublicStepOutcome::Succeeded { value } => EndRead::Value(value.clone()),
-        PublicStepOutcome::Failed { data: Some(DecodedValue::Erased(_)), .. } => EndRead::Erased,
-        PublicStepOutcome::Failed { code, data: Some(data), .. } => {
-            EndRead::Declared { code: code.clone(), data: data.clone() }
+        PublicStepOutcome::Failed {
+            data: Some(DecodedValue::Erased(_)),
+            ..
+        } => EndRead::Erased,
+        PublicStepOutcome::Failed {
+            code,
+            data: Some(data),
+            ..
+        } => EndRead::Declared {
+            code: code.clone(),
+            data: data.clone(),
+        },
+        PublicStepOutcome::Failed { data: None, .. } => defect(
+            "step".to_owned(),
+            "a declared step error holds no data".to_owned(),
+        ),
+        PublicStepOutcome::SystemFailure { code, message } => {
+            EndRead::Other(EndWire::SystemFailure {
+                cause: failure_cause_of(code),
+                detail: message.clone().unwrap_or_default(),
+                ended_at,
+            })
         }
-        PublicStepOutcome::Failed { data: None, .. } => {
-            defect("step".to_owned(), "a declared step error holds no data".to_owned())
-        }
-        PublicStepOutcome::SystemFailure { code, message } => EndRead::Other(EndWire::SystemFailure {
-            cause: failure_cause_of(code),
-            detail: message.clone().unwrap_or_default(),
+        PublicStepOutcome::Cancelled { cause } => EndRead::Other(EndWire::Cancelled {
+            cause: mirror::cancel_cause_of_core(*cause),
             ended_at,
         }),
-        PublicStepOutcome::Cancelled { cause } => {
-            EndRead::Other(EndWire::Cancelled { cause: mirror::cancel_cause_of_core(*cause), ended_at })
-        }
-        PublicStepOutcome::DeadlinePassed { cause } => {
-            EndRead::Other(EndWire::DeadlinePassed { cause: mirror::deadline_cause_of_core(*cause), ended_at })
-        }
-        PublicStepOutcome::EndJoinNotMet { not_completed, total } => EndRead::Other(EndWire::EndJoinNotMet {
+        PublicStepOutcome::DeadlinePassed { cause } => EndRead::Other(EndWire::DeadlinePassed {
+            cause: mirror::deadline_cause_of_core(*cause),
+            ended_at,
+        }),
+        PublicStepOutcome::EndJoinNotMet {
+            not_completed,
+            total,
+        } => EndRead::Other(EndWire::EndJoinNotMet {
             not_completed: not_completed.clone(),
             total: *total,
             ended_at,
         }),
         PublicStepOutcome::EndJoinNotMetErased { .. } => EndRead::Erased,
-        PublicStepOutcome::NodeSkipped { node } => EndRead::Other(EndWire::NodeSkipped { node: node.clone() }),
-        PublicStepOutcome::ChildStepReleased { child, released_at } => EndRead::Other(EndWire::ChildStepReleased {
-            child: workflow_run_of(*child),
-            released_at: *released_at,
-        }),
-        PublicStepOutcome::SignalConsumed { .. } => {
-            defect("step".to_owned(), format!("a step of a definition has the outcome {outcome:?}"))
+        PublicStepOutcome::NodeSkipped { node } => {
+            EndRead::Other(EndWire::NodeSkipped { node: node.clone() })
         }
+        PublicStepOutcome::ChildStepReleased { child, released_at } => {
+            EndRead::Other(EndWire::ChildStepReleased {
+                child: workflow_run_of(*child),
+                released_at: *released_at,
+            })
+        }
+        PublicStepOutcome::SignalConsumed { .. } => defect(
+            "step".to_owned(),
+            format!("a step of a definition has the outcome {outcome:?}"),
+        ),
     }
 }
 
@@ -354,17 +469,29 @@ pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
         EndRead::Erased => EndResult::Erased,
         EndRead::Value(DecodedValue::Decoded(bytes)) => match read_value(&bytes) {
             Ok(value) => EndResult::Outcome(Ok(value)),
-            Err(cause) => defect(call.to_owned(), format!("a stored value does not read as its type: {cause}")),
+            Err(cause) => defect(
+                call.to_owned(),
+                format!("a stored value does not read as its type: {cause}"),
+            ),
         },
         EndRead::Value(DecodedValue::Erased(_)) => EndResult::Erased,
-        EndRead::Declared { code, data: DecodedValue::Decoded(bytes) } => {
-            match read_error(&code, &String::from_utf8_lossy(&bytes)) {
-                Ok(error) => EndResult::Outcome(Err(StepError::Failed(error))),
-                Err(cause) => defect(call.to_owned(), format!("a stored error does not read as its type: {cause}")),
-            }
+        EndRead::Declared {
+            code,
+            data: DecodedValue::Decoded(bytes),
+        } => match read_error(&code, &String::from_utf8_lossy(&bytes)) {
+            Ok(error) => EndResult::Outcome(Err(StepError::Failed(error))),
+            Err(cause) => defect(
+                call.to_owned(),
+                format!("a stored error does not read as its type: {cause}"),
+            ),
+        },
+        EndRead::Declared {
+            data: DecodedValue::Erased(_),
+            ..
+        } => EndResult::Erased,
+        EndRead::Other(wire) => {
+            EndResult::Outcome(Err(StepError::NotCompleted(not_completed_of(call, wire))))
         }
-        EndRead::Declared { data: DecodedValue::Erased(_), .. } => EndResult::Erased,
-        EndRead::Other(wire) => EndResult::Outcome(Err(StepError::NotCompleted(not_completed_of(call, wire)))),
     }
 }
 
@@ -404,10 +531,14 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
             ended_by: ended_by_of(entry.ended_by),
             ended_at,
         },
-        CoreEndCause::Cancel(cause) => AttemptEnd::Cancelled { cause: mirror::cancel_cause_of_core(*cause), ended_at },
-        CoreEndCause::StoppedAtStopRequest => {
-            AttemptEnd::Cancelled { cause: CancelCause::TaskRunCancelledByOperator, ended_at }
-        }
+        CoreEndCause::Cancel(cause) => AttemptEnd::Cancelled {
+            cause: mirror::cancel_cause_of_core(*cause),
+            ended_at,
+        },
+        CoreEndCause::StoppedAtStopRequest => AttemptEnd::Cancelled {
+            cause: CancelCause::TaskRunCancelledByOperator,
+            ended_at,
+        },
         CoreEndCause::Deadline(_) => AttemptEnd::EndedByHorsies {
             code: ended_how.unwrap_or(BuiltInCode::TaskTimeout),
             ended_by: ended_by_of(entry.ended_by),
@@ -419,18 +550,30 @@ fn attempt_end_of(entry: &PublicTaskAttempt, ended_at: Timestamp) -> AttemptEnd 
 /// The facts of one attempt: open while the attempt is live, ended otherwise.
 pub(crate) fn attempt_facts_of(entry: &PublicTaskAttempt) -> AttemptFacts {
     let number = narrowed::<_, u32>("attempts", entry.attempt);
-    let worker = WorkerId::of_core(horsies_core::text_forms::WorkerIdText(entry.worker_id.unwrap_or(0)));
+    let worker = WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
+        entry.worker_id.unwrap_or(0),
+    ));
     let claims = narrowed::<_, u32>("attempts", entry.claims);
     let Some(claimed_at) = entry.claimed_at.or(entry.began_at).or(entry.ended_at) else {
-        defect("attempts".to_owned(), "an attempt record has no timestamp".to_owned())
+        defect(
+            "attempts".to_owned(),
+            "an attempt record has no timestamp".to_owned(),
+        )
     };
     match entry.status {
-        TaskAttemptEntryStatus::Live(_) => {
-            AttemptFacts::Open(AttemptOpen { number, worker, claims, claimed_at, began_at: entry.began_at })
-        }
+        TaskAttemptEntryStatus::Live(_) => AttemptFacts::Open(AttemptOpen {
+            number,
+            worker,
+            claims,
+            claimed_at,
+            began_at: entry.began_at,
+        }),
         TaskAttemptEntryStatus::Superseded | TaskAttemptEntryStatus::Final(_) => {
             let Some(ended_at) = entry.ended_at else {
-                defect("attempts".to_owned(), "an ended attempt record is missing ended_at".to_owned())
+                defect(
+                    "attempts".to_owned(),
+                    "an ended attempt record is missing ended_at".to_owned(),
+                )
             };
             AttemptFacts::Ended(AttemptEnded {
                 number,
@@ -511,7 +654,9 @@ fn step_run_id_of(step: &PublicWorkflowStep) -> Option<RunId> {
     if let Some(id) = step.task_run_id {
         return Some(RunId::Task(task_run_of(id)));
     }
-    step.child_workflow_run_id.or(step.target_workflow_run_id).map(|id| RunId::Workflow(workflow_run_of(id)))
+    step.child_workflow_run_id
+        .or(step.target_workflow_run_id)
+        .map(|id| RunId::Workflow(workflow_run_of(id)))
 }
 
 /// The run of an open step. A kind that never has a run says so; a kind that may make one has it, or has not made it
@@ -538,7 +683,10 @@ fn ended_step_run_of(step: &PublicWorkflowStep, kind: StepKind) -> StepRun {
 fn step_kind_has_run_defect(step: &PublicWorkflowStep, kind: StepKind, run: &RunId) -> ! {
     defect(
         "steps".to_owned(),
-        format!("the step {} of the kind {kind:?} never has a run, and the core gave it the run {run:?}", step.step_seq),
+        format!(
+            "the step {} of the kind {kind:?} never has a run, and the core gave it the run {run:?}",
+            step.step_seq
+        ),
     )
 }
 
@@ -557,7 +705,10 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
             recorded_at,
             end: mirror::run_end_kind_of_core(end),
         }),
-        None => defect("steps".to_owned(), format!("the step {number} is ended and has no end kind")),
+        None => defect(
+            "steps".to_owned(),
+            format!("the step {number} is ended and has no end kind"),
+        ),
     };
     let open = |code: StepOpenCode| {
         StepFacts::Open(StepOpen {
@@ -573,18 +724,30 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
         WorkflowStepState::Pending => open(StepOpenCode::Pending),
         WorkflowStepState::Ready => open(StepOpenCode::Ready),
         WorkflowStepState::Started => open(StepOpenCode::Started),
-        WorkflowStepState::Succeeded | WorkflowStepState::Failed | WorkflowStepState::Cancelled => ended(),
-        WorkflowStepState::Skipped => StepFacts::Skipped(StepSkipped { number, node, kind, recorded_at }),
+        WorkflowStepState::Succeeded | WorkflowStepState::Failed | WorkflowStepState::Cancelled => {
+            ended()
+        }
+        WorkflowStepState::Skipped => StepFacts::Skipped(StepSkipped {
+            number,
+            node,
+            kind,
+            recorded_at,
+        }),
         WorkflowStepState::Released => match &step.outcome {
-            Some(PublicStepOutcome::ChildStepReleased { child, released_at }) => StepFacts::Released(StepReleased {
-                number,
-                node,
-                kind,
-                child: workflow_run_of(*child),
-                recorded_at,
-                released_at: *released_at,
-            }),
-            _ => defect("steps".to_owned(), format!("the released step {number} has no release record")),
+            Some(PublicStepOutcome::ChildStepReleased { child, released_at }) => {
+                StepFacts::Released(StepReleased {
+                    number,
+                    node,
+                    kind,
+                    child: workflow_run_of(*child),
+                    recorded_at,
+                    released_at: *released_at,
+                })
+            }
+            _ => defect(
+                "steps".to_owned(),
+                format!("the released step {number} has no release record"),
+            ),
         },
     }
 }

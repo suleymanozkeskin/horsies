@@ -14,6 +14,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` does not put the script folder on the path
+from rustfmt_text import formatted  # noqa: E402
+
 RUST_DIR = Path(__file__).resolve().parent.parent
 SOURCE = RUST_DIR / "horsies" / "src"
 TARGET = SOURCE / "mirror.rs"
@@ -118,7 +121,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     _ = parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    text = render()
+    text = formatted(render())
     if args.check:
         if not TARGET.is_file() or TARGET.read_text() != text:
             print("mirror.rs differs from the generated text")

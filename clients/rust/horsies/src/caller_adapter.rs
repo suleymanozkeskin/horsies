@@ -2,12 +2,13 @@
 //! ([`horsies_core::operations::caller::CallerTransaction`]): statements go out as text with `$n` parameters, rows come
 //! back as cells of text and are read by the column types that the core states.
 
-use uuid::Uuid;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use horsies_core::operations::caller::{
-    BoundedRows, CallerResult, CallerRow, CallerStatement, CallerTransaction as CoreCallerTransaction, CallerType,
-    RowShape, SqlStateCode, SqlStateOf, StatementValue,
+    BoundedRows, CallerResult, CallerRow, CallerStatement,
+    CallerTransaction as CoreCallerTransaction, CallerType, RowShape, SqlStateCode, SqlStateOf,
+    StatementValue,
 };
+use uuid::Uuid;
 
 use crate::client::{CallerConnection, CallerStatementError};
 
@@ -470,4 +471,3 @@ pub(crate) fn parse_pg_array(text: &str) -> Result<Vec<String>, String> {
     }
     Ok(items)
 }
-

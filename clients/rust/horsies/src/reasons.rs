@@ -11,7 +11,9 @@
 use std::fmt;
 
 use crate::code_sets::*;
-use crate::runs::{FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId};
+use crate::runs::{
+    FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId,
+};
 
 /// What must change before a second try of the same call can work. Each value has one meaning. A `match` on it has
 /// no wildcard, so a new value fails the build.
@@ -226,7 +228,13 @@ pub enum InvalidCallCode {
     DurationNotWholeMicroseconds,
 }
 
-code_text!(TransientCode, DeployCode, InvalidCallCode, CancelCause, DeadlineCause);
+code_text!(
+    TransientCode,
+    DeployCode,
+    InvalidCallCode,
+    CancelCause,
+    DeadlineCause
+);
 
 /// The call that a reason names, and the call whose next reply a test runtime loses. A refusal of `create` or
 /// `check` names `Create` or `Check`, never `Parse`.
@@ -429,20 +437,31 @@ impl CallName {
     }
 
     pub(crate) fn from_wire_text(text: &str) -> Option<CallName> {
-        CallName::ALL.iter().copied().find(|call| call.wire_text() == text)
+        CallName::ALL
+            .iter()
+            .copied()
+            .find(|call| call.wire_text() == text)
     }
 }
 
 impl NameKind {
-    pub(crate) const ALL: &'static [NameKind] =
-        &[NameKind::Task, NameKind::Workflow, NameKind::Schedule, NameKind::Queue, NameKind::RunLimit];
+    pub(crate) const ALL: &'static [NameKind] = &[
+        NameKind::Task,
+        NameKind::Workflow,
+        NameKind::Schedule,
+        NameKind::Queue,
+        NameKind::RunLimit,
+    ];
 
     pub(crate) fn wire_text(self) -> String {
         screaming_snake(&format!("{self:?}"))
     }
 
     pub(crate) fn from_wire_text(text: &str) -> Option<NameKind> {
-        NameKind::ALL.iter().copied().find(|kind| kind.wire_text() == text)
+        NameKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.wire_text() == text)
     }
 }
 
@@ -460,7 +479,10 @@ fn screaming_snake(camel: &str) -> String {
 
 /// The flat code of a wire text. A text that no code has is refused with the text.
 fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
-    ReasonCode::ALL.iter().copied().find(|code| code.text() == text)
+    ReasonCode::ALL
+        .iter()
+        .copied()
+        .find(|code| code.text() == text)
 }
 
 /// The wire form of a target: one key names its kind (`{"task_run": "..."}`).
@@ -469,8 +491,15 @@ fn reason_code_of_text(text: &str) -> Option<ReasonCode> {
 enum TargetWire {
     TaskRun(TaskRunId),
     WorkflowRun(WorkflowRunId),
-    Named { kind: String, name: String },
-    SchemaVersions { found: i64, build: i64, oldest_served: Option<i64> },
+    Named {
+        kind: String,
+        name: String,
+    },
+    SchemaVersions {
+        found: i64,
+        build: i64,
+        oldest_served: Option<i64>,
+    },
 }
 
 /// The wire form of a subject: `{"call": "SEND", "target": null}`.
@@ -485,40 +514,64 @@ impl SubjectWire {
         let target = subject.target.as_ref().map(|target| match target {
             ReasonTarget::Run(RunId::Task(id)) => TargetWire::TaskRun(id.clone()),
             ReasonTarget::Run(RunId::Workflow(id)) => TargetWire::WorkflowRun(id.clone()),
-            ReasonTarget::Named(named) => TargetWire::Named { kind: named.kind.wire_text(), name: named.name.clone() },
+            ReasonTarget::Named(named) => TargetWire::Named {
+                kind: named.kind.wire_text(),
+                name: named.name.clone(),
+            },
             ReasonTarget::SchemaVersions(versions) => TargetWire::SchemaVersions {
                 found: versions.found,
                 build: versions.build,
                 oldest_served: versions.oldest_served,
             },
         });
-        SubjectWire { call: subject.call.wire_text(), target }
+        SubjectWire {
+            call: subject.call.wire_text(),
+            target,
+        }
     }
 
     fn read(self) -> Result<ReasonSubject, String> {
-        let call = CallName::from_wire_text(&self.call).ok_or_else(|| format!("{} is not a call name", self.call))?;
+        let call = CallName::from_wire_text(&self.call)
+            .ok_or_else(|| format!("{} is not a call name", self.call))?;
         let target = match self.target {
             None => None,
             Some(TargetWire::TaskRun(id)) => Some(ReasonTarget::Run(RunId::Task(id))),
             Some(TargetWire::WorkflowRun(id)) => Some(ReasonTarget::Run(RunId::Workflow(id))),
             Some(TargetWire::Named { kind, name }) => {
-                let kind = NameKind::from_wire_text(&kind).ok_or_else(|| format!("{kind} is not a name kind"))?;
+                let kind = NameKind::from_wire_text(&kind)
+                    .ok_or_else(|| format!("{kind} is not a name kind"))?;
                 Some(ReasonTarget::Named(NamedTarget { kind, name }))
             }
-            Some(TargetWire::SchemaVersions { found, build, oldest_served }) => {
-                Some(ReasonTarget::SchemaVersions(SchemaVersions { found, build, oldest_served }))
-            }
+            Some(TargetWire::SchemaVersions {
+                found,
+                build,
+                oldest_served,
+            }) => Some(ReasonTarget::SchemaVersions(SchemaVersions {
+                found,
+                build,
+                oldest_served,
+            })),
         };
         Ok(ReasonSubject { call, target })
     }
 }
 
 /// The code text and the retry text of a reason that was read must be the ones of its type.
-fn check_reason_texts(code: &str, retry: &str, want_code: ReasonCode, want_retry: &str) -> Result<(), String> {
+fn check_reason_texts(
+    code: &str,
+    retry: &str,
+    want_code: ReasonCode,
+    want_retry: &str,
+) -> Result<(), String> {
     match reason_code_of_text(code) {
         None => Err(format!("{code} is not a reason code")),
-        Some(found) if found != want_code => Err(format!("the code {code} is not the code {}", want_code.text())),
-        Some(_) if retry != want_retry => Err(format!("the retry {retry} is not the retry {want_retry}")),
+        Some(found) if found != want_code => Err(format!(
+            "the code {code} is not the code {}",
+            want_code.text()
+        )),
+        Some(_) if retry != want_retry => {
+            Err(format!("the retry {retry} is not the retry {want_retry}"))
+        }
         Some(_) => Ok(()),
     }
 }
@@ -546,7 +599,9 @@ pub trait Reason: fmt::Debug + fmt::Display {
 
 /// A closed set of codes of one coded reason class: a catalog (`TransientCode`) or the exact codes that one call can
 /// give (`SendTransient`). Each converts into its catalog and into [`ReasonCode`]. Sealed: only horsies defines one.
-pub trait CodeSet: Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed {
+pub trait CodeSet:
+    Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed
+{
     /// The catalog of the class (`TransientCode` for `SendTransient`).
     type Catalog;
     /// The code as a member of its catalog.
@@ -565,7 +620,11 @@ pub struct CodeOutsideSet {
 
 impl fmt::Display for CodeOutsideSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the code {} is outside the code set {}", self.code, self.set)
+        write!(
+            f,
+            "the code {} is outside the code set {}",
+            self.code, self.set
+        )
     }
 }
 
@@ -838,7 +897,13 @@ impl<C: CodeSet> Reason for CallerTransactionFailed<C> {
 
 impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}: {}", ReasonCode::CallerTransactionFailed, self.cause, self.detail)
+        write!(
+            f,
+            "{}: {}: {}",
+            ReasonCode::CallerTransactionFailed,
+            self.cause,
+            self.detail
+        )
     }
 }
 
@@ -847,9 +912,15 @@ impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 impl<C: CodeSet> CallerTransactionFailed<C> {
     /// The same reason with a cause of a narrower set. A cause that the narrower set does not list gives the reason
     /// back unchanged.
-    pub(crate) fn narrow<N: CodeSet + TryFrom<C>>(self) -> Result<CallerTransactionFailed<N>, CallerTransactionFailed<C>> {
+    pub(crate) fn narrow<N: CodeSet + TryFrom<C>>(
+        self,
+    ) -> Result<CallerTransactionFailed<N>, CallerTransactionFailed<C>> {
         match N::try_from(self.cause) {
-            Ok(cause) => Ok(CallerTransactionFailed { cause, subject: self.subject, detail: self.detail }),
+            Ok(cause) => Ok(CallerTransactionFailed {
+                cause,
+                subject: self.subject,
+                detail: self.detail,
+            }),
             Err(_) => Err(self),
         }
     }
@@ -876,13 +947,26 @@ pub struct LostReply<K = RepairByRepeat> {
 
 impl<K> LostReply<K> {
     /// A lost reply with its retry value. Only the base layer makes one, from a core refusal.
-    pub(crate) fn new(subject: ReasonSubject, detail: String, retry: RetryCondition) -> LostReply<K> {
-        LostReply { subject, detail, retry, lost_text: None, repair: std::marker::PhantomData }
+    pub(crate) fn new(
+        subject: ReasonSubject,
+        detail: String,
+        retry: RetryCondition,
+    ) -> LostReply<K> {
+        LostReply {
+            subject,
+            detail,
+            retry,
+            lost_text: None,
+            repair: std::marker::PhantomData,
+        }
     }
 
     /// The same lost reply, holding the stored text of the lost call.
     pub(crate) fn with_lost_text(self, text: String) -> LostReply<K> {
-        LostReply { lost_text: Some(text), ..self }
+        LostReply {
+            lost_text: Some(text),
+            ..self
+        }
     }
 
     /// The stored text of the lost call, when the core gave one.
@@ -896,7 +980,10 @@ impl<K> LostReply<K> {
         if self.retry != RetryCondition::SameCallAgain {
             crate::link::defect(
                 "lost reply".to_owned(),
-                format!("a keyed call got a lost reply that the core recorded as unkeyed (retry {:?})", self.retry),
+                format!(
+                    "a keyed call got a lost reply that the core recorded as unkeyed (retry {:?})",
+                    self.retry
+                ),
             );
         }
         LostReply {
@@ -1148,10 +1235,13 @@ end_reasons! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_sets::{exact_code_sets, SendTransient, REASON_SET_USES};
+    use crate::code_sets::{REASON_SET_USES, SendTransient, exact_code_sets};
 
     fn subject() -> ReasonSubject {
-        ReasonSubject { call: CallName::Send, target: None }
+        ReasonSubject {
+            call: CallName::Send,
+            target: None,
+        }
     }
 
     #[test]
@@ -1159,7 +1249,11 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for code in ReasonCode::ALL {
             let text = code.text();
-            assert!(text.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()), "{text}");
+            assert!(
+                text.chars()
+                    .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()),
+                "{text}"
+            );
             assert!(seen.insert(text), "two codes have the text {text}");
         }
     }
@@ -1169,7 +1263,10 @@ mod tests {
         // A code that the core lists has the text of the flat code: no code is renamed between the two.
         for code in ReasonCode::ALL {
             if let Some(core) = crate::mirror::reason_code_to_core(*code) {
-                assert_eq!(horsies_core::catalog::CodeEnum::wire_value(&core), code.text());
+                assert_eq!(
+                    horsies_core::catalog::CodeEnum::wire_value(&core),
+                    code.text()
+                );
             }
         }
     }
@@ -1199,22 +1296,35 @@ mod tests {
         let refused = SendTransient::try_from(TransientCode::AppDatabaseUnreachable);
         assert_eq!(
             refused,
-            Err(CodeOutsideSet { code: ReasonCode::AppDatabaseUnreachable, set: "SendTransient" })
+            Err(CodeOutsideSet {
+                code: ReasonCode::AppDatabaseUnreachable,
+                set: "SendTransient"
+            })
         );
     }
 
     #[test]
     fn an_exact_code_widens_to_the_catalog_and_to_the_flat_code_with_one_text() {
         let code = SendTransient::DatabaseConnectionLost;
-        assert_eq!(TransientCode::from(code), TransientCode::DatabaseConnectionLost);
+        assert_eq!(
+            TransientCode::from(code),
+            TransientCode::DatabaseConnectionLost
+        );
         assert_eq!(ReasonCode::from(code), ReasonCode::DatabaseConnectionLost);
         assert_eq!(code.to_string(), "DATABASE_CONNECTION_LOST");
-        assert_eq!(TransientCode::DatabaseConnectionLost.text(), "DATABASE_CONNECTION_LOST");
+        assert_eq!(
+            TransientCode::DatabaseConnectionLost.text(),
+            "DATABASE_CONNECTION_LOST"
+        );
     }
 
     #[test]
     fn a_coded_reason_gives_the_flat_code_of_its_exact_code() {
-        let reason = TransientError { code: SendTransient::DatabaseUnreachable, subject: subject(), detail: "x".into() };
+        let reason = TransientError {
+            code: SendTransient::DatabaseUnreachable,
+            subject: subject(),
+            detail: "x".into(),
+        };
         assert_eq!(reason.code(), ReasonCode::DatabaseUnreachable);
         assert_eq!(reason.retry(), RetryCondition::Later);
         assert_eq!(reason.to_string(), "DATABASE_UNREACHABLE: x");
@@ -1222,17 +1332,30 @@ mod tests {
 
     #[test]
     fn narrowing_a_reason_keeps_its_subject_and_detail_and_gives_a_refused_reason_back() {
-        let wide = TransientError { code: TransientCode::DatabaseUnreachable, subject: subject(), detail: "d".into() };
+        let wide = TransientError {
+            code: TransientCode::DatabaseUnreachable,
+            subject: subject(),
+            detail: "d".into(),
+        };
         let narrow: TransientError<SendTransient> = wide.narrow().expect("in the set");
         assert_eq!(narrow.detail, "d");
-        let outside = TransientError { code: TransientCode::AppDatabaseUnreachable, subject: subject(), detail: "e".into() };
-        let back = outside.narrow::<SendTransient>().expect_err("outside the set");
+        let outside = TransientError {
+            code: TransientCode::AppDatabaseUnreachable,
+            subject: subject(),
+            detail: "e".into(),
+        };
+        let back = outside
+            .narrow::<SendTransient>()
+            .expect_err("outside the set");
         assert_eq!(back.detail, "e");
     }
 
     #[test]
     fn the_retry_text_is_the_stable_text_of_each_condition() {
-        assert_eq!(RetryCondition::AfterCallerTransactionRestart.text(), "AFTER_CALLER_TRANSACTION_RESTART");
+        assert_eq!(
+            RetryCondition::AfterCallerTransactionRestart.text(),
+            "AFTER_CALLER_TRANSACTION_RESTART"
+        );
         assert_eq!(RetryCondition::Never.to_string(), "NEVER");
     }
 
@@ -1243,13 +1366,19 @@ mod tests {
             assert!(names.insert(*name), "{name} twice");
             assert!(!uses.is_empty());
         }
-        assert!(REASON_SET_USES.iter().any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent")));
+        assert!(
+            REASON_SET_USES
+                .iter()
+                .any(|(name, uses)| *name == "SendReason" && uses.contains(&"app.send:NotSent"))
+        );
     }
 
     // --- the wire form of a subject and of a reason
 
     fn task_id() -> TaskRunId {
-        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(7)))
+        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+            uuid::Uuid::from_u128(7),
+        ))
     }
 
     fn subject_round_trip(subject: ReasonSubject) -> ReasonSubject {
@@ -1262,7 +1391,10 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for call in CallName::ALL {
             let text = call.wire_text();
-            assert!(seen.insert(text.clone()), "two call names have the text {text}");
+            assert!(
+                seen.insert(text.clone()),
+                "two call names have the text {text}"
+            );
             assert_eq!(CallName::from_wire_text(&text), Some(*call));
         }
         assert_eq!(CallName::SendBatch.wire_text(), "SEND_BATCH");
@@ -1273,20 +1405,35 @@ mod tests {
         let targets = [
             None,
             Some(ReasonTarget::Run(RunId::Task(task_id()))),
-            Some(ReasonTarget::Named(NamedTarget { kind: NameKind::RunLimit, name: "payments".to_owned() })),
-            Some(ReasonTarget::SchemaVersions(SchemaVersions { found: 3, build: 4, oldest_served: Some(2) })),
-            Some(ReasonTarget::SchemaVersions(SchemaVersions { found: 3, build: 4, oldest_served: None })),
+            Some(ReasonTarget::Named(NamedTarget {
+                kind: NameKind::RunLimit,
+                name: "payments".to_owned(),
+            })),
+            Some(ReasonTarget::SchemaVersions(SchemaVersions {
+                found: 3,
+                build: 4,
+                oldest_served: Some(2),
+            })),
+            Some(ReasonTarget::SchemaVersions(SchemaVersions {
+                found: 3,
+                build: 4,
+                oldest_served: None,
+            })),
         ];
         for target in targets {
-            let subject = ReasonSubject { call: CallName::Wait, target };
+            let subject = ReasonSubject {
+                call: CallName::Wait,
+                target,
+            };
             assert_eq!(subject_round_trip(subject.clone()), subject);
         }
     }
 
     #[test]
     fn a_subject_with_a_call_name_that_does_not_exist_is_refused_with_the_name() {
-        let refused = serde_json::from_str::<ReasonSubject>(r#"{"call":"NO_SUCH_CALL","target":null}"#)
-            .expect_err("refused");
+        let refused =
+            serde_json::from_str::<ReasonSubject>(r#"{"call":"NO_SUCH_CALL","target":null}"#)
+                .expect_err("refused");
         assert!(refused.to_string().contains("NO_SUCH_CALL"), "{refused}");
     }
 
@@ -1295,7 +1442,9 @@ mod tests {
         let reason = EndJoinNotMet {
             not_completed: vec!["a".to_owned(), "b".to_owned()],
             total: 2,
-            ended_at: chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").expect("a time").to_utc(),
+            ended_at: chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+                .expect("a time")
+                .to_utc(),
             subject: subject(),
             detail: "join".to_owned(),
         };
@@ -1305,22 +1454,41 @@ mod tests {
         assert_eq!(value["total"], 2);
         assert_eq!(value["subject"]["call"], "SEND");
         let read: EndJoinNotMet = serde_json::from_value(value).expect("a reason reads back");
-        assert_eq!((read.not_completed.as_slice(), read.total, read.detail.as_str()), (&["a".to_owned(), "b".to_owned()][..], 2, "join"));
+        assert_eq!(
+            (
+                read.not_completed.as_slice(),
+                read.total,
+                read.detail.as_str()
+            ),
+            (&["a".to_owned(), "b".to_owned()][..], 2, "join")
+        );
         assert_eq!((read.ended_at, read.subject), (reason.ended_at, subject()));
     }
 
     #[test]
     fn an_end_reason_with_the_code_of_another_reason_is_refused_with_the_codes() {
-        let reason = NodeSkipped { node: "n".to_owned(), subject: subject(), detail: String::new() };
+        let reason = NodeSkipped {
+            node: "n".to_owned(),
+            subject: subject(),
+            detail: String::new(),
+        };
         let mut value = serde_json::to_value(&reason).expect("a reason writes");
         value["code"] = serde_json::Value::String("END_JOIN_NOT_MET".to_owned());
         let refused = serde_json::from_value::<NodeSkipped>(value).expect_err("refused");
-        assert!(refused.to_string().contains("END_JOIN_NOT_MET") && refused.to_string().contains("NODE_SKIPPED"), "{refused}");
+        assert!(
+            refused.to_string().contains("END_JOIN_NOT_MET")
+                && refused.to_string().contains("NODE_SKIPPED"),
+            "{refused}"
+        );
     }
 
     #[test]
     fn an_end_reason_with_a_code_text_that_no_code_has_is_refused_with_the_text() {
-        let reason = NodeSkipped { node: "n".to_owned(), subject: subject(), detail: String::new() };
+        let reason = NodeSkipped {
+            node: "n".to_owned(),
+            subject: subject(),
+            detail: String::new(),
+        };
         let mut value = serde_json::to_value(&reason).expect("a reason writes");
         value["code"] = serde_json::Value::String("NO_SUCH_CODE".to_owned());
         let refused = serde_json::from_value::<NodeSkipped>(value).expect_err("refused");
@@ -1329,7 +1497,11 @@ mod tests {
 
     #[test]
     fn an_end_reason_with_the_retry_of_another_reason_is_refused() {
-        let reason = NodeSkipped { node: "n".to_owned(), subject: subject(), detail: String::new() };
+        let reason = NodeSkipped {
+            node: "n".to_owned(),
+            subject: subject(),
+            detail: String::new(),
+        };
         let mut value = serde_json::to_value(&reason).expect("a reason writes");
         value["retry"] = serde_json::Value::String("LATER".to_owned());
         let refused = serde_json::from_value::<NodeSkipped>(value).expect_err("refused");
@@ -1338,22 +1510,44 @@ mod tests {
 
     #[test]
     fn a_coded_end_reason_writes_its_code_and_reads_back_into_its_code_set() {
-        let ended_at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").expect("a time").to_utc();
-        let reason = Cancelled { code: CancelCause::CancelledByOperator, ended_at, subject: subject(), detail: "stop".to_owned() };
+        let ended_at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+            .expect("a time")
+            .to_utc();
+        let reason = Cancelled {
+            code: CancelCause::CancelledByOperator,
+            ended_at,
+            subject: subject(),
+            detail: "stop".to_owned(),
+        };
         let value = serde_json::to_value(&reason).expect("a reason writes");
         assert_eq!(value["code"], "CANCELLED_BY_OPERATOR");
         assert_eq!(value["retry"], "NEVER");
         let read: Cancelled = serde_json::from_value(value).expect("a reason reads back");
-        assert_eq!((read.code, read.ended_at, read.detail.as_str()), (CancelCause::CancelledByOperator, ended_at, "stop"));
+        assert_eq!(
+            (read.code, read.ended_at, read.detail.as_str()),
+            (CancelCause::CancelledByOperator, ended_at, "stop")
+        );
     }
 
     #[test]
     fn a_coded_end_reason_with_a_code_outside_its_set_is_refused_with_the_code() {
-        let ended_at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z").expect("a time").to_utc();
-        let reason = Cancelled { code: CancelCause::CancelledByOperator, ended_at, subject: subject(), detail: String::new() };
+        let ended_at = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+            .expect("a time")
+            .to_utc();
+        let reason = Cancelled {
+            code: CancelCause::CancelledByOperator,
+            ended_at,
+            subject: subject(),
+            detail: String::new(),
+        };
         let mut value = serde_json::to_value(&reason).expect("a reason writes");
         value["code"] = serde_json::Value::String("DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned());
         let refused = serde_json::from_value::<Cancelled>(value).expect_err("refused");
-        assert!(refused.to_string().contains("DEADLINE_PASSED_BEFORE_ATTEMPT"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("DEADLINE_PASSED_BEFORE_ATTEMPT"),
+            "{refused}"
+        );
     }
 }

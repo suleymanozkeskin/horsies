@@ -11,9 +11,9 @@ use horsies_core::host::{
     DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
 
+use crate::definitions::BuiltInCode;
 use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
-use crate::definitions::BuiltInCode;
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
 #[derive(Debug, Clone, Copy)]
@@ -691,7 +691,7 @@ impl PatternData {
                     InvalidCallCode::TextFormMalformed,
                     "pattern",
                     reason.clone(),
-                ))
+                ));
             }
         };
         let args = crate::wire::Args::new()

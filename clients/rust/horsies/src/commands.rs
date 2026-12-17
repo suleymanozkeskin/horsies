@@ -7,25 +7,26 @@ use std::time::Duration;
 
 use horsies_core::operations::commands::types::CommandApplied as CoreCommandApplied;
 use horsies_core::operations::commands::{
-    CancelTaskRun, CancelWorkflowRun, EndRequestRecorded as CoreEndRequestRecorded, FailWorkflowRun, ListLimitRuns,
-    MoveWorkflowToVersion, PauseQueue, PauseWorkflowRun, QueueClaiming, ReadLimitState, ReadQueueState,
-    RequestWorkflowEnd, ResumeQueue, ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
+    CancelTaskRun, CancelWorkflowRun, EndRequestRecorded as CoreEndRequestRecorded,
+    FailWorkflowRun, ListLimitRuns, MoveWorkflowToVersion, PauseQueue, PauseWorkflowRun,
+    QueueClaiming, ReadLimitState, ReadQueueState, RequestWorkflowEnd, ResumeQueue,
+    ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
     VersionMoveRecorded as CoreVersionMoveRecorded,
 };
 use horsies_core::operations::wire::families::commands::{
-    CancelTaskRunArgs, EndingArgs, LimitRunsArgs, MoveToVersionArgs, NameArgs, NamedCommandArgs, RequestEndArgs,
-    SetMaxOpenArgs, UnblockArgs, WorkflowRunArgs,
+    CancelTaskRunArgs, EndingArgs, LimitRunsArgs, MoveToVersionArgs, NameArgs, NamedCommandArgs,
+    RequestEndArgs, SetMaxOpenArgs, UnblockArgs, WorkflowRunArgs,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::link::CallRunner;
 use crate::calls::reason_of_invalid;
 use crate::client::{ClientShared, LimitKey, PageRequest};
 use crate::code_sets::*;
 use crate::definitions::WhenFull;
+use crate::link::CallRunner;
 use crate::outcomes::*;
 use crate::reasons::*;
-use crate::refusal_map::{any_refusal, from_any, refusal_of, AnyRefusal, FromAnyRefusal};
+use crate::refusal_map::{AnyRefusal, FromAnyRefusal, any_refusal, from_any, refusal_of};
 use crate::runs::*;
 use crate::state_map::command_applied_of;
 use crate::wire::{self, Args};
@@ -84,9 +85,13 @@ impl<N> From<CommandApplied> for CommandOutcome<N> {
 
 /// The refusal of a command as its two facts. A lost reply is `MaybeApplied`: the same call again repairs it. Any
 /// other refusal is a reason of the command's own set.
-pub(crate) fn command_error<N: FromAnyRefusal>(refusal: horsies_core::refusal::Refusal) -> CommandRefused<N> {
+pub(crate) fn command_error<N: FromAnyRefusal>(
+    refusal: horsies_core::refusal::Refusal,
+) -> CommandRefused<N> {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => CommandRefused::MaybeApplied(MaybeApplied { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => {
+            CommandRefused::MaybeApplied(MaybeApplied { reason: reply })
+        }
         AnyRefusal::LostReplyRepeatable { .. } => crate::link::defect(
             "command".to_owned(),
             "the core gave a lost reply that only repeat repairs for a command".to_owned(),
@@ -109,7 +114,10 @@ fn request_of<R, N: FromAnyRefusal>(read: Result<R, InvalidCall>) -> Result<R, C
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// `Queues::state`.
-pub(crate) async fn queue_state(shared: &ClientShared, name: &str) -> Result<QueueState, QueueReadReason> {
+pub(crate) async fn queue_state(
+    shared: &ClientShared,
+    name: &str,
+) -> Result<QueueState, QueueReadReason> {
     let name = wire::registered_name(CallName::QueueState, "name", name)
         .map_err(reason_of_invalid::<QueueReadReason>)?;
     match shared.link.run::<ReadQueueState>(NameArgs { name }).await {
@@ -133,9 +141,9 @@ async fn queue_command<O>(
 ) -> CommandOutcome<QueueCommandReason>
 where
     O: horsies_core::operations::wire::operation::WireOperation<
-        Request = NamedCommandArgs,
-        Answer = CoreCommandApplied,
-    >,
+            Request = NamedCommandArgs,
+            Answer = CoreCommandApplied,
+        >,
 {
     let name = match wire::registered_name(call, "name", name) {
         Ok(value) => value,
@@ -145,7 +153,11 @@ where
         Ok(value) => value,
         Err(invalid) => return not_applied::<QueueCommandReason>(invalid).into(),
     };
-    match shared.link.run::<O>(NamedCommandArgs { name, reason }).await {
+    match shared
+        .link
+        .run::<O>(NamedCommandArgs { name, reason })
+        .await
+    {
         Ok(answer) => command_applied_of(answer).into(),
         Err(refusal) => command_error(refusal).into(),
     }
@@ -191,13 +203,19 @@ pub(crate) async fn limit_set_max_open(
         Err(refused) => return refused.into(),
     };
     match shared.link.run::<SetMaxOpen>(request).await {
-        Ok(changed) => SetMaxOpenOutcome::MaxOpenChanged(MaxOpenChanged { max_open: changed.max_open.get(), holders_above: changed.holders_above }),
+        Ok(changed) => SetMaxOpenOutcome::MaxOpenChanged(MaxOpenChanged {
+            max_open: changed.max_open.get(),
+            holders_above: changed.holders_above,
+        }),
         Err(refusal) => command_error(refusal).into(),
     }
 }
 
 /// `Limits::state`.
-pub(crate) async fn limit_state(shared: &ClientShared, name: &str) -> Result<RunLimitState, LimitReadReason> {
+pub(crate) async fn limit_state(
+    shared: &ClientShared,
+    name: &str,
+) -> Result<RunLimitState, LimitReadReason> {
     let name = wire::registered_name(CallName::LimitState, "name", name)
         .map_err(reason_of_invalid::<LimitReadReason>)?;
     match shared.link.run::<ReadLimitState>(NameArgs { name }).await {
@@ -240,8 +258,14 @@ pub(crate) async fn limit_list_runs(
             },
         )
         .plain("page_size", json!(page.size()))
-        .plain("after", page.after_cursor().map_or(Value::Null, |cursor| json!(cursor.as_text())));
-    let request = args.read::<LimitRunsArgs>(call).map_err(reason_of_invalid::<LimitRunsReadReason>)?;
+        .plain(
+            "after",
+            page.after_cursor()
+                .map_or(Value::Null, |cursor| json!(cursor.as_text())),
+        );
+    let request = args
+        .read::<LimitRunsArgs>(call)
+        .map_err(reason_of_invalid::<LimitRunsReadReason>)?;
     match shared.link.run::<ListLimitRuns>(request).await {
         Ok(page) => {
             let mut items = Vec::with_capacity(page.runs.len());
@@ -250,7 +274,9 @@ pub(crate) async fn limit_list_runs(
             }
             Ok(RunPage {
                 items,
-                next_page: page.next.map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
+                next_page: page
+                    .next
+                    .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
                 position: FeedPosition::of_core(page.position),
                 scan_limit_reached: false,
             })
@@ -314,7 +340,8 @@ pub(crate) async fn cancel_workflow<N: FromAnyRefusal>(
     how: RunningSteps,
     reason: &str,
 ) -> CommandOutcome<N> {
-    let args = workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(how)));
+    let args =
+        workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(how)));
     let request = match request_of::<_, N>(args.read::<EndingArgs>(CallName::CancelRun)) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -333,7 +360,8 @@ pub(crate) async fn fail_workflow<N: FromAnyRefusal>(
     running_steps: RunningSteps,
     reason: &str,
 ) -> CommandOutcome<N> {
-    let args = workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(running_steps)));
+    let args = workflow_args(id, name, reason)
+        .plain("running_steps", json!(running_steps_text(running_steps)));
     let request = match request_of::<_, N>(args.read::<EndingArgs>(CallName::FailWorkflowRun)) {
         Ok(request) => request,
         Err(refused) => return refused.into(),
@@ -418,7 +446,11 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
         Err(refused) => return refused.into(),
     };
     match runner.run::<RequestWorkflowEnd>(request).await {
-        Ok(CoreEndRequestRecorded { window_ends_at, earlier_request_kept, .. }) => match earlier_request_kept {
+        Ok(CoreEndRequestRecorded {
+            window_ends_at,
+            earlier_request_kept,
+            ..
+        }) => match earlier_request_kept {
             true => EndRequestOutcome::EarlierEndRequestKept { window_ends_at },
             false => EndRequestOutcome::EndRequestRecorded { window_ends_at },
         },
@@ -435,13 +467,16 @@ pub(crate) async fn move_to_version<N: FromAnyRefusal>(
     reason: &str,
 ) -> VersionMoveOutcome<N> {
     let args = workflow_args(id, name, reason).plain("version", json!(version));
-    let request = match request_of::<_, N>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion)) {
-        Ok(request) => request,
-        Err(refused) => return refused.into(),
-    };
+    let request =
+        match request_of::<_, N>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion)) {
+            Ok(request) => request,
+            Err(refused) => return refused.into(),
+        };
     match runner.run::<MoveWorkflowToVersion>(request).await {
         Ok(CoreVersionMoveRecorded { version, .. }) => {
-            VersionMoveOutcome::VersionMoveRecorded(VersionMoveRecorded { version: version.get() })
+            VersionMoveOutcome::VersionMoveRecorded(VersionMoveRecorded {
+                version: version.get(),
+            })
         }
         Err(refusal) => command_error(refusal).into(),
     }

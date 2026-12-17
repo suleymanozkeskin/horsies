@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity,
-    CheckSubject, ClientCheckCode, ClientCheckProblem, RetryCodeDeclaration, RetryDeclaration,
-    TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+    BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem, CheckProblemCode as CoreCheckCode,
+    CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
+    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
@@ -30,11 +30,11 @@ use horsies_core::refusal::RegisteredName;
 
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::reasons::CallName;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, Registry, RetryData, RetryPolicy,
     RunLimitData, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData, WorkflowKindEntry,
 };
-use crate::reasons::CallName;
 
 /// The definitions of an app, made for the core.
 pub(crate) struct Compiled {
@@ -86,9 +86,7 @@ fn retry_texts(retry: &RetryData) -> Vec<String> {
         .map(|text| (*text).to_owned())
         .collect();
     for code in &retry.on_built_in {
-        texts.push(
-            code.text().to_owned(),
-        );
+        texts.push(code.text().to_owned());
     }
     texts
 }
@@ -257,9 +255,7 @@ fn task_declaration(
         .map(|code| (*code).to_owned())
         .collect();
     for code in &spec.retry.on_built_in {
-        allowed_retry_codes.push(
-            code.text().to_owned(),
-        );
+        allowed_retry_codes.push(code.text().to_owned());
     }
     let options = DeclaredTaskOptions {
         task_name: entry.name.to_owned(),
@@ -1262,8 +1258,10 @@ mod tests {
             Duration::from_secs(u64::MAX),
             &mut problems,
         );
-        assert!(problems
-            .iter()
-            .any(|problem| problem.code == CoreCheckCode::ValueOutOfBound));
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.code == CoreCheckCode::ValueOutOfBound)
+        );
     }
 }

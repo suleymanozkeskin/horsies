@@ -477,7 +477,9 @@ impl ReasonCode {
             ReasonCode::BatchItemRefused => "BATCH_ITEM_REFUSED",
             ReasonCode::BatchItemKeyConflict => "BATCH_ITEM_KEY_CONFLICT",
             ReasonCode::BatchItemRunLimitFull => "BATCH_ITEM_RUN_LIMIT_FULL",
-            ReasonCode::RepeatRefusedFirstCallNotCommitted => "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED",
+            ReasonCode::RepeatRefusedFirstCallNotCommitted => {
+                "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED"
+            }
             ReasonCode::RerunSourceIsChild => "RERUN_SOURCE_IS_CHILD",
             ReasonCode::RerunRefusedSourceCompleted => "RERUN_REFUSED_SOURCE_COMPLETED",
             ReasonCode::RerunRefusedSourceNotEnded => "RERUN_REFUSED_SOURCE_NOT_ENDED",
@@ -513,7 +515,9 @@ impl ReasonCode {
             ReasonCode::DatabaseLockWaitTimedOut => "DATABASE_LOCK_WAIT_TIMED_OUT",
             ReasonCode::DatabaseStatementTimedOut => "DATABASE_STATEMENT_TIMED_OUT",
             ReasonCode::DatabaseServerUnavailable => "DATABASE_SERVER_UNAVAILABLE",
-            ReasonCode::DatabaseStatementCompletionUnknown => "DATABASE_STATEMENT_COMPLETION_UNKNOWN",
+            ReasonCode::DatabaseStatementCompletionUnknown => {
+                "DATABASE_STATEMENT_COMPLETION_UNKNOWN"
+            }
             ReasonCode::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
             ReasonCode::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             ReasonCode::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
@@ -523,9 +527,13 @@ impl ReasonCode {
             ReasonCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             ReasonCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             ReasonCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
-            ReasonCode::SchemaMigrationBlockedByOlderWorkers => "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS",
+            ReasonCode::SchemaMigrationBlockedByOlderWorkers => {
+                "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
+            }
             ReasonCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
-            ReasonCode::DatabaseSchemaVersionDiffersFromClient => "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT",
+            ReasonCode::DatabaseSchemaVersionDiffersFromClient => {
+                "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
+            }
             ReasonCode::DatabaseOfOtherClientFamily => "DATABASE_OF_OTHER_CLIENT_FAMILY",
             ReasonCode::DatabaseReadOnly => "DATABASE_READ_ONLY",
             ReasonCode::DatabaseConfigurationLimitReached => "DATABASE_CONFIGURATION_LIMIT_REACHED",
@@ -551,7 +559,9 @@ impl ReasonCode {
             ReasonCode::RunErrorCodeUnknown => "RUN_ERROR_CODE_UNKNOWN",
             ReasonCode::ValueCodecRefused => "VALUE_CODEC_REFUSED",
             ReasonCode::EndHookTargetMaximumReached => "END_HOOK_TARGET_MAXIMUM_REACHED",
-            ReasonCode::DatabaseConnectionSettingsUnreadable => "DATABASE_CONNECTION_SETTINGS_UNREADABLE",
+            ReasonCode::DatabaseConnectionSettingsUnreadable => {
+                "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+            }
             ReasonCode::RunLimitDefinitionConflict => "RUN_LIMIT_DEFINITION_CONFLICT",
             ReasonCode::TaskRunLimitConflict => "TASK_RUN_LIMIT_CONFLICT",
             ReasonCode::WorkflowFormConflict => "WORKFLOW_FORM_CONFLICT",
@@ -571,7 +581,9 @@ impl ReasonCode {
             ReasonCode::ChildSlotDefectsRepeated => "CHILD_SLOT_DEFECTS_REPEATED",
             ReasonCode::ChildBaselineOverLimit => "CHILD_BASELINE_OVER_LIMIT",
             ReasonCode::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
-            ReasonCode::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
+            ReasonCode::AppDatabaseRelayListenNotDelivered => {
+                "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
+            }
             ReasonCode::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             ReasonCode::InputRefused => "INPUT_REFUSED",
             ReasonCode::PayloadRefused => "PAYLOAD_REFUSED",
@@ -622,10 +634,16 @@ impl ReasonCode {
             ReasonCode::ResultTooLarge => "RESULT_TOO_LARGE",
             ReasonCode::TaskTimeout => "TASK_TIMEOUT",
             ReasonCode::TaskStuck => "TASK_STUCK",
-            ReasonCode::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+            ReasonCode::InlineStepStoppedByWakeUpTimeLimit => {
+                "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+            }
             ReasonCode::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
-            ReasonCode::AttemptLostWithSharedChildProcess => "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
-            ReasonCode::AttemptLostWhenReusedChildProcessDied => "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
+            ReasonCode::AttemptLostWithSharedChildProcess => {
+                "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
+            }
+            ReasonCode::AttemptLostWhenReusedChildProcessDied => {
+                "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+            }
             ReasonCode::AttemptLostWithWorker => "ATTEMPT_LOST_WITH_WORKER",
             ReasonCode::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             ReasonCode::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
@@ -634,7 +652,9 @@ impl ReasonCode {
             ReasonCode::NeighbourStuck => "NEIGHBOUR_STUCK",
             ReasonCode::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
             ReasonCode::DeadlinePassedBeforeAttempt => "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            ReasonCode::DeadlinePassedWaitingForLimitPlace => "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
+            ReasonCode::DeadlinePassedWaitingForLimitPlace => {
+                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            }
             ReasonCode::DeadlinePassedWhileQueuePaused => "DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::StepInputRefused => "STEP_INPUT_REFUSED",
             ReasonCode::ChildDepthLimitReached => "CHILD_DEPTH_LIMIT_REACHED",
@@ -652,12 +672,18 @@ impl ReasonCode {
             ReasonCode::CancelledByParent => "CANCELLED_BY_PARENT",
             ReasonCode::EndRequestAcceptedByCode => "END_REQUEST_ACCEPTED_BY_CODE",
             ReasonCode::EndWindowPassed => "END_WINDOW_PASSED",
-            ReasonCode::EndWindowPassedWaitingForLimitPlace => "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE",
+            ReasonCode::EndWindowPassedWaitingForLimitPlace => {
+                "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE"
+            }
             ReasonCode::EndWindowPassedWhileQueuePaused => "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED",
             ReasonCode::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
             ReasonCode::WorkflowRunDeadlinePassed => "WORKFLOW_RUN_DEADLINE_PASSED",
-            ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace => "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE",
-            ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused => "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED",
+            ReasonCode::WorkflowRunDeadlinePassedWaitingForLimitPlace => {
+                "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
+            }
+            ReasonCode::WorkflowRunDeadlinePassedWhileQueuePaused => {
+                "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
+            }
             ReasonCode::TransactionAlreadyAborted => "TRANSACTION_ALREADY_ABORTED",
         }
     }
@@ -795,92 +821,289 @@ pub enum CallerStatementCause {
 code_text!(CallerStatementCause);
 
 into_reason_code!(TransientCode {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable,
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    IdRangeNotOpen,
+    KeyMovedDuringCall,
+    AppDatabaseUnreachable,
 });
 into_reason_code!(DeployCode {
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
-    DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, WorkflowVersionNotRegistered,
-    NameNeverRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown,
-    ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict,
-    TaskRunLimitConflict, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable,
-    WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
-    WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
-    ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    SchemaMigrationBlockedByOlderWorkers,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    WorkflowVersionNotRegistered,
+    NameNeverRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ScheduleNotRegistered,
+    ScheduleTargetNotRegistered,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    CallerConnectionOtherDatabase,
+    AppDatabaseReadRefused,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    EndHookTargetMaximumReached,
+    DatabaseConnectionSettingsUnreadable,
+    RunLimitDefinitionConflict,
+    TaskRunLimitConflict,
+    WorkflowFormConflict,
+    VersionDefinitionConflict,
+    ScheduleNameOwnedByData,
+    WorkerHostNameInvalid,
+    RegistryIdRangeExhausted,
+    WorkerPlacementNotOnLinux,
+    WorkerAllowedCpusUnreadable,
+    WorkerTooFewCoresForOwnCore,
+    WorkerCpuTopologyUnreadable,
+    WorkerThreadsUnlisted,
+    WorkerThreadsAboveMaximum,
+    WorkerThreadCpusRefused,
+    ChildStartHookFailed,
+    ChildBootAttemptsExhausted,
+    ChildSlotDefectsRepeated,
+    ChildBaselineOverLimit,
+    SessionUrlKeepsNoSessionState,
+    AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
 });
 into_reason_code!(InvalidCallCode {
-    InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, ByteSizeOutOfRange, TimeZoneMissing, NameInvalid, TextFormMalformed,
-    TextOfAnotherKind, TextFromNewerFormat, TextOfAnotherDefinition, SignalNotDeclared, PublishedValueNotDeclared,
-    NotAFireTimeOfPattern, WorkerConfigMissing, TestDatabaseIsProduction, TestDatabaseInUse, DurationOverMaximum,
-    StepOfAnotherDefinition, NodeIdOnDurableFunctionRun, AppDatabaseNotInConfig, CursorOfAnotherList,
-    KeyRepeatedInBatch, BatchItemOfAnotherDefinition, CallOfAnotherDatabase, FeedStartPositionOutOfRange,
-    RunLimitHasNoKeyField, RunLimitNotKeyedByCreatingRun, StepNotInSegment, RunLimitKeyMissing, ErrorCodeTextInvalid,
-    EndHookTargetNotQueuedTask, RunLimitKeyOnEndHookTarget, WaitNeedsUntil, WaitAllSignalNotEarly, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    InputRefused,
+    PayloadRefused,
+    ValueTooLarge,
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    CountOutOfRange,
+    TextSizeOutOfRange,
+    DurationOutOfRange,
+    ByteSizeOutOfRange,
+    TimeZoneMissing,
+    NameInvalid,
+    TextFormMalformed,
+    TextOfAnotherKind,
+    TextFromNewerFormat,
+    TextOfAnotherDefinition,
+    SignalNotDeclared,
+    PublishedValueNotDeclared,
+    NotAFireTimeOfPattern,
+    WorkerConfigMissing,
+    TestDatabaseIsProduction,
+    TestDatabaseInUse,
+    DurationOverMaximum,
+    StepOfAnotherDefinition,
+    NodeIdOnDurableFunctionRun,
+    AppDatabaseNotInConfig,
+    CursorOfAnotherList,
+    KeyRepeatedInBatch,
+    BatchItemOfAnotherDefinition,
+    CallOfAnotherDatabase,
+    FeedStartPositionOutOfRange,
+    RunLimitHasNoKeyField,
+    RunLimitNotKeyedByCreatingRun,
+    StepNotInSegment,
+    RunLimitKeyMissing,
+    ErrorCodeTextInvalid,
+    EndHookTargetNotQueuedTask,
+    RunLimitKeyOnEndHookTarget,
+    WaitNeedsUntil,
+    WaitAllSignalNotEarly,
+    TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 into_reason_code!(BuiltInCode {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
-    RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
+    UnhandledException,
+    ReturnTypeMismatch,
+    ReturnNotATaskResult,
+    StoredInputUnreadable,
+    ResultTooLarge,
+    TaskTimeout,
+    TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit,
+    AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired,
+    AttemptLostSeatDefect,
+    NeighbourBlockedLoop,
+    NeighbourStuck,
+    TaskBlockedEventLoop,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
+    StepInputRefused,
+    RunLimitFull,
+    ChildDepthLimitReached,
+    SignalWaitTimedOut,
+    UnhandledFailedOutcome,
+    FailedOutcomeReturned,
     UnhandledMaybeOutcome,
 });
 into_reason_code!(WorkflowFailureCause {
-    FailedByOperator, FailedByRun, EndJoinNotMet,
+    FailedByOperator,
+    FailedByRun,
+    EndJoinNotMet,
 });
 into_reason_code!(FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, StoredInputUnreadable, ResultTooLarge, TaskTimeout,
-    TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
-    RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
-    UnhandledMaybeOutcome, FailedByOperator, FailedByRun, EndJoinNotMet,
+    UnhandledException,
+    ReturnTypeMismatch,
+    ReturnNotATaskResult,
+    StoredInputUnreadable,
+    ResultTooLarge,
+    TaskTimeout,
+    TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit,
+    AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired,
+    AttemptLostSeatDefect,
+    NeighbourBlockedLoop,
+    NeighbourStuck,
+    TaskBlockedEventLoop,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
+    StepInputRefused,
+    RunLimitFull,
+    ChildDepthLimitReached,
+    SignalWaitTimedOut,
+    UnhandledFailedOutcome,
+    FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
+    FailedByOperator,
+    FailedByRun,
+    EndJoinNotMet,
 });
 into_reason_code!(CallerTransactionCode {
     TransactionAlreadyAborted,
 });
 into_reason_code!(CallerStatementCause {
-    DatabaseUnreachable, DatabaseConnectionLost, DatabasePoolWaitTimedOut, DatabaseConnectionLimitReached,
-    DatabaseServerResourcesExhausted, DatabaseServerOutOfMemory, DatabaseTransactionConflict,
-    DatabaseTransactionRolledBack, DatabaseLockWaitTimedOut, DatabaseStatementTimedOut, DatabaseServerUnavailable,
-    DatabaseStatementCompletionUnknown, IdRangeNotOpen, KeyMovedDuringCall, AppDatabaseUnreachable,
-    DatabaseServerDiskFull, DatabaseAuthenticationRefused, DatabasePermissionDenied, DatabaseSchemaObjectMissing,
-    DatabaseSchemaNewerThanClient, DatabaseSchemaOlderThanClient, SchemaMigrationBlockedByOlderWorkers,
-    DatabaseSchemaNotOwnChain, DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
-    DatabaseConfigurationLimitReached, DatabaseDropped, TaskNotRegistered, WorkflowVersionNotRegistered,
-    NameNeverRegistered, QueueNotRegistered, QueueNotServedForTaskMode, RetentionClassNotRegistered,
-    RunLimitNotRegistered, RunLimitOfDefinitionDiffers, ScheduleNotRegistered, ScheduleTargetNotRegistered,
-    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
-    BatchTooLarge, CallerConnectionOtherDatabase, AppDatabaseReadRefused, RunValueUnreadable, RunErrorCodeUnknown,
-    ValueCodecRefused, EndHookTargetMaximumReached, DatabaseConnectionSettingsUnreadable, RunLimitDefinitionConflict,
-    TaskRunLimitConflict, WorkflowFormConflict, VersionDefinitionConflict, ScheduleNameOwnedByData,
-    WorkerHostNameInvalid, RegistryIdRangeExhausted, WorkerPlacementNotOnLinux, WorkerAllowedCpusUnreadable,
-    WorkerTooFewCoresForOwnCore, WorkerCpuTopologyUnreadable, WorkerThreadsUnlisted, WorkerThreadsAboveMaximum,
-    WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
-    ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
-    ListenerSubscriptionLimitReached, TransactionAlreadyAborted,
+    DatabaseUnreachable,
+    DatabaseConnectionLost,
+    DatabasePoolWaitTimedOut,
+    DatabaseConnectionLimitReached,
+    DatabaseServerResourcesExhausted,
+    DatabaseServerOutOfMemory,
+    DatabaseTransactionConflict,
+    DatabaseTransactionRolledBack,
+    DatabaseLockWaitTimedOut,
+    DatabaseStatementTimedOut,
+    DatabaseServerUnavailable,
+    DatabaseStatementCompletionUnknown,
+    IdRangeNotOpen,
+    KeyMovedDuringCall,
+    AppDatabaseUnreachable,
+    DatabaseServerDiskFull,
+    DatabaseAuthenticationRefused,
+    DatabasePermissionDenied,
+    DatabaseSchemaObjectMissing,
+    DatabaseSchemaNewerThanClient,
+    DatabaseSchemaOlderThanClient,
+    SchemaMigrationBlockedByOlderWorkers,
+    DatabaseSchemaNotOwnChain,
+    DatabaseSchemaVersionDiffersFromClient,
+    DatabaseOfOtherClientFamily,
+    DatabaseReadOnly,
+    DatabaseConfigurationLimitReached,
+    DatabaseDropped,
+    TaskNotRegistered,
+    WorkflowVersionNotRegistered,
+    NameNeverRegistered,
+    QueueNotRegistered,
+    QueueNotServedForTaskMode,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ScheduleNotRegistered,
+    ScheduleTargetNotRegistered,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    BatchTooLarge,
+    CallerConnectionOtherDatabase,
+    AppDatabaseReadRefused,
+    RunValueUnreadable,
+    RunErrorCodeUnknown,
+    ValueCodecRefused,
+    EndHookTargetMaximumReached,
+    DatabaseConnectionSettingsUnreadable,
+    RunLimitDefinitionConflict,
+    TaskRunLimitConflict,
+    WorkflowFormConflict,
+    VersionDefinitionConflict,
+    ScheduleNameOwnedByData,
+    WorkerHostNameInvalid,
+    RegistryIdRangeExhausted,
+    WorkerPlacementNotOnLinux,
+    WorkerAllowedCpusUnreadable,
+    WorkerTooFewCoresForOwnCore,
+    WorkerCpuTopologyUnreadable,
+    WorkerThreadsUnlisted,
+    WorkerThreadsAboveMaximum,
+    WorkerThreadCpusRefused,
+    ChildStartHookFailed,
+    ChildBootAttemptsExhausted,
+    ChildSlotDefectsRepeated,
+    ChildBaselineOverLimit,
+    SessionUrlKeepsNoSessionState,
+    AppDatabaseRelayListenNotDelivered,
+    ListenerSubscriptionLimitReached,
+    TransactionAlreadyAborted,
 });
 into_reason_code!(CancelCause {
-    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, CancelledByOperator, CancelledByRun,
-    CancelledByParent, EndRequestAcceptedByCode, EndWindowPassed, EndWindowPassedWaitingForLimitPlace,
-    EndWindowPassedWhileQueuePaused, RefusedByRunLimit,
+    TaskRunCancelledByOperator,
+    CancelledByWorkflowEnding,
+    StoppedByWorkflowCode,
+    CancelledByOperator,
+    CancelledByRun,
+    CancelledByParent,
+    EndRequestAcceptedByCode,
+    EndWindowPassed,
+    EndWindowPassedWaitingForLimitPlace,
+    EndWindowPassedWhileQueuePaused,
+    RefusedByRunLimit,
 });
 into_reason_code!(DeadlineCause {
-    DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused,
-    WorkflowRunDeadlinePassed, WorkflowRunDeadlinePassedWaitingForLimitPlace, WorkflowRunDeadlinePassedWhileQueuePaused,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
+    WorkflowRunDeadlinePassed,
+    WorkflowRunDeadlinePassedWaitingForLimitPlace,
+    WorkflowRunDeadlinePassedWhileQueuePaused,
 });
 
 impl QuarantineReason {
@@ -900,7 +1123,9 @@ impl QuarantineReason {
             QuarantineReason::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
             QuarantineReason::WakeUpEndNotRecorded => "WAKE_UP_END_NOT_RECORDED",
             QuarantineReason::EndHookTargetNotInDefinitions => "END_HOOK_TARGET_NOT_IN_DEFINITIONS",
-            QuarantineReason::NewSegmentVersionNotRegistered => "NEW_SEGMENT_VERSION_NOT_REGISTERED",
+            QuarantineReason::NewSegmentVersionNotRegistered => {
+                "NEW_SEGMENT_VERSION_NOT_REGISTERED"
+            }
             QuarantineReason::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
             QuarantineReason::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
         }
@@ -914,8 +1139,16 @@ impl fmt::Display for QuarantineReason {
 }
 
 catalog_codes!(
-    TransientCode, DeployCode, InvalidCallCode, BuiltInCode, WorkflowFailureCause, FailureCause,
-    CallerTransactionCode, CallerStatementCause, CancelCause, DeadlineCause,
+    TransientCode,
+    DeployCode,
+    InvalidCallCode,
+    BuiltInCode,
+    WorkflowFailureCause,
+    FailureCause,
+    CallerTransactionCode,
+    CallerStatementCause,
+    CancelCause,
+    DeadlineCause,
 );
 
 code_parts!(BuiltInCode => FailureCause {
@@ -6639,7 +6872,12 @@ pub enum SendReason {
     TransientError(TransientError<SendTransient>),
 }
 
-reason_set!(SendReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(SendReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for SendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -6671,7 +6909,12 @@ pub enum KeyedSendReason {
     TransientError(TransientError<SendKeyedTransient>),
 }
 
-reason_set!(KeyedSendReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(KeyedSendReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for KeyedSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -6704,13 +6947,21 @@ pub enum BatchSendReason {
     TransientError(TransientError<SendBatchTransient>),
 }
 
-reason_set!(BatchSendReason { BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(BatchSendReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for BatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::BatchItemRefused(found) => Ok(BatchSendReason::BatchItemRefused(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(BatchSendReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(BatchSendReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(BatchSendReason::InvalidCall)
@@ -6739,14 +6990,27 @@ pub enum KeyedBatchSendReason {
     TransientError(TransientError<SendBatchKeyedTransient>),
 }
 
-reason_set!(KeyedBatchSendReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedBatchSendReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for KeyedBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => Ok(KeyedBatchSendReason::BatchItemRefused(found)),
-            AnyRefusal::BatchItemKeyConflict(found) => Ok(KeyedBatchSendReason::BatchItemKeyConflict(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(KeyedBatchSendReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(KeyedBatchSendReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemKeyConflict(found) => {
+                Ok(KeyedBatchSendReason::BatchItemKeyConflict(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(KeyedBatchSendReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(KeyedBatchSendReason::InvalidCall)
@@ -6773,7 +7037,12 @@ pub enum StartReason {
     TransientError(TransientError<StartTransient>),
 }
 
-reason_set!(StartReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(StartReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for StartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -6805,7 +7074,12 @@ pub enum KeyedStartReason {
     TransientError(TransientError<StartKeyedTransient>),
 }
 
-reason_set!(KeyedStartReason { InvalidCall, RunLimitFull, DeployError, TransientError });
+reason_set!(KeyedStartReason {
+    InvalidCall,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for KeyedStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -6838,13 +7112,21 @@ pub enum BatchStartReason {
     TransientError(TransientError<StartBatchTransient>),
 }
 
-reason_set!(BatchStartReason { BatchItemRefused, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(BatchStartReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for BatchStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::BatchItemRefused(found) => Ok(BatchStartReason::BatchItemRefused(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(BatchStartReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(BatchStartReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(BatchStartReason::InvalidCall)
@@ -6873,14 +7155,27 @@ pub enum KeyedBatchStartReason {
     TransientError(TransientError<StartBatchKeyedTransient>),
 }
 
-reason_set!(KeyedBatchStartReason { BatchItemRefused, BatchItemKeyConflict, BatchItemRunLimitFull, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedBatchStartReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for KeyedBatchStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => Ok(KeyedBatchStartReason::BatchItemRefused(found)),
-            AnyRefusal::BatchItemKeyConflict(found) => Ok(KeyedBatchStartReason::BatchItemKeyConflict(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(KeyedBatchStartReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(KeyedBatchStartReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemKeyConflict(found) => {
+                Ok(KeyedBatchStartReason::BatchItemKeyConflict(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(KeyedBatchStartReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(KeyedBatchStartReason::InvalidCall)
@@ -6914,19 +7209,41 @@ pub enum SignalReason {
     TransientError(TransientError<SignalTransient>),
 }
 
-reason_set!(SignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError });
+reason_set!(SignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for SignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(SignalReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(SignalReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(SignalReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(SignalReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(SignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(SignalReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(SignalReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(SignalReason::RunAlreadyEnded(found)),
-            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => Ok(SignalReason::SignalRefusedWorkflowRunEnding(found)),
+            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => {
+                Ok(SignalReason::SignalRefusedWorkflowRunEnding(found))
+            }
             AnyRefusal::SignalBufferFull(found) => Ok(SignalReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(SignalReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(SignalReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(SignalReason::InvalidCall)
@@ -6958,17 +7275,33 @@ pub enum SignalOrStartReason {
     TransientError(TransientError<SignalOrStartTransient>),
 }
 
-reason_set!(SignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError });
+reason_set!(SignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for SignalOrStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::KeyRunEnding(found) => Ok(SignalOrStartReason::KeyRunEnding(found)),
-            AnyRefusal::KeyRunEndedInsideWindow(found) => Ok(SignalOrStartReason::KeyRunEndedInsideWindow(found)),
-            AnyRefusal::KeyRunEndedKeyKeptForever(found) => Ok(SignalOrStartReason::KeyRunEndedKeyKeptForever(found)),
+            AnyRefusal::KeyRunEndedInsideWindow(found) => {
+                Ok(SignalOrStartReason::KeyRunEndedInsideWindow(found))
+            }
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => {
+                Ok(SignalOrStartReason::KeyRunEndedKeyKeptForever(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(SignalOrStartReason::RunLimitFull(found)),
             AnyRefusal::SignalBufferFull(found) => Ok(SignalOrStartReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(SignalOrStartReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(SignalOrStartReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(SignalOrStartReason::InvalidCall)
@@ -7001,18 +7334,39 @@ pub enum TaskRerunReason {
     TransientError(TransientError<RerunTaskTransient>),
 }
 
-reason_set!(TaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(TaskRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for TaskRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(TaskRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(TaskRerunReason::RerunRefusedSourceNotEnded(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(TaskRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(TaskRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(TaskRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(TaskRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(TaskRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(TaskRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(TaskRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(TaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TaskRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(TaskRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(TaskRerunReason::InvalidCall)
@@ -7046,19 +7400,43 @@ pub enum WorkflowRerunReason {
     TransientError(TransientError<RerunWorkflowTransient>),
 }
 
-reason_set!(WorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(WorkflowRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for WorkflowRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(WorkflowRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(WorkflowRerunReason::RerunRefusedSourceNotEnded(found)),
-            AnyRefusal::RerunSourceIsChild(found) => Ok(WorkflowRerunReason::RerunSourceIsChild(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(WorkflowRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(WorkflowRerunReason::RerunRefusedSourceNotEnded(found))
+            }
+            AnyRefusal::RerunSourceIsChild(found) => {
+                Ok(WorkflowRerunReason::RerunSourceIsChild(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(WorkflowRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(WorkflowRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(WorkflowRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(WorkflowRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(WorkflowRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(WorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(WorkflowRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(WorkflowRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(WorkflowRerunReason::InvalidCall)
@@ -7091,18 +7469,39 @@ pub enum KeyedTaskRerunReason {
     TransientError(TransientError<RerunTaskKeyedTransient>),
 }
 
-reason_set!(KeyedTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedTaskRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for KeyedTaskRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(KeyedTaskRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(KeyedTaskRerunReason::RerunRefusedSourceNotEnded(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(KeyedTaskRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(KeyedTaskRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(KeyedTaskRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(KeyedTaskRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(KeyedTaskRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(KeyedTaskRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(KeyedTaskRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(KeyedTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(KeyedTaskRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(KeyedTaskRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(KeyedTaskRerunReason::InvalidCall)
@@ -7136,19 +7535,43 @@ pub enum KeyedWorkflowRerunReason {
     TransientError(TransientError<RerunWorkflowKeyedTransient>),
 }
 
-reason_set!(KeyedWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(KeyedWorkflowRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for KeyedWorkflowRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(KeyedWorkflowRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(KeyedWorkflowRerunReason::RerunRefusedSourceNotEnded(found)),
-            AnyRefusal::RerunSourceIsChild(found) => Ok(KeyedWorkflowRerunReason::RerunSourceIsChild(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(KeyedWorkflowRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(KeyedWorkflowRerunReason::RerunRefusedSourceNotEnded(found))
+            }
+            AnyRefusal::RerunSourceIsChild(found) => {
+                Ok(KeyedWorkflowRerunReason::RerunSourceIsChild(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(KeyedWorkflowRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(KeyedWorkflowRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(KeyedWorkflowRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(KeyedWorkflowRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(KeyedWorkflowRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(KeyedWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(KeyedWorkflowRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(KeyedWorkflowRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(KeyedWorkflowRerunReason::InvalidCall)
@@ -7175,12 +7598,19 @@ pub enum RepeatSendReason {
     TransientError(TransientError<RepeatSendTransient>),
 }
 
-reason_set!(RepeatSendReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, DeployError, TransientError });
+reason_set!(RepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatSendReason::RepeatRefusedFirstCallNotCommitted(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(RepeatSendReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(RepeatSendReason::RunLimitFull(found)),
             AnyRefusal::DeployError(found) => found
                 .narrow()
@@ -7202,7 +7632,10 @@ pub enum MaybeReason {
     OutcomeUnknowable(OutcomeUnknowable),
 }
 
-reason_set!(MaybeReason { LostReply, OutcomeUnknowable });
+reason_set!(MaybeReason {
+    LostReply,
+    OutcomeUnknowable
+});
 
 impl FromAnyRefusal for MaybeReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7223,13 +7656,22 @@ pub enum RepeatBatchSendReason {
     TransientError(TransientError<RepeatSendBatchTransient>),
 }
 
-reason_set!(RepeatBatchSendReason { RepeatRefusedFirstCallNotCommitted, BatchItemRunLimitFull, DeployError, TransientError });
+reason_set!(RepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatBatchSendReason::RepeatRefusedFirstCallNotCommitted(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(RepeatBatchSendReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(
+                RepeatBatchSendReason::RepeatRefusedFirstCallNotCommitted(found),
+            ),
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(RepeatBatchSendReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatBatchSendReason::DeployError)
@@ -7252,12 +7694,19 @@ pub enum RepeatStartReason {
     TransientError(TransientError<RepeatStartTransient>),
 }
 
-reason_set!(RepeatStartReason { RepeatRefusedFirstCallNotCommitted, RunLimitFull, DeployError, TransientError });
+reason_set!(RepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatStartReason::RepeatRefusedFirstCallNotCommitted(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(RepeatStartReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(RepeatStartReason::RunLimitFull(found)),
             AnyRefusal::DeployError(found) => found
                 .narrow()
@@ -7281,13 +7730,22 @@ pub enum RepeatBatchStartReason {
     TransientError(TransientError<RepeatStartBatchTransient>),
 }
 
-reason_set!(RepeatBatchStartReason { RepeatRefusedFirstCallNotCommitted, BatchItemRunLimitFull, DeployError, TransientError });
+reason_set!(RepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRunLimitFull,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatBatchStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatBatchStartReason::RepeatRefusedFirstCallNotCommitted(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(RepeatBatchStartReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(
+                RepeatBatchStartReason::RepeatRefusedFirstCallNotCommitted(found),
+            ),
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(RepeatBatchStartReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatBatchStartReason::DeployError)
@@ -7317,20 +7775,44 @@ pub enum RepeatSignalReason {
     TransientError(TransientError<RepeatSignalTransient>),
 }
 
-reason_set!(RepeatSignalReason { RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, DeployError, TransientError });
+reason_set!(RepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatSignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatSignalReason::RepeatRefusedFirstCallNotCommitted(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(
+                RepeatSignalReason::RepeatRefusedFirstCallNotCommitted(found),
+            ),
             AnyRefusal::RunNotFound(found) => Ok(RepeatSignalReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RepeatSignalReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RepeatSignalReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RepeatSignalReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RepeatSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RepeatSignalReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RepeatSignalReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(RepeatSignalReason::RunAlreadyEnded(found)),
-            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => Ok(RepeatSignalReason::SignalRefusedWorkflowRunEnding(found)),
+            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => {
+                Ok(RepeatSignalReason::SignalRefusedWorkflowRunEnding(found))
+            }
             AnyRefusal::SignalBufferFull(found) => Ok(RepeatSignalReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(RepeatSignalReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(RepeatSignalReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatSignalReason::DeployError)
@@ -7359,19 +7841,42 @@ pub enum RepeatTaskRerunReason {
     TransientError(TransientError<RepeatRerunTaskTransient>),
 }
 
-reason_set!(RepeatTaskRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError, TransientError });
+reason_set!(RepeatTaskRerunReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatTaskRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatTaskRerunReason::RepeatRefusedFirstCallNotCommitted(found)),
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(RepeatTaskRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(RepeatTaskRerunReason::RerunRefusedSourceNotEnded(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(
+                RepeatTaskRerunReason::RepeatRefusedFirstCallNotCommitted(found),
+            ),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(RepeatTaskRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(RepeatTaskRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(RepeatTaskRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(RepeatTaskRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RepeatTaskRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RepeatTaskRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RepeatTaskRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RepeatTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RepeatTaskRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RepeatTaskRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatTaskRerunReason::DeployError)
@@ -7401,20 +7906,46 @@ pub enum RepeatWorkflowRerunReason {
     TransientError(TransientError<RepeatRerunWorkflowTransient>),
 }
 
-reason_set!(RepeatWorkflowRerunReason { RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, DeployError, TransientError });
+reason_set!(RepeatWorkflowRerunReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RepeatWorkflowRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(RepeatWorkflowRerunReason::RepeatRefusedFirstCallNotCommitted(found)),
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(RepeatWorkflowRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(RepeatWorkflowRerunReason::RerunRefusedSourceNotEnded(found)),
-            AnyRefusal::RerunSourceIsChild(found) => Ok(RepeatWorkflowRerunReason::RerunSourceIsChild(found)),
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(RepeatWorkflowRerunReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
+                RepeatWorkflowRerunReason::RerunRefusedSourceCompleted(found),
+            ),
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(RepeatWorkflowRerunReason::RerunRefusedSourceNotEnded(found))
+            }
+            AnyRefusal::RerunSourceIsChild(found) => {
+                Ok(RepeatWorkflowRerunReason::RerunSourceIsChild(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(RepeatWorkflowRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(RepeatWorkflowRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RepeatWorkflowRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RepeatWorkflowRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RepeatWorkflowRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RepeatWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RepeatWorkflowRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RepeatWorkflowRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatWorkflowRerunReason::DeployError)
@@ -7436,7 +7967,11 @@ pub enum RunForKeyReason {
     TransientError(TransientError<RunForKeyTransient>),
 }
 
-reason_set!(RunForKeyReason { InvalidCall, DeployError, TransientError });
+reason_set!(RunForKeyReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RunForKeyReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7466,7 +8001,11 @@ pub enum TransactionSendReason {
     DeployError(DeployError<TxSendDeploy>),
 }
 
-reason_set!(TransactionSendReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionSendReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7496,7 +8035,11 @@ pub enum TransactionKeyedSendReason {
     DeployError(DeployError<TxSendKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedSendReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedSendReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionKeyedSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7527,12 +8070,19 @@ pub enum TransactionBatchSendReason {
     DeployError(DeployError<TxSendBatchDeploy>),
 }
 
-reason_set!(TransactionBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionBatchSendReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => Ok(TransactionBatchSendReason::BatchItemRefused(found)),
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(TransactionBatchSendReason::BatchItemRefused(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
                 .map(TransactionBatchSendReason::CallerTransactionFailed)
@@ -7559,12 +8109,19 @@ pub enum TransactionKeyedBatchSendReason {
     DeployError(DeployError<TxSendBatchKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedBatchSendReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedBatchSendReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionKeyedBatchSendReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => Ok(TransactionKeyedBatchSendReason::BatchItemRefused(found)),
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(TransactionKeyedBatchSendReason::BatchItemRefused(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
                 .map(TransactionKeyedBatchSendReason::CallerTransactionFailed)
@@ -7590,7 +8147,11 @@ pub enum TransactionStartReason {
     DeployError(DeployError<TxStartDeploy>),
 }
 
-reason_set!(TransactionStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionStartReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7620,7 +8181,11 @@ pub enum TransactionKeyedStartReason {
     DeployError(DeployError<TxStartKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedStartReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionKeyedStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7651,12 +8216,19 @@ pub enum TransactionBatchStartReason {
     DeployError(DeployError<TxStartBatchDeploy>),
 }
 
-reason_set!(TransactionBatchStartReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionBatchStartReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionBatchStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRefused(found) => Ok(TransactionBatchStartReason::BatchItemRefused(found)),
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(TransactionBatchStartReason::BatchItemRefused(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
                 .map(TransactionBatchStartReason::CallerTransactionFailed)
@@ -7682,7 +8254,11 @@ pub enum TransactionSignalReason {
     DeployError(DeployError<TxSignalDeploy>),
 }
 
-reason_set!(TransactionSignalReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionSignalReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionSignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7712,7 +8288,11 @@ pub enum TransactionSignalOrStartReason {
     DeployError(DeployError<TxSignalOrStartDeploy>),
 }
 
-reason_set!(TransactionSignalOrStartReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionSignalOrStartReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionSignalOrStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7748,17 +8328,37 @@ pub enum TransactionTaskRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionTaskRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionTaskRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionTaskRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(TransactionTaskRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(TransactionTaskRerunReason::RerunRefusedSourceNotEnded(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
+                TransactionTaskRerunReason::RerunRefusedSourceCompleted(found),
+            ),
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
+                TransactionTaskRerunReason::RerunRefusedSourceNotEnded(found),
+            ),
             AnyRefusal::RunNotFound(found) => Ok(TransactionTaskRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(TransactionTaskRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(TransactionTaskRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(TransactionTaskRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(TransactionTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TransactionTaskRerunReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(TransactionTaskRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
                 .map(TransactionTaskRerunReason::CallerTransactionFailed)
@@ -7791,18 +8391,43 @@ pub enum TransactionWorkflowRerunReason {
     DeployError(DeployError<TxRerunDeploy>),
 }
 
-reason_set!(TransactionWorkflowRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionWorkflowRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionWorkflowRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(TransactionWorkflowRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(TransactionWorkflowRerunReason::RerunRefusedSourceNotEnded(found)),
-            AnyRefusal::RerunSourceIsChild(found) => Ok(TransactionWorkflowRerunReason::RerunSourceIsChild(found)),
-            AnyRefusal::RunNotFound(found) => Ok(TransactionWorkflowRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(TransactionWorkflowRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(TransactionWorkflowRerunReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(TransactionWorkflowRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
+                TransactionWorkflowRerunReason::RerunRefusedSourceCompleted(found),
+            ),
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
+                TransactionWorkflowRerunReason::RerunRefusedSourceNotEnded(found),
+            ),
+            AnyRefusal::RerunSourceIsChild(found) => {
+                Ok(TransactionWorkflowRerunReason::RerunSourceIsChild(found))
+            }
+            AnyRefusal::RunNotFound(found) => {
+                Ok(TransactionWorkflowRerunReason::RunNotFound(found))
+            }
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(TransactionWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                TransactionWorkflowRerunReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => Ok(
+                TransactionWorkflowRerunReason::RunOfAnotherDefinition(found),
+            ),
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
                 .map(TransactionWorkflowRerunReason::CallerTransactionFailed)
@@ -7828,7 +8453,11 @@ pub enum TransactionKeyedRerunReason {
     DeployError(DeployError<TxRerunKeyedDeploy>),
 }
 
-reason_set!(TransactionKeyedRerunReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(TransactionKeyedRerunReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for TransactionKeyedRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7858,7 +8487,11 @@ pub enum OutboxCallReason {
     DeployError(DeployError<OutboxCallDeploy>),
 }
 
-reason_set!(OutboxCallReason { CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(OutboxCallReason {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for OutboxCallReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7889,7 +8522,12 @@ pub enum OutboxBatchReason {
     DeployError(DeployError<OutboxCallDeploy>),
 }
 
-reason_set!(OutboxBatchReason { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError });
+reason_set!(OutboxBatchReason {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError
+});
 
 impl FromAnyRefusal for OutboxBatchReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7920,7 +8558,11 @@ pub enum CallAnswerReadReason {
     TransientError(TransientError<CallAnswerTransient>),
 }
 
-reason_set!(CallAnswerReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(CallAnswerReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for CallAnswerReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -7954,15 +8596,29 @@ pub enum ReadReason {
     TransientError(TransientError<ReadStateTransient>),
 }
 
-reason_set!(ReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(ReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(ReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ReadReason::InvalidCall)
@@ -7990,14 +8646,24 @@ pub enum WorkflowRunReadReason {
     TransientError(TransientError<ReadByIdTransient>),
 }
 
-reason_set!(WorkflowRunReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, DeployError, TransientError });
+reason_set!(WorkflowRunReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for WorkflowRunReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowRunReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(WorkflowRunReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(WorkflowRunReadReason::RunNotFoundMayStillCommit(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(WorkflowRunReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(WorkflowRunReadReason::RunNotFoundMayStillCommit(found))
+            }
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(WorkflowRunReadReason::DeployError)
@@ -8024,15 +8690,30 @@ pub enum ValueReadReason {
     TransientError(TransientError<ReadValueTransient>),
 }
 
-reason_set!(ValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(ValueReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ValueReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(ValueReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ValueReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ValueReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ValueReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ValueReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ValueReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ValueReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(ValueReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8064,15 +8745,30 @@ pub enum PublishedReadReason {
     TransientError(TransientError<ReadPublishedTransient>),
 }
 
-reason_set!(PublishedReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(PublishedReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for PublishedReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(PublishedReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(PublishedReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(PublishedReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(PublishedReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(PublishedReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(PublishedReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(PublishedReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(PublishedReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8103,15 +8799,29 @@ pub enum PageReadReason {
     TransientError(TransientError<ReadPagesTransient>),
 }
 
-reason_set!(PageReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(PageReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for PageReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(PageReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(PageReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(PageReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(PageReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(PageReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(PageReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(PageReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(PageReadReason::InvalidCall)
@@ -8142,16 +8852,33 @@ pub enum GraphStepsReadReason {
     TransientError(TransientError<ReadPagesTransient>),
 }
 
-reason_set!(GraphStepsReadReason { GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(GraphStepsReadReason {
+    GraphNotBuiltYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for GraphStepsReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::GraphNotBuiltYet(found) => Ok(GraphStepsReadReason::GraphNotBuiltYet(found)),
+            AnyRefusal::GraphNotBuiltYet(found) => {
+                Ok(GraphStepsReadReason::GraphNotBuiltYet(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(GraphStepsReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(GraphStepsReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(GraphStepsReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(GraphStepsReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(GraphStepsReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(GraphStepsReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(GraphStepsReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(GraphStepsReadReason::InvalidCall)
@@ -8183,16 +8910,34 @@ pub enum DurableStepReadReason {
     TransientError(TransientError<ReadStepTransient>),
 }
 
-reason_set!(DurableStepReadReason { StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(DurableStepReadReason {
+    StepNotRecordedYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for DurableStepReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::StepNotRecordedYet(found) => Ok(DurableStepReadReason::StepNotRecordedYet(found)),
+            AnyRefusal::StepNotRecordedYet(found) => {
+                Ok(DurableStepReadReason::StepNotRecordedYet(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(DurableStepReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(DurableStepReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(DurableStepReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(DurableStepReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(DurableStepReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(DurableStepReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(DurableStepReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(DurableStepReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8226,7 +8971,18 @@ pub enum GraphStepReadReason {
     TransientError(TransientError<ReadStepTransient>),
 }
 
-reason_set!(GraphStepReadReason { StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(GraphStepReadReason {
+    StepNotInGraph,
+    GraphNotBuiltYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for GraphStepReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -8234,9 +8990,15 @@ impl FromAnyRefusal for GraphStepReadReason {
             AnyRefusal::StepNotInGraph(found) => Ok(GraphStepReadReason::StepNotInGraph(found)),
             AnyRefusal::GraphNotBuiltYet(found) => Ok(GraphStepReadReason::GraphNotBuiltYet(found)),
             AnyRefusal::RunNotFound(found) => Ok(GraphStepReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(GraphStepReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(GraphStepReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(GraphStepReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(GraphStepReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(GraphStepReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(GraphStepReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(GraphStepReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8268,16 +9030,33 @@ pub enum DurableStepEndHooksReadReason {
     TransientError(TransientError<ReadEndHooksTransient>),
 }
 
-reason_set!(DurableStepEndHooksReadReason { StepNotRecordedYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(DurableStepEndHooksReadReason {
+    StepNotRecordedYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for DurableStepEndHooksReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::StepNotRecordedYet(found) => Ok(DurableStepEndHooksReadReason::StepNotRecordedYet(found)),
+            AnyRefusal::StepNotRecordedYet(found) => {
+                Ok(DurableStepEndHooksReadReason::StepNotRecordedYet(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(DurableStepEndHooksReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(DurableStepEndHooksReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(DurableStepEndHooksReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(DurableStepEndHooksReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(DurableStepEndHooksReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                DurableStepEndHooksReadReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(DurableStepEndHooksReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(DurableStepEndHooksReadReason::InvalidCall)
@@ -8309,17 +9088,37 @@ pub enum GraphStepEndHooksReadReason {
     TransientError(TransientError<ReadEndHooksTransient>),
 }
 
-reason_set!(GraphStepEndHooksReadReason { StepNotInGraph, GraphNotBuiltYet, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(GraphStepEndHooksReadReason {
+    StepNotInGraph,
+    GraphNotBuiltYet,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for GraphStepEndHooksReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::StepNotInGraph(found) => Ok(GraphStepEndHooksReadReason::StepNotInGraph(found)),
-            AnyRefusal::GraphNotBuiltYet(found) => Ok(GraphStepEndHooksReadReason::GraphNotBuiltYet(found)),
+            AnyRefusal::StepNotInGraph(found) => {
+                Ok(GraphStepEndHooksReadReason::StepNotInGraph(found))
+            }
+            AnyRefusal::GraphNotBuiltYet(found) => {
+                Ok(GraphStepEndHooksReadReason::GraphNotBuiltYet(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(GraphStepEndHooksReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(GraphStepEndHooksReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(GraphStepEndHooksReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(GraphStepEndHooksReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(GraphStepEndHooksReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                GraphStepEndHooksReadReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(GraphStepEndHooksReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(GraphStepEndHooksReadReason::InvalidCall)
@@ -8345,7 +9144,11 @@ pub enum ListRunsReason {
     TransientError(TransientError<ListRunsTransient>),
 }
 
-reason_set!(ListRunsReason { InvalidCall, DeployError, TransientError });
+reason_set!(ListRunsReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ListRunsReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -8375,7 +9178,11 @@ pub enum TaskRunEndReason {
     DeadlinePassed(DeadlinePassed<TaskRunEndDeadline>),
 }
 
-reason_set!(TaskRunEndReason { SystemFailure, Cancelled, DeadlinePassed });
+reason_set!(TaskRunEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed
+});
 
 end_reason_wire! { TaskRunEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
@@ -8392,15 +9199,30 @@ pub enum WaitReadReason {
     TransientError(TransientError<WaitRunTransient>),
 }
 
-reason_set!(WaitReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(WaitReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for WaitReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(WaitReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(WaitReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(WaitReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(WaitReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(WaitReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(WaitReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(WaitReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(WaitReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8427,7 +9249,11 @@ pub enum DurableRunEndReason {
     DeadlinePassed(DeadlinePassed<WorkflowRunEndDeadline>),
 }
 
-reason_set!(DurableRunEndReason { SystemFailure, Cancelled, DeadlinePassed });
+reason_set!(DurableRunEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed
+});
 
 end_reason_wire! { DurableRunEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
@@ -8440,7 +9266,12 @@ pub enum GraphRunEndReason {
     EndJoinNotMet(EndJoinNotMet),
 }
 
-reason_set!(GraphRunEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet });
+reason_set!(GraphRunEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed,
+    EndJoinNotMet
+});
 
 end_reason_wire! { GraphRunEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet } }
 
@@ -8456,15 +9287,29 @@ pub enum StateWaitReason {
     TransientError(TransientError<WaitChangeTransient>),
 }
 
-reason_set!(StateWaitReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(StateWaitReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for StateWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(StateWaitReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(StateWaitReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(StateWaitReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(StateWaitReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(StateWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(StateWaitReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(StateWaitReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(StateWaitReason::InvalidCall)
@@ -8495,16 +9340,33 @@ pub enum StateWaitAfterReason {
     TransientError(TransientError<WaitChangeTransient>),
 }
 
-reason_set!(StateWaitAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(StateWaitAfterReason {
+    TokenOfAnotherRun,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for StateWaitAfterReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::TokenOfAnotherRun(found) => Ok(StateWaitAfterReason::TokenOfAnotherRun(found)),
+            AnyRefusal::TokenOfAnotherRun(found) => {
+                Ok(StateWaitAfterReason::TokenOfAnotherRun(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(StateWaitAfterReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(StateWaitAfterReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(StateWaitAfterReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(StateWaitAfterReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(StateWaitAfterReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(StateWaitAfterReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(StateWaitAfterReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(StateWaitAfterReason::InvalidCall)
@@ -8532,12 +9394,20 @@ pub enum ReplyWaitReason {
     TransientError(TransientError<WaitReplyTransient>),
 }
 
-reason_set!(ReplyWaitReason { RunDroppedByRetention, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(ReplyWaitReason {
+    RunDroppedByRetention,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ReplyWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ReplyWaitReason::RunDroppedByRetention(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ReplyWaitReason::RunDroppedByRetention(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(ReplyWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8569,15 +9439,30 @@ pub enum PublishedWaitReason {
     TransientError(TransientError<WaitPublishedTransient>),
 }
 
-reason_set!(PublishedWaitReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(PublishedWaitReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for PublishedWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(PublishedWaitReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(PublishedWaitReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(PublishedWaitReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(PublishedWaitReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(PublishedWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(PublishedWaitReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(PublishedWaitReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(PublishedWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8610,16 +9495,34 @@ pub enum PublishedWaitAfterReason {
     TransientError(TransientError<WaitPublishedTransient>),
 }
 
-reason_set!(PublishedWaitAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(PublishedWaitAfterReason {
+    TokenOfAnotherRun,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for PublishedWaitAfterReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::TokenOfAnotherRun(found) => Ok(PublishedWaitAfterReason::TokenOfAnotherRun(found)),
+            AnyRefusal::TokenOfAnotherRun(found) => {
+                Ok(PublishedWaitAfterReason::TokenOfAnotherRun(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(PublishedWaitAfterReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(PublishedWaitAfterReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(PublishedWaitAfterReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(PublishedWaitAfterReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(PublishedWaitAfterReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(PublishedWaitAfterReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(PublishedWaitAfterReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(PublishedWaitAfterReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8651,15 +9554,30 @@ pub enum OutputWaitReason {
     TransientError(TransientError<WaitOutputTransient>),
 }
 
-reason_set!(OutputWaitReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(OutputWaitReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for OutputWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(OutputWaitReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(OutputWaitReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(OutputWaitReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(OutputWaitReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(OutputWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(OutputWaitReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(OutputWaitReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(OutputWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -8693,18 +9611,39 @@ pub enum TaskCancelReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(TaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(TaskCancelReason {
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for TaskCancelReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CancelRefusedTaskRunning(found) => Ok(TaskCancelReason::CancelRefusedTaskRunning(found)),
-            AnyRefusal::TaskRunIsStepOfWorkflowRun(found) => Ok(TaskCancelReason::TaskRunIsStepOfWorkflowRun(found)),
+            AnyRefusal::CancelRefusedTaskRunning(found) => {
+                Ok(TaskCancelReason::CancelRefusedTaskRunning(found))
+            }
+            AnyRefusal::TaskRunIsStepOfWorkflowRun(found) => {
+                Ok(TaskCancelReason::TaskRunIsStepOfWorkflowRun(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(TaskCancelReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(TaskCancelReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(TaskCancelReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(TaskCancelReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(TaskCancelReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(TaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(TaskCancelReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(TaskCancelReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(TaskCancelReason::InvalidCall)
@@ -8738,19 +9677,45 @@ pub enum NoWaitTaskCancelReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(NoWaitTaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitTaskCancelReason {
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for NoWaitTaskCancelReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CancelRefusedTaskRunning(found) => Ok(NoWaitTaskCancelReason::CancelRefusedTaskRunning(found)),
-            AnyRefusal::TaskRunIsStepOfWorkflowRun(found) => Ok(NoWaitTaskCancelReason::TaskRunIsStepOfWorkflowRun(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(NoWaitTaskCancelReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitTaskCancelReason::RunAlreadyEnded(found)),
+            AnyRefusal::CancelRefusedTaskRunning(found) => {
+                Ok(NoWaitTaskCancelReason::CancelRefusedTaskRunning(found))
+            }
+            AnyRefusal::TaskRunIsStepOfWorkflowRun(found) => {
+                Ok(NoWaitTaskCancelReason::TaskRunIsStepOfWorkflowRun(found))
+            }
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(NoWaitTaskCancelReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(NoWaitTaskCancelReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(NoWaitTaskCancelReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(NoWaitTaskCancelReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(NoWaitTaskCancelReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(NoWaitTaskCancelReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitTaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(NoWaitTaskCancelReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitTaskCancelReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(NoWaitTaskCancelReason::InvalidCall)
@@ -8782,19 +9747,43 @@ pub enum RecordedTaskCancelReason {
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
 }
 
-reason_set!(RecordedTaskCancelReason { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedTaskCancelReason {
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedTaskCancelReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CancelRefusedTaskRunning(found) => Ok(RecordedTaskCancelReason::CancelRefusedTaskRunning(found)),
-            AnyRefusal::TaskRunIsStepOfWorkflowRun(found) => Ok(RecordedTaskCancelReason::TaskRunIsStepOfWorkflowRun(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(RecordedTaskCancelReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(RecordedTaskCancelReason::RunAlreadyEnded(found)),
+            AnyRefusal::CancelRefusedTaskRunning(found) => {
+                Ok(RecordedTaskCancelReason::CancelRefusedTaskRunning(found))
+            }
+            AnyRefusal::TaskRunIsStepOfWorkflowRun(found) => {
+                Ok(RecordedTaskCancelReason::TaskRunIsStepOfWorkflowRun(found))
+            }
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(RecordedTaskCancelReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(RecordedTaskCancelReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(RecordedTaskCancelReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedTaskCancelReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedTaskCancelReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedTaskCancelReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedTaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedTaskCancelReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedTaskCancelReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedTaskCancelReason::InvalidCall)
@@ -8818,17 +9807,35 @@ pub enum WorkflowCommandReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(WorkflowCommandReason { CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(WorkflowCommandReason {
+    CommandNotAllowedInState,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for WorkflowCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(WorkflowCommandReason::CommandNotAllowedInState(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(WorkflowCommandReason::CommandNotAllowedInState(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(WorkflowCommandReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(WorkflowCommandReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(WorkflowCommandReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(WorkflowCommandReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(WorkflowCommandReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(WorkflowCommandReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(WorkflowCommandReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(WorkflowCommandReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(WorkflowCommandReason::InvalidCall)
@@ -8861,18 +9868,41 @@ pub enum NoWaitWorkflowCommandReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(NoWaitWorkflowCommandReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitWorkflowCommandReason {
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for NoWaitWorkflowCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(NoWaitWorkflowCommandReason::CommandNotAllowedInState(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(NoWaitWorkflowCommandReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitWorkflowCommandReason::RunAlreadyEnded(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(NoWaitWorkflowCommandReason::CommandNotAllowedInState(found))
+            }
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(NoWaitWorkflowCommandReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(NoWaitWorkflowCommandReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(NoWaitWorkflowCommandReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(NoWaitWorkflowCommandReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(NoWaitWorkflowCommandReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(NoWaitWorkflowCommandReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitWorkflowCommandReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                NoWaitWorkflowCommandReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitWorkflowCommandReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(NoWaitWorkflowCommandReason::InvalidCall)
@@ -8903,18 +9933,39 @@ pub enum RecordedWorkflowCommandReason {
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
 }
 
-reason_set!(RecordedWorkflowCommandReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedWorkflowCommandReason {
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedWorkflowCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(RecordedWorkflowCommandReason::CommandNotAllowedInState(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(RecordedWorkflowCommandReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(RecordedWorkflowCommandReason::RunAlreadyEnded(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => Ok(
+                RecordedWorkflowCommandReason::CommandNotAllowedInState(found),
+            ),
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(RecordedWorkflowCommandReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(RecordedWorkflowCommandReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(RecordedWorkflowCommandReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedWorkflowCommandReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedWorkflowCommandReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedWorkflowCommandReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedWorkflowCommandReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                RecordedWorkflowCommandReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedWorkflowCommandReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedWorkflowCommandReason::InvalidCall)
@@ -8940,19 +9991,41 @@ pub enum UnblockReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(UnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(UnblockReason {
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for UnblockReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(UnblockReason::CommandNotAllowedInState(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(UnblockReason::CommandNotAllowedInState(found))
+            }
             AnyRefusal::NotQuarantined(found) => Ok(UnblockReason::NotQuarantined(found)),
-            AnyRefusal::QuarantineNotCurrent(found) => Ok(UnblockReason::QuarantineNotCurrent(found)),
+            AnyRefusal::QuarantineNotCurrent(found) => {
+                Ok(UnblockReason::QuarantineNotCurrent(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(UnblockReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(UnblockReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(UnblockReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(UnblockReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(UnblockReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(UnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(UnblockReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(UnblockReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(UnblockReason::InvalidCall)
@@ -8987,20 +10060,43 @@ pub enum NoWaitUnblockReason {
     TransientError(TransientError<CommandTransient>),
 }
 
-reason_set!(NoWaitUnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitUnblockReason {
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for NoWaitUnblockReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(NoWaitUnblockReason::CommandNotAllowedInState(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(NoWaitUnblockReason::CommandNotAllowedInState(found))
+            }
             AnyRefusal::NotQuarantined(found) => Ok(NoWaitUnblockReason::NotQuarantined(found)),
-            AnyRefusal::QuarantineNotCurrent(found) => Ok(NoWaitUnblockReason::QuarantineNotCurrent(found)),
+            AnyRefusal::QuarantineNotCurrent(found) => {
+                Ok(NoWaitUnblockReason::QuarantineNotCurrent(found))
+            }
             AnyRefusal::CommandOnOwnRun(found) => Ok(NoWaitUnblockReason::CommandOnOwnRun(found)),
             AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitUnblockReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(NoWaitUnblockReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(NoWaitUnblockReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(NoWaitUnblockReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(NoWaitUnblockReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitUnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(NoWaitUnblockReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitUnblockReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(NoWaitUnblockReason::InvalidCall)
@@ -9033,20 +10129,41 @@ pub enum RecordedUnblockReason {
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
 }
 
-reason_set!(RecordedUnblockReason { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedUnblockReason {
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedUnblockReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(RecordedUnblockReason::CommandNotAllowedInState(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(RecordedUnblockReason::CommandNotAllowedInState(found))
+            }
             AnyRefusal::NotQuarantined(found) => Ok(RecordedUnblockReason::NotQuarantined(found)),
-            AnyRefusal::QuarantineNotCurrent(found) => Ok(RecordedUnblockReason::QuarantineNotCurrent(found)),
+            AnyRefusal::QuarantineNotCurrent(found) => {
+                Ok(RecordedUnblockReason::QuarantineNotCurrent(found))
+            }
             AnyRefusal::CommandOnOwnRun(found) => Ok(RecordedUnblockReason::CommandOnOwnRun(found)),
             AnyRefusal::RunAlreadyEnded(found) => Ok(RecordedUnblockReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(RecordedUnblockReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedUnblockReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedUnblockReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedUnblockReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedUnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedUnblockReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedUnblockReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedUnblockReason::InvalidCall)
@@ -9070,17 +10187,35 @@ pub enum RequestEndReason {
     TransientError(TransientError<CommandRequestEndTransient>),
 }
 
-reason_set!(RequestEndReason { CommandNotAllowedInState, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(RequestEndReason {
+    CommandNotAllowedInState,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RequestEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(RequestEndReason::CommandNotAllowedInState(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(RequestEndReason::CommandNotAllowedInState(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(RequestEndReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(RequestEndReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RequestEndReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RequestEndReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RequestEndReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RequestEndReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RequestEndReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RequestEndReason::InvalidCall)
@@ -9113,18 +10248,41 @@ pub enum NoWaitRequestEndReason {
     TransientError(TransientError<CommandRequestEndTransient>),
 }
 
-reason_set!(NoWaitRequestEndReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitRequestEndReason {
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for NoWaitRequestEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(NoWaitRequestEndReason::CommandNotAllowedInState(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(NoWaitRequestEndReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitRequestEndReason::RunAlreadyEnded(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(NoWaitRequestEndReason::CommandNotAllowedInState(found))
+            }
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(NoWaitRequestEndReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(NoWaitRequestEndReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(NoWaitRequestEndReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(NoWaitRequestEndReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(NoWaitRequestEndReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(NoWaitRequestEndReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitRequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(NoWaitRequestEndReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitRequestEndReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(NoWaitRequestEndReason::InvalidCall)
@@ -9155,18 +10313,39 @@ pub enum RecordedRequestEndReason {
     InvalidCall(InvalidCall<RecordedRequestEndInvalid>),
 }
 
-reason_set!(RecordedRequestEndReason { CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedRequestEndReason {
+    CommandNotAllowedInState,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedRequestEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(RecordedRequestEndReason::CommandNotAllowedInState(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(RecordedRequestEndReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(RecordedRequestEndReason::RunAlreadyEnded(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(RecordedRequestEndReason::CommandNotAllowedInState(found))
+            }
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(RecordedRequestEndReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(RecordedRequestEndReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(RecordedRequestEndReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedRequestEndReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedRequestEndReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedRequestEndReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedRequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedRequestEndReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedRequestEndReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedRequestEndReason::InvalidCall)
@@ -9192,19 +10371,43 @@ pub enum VersionMoveReason {
     TransientError(TransientError<CommandMoveVersionTransient>),
 }
 
-reason_set!(VersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(VersionMoveReason {
+    CommandNotAllowedInState,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for VersionMoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(VersionMoveReason::CommandNotAllowedInState(found)),
-            AnyRefusal::VersionMoveChangesRunLimit(found) => Ok(VersionMoveReason::VersionMoveChangesRunLimit(found)),
-            AnyRefusal::VersionMoveDropsBufferedSignal(found) => Ok(VersionMoveReason::VersionMoveDropsBufferedSignal(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(VersionMoveReason::CommandNotAllowedInState(found))
+            }
+            AnyRefusal::VersionMoveChangesRunLimit(found) => {
+                Ok(VersionMoveReason::VersionMoveChangesRunLimit(found))
+            }
+            AnyRefusal::VersionMoveDropsBufferedSignal(found) => {
+                Ok(VersionMoveReason::VersionMoveDropsBufferedSignal(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(VersionMoveReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(VersionMoveReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(VersionMoveReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(VersionMoveReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(VersionMoveReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(VersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(VersionMoveReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(VersionMoveReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(VersionMoveReason::InvalidCall)
@@ -9239,20 +10442,49 @@ pub enum NoWaitVersionMoveReason {
     TransientError(TransientError<CommandMoveVersionTransient>),
 }
 
-reason_set!(NoWaitVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
+reason_set!(NoWaitVersionMoveReason {
+    CommandNotAllowedInState,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for NoWaitVersionMoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(NoWaitVersionMoveReason::CommandNotAllowedInState(found)),
-            AnyRefusal::VersionMoveChangesRunLimit(found) => Ok(NoWaitVersionMoveReason::VersionMoveChangesRunLimit(found)),
-            AnyRefusal::VersionMoveDropsBufferedSignal(found) => Ok(NoWaitVersionMoveReason::VersionMoveDropsBufferedSignal(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(NoWaitVersionMoveReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitVersionMoveReason::RunAlreadyEnded(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(NoWaitVersionMoveReason::CommandNotAllowedInState(found))
+            }
+            AnyRefusal::VersionMoveChangesRunLimit(found) => {
+                Ok(NoWaitVersionMoveReason::VersionMoveChangesRunLimit(found))
+            }
+            AnyRefusal::VersionMoveDropsBufferedSignal(found) => Ok(
+                NoWaitVersionMoveReason::VersionMoveDropsBufferedSignal(found),
+            ),
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(NoWaitVersionMoveReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(NoWaitVersionMoveReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(NoWaitVersionMoveReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(NoWaitVersionMoveReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(NoWaitVersionMoveReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(NoWaitVersionMoveReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitVersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(NoWaitVersionMoveReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitVersionMoveReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(NoWaitVersionMoveReason::InvalidCall)
@@ -9285,20 +10517,47 @@ pub enum RecordedVersionMoveReason {
     InvalidCall(InvalidCall<RecordedMoveVersionInvalid>),
 }
 
-reason_set!(RecordedVersionMoveReason { CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedVersionMoveReason {
+    CommandNotAllowedInState,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    CommandOnOwnRun,
+    RunAlreadyEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedVersionMoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::CommandNotAllowedInState(found) => Ok(RecordedVersionMoveReason::CommandNotAllowedInState(found)),
-            AnyRefusal::VersionMoveChangesRunLimit(found) => Ok(RecordedVersionMoveReason::VersionMoveChangesRunLimit(found)),
-            AnyRefusal::VersionMoveDropsBufferedSignal(found) => Ok(RecordedVersionMoveReason::VersionMoveDropsBufferedSignal(found)),
-            AnyRefusal::CommandOnOwnRun(found) => Ok(RecordedVersionMoveReason::CommandOnOwnRun(found)),
-            AnyRefusal::RunAlreadyEnded(found) => Ok(RecordedVersionMoveReason::RunAlreadyEnded(found)),
+            AnyRefusal::CommandNotAllowedInState(found) => {
+                Ok(RecordedVersionMoveReason::CommandNotAllowedInState(found))
+            }
+            AnyRefusal::VersionMoveChangesRunLimit(found) => {
+                Ok(RecordedVersionMoveReason::VersionMoveChangesRunLimit(found))
+            }
+            AnyRefusal::VersionMoveDropsBufferedSignal(found) => Ok(
+                RecordedVersionMoveReason::VersionMoveDropsBufferedSignal(found),
+            ),
+            AnyRefusal::CommandOnOwnRun(found) => {
+                Ok(RecordedVersionMoveReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(RecordedVersionMoveReason::RunAlreadyEnded(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(RecordedVersionMoveReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedVersionMoveReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedVersionMoveReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedVersionMoveReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedVersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedVersionMoveReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedVersionMoveReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedVersionMoveReason::InvalidCall)
@@ -9316,7 +10575,11 @@ pub enum ScheduleCreateReason {
     TransientError(TransientError<ScheduleCreateTransient>),
 }
 
-reason_set!(ScheduleCreateReason { InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleCreateReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ScheduleCreateReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9348,13 +10611,23 @@ pub enum ScheduleChangeReason {
     TransientError(TransientError<ScheduleChangeTransient>),
 }
 
-reason_set!(ScheduleChangeReason { ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleChangeReason {
+    ScheduleOwnedByCode,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ScheduleChangeReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::ScheduleOwnedByCode(found) => Ok(ScheduleChangeReason::ScheduleOwnedByCode(found)),
-            AnyRefusal::ScheduleWasRemoved(found) => Ok(ScheduleChangeReason::ScheduleWasRemoved(found)),
+            AnyRefusal::ScheduleOwnedByCode(found) => {
+                Ok(ScheduleChangeReason::ScheduleOwnedByCode(found))
+            }
+            AnyRefusal::ScheduleWasRemoved(found) => {
+                Ok(ScheduleChangeReason::ScheduleWasRemoved(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ScheduleChangeReason::InvalidCall)
@@ -9382,13 +10655,23 @@ pub enum ScheduleRemoveReason {
     TransientError(TransientError<ScheduleCommandTransient>),
 }
 
-reason_set!(ScheduleRemoveReason { ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleRemoveReason {
+    ScheduleOwnedByCode,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ScheduleRemoveReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::ScheduleOwnedByCode(found) => Ok(ScheduleRemoveReason::ScheduleOwnedByCode(found)),
-            AnyRefusal::ScheduleWasRemoved(found) => Ok(ScheduleRemoveReason::ScheduleWasRemoved(found)),
+            AnyRefusal::ScheduleOwnedByCode(found) => {
+                Ok(ScheduleRemoveReason::ScheduleOwnedByCode(found))
+            }
+            AnyRefusal::ScheduleWasRemoved(found) => {
+                Ok(ScheduleRemoveReason::ScheduleWasRemoved(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ScheduleRemoveReason::InvalidCall)
@@ -9415,12 +10698,19 @@ pub enum SchedulePauseReason {
     TransientError(TransientError<ScheduleCommandTransient>),
 }
 
-reason_set!(SchedulePauseReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(SchedulePauseReason {
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for SchedulePauseReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::ScheduleWasRemoved(found) => Ok(SchedulePauseReason::ScheduleWasRemoved(found)),
+            AnyRefusal::ScheduleWasRemoved(found) => {
+                Ok(SchedulePauseReason::ScheduleWasRemoved(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(SchedulePauseReason::InvalidCall)
@@ -9450,15 +10740,27 @@ pub enum ScheduleFireReason {
     TransientError(TransientError<ScheduleFireTransient>),
 }
 
-reason_set!(ScheduleFireReason { FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleFireReason {
+    FireTimeTakenByAnotherRun,
+    RunLimitFull,
+    IdRangeClosed,
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ScheduleFireReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::FireTimeTakenByAnotherRun(found) => Ok(ScheduleFireReason::FireTimeTakenByAnotherRun(found)),
+            AnyRefusal::FireTimeTakenByAnotherRun(found) => {
+                Ok(ScheduleFireReason::FireTimeTakenByAnotherRun(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(ScheduleFireReason::RunLimitFull(found)),
             AnyRefusal::IdRangeClosed(found) => Ok(ScheduleFireReason::IdRangeClosed(found)),
-            AnyRefusal::ScheduleWasRemoved(found) => Ok(ScheduleFireReason::ScheduleWasRemoved(found)),
+            AnyRefusal::ScheduleWasRemoved(found) => {
+                Ok(ScheduleFireReason::ScheduleWasRemoved(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ScheduleFireReason::InvalidCall)
@@ -9485,12 +10787,19 @@ pub enum ScheduleReadReason {
     TransientError(TransientError<ScheduleReadTransient>),
 }
 
-reason_set!(ScheduleReadReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleReadReason {
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ScheduleReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::ScheduleWasRemoved(found) => Ok(ScheduleReadReason::ScheduleWasRemoved(found)),
+            AnyRefusal::ScheduleWasRemoved(found) => {
+                Ok(ScheduleReadReason::ScheduleWasRemoved(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ScheduleReadReason::InvalidCall)
@@ -9517,12 +10826,19 @@ pub enum ScheduleFiresReadReason {
     TransientError(TransientError<ScheduleFiresTransient>),
 }
 
-reason_set!(ScheduleFiresReadReason { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
+reason_set!(ScheduleFiresReadReason {
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ScheduleFiresReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::ScheduleWasRemoved(found) => Ok(ScheduleFiresReadReason::ScheduleWasRemoved(found)),
+            AnyRefusal::ScheduleWasRemoved(found) => {
+                Ok(ScheduleFiresReadReason::ScheduleWasRemoved(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ScheduleFiresReadReason::InvalidCall)
@@ -9548,7 +10864,11 @@ pub enum QueueReadReason {
     TransientError(TransientError<QueueReadTransient>),
 }
 
-reason_set!(QueueReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(QueueReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for QueueReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9578,7 +10898,11 @@ pub enum QueueCommandReason {
     TransientError(TransientError<QueueCommandTransient>),
 }
 
-reason_set!(QueueCommandReason { InvalidCall, DeployError, TransientError });
+reason_set!(QueueCommandReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for QueueCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9608,7 +10932,11 @@ pub enum LimitCommandReason {
     TransientError(TransientError<LimitCommandTransient>),
 }
 
-reason_set!(LimitCommandReason { InvalidCall, DeployError, TransientError });
+reason_set!(LimitCommandReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for LimitCommandReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9638,7 +10966,11 @@ pub enum LimitReadReason {
     TransientError(TransientError<LimitReadTransient>),
 }
 
-reason_set!(LimitReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(LimitReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for LimitReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9668,7 +11000,11 @@ pub enum LimitRunsReadReason {
     TransientError(TransientError<LimitListTransient>),
 }
 
-reason_set!(LimitRunsReadReason { InvalidCall, DeployError, TransientError });
+reason_set!(LimitRunsReadReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for LimitRunsReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9698,7 +11034,11 @@ pub enum FeedRegisterReason {
     TransientError(TransientError<FeedRegisterTransient>),
 }
 
-reason_set!(FeedRegisterReason { InvalidCall, DeployError, TransientError });
+reason_set!(FeedRegisterReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for FeedRegisterReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9728,7 +11068,11 @@ pub enum FeedUnregisterReason {
     TransientError(TransientError<FeedUnregisterTransient>),
 }
 
-reason_set!(FeedUnregisterReason { InvalidCall, DeployError, TransientError });
+reason_set!(FeedUnregisterReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for FeedUnregisterReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9761,14 +11105,25 @@ pub enum FeedReadReason {
     TransientError(TransientError<FeedReadTransient>),
 }
 
-reason_set!(FeedReadReason { FeedGap, FeedReaderNotRegistered, FeedPositionAheadOfReader, InvalidCall, DeployError, TransientError });
+reason_set!(FeedReadReason {
+    FeedGap,
+    FeedReaderNotRegistered,
+    FeedPositionAheadOfReader,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for FeedReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::FeedGap(found) => Ok(FeedReadReason::FeedGap(found)),
-            AnyRefusal::FeedReaderNotRegistered(found) => Ok(FeedReadReason::FeedReaderNotRegistered(found)),
-            AnyRefusal::FeedPositionAheadOfReader(found) => Ok(FeedReadReason::FeedPositionAheadOfReader(found)),
+            AnyRefusal::FeedReaderNotRegistered(found) => {
+                Ok(FeedReadReason::FeedReaderNotRegistered(found))
+            }
+            AnyRefusal::FeedPositionAheadOfReader(found) => {
+                Ok(FeedReadReason::FeedPositionAheadOfReader(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(FeedReadReason::InvalidCall)
@@ -9793,7 +11148,10 @@ pub enum OpsReadReason {
     TransientError(TransientError<OpsReadTransient>),
 }
 
-reason_set!(OpsReadReason { DeployError, TransientError });
+reason_set!(OpsReadReason {
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for OpsReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9821,13 +11179,21 @@ pub enum DrainReason {
     TransientError(TransientError<OpsDrainTransient>),
 }
 
-reason_set!(DrainReason { WorkerNotFound, WorkerAlreadyDeclaredDead, InvalidCall, DeployError, TransientError });
+reason_set!(DrainReason {
+    WorkerNotFound,
+    WorkerAlreadyDeclaredDead,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for DrainReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::WorkerNotFound(found) => Ok(DrainReason::WorkerNotFound(found)),
-            AnyRefusal::WorkerAlreadyDeclaredDead(found) => Ok(DrainReason::WorkerAlreadyDeclaredDead(found)),
+            AnyRefusal::WorkerAlreadyDeclaredDead(found) => {
+                Ok(DrainReason::WorkerAlreadyDeclaredDead(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(DrainReason::InvalidCall)
@@ -9853,7 +11219,11 @@ pub enum RegisteredWorkflowReason {
     TransientError(TransientError<OpsRegisteredWorkflowTransient>),
 }
 
-reason_set!(RegisteredWorkflowReason { InvalidCall, DeployError, TransientError });
+reason_set!(RegisteredWorkflowReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RegisteredWorkflowReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9883,7 +11253,11 @@ pub enum ReplayTestReason {
     TransientError(TransientError<ReplayTestTransient>),
 }
 
-reason_set!(ReplayTestReason { InvalidCall, DeployError, TransientError });
+reason_set!(ReplayTestReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ReplayTestReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9914,7 +11288,12 @@ pub enum AttemptReadReason {
     TransientError(TransientError<ReadPublishedTransient>),
 }
 
-reason_set!(AttemptReadReason { ValueErased, InvalidCall, DeployError, TransientError });
+reason_set!(AttemptReadReason {
+    ValueErased,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for AttemptReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -9945,7 +11324,11 @@ pub enum StepEndReason {
     DeadlinePassed(DeadlinePassed<StepEndDeadline>),
 }
 
-reason_set!(StepEndReason { SystemFailure, Cancelled, DeadlinePassed });
+reason_set!(StepEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed
+});
 
 end_reason_wire! { StepEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
@@ -9957,7 +11340,11 @@ pub enum DurableChildEndReason {
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
 }
 
-reason_set!(DurableChildEndReason { SystemFailure, Cancelled, DeadlinePassed });
+reason_set!(DurableChildEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed
+});
 
 end_reason_wire! { DurableChildEndReason { SystemFailure, Cancelled, DeadlinePassed } }
 
@@ -9970,7 +11357,12 @@ pub enum GraphChildEndReason {
     EndJoinNotMet(EndJoinNotMet),
 }
 
-reason_set!(GraphChildEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet });
+reason_set!(GraphChildEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed,
+    EndJoinNotMet
+});
 
 end_reason_wire! { GraphChildEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet } }
 
@@ -9981,7 +11373,10 @@ pub enum RecordedNewRunReason {
     RunLimitFull(RunLimitFull),
 }
 
-reason_set!(RecordedNewRunReason { InvalidCall, RunLimitFull });
+reason_set!(RecordedNewRunReason {
+    InvalidCall,
+    RunLimitFull
+});
 
 impl FromAnyRefusal for RecordedNewRunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10003,7 +11398,10 @@ pub enum RecordedKeyedNewRunReason {
     RunLimitFull(RunLimitFull),
 }
 
-reason_set!(RecordedKeyedNewRunReason { InvalidCall, RunLimitFull });
+reason_set!(RecordedKeyedNewRunReason {
+    InvalidCall,
+    RunLimitFull
+});
 
 impl FromAnyRefusal for RecordedKeyedNewRunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10032,19 +11430,41 @@ pub enum RecordedSignalReason {
     InvalidCall(InvalidCall<RecordedSignalInvalid>),
 }
 
-reason_set!(RecordedSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall });
+reason_set!(RecordedSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedSignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(RecordedSignalReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedSignalReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedSignalReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedSignalReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedSignalReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedSignalReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(RecordedSignalReason::RunAlreadyEnded(found)),
-            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => Ok(RecordedSignalReason::SignalRefusedWorkflowRunEnding(found)),
-            AnyRefusal::SignalBufferFull(found) => Ok(RecordedSignalReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(RecordedSignalReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => {
+                Ok(RecordedSignalReason::SignalRefusedWorkflowRunEnding(found))
+            }
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(RecordedSignalReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(RecordedSignalReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedSignalReason::InvalidCall)
@@ -10066,17 +11486,33 @@ pub enum RecordedSignalOrStartReason {
     InvalidCall(InvalidCall<RecordedSignalOrStartInvalid>),
 }
 
-reason_set!(RecordedSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall });
+reason_set!(RecordedSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedSignalOrStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::KeyRunEnding(found) => Ok(RecordedSignalOrStartReason::KeyRunEnding(found)),
-            AnyRefusal::KeyRunEndedInsideWindow(found) => Ok(RecordedSignalOrStartReason::KeyRunEndedInsideWindow(found)),
-            AnyRefusal::KeyRunEndedKeyKeptForever(found) => Ok(RecordedSignalOrStartReason::KeyRunEndedKeyKeptForever(found)),
+            AnyRefusal::KeyRunEndedInsideWindow(found) => {
+                Ok(RecordedSignalOrStartReason::KeyRunEndedInsideWindow(found))
+            }
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => Ok(
+                RecordedSignalOrStartReason::KeyRunEndedKeyKeptForever(found),
+            ),
             AnyRefusal::RunLimitFull(found) => Ok(RecordedSignalOrStartReason::RunLimitFull(found)),
-            AnyRefusal::SignalBufferFull(found) => Ok(RecordedSignalOrStartReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(RecordedSignalOrStartReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(RecordedSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(RecordedSignalOrStartReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedSignalOrStartReason::InvalidCall)
@@ -10096,15 +11532,27 @@ pub enum RecordedReadReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(RecordedReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(RecordedReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(RecordedReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(RecordedReadReason::InvalidCall)
@@ -10125,15 +11573,28 @@ pub enum RecordedValueReadReason {
     InvalidCall(InvalidCall<RecordedPublishedInvalid>),
 }
 
-reason_set!(RecordedValueReadReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall });
+reason_set!(RecordedValueReadReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    ValueErased,
+    InvalidCall
+});
 
 impl FromAnyRefusal for RecordedValueReadReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(RecordedValueReadReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(RecordedValueReadReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(RecordedValueReadReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(RecordedValueReadReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(RecordedValueReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(RecordedValueReadReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(RecordedValueReadReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(RecordedValueReadReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
@@ -10156,17 +11617,33 @@ pub enum ChangeOfTaskEndReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(ChangeOfTaskEndReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfTaskEndReason {
+    WaitTargetRunsInsideWakeUp,
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for ChangeOfTaskEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::WaitTargetRunsInsideWakeUp(found) => Ok(ChangeOfTaskEndReason::WaitTargetRunsInsideWakeUp(found)),
+            AnyRefusal::WaitTargetRunsInsideWakeUp(found) => {
+                Ok(ChangeOfTaskEndReason::WaitTargetRunsInsideWakeUp(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(ChangeOfTaskEndReason::ValueErased(found)),
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfTaskEndReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ChangeOfTaskEndReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ChangeOfTaskEndReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ChangeOfTaskEndReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ChangeOfTaskEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ChangeOfTaskEndReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ChangeOfTaskEndReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfTaskEndReason::InvalidCall)
@@ -10187,16 +11664,29 @@ pub enum ChangeOfWorkflowEndReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(ChangeOfWorkflowEndReason { ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfWorkflowEndReason {
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for ChangeOfWorkflowEndReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::ValueErased(found) => Ok(ChangeOfWorkflowEndReason::ValueErased(found)),
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfWorkflowEndReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ChangeOfWorkflowEndReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ChangeOfWorkflowEndReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ChangeOfWorkflowEndReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ChangeOfWorkflowEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ChangeOfWorkflowEndReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ChangeOfWorkflowEndReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfWorkflowEndReason::InvalidCall)
@@ -10217,16 +11707,31 @@ pub enum ChangeOfStateAfterReason {
     InvalidCall(InvalidCall<RecordedReadInvalid>),
 }
 
-reason_set!(ChangeOfStateAfterReason { TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfStateAfterReason {
+    TokenOfAnotherRun,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for ChangeOfStateAfterReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::TokenOfAnotherRun(found) => Ok(ChangeOfStateAfterReason::TokenOfAnotherRun(found)),
+            AnyRefusal::TokenOfAnotherRun(found) => {
+                Ok(ChangeOfStateAfterReason::TokenOfAnotherRun(found))
+            }
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfStateAfterReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ChangeOfStateAfterReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ChangeOfStateAfterReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ChangeOfStateAfterReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ChangeOfStateAfterReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ChangeOfStateAfterReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ChangeOfStateAfterReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfStateAfterReason::InvalidCall)
@@ -10249,18 +11754,37 @@ pub enum ChangeOfPublishedAfterReason {
     InvalidCall(InvalidCall<RecordedPublishedInvalid>),
 }
 
-reason_set!(ChangeOfPublishedAfterReason { TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfPublishedAfterReason {
+    TokenOfAnotherRun,
+    WaitTargetRunsInsideWakeUp,
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for ChangeOfPublishedAfterReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::TokenOfAnotherRun(found) => Ok(ChangeOfPublishedAfterReason::TokenOfAnotherRun(found)),
-            AnyRefusal::WaitTargetRunsInsideWakeUp(found) => Ok(ChangeOfPublishedAfterReason::WaitTargetRunsInsideWakeUp(found)),
+            AnyRefusal::TokenOfAnotherRun(found) => {
+                Ok(ChangeOfPublishedAfterReason::TokenOfAnotherRun(found))
+            }
+            AnyRefusal::WaitTargetRunsInsideWakeUp(found) => Ok(
+                ChangeOfPublishedAfterReason::WaitTargetRunsInsideWakeUp(found),
+            ),
             AnyRefusal::ValueErased(found) => Ok(ChangeOfPublishedAfterReason::ValueErased(found)),
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfPublishedAfterReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ChangeOfPublishedAfterReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ChangeOfPublishedAfterReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ChangeOfPublishedAfterReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ChangeOfPublishedAfterReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                ChangeOfPublishedAfterReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ChangeOfPublishedAfterReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfPublishedAfterReason::InvalidCall)
@@ -10282,17 +11806,33 @@ pub enum ChangeOfPublishedReason {
     InvalidCall(InvalidCall<RecordedPublishedInvalid>),
 }
 
-reason_set!(ChangeOfPublishedReason { WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall });
+reason_set!(ChangeOfPublishedReason {
+    WaitTargetRunsInsideWakeUp,
+    ValueErased,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall
+});
 
 impl FromAnyRefusal for ChangeOfPublishedReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::WaitTargetRunsInsideWakeUp(found) => Ok(ChangeOfPublishedReason::WaitTargetRunsInsideWakeUp(found)),
+            AnyRefusal::WaitTargetRunsInsideWakeUp(found) => {
+                Ok(ChangeOfPublishedReason::WaitTargetRunsInsideWakeUp(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(ChangeOfPublishedReason::ValueErased(found)),
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfPublishedReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ChangeOfPublishedReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(ChangeOfPublishedReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(ChangeOfPublishedReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ChangeOfPublishedReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ChangeOfPublishedReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(ChangeOfPublishedReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::InvalidCall(found) => found
                 .narrow()
                 .map(ChangeOfPublishedReason::InvalidCall)
@@ -10309,12 +11849,17 @@ pub enum ChangeOfReplyReason {
     ValueErased(ValueErased),
 }
 
-reason_set!(ChangeOfReplyReason { RunDroppedByRetention, ValueErased });
+reason_set!(ChangeOfReplyReason {
+    RunDroppedByRetention,
+    ValueErased
+});
 
 impl FromAnyRefusal for ChangeOfReplyReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RunDroppedByRetention(found) => Ok(ChangeOfReplyReason::RunDroppedByRetention(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(ChangeOfReplyReason::RunDroppedByRetention(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(ChangeOfReplyReason::ValueErased(found)),
             other => Err(other),
         }
@@ -10330,7 +11875,12 @@ pub enum NodeEndReason {
     NodeSkipped(NodeSkipped),
 }
 
-reason_set!(NodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped });
+reason_set!(NodeEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed,
+    NodeSkipped
+});
 
 end_reason_wire! { NodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped } }
 
@@ -10344,7 +11894,13 @@ pub enum GraphNodeEndReason {
     EndJoinNotMet(EndJoinNotMet),
 }
 
-reason_set!(GraphNodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet });
+reason_set!(GraphNodeEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed,
+    NodeSkipped,
+    EndJoinNotMet
+});
 
 end_reason_wire! { GraphNodeEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet } }
 
@@ -10356,7 +11912,11 @@ pub enum ServeReason {
     TransientError(TransientError<ServeTransient>),
 }
 
-reason_set!(ServeReason { InvalidCall, DeployError, TransientError });
+reason_set!(ServeReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ServeReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10387,7 +11947,12 @@ pub enum TestRuntimeReason {
     TransientError(TransientError<TestCreateTransient>),
 }
 
-reason_set!(TestRuntimeReason { InvalidConfig, InvalidCall, DeployError, TransientError });
+reason_set!(TestRuntimeReason {
+    InvalidConfig,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for TestRuntimeReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10417,7 +11982,11 @@ pub enum ClockAdvanceReason {
     TransientError(TransientError<TestClockAdvanceTransient>),
 }
 
-reason_set!(ClockAdvanceReason { InvalidCall, DeployError, TransientError });
+reason_set!(ClockAdvanceReason {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ClockAdvanceReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10446,7 +12015,10 @@ pub enum ClockNowReason {
     TransientError(TransientError<TestClockNowTransient>),
 }
 
-reason_set!(ClockNowReason { DeployError, TransientError });
+reason_set!(ClockNowReason {
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for ClockNowReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10473,7 +12045,12 @@ pub enum RunUntilIdleReason {
     TransientError(TransientError<TestRunUntilIdleTransient>),
 }
 
-reason_set!(RunUntilIdleReason { StepLimitReached, InvalidCall, DeployError, TransientError });
+reason_set!(RunUntilIdleReason {
+    StepLimitReached,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for RunUntilIdleReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10503,7 +12080,10 @@ pub enum TestServiceReason {
     TransientError(TransientError<TestRunTransient>),
 }
 
-reason_set!(TestServiceReason { DeployError, TransientError });
+reason_set!(TestServiceReason {
+    DeployError,
+    TransientError
+});
 
 impl FromAnyRefusal for TestServiceReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10529,7 +12109,11 @@ pub enum HeldNewRunReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldNewRunReason { RunLimitFull, IdRangeClosed, ApplyRefused });
+reason_set!(HeldNewRunReason {
+    RunLimitFull,
+    IdRangeClosed,
+    ApplyRefused
+});
 
 impl FromAnyRefusal for HeldNewRunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
@@ -10550,12 +12134,18 @@ pub enum HeldBatchReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldBatchReason { BatchItemRunLimitFull, IdRangeClosed, ApplyRefused });
+reason_set!(HeldBatchReason {
+    BatchItemRunLimitFull,
+    IdRangeClosed,
+    ApplyRefused
+});
 
 impl FromAnyRefusal for HeldBatchReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(HeldBatchReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(HeldBatchReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::IdRangeClosed(found) => Ok(HeldBatchReason::IdRangeClosed(found)),
             AnyRefusal::ApplyRefused(found) => Ok(HeldBatchReason::ApplyRefused(found)),
             other => Err(other),
@@ -10572,13 +12162,22 @@ pub enum HeldKeyedBatchReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldKeyedBatchReason { BatchItemKeyConflict, BatchItemRunLimitFull, IdRangeClosed, ApplyRefused });
+reason_set!(HeldKeyedBatchReason {
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    IdRangeClosed,
+    ApplyRefused
+});
 
 impl FromAnyRefusal for HeldKeyedBatchReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::BatchItemKeyConflict(found) => Ok(HeldKeyedBatchReason::BatchItemKeyConflict(found)),
-            AnyRefusal::BatchItemRunLimitFull(found) => Ok(HeldKeyedBatchReason::BatchItemRunLimitFull(found)),
+            AnyRefusal::BatchItemKeyConflict(found) => {
+                Ok(HeldKeyedBatchReason::BatchItemKeyConflict(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(HeldKeyedBatchReason::BatchItemRunLimitFull(found))
+            }
             AnyRefusal::IdRangeClosed(found) => Ok(HeldKeyedBatchReason::IdRangeClosed(found)),
             AnyRefusal::ApplyRefused(found) => Ok(HeldKeyedBatchReason::ApplyRefused(found)),
             other => Err(other),
@@ -10601,19 +12200,40 @@ pub enum HeldSignalReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldSignalReason { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, ValueErased, ApplyRefused });
+reason_set!(HeldSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    ValueErased,
+    ApplyRefused
+});
 
 impl FromAnyRefusal for HeldSignalReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::RunNotFound(found) => Ok(HeldSignalReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(HeldSignalReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(HeldSignalReason::RunNotFoundMayStillCommit(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(HeldSignalReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(HeldSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(HeldSignalReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(HeldSignalReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::RunAlreadyEnded(found) => Ok(HeldSignalReason::RunAlreadyEnded(found)),
-            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => Ok(HeldSignalReason::SignalRefusedWorkflowRunEnding(found)),
+            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => {
+                Ok(HeldSignalReason::SignalRefusedWorkflowRunEnding(found))
+            }
             AnyRefusal::SignalBufferFull(found) => Ok(HeldSignalReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(HeldSignalReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(HeldSignalReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::ValueErased(found) => Ok(HeldSignalReason::ValueErased(found)),
             AnyRefusal::ApplyRefused(found) => Ok(HeldSignalReason::ApplyRefused(found)),
             other => Err(other),
@@ -10635,17 +12255,35 @@ pub enum HeldSignalOrStartReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldSignalOrStartReason { KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused });
+reason_set!(HeldSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    IdRangeClosed,
+    ValueErased,
+    ApplyRefused
+});
 
 impl FromAnyRefusal for HeldSignalOrStartReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
             AnyRefusal::KeyRunEnding(found) => Ok(HeldSignalOrStartReason::KeyRunEnding(found)),
-            AnyRefusal::KeyRunEndedInsideWindow(found) => Ok(HeldSignalOrStartReason::KeyRunEndedInsideWindow(found)),
-            AnyRefusal::KeyRunEndedKeyKeptForever(found) => Ok(HeldSignalOrStartReason::KeyRunEndedKeyKeptForever(found)),
+            AnyRefusal::KeyRunEndedInsideWindow(found) => {
+                Ok(HeldSignalOrStartReason::KeyRunEndedInsideWindow(found))
+            }
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => {
+                Ok(HeldSignalOrStartReason::KeyRunEndedKeyKeptForever(found))
+            }
             AnyRefusal::RunLimitFull(found) => Ok(HeldSignalOrStartReason::RunLimitFull(found)),
-            AnyRefusal::SignalBufferFull(found) => Ok(HeldSignalOrStartReason::SignalBufferFull(found)),
-            AnyRefusal::SignalDedupKeyConflict(found) => Ok(HeldSignalOrStartReason::SignalDedupKeyConflict(found)),
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(HeldSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(HeldSignalOrStartReason::SignalDedupKeyConflict(found))
+            }
             AnyRefusal::IdRangeClosed(found) => Ok(HeldSignalOrStartReason::IdRangeClosed(found)),
             AnyRefusal::ValueErased(found) => Ok(HeldSignalOrStartReason::ValueErased(found)),
             AnyRefusal::ApplyRefused(found) => Ok(HeldSignalOrStartReason::ApplyRefused(found)),
@@ -10668,18 +12306,36 @@ pub enum HeldRerunReason {
     ApplyRefused(ApplyRefused),
 }
 
-reason_set!(HeldRerunReason { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition, IdRangeClosed, ApplyRefused });
+reason_set!(HeldRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunOfAnotherDefinition,
+    IdRangeClosed,
+    ApplyRefused
+});
 
 impl FromAnyRefusal for HeldRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(HeldRerunReason::RerunRefusedSourceCompleted(found)),
-            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(HeldRerunReason::RerunRefusedSourceNotEnded(found)),
+            AnyRefusal::RerunRefusedSourceCompleted(found) => {
+                Ok(HeldRerunReason::RerunRefusedSourceCompleted(found))
+            }
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => {
+                Ok(HeldRerunReason::RerunRefusedSourceNotEnded(found))
+            }
             AnyRefusal::RerunSourceIsChild(found) => Ok(HeldRerunReason::RerunSourceIsChild(found)),
             AnyRefusal::RunLimitFull(found) => Ok(HeldRerunReason::RunLimitFull(found)),
             AnyRefusal::RunNotFound(found) => Ok(HeldRerunReason::RunNotFound(found)),
-            AnyRefusal::RunDroppedByRetention(found) => Ok(HeldRerunReason::RunDroppedByRetention(found)),
-            AnyRefusal::RunOfAnotherDefinition(found) => Ok(HeldRerunReason::RunOfAnotherDefinition(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(HeldRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(HeldRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::IdRangeClosed(found) => Ok(HeldRerunReason::IdRangeClosed(found)),
             AnyRefusal::ApplyRefused(found) => Ok(HeldRerunReason::ApplyRefused(found)),
             other => Err(other),
@@ -10697,7 +12353,13 @@ pub enum ChildStepEndReason {
     ChildStepReleased(ChildStepReleased),
 }
 
-reason_set!(ChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased });
+reason_set!(ChildStepEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed,
+    NodeSkipped,
+    ChildStepReleased
+});
 
 end_reason_wire! { ChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
 
@@ -10712,7 +12374,14 @@ pub enum GraphChildStepEndReason {
     ChildStepReleased(ChildStepReleased),
 }
 
-reason_set!(GraphChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased });
+reason_set!(GraphChildStepEndReason {
+    SystemFailure,
+    Cancelled,
+    DeadlinePassed,
+    EndJoinNotMet,
+    NodeSkipped,
+    ChildStepReleased
+});
 
 end_reason_wire! { GraphChildStepEndReason { SystemFailure, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
 
@@ -10725,374 +12394,2121 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ("StartReason", &["app.start:NotStarted"]),
     ("KeyedStartReason", &["app.start_keyed:NotStarted"]),
     ("BatchStartReason", &["app.start_batch:NotStarted"]),
-    ("KeyedBatchStartReason", &["app.start_batch_keyed:NotStarted"]),
+    (
+        "KeyedBatchStartReason",
+        &["app.start_batch_keyed:NotStarted"],
+    ),
     ("SignalReason", &["app.signal:NotSignaled"]),
-    ("SignalOrStartReason", &["app.signal_or_start:NotSignaledOrStarted"]),
+    (
+        "SignalOrStartReason",
+        &["app.signal_or_start:NotSignaledOrStarted"],
+    ),
     ("TaskRerunReason", &["app.rerun.task:NotRerun"]),
     ("WorkflowRerunReason", &["app.rerun.workflow:NotRerun"]),
     ("KeyedTaskRerunReason", &["app.rerun_keyed.task:NotRerun"]),
-    ("KeyedWorkflowRerunReason", &["app.rerun_keyed.workflow:NotRerun"]),
+    (
+        "KeyedWorkflowRerunReason",
+        &["app.rerun_keyed.workflow:NotRerun"],
+    ),
     ("RepeatSendReason", &["app.repeat.send:NotSent"]),
-    ("MaybeReason", &["app.repeat.send:MaybeSent", "app.repeat.send_batch:MaybeBatchSent", "app.repeat.start:MaybeStarted", "app.repeat.start_batch:MaybeBatchStarted", "app.repeat.signal:MaybeSignaled", "app.repeat.rerun_task:MaybeRerun", "app.repeat.rerun_workflow:MaybeRerun"]),
+    (
+        "MaybeReason",
+        &[
+            "app.repeat.send:MaybeSent",
+            "app.repeat.send_batch:MaybeBatchSent",
+            "app.repeat.start:MaybeStarted",
+            "app.repeat.start_batch:MaybeBatchStarted",
+            "app.repeat.signal:MaybeSignaled",
+            "app.repeat.rerun_task:MaybeRerun",
+            "app.repeat.rerun_workflow:MaybeRerun",
+        ],
+    ),
     ("RepeatBatchSendReason", &["app.repeat.send_batch:NotSent"]),
     ("RepeatStartReason", &["app.repeat.start:NotStarted"]),
-    ("RepeatBatchStartReason", &["app.repeat.start_batch:NotStarted"]),
+    (
+        "RepeatBatchStartReason",
+        &["app.repeat.start_batch:NotStarted"],
+    ),
     ("RepeatSignalReason", &["app.repeat.signal:NotSignaled"]),
     ("RepeatTaskRerunReason", &["app.repeat.rerun_task:NotRerun"]),
-    ("RepeatWorkflowRerunReason", &["app.repeat.rerun_workflow:NotRerun"]),
+    (
+        "RepeatWorkflowRerunReason",
+        &["app.repeat.rerun_workflow:NotRerun"],
+    ),
     ("RunForKeyReason", &["app.run_for_key:NotRead"]),
-    ("TransactionSendReason", &["caller_transaction.send:NotSent"]),
-    ("TransactionKeyedSendReason", &["caller_transaction.send_keyed:NotSent"]),
-    ("TransactionBatchSendReason", &["caller_transaction.send_batch:NotSent"]),
-    ("TransactionKeyedBatchSendReason", &["caller_transaction.send_batch_keyed:NotSent"]),
-    ("TransactionStartReason", &["caller_transaction.start:NotStarted"]),
-    ("TransactionKeyedStartReason", &["caller_transaction.start_keyed:NotStarted"]),
-    ("TransactionBatchStartReason", &["caller_transaction.start_batch:NotStarted", "caller_transaction.start_batch_keyed:NotStarted"]),
-    ("TransactionSignalReason", &["caller_transaction.signal:NotSignaled"]),
-    ("TransactionSignalOrStartReason", &["caller_transaction.signal_or_start:NotSignaledOrStarted"]),
-    ("TransactionTaskRerunReason", &["caller_transaction.rerun.task:NotRerun"]),
-    ("TransactionWorkflowRerunReason", &["caller_transaction.rerun.workflow:NotRerun"]),
-    ("TransactionKeyedRerunReason", &["caller_transaction.rerun_keyed:NotRerun"]),
-    ("OutboxCallReason", &["outbox_transaction.send:NotSent", "outbox_transaction.send_keyed:NotSent", "outbox_transaction.start:NotStarted", "outbox_transaction.start_keyed:NotStarted", "outbox_transaction.signal:NotSignaled", "outbox_transaction.signal_or_start:NotSignaledOrStarted", "outbox_transaction.rerun:NotRerun", "outbox_transaction.rerun_keyed:NotRerun"]),
-    ("OutboxBatchReason", &["outbox_transaction.send_batch:NotSent", "outbox_transaction.send_batch_keyed:NotSent", "outbox_transaction.start_batch:NotStarted", "outbox_transaction.start_batch_keyed:NotStarted"]),
+    (
+        "TransactionSendReason",
+        &["caller_transaction.send:NotSent"],
+    ),
+    (
+        "TransactionKeyedSendReason",
+        &["caller_transaction.send_keyed:NotSent"],
+    ),
+    (
+        "TransactionBatchSendReason",
+        &["caller_transaction.send_batch:NotSent"],
+    ),
+    (
+        "TransactionKeyedBatchSendReason",
+        &["caller_transaction.send_batch_keyed:NotSent"],
+    ),
+    (
+        "TransactionStartReason",
+        &["caller_transaction.start:NotStarted"],
+    ),
+    (
+        "TransactionKeyedStartReason",
+        &["caller_transaction.start_keyed:NotStarted"],
+    ),
+    (
+        "TransactionBatchStartReason",
+        &[
+            "caller_transaction.start_batch:NotStarted",
+            "caller_transaction.start_batch_keyed:NotStarted",
+        ],
+    ),
+    (
+        "TransactionSignalReason",
+        &["caller_transaction.signal:NotSignaled"],
+    ),
+    (
+        "TransactionSignalOrStartReason",
+        &["caller_transaction.signal_or_start:NotSignaledOrStarted"],
+    ),
+    (
+        "TransactionTaskRerunReason",
+        &["caller_transaction.rerun.task:NotRerun"],
+    ),
+    (
+        "TransactionWorkflowRerunReason",
+        &["caller_transaction.rerun.workflow:NotRerun"],
+    ),
+    (
+        "TransactionKeyedRerunReason",
+        &["caller_transaction.rerun_keyed:NotRerun"],
+    ),
+    (
+        "OutboxCallReason",
+        &[
+            "outbox_transaction.send:NotSent",
+            "outbox_transaction.send_keyed:NotSent",
+            "outbox_transaction.start:NotStarted",
+            "outbox_transaction.start_keyed:NotStarted",
+            "outbox_transaction.signal:NotSignaled",
+            "outbox_transaction.signal_or_start:NotSignaledOrStarted",
+            "outbox_transaction.rerun:NotRerun",
+            "outbox_transaction.rerun_keyed:NotRerun",
+        ],
+    ),
+    (
+        "OutboxBatchReason",
+        &[
+            "outbox_transaction.send_batch:NotSent",
+            "outbox_transaction.send_batch_keyed:NotSent",
+            "outbox_transaction.start_batch:NotStarted",
+            "outbox_transaction.start_batch_keyed:NotStarted",
+        ],
+    ),
     ("CallAnswerReadReason", &["app.call_answer:NotRead"]),
-    ("ReadReason", &["app.state.task:NotRead", "app.state.workflow:NotRead", "app.attempts:NotRead", "app.end_hooks.run:NotRead"]),
+    (
+        "ReadReason",
+        &[
+            "app.state.task:NotRead",
+            "app.state.workflow:NotRead",
+            "app.attempts:NotRead",
+            "app.end_hooks.run:NotRead",
+        ],
+    ),
     ("WorkflowRunReadReason", &["app.workflow_run:NotRead"]),
     ("ValueReadReason", &["app.input:NotRead"]),
     ("PublishedReadReason", &["app.published:NotRead"]),
-    ("PageReadReason", &["app.steps.durable:NotRead", "app.history:NotRead"]),
+    (
+        "PageReadReason",
+        &["app.steps.durable:NotRead", "app.history:NotRead"],
+    ),
     ("GraphStepsReadReason", &["app.steps.graph:NotRead"]),
     ("DurableStepReadReason", &["app.step.durable:NotRead"]),
     ("GraphStepReadReason", &["app.step.graph:NotRead"]),
-    ("DurableStepEndHooksReadReason", &["app.end_hooks.durable_step:NotRead"]),
-    ("GraphStepEndHooksReadReason", &["app.end_hooks.graph_node:NotRead"]),
+    (
+        "DurableStepEndHooksReadReason",
+        &["app.end_hooks.durable_step:NotRead"],
+    ),
+    (
+        "GraphStepEndHooksReadReason",
+        &["app.end_hooks.graph_node:NotRead"],
+    ),
     ("ListRunsReason", &["ops.list_runs:NotRead"]),
-    ("TaskRunEndReason", &["app.wait.task:NotCompleted", "change_of.end.task:NotCompleted"]),
-    ("WaitReadReason", &["app.wait.task:NotRead", "app.wait.durable:NotRead", "app.wait.graph:NotRead"]),
-    ("DurableRunEndReason", &["app.wait.durable:NotCompleted", "change_of.end.durable:NotCompleted"]),
-    ("GraphRunEndReason", &["app.wait.graph:NotCompleted", "change_of.end.graph:NotCompleted"]),
+    (
+        "TaskRunEndReason",
+        &[
+            "app.wait.task:NotCompleted",
+            "change_of.end.task:NotCompleted",
+        ],
+    ),
+    (
+        "WaitReadReason",
+        &[
+            "app.wait.task:NotRead",
+            "app.wait.durable:NotRead",
+            "app.wait.graph:NotRead",
+        ],
+    ),
+    (
+        "DurableRunEndReason",
+        &[
+            "app.wait.durable:NotCompleted",
+            "change_of.end.durable:NotCompleted",
+        ],
+    ),
+    (
+        "GraphRunEndReason",
+        &[
+            "app.wait.graph:NotCompleted",
+            "change_of.end.graph:NotCompleted",
+        ],
+    ),
     ("StateWaitReason", &["app.wait_change:NotRead"]),
-    ("StateWaitAfterReason", &["app.wait_change.after_token:NotRead"]),
+    (
+        "StateWaitAfterReason",
+        &["app.wait_change.after_token:NotRead"],
+    ),
     ("ReplyWaitReason", &["app.wait_reply:NotRead"]),
     ("PublishedWaitReason", &["app.wait_published:NotRead"]),
-    ("PublishedWaitAfterReason", &["app.wait_published.after_token:NotRead"]),
+    (
+        "PublishedWaitAfterReason",
+        &["app.wait_published.after_token:NotRead"],
+    ),
     ("OutputWaitReason", &["app.wait_output:NotRead"]),
     ("TaskCancelReason", &["app.cancel.task:NotApplied"]),
-    ("NoWaitTaskCancelReason", &["no_wait_app.cancel.task:NotApplied"]),
-    ("RecordedTaskCancelReason", &["workflow_context.cancel.task:NotApplied"]),
-    ("WorkflowCommandReason", &["app.cancel.workflow:NotApplied", "app.pause:NotApplied", "app.resume:NotApplied", "app.fail:NotApplied"]),
-    ("NoWaitWorkflowCommandReason", &["no_wait_app.cancel.workflow:NotApplied", "no_wait_app.pause:NotApplied", "no_wait_app.resume:NotApplied", "no_wait_app.fail:NotApplied"]),
-    ("RecordedWorkflowCommandReason", &["workflow_context.cancel.workflow:NotApplied", "workflow_context.pause:NotApplied", "workflow_context.resume:NotApplied", "workflow_context.fail:NotApplied"]),
+    (
+        "NoWaitTaskCancelReason",
+        &["no_wait_app.cancel.task:NotApplied"],
+    ),
+    (
+        "RecordedTaskCancelReason",
+        &["workflow_context.cancel.task:NotApplied"],
+    ),
+    (
+        "WorkflowCommandReason",
+        &[
+            "app.cancel.workflow:NotApplied",
+            "app.pause:NotApplied",
+            "app.resume:NotApplied",
+            "app.fail:NotApplied",
+        ],
+    ),
+    (
+        "NoWaitWorkflowCommandReason",
+        &[
+            "no_wait_app.cancel.workflow:NotApplied",
+            "no_wait_app.pause:NotApplied",
+            "no_wait_app.resume:NotApplied",
+            "no_wait_app.fail:NotApplied",
+        ],
+    ),
+    (
+        "RecordedWorkflowCommandReason",
+        &[
+            "workflow_context.cancel.workflow:NotApplied",
+            "workflow_context.pause:NotApplied",
+            "workflow_context.resume:NotApplied",
+            "workflow_context.fail:NotApplied",
+        ],
+    ),
     ("UnblockReason", &["app.unblock:NotApplied"]),
     ("NoWaitUnblockReason", &["no_wait_app.unblock:NotApplied"]),
-    ("RecordedUnblockReason", &["workflow_context.unblock:NotApplied"]),
+    (
+        "RecordedUnblockReason",
+        &["workflow_context.unblock:NotApplied"],
+    ),
     ("RequestEndReason", &["app.request_end:NotApplied"]),
-    ("NoWaitRequestEndReason", &["no_wait_app.request_end:NotApplied"]),
-    ("RecordedRequestEndReason", &["workflow_context.request_end:NotApplied"]),
+    (
+        "NoWaitRequestEndReason",
+        &["no_wait_app.request_end:NotApplied"],
+    ),
+    (
+        "RecordedRequestEndReason",
+        &["workflow_context.request_end:NotApplied"],
+    ),
     ("VersionMoveReason", &["app.move_to_version:NotApplied"]),
-    ("NoWaitVersionMoveReason", &["no_wait_app.move_to_version:NotApplied"]),
-    ("RecordedVersionMoveReason", &["workflow_context.move_to_version:NotApplied"]),
+    (
+        "NoWaitVersionMoveReason",
+        &["no_wait_app.move_to_version:NotApplied"],
+    ),
+    (
+        "RecordedVersionMoveReason",
+        &["workflow_context.move_to_version:NotApplied"],
+    ),
     ("ScheduleCreateReason", &["schedules.create:NotCreated"]),
     ("ScheduleChangeReason", &["schedules.change:NotApplied"]),
     ("ScheduleRemoveReason", &["schedules.remove:NotApplied"]),
-    ("SchedulePauseReason", &["schedules.pause:NotApplied", "schedules.resume:NotApplied"]),
+    (
+        "SchedulePauseReason",
+        &["schedules.pause:NotApplied", "schedules.resume:NotApplied"],
+    ),
     ("ScheduleFireReason", &["schedules.fire:NotFired"]),
     ("ScheduleReadReason", &["schedules.state:NotRead"]),
     ("ScheduleFiresReadReason", &["schedules.fires:NotRead"]),
     ("QueueReadReason", &["queues.state:NotRead"]),
-    ("QueueCommandReason", &["queues.pause:NotApplied", "queues.resume:NotApplied"]),
+    (
+        "QueueCommandReason",
+        &["queues.pause:NotApplied", "queues.resume:NotApplied"],
+    ),
     ("LimitCommandReason", &["limits.set_max_open:NotApplied"]),
     ("LimitReadReason", &["limits.state:NotRead"]),
     ("LimitRunsReadReason", &["limits.list_runs:NotRead"]),
     ("FeedRegisterReason", &["feed.register:NotRegistered"]),
     ("FeedUnregisterReason", &["feed.unregister:NotRemoved"]),
     ("FeedReadReason", &["feed.read:NotRead"]),
-    ("OpsReadReason", &["feed.current_position:NotRead", "ops.health:NotRead", "ops.database_time:NotRead", "ops.check_live:NotChecked"]),
+    (
+        "OpsReadReason",
+        &[
+            "feed.current_position:NotRead",
+            "ops.health:NotRead",
+            "ops.database_time:NotRead",
+            "ops.check_live:NotChecked",
+        ],
+    ),
     ("DrainReason", &["ops.drain_worker:NotApplied"]),
-    ("RegisteredWorkflowReason", &["ops.registered_workflow:NotRead"]),
+    (
+        "RegisteredWorkflowReason",
+        &["ops.registered_workflow:NotRead"],
+    ),
     ("ReplayTestReason", &["ops.replay_test:NotTested"]),
     ("AttemptReadReason", &["attempt.read_published:NotRead"]),
-    ("StepEndReason", &["workflow_context.run_step:NotCompleted", "workflow_context.run_inline_step:NotCompleted", "workflow_context.run_database_step:NotCompleted"]),
-    ("DurableChildEndReason", &["workflow_context.run_child.durable:NotCompleted"]),
-    ("GraphChildEndReason", &["workflow_context.run_child.graph:NotCompleted"]),
-    ("RecordedNewRunReason", &["workflow_context.send:NotSent", "workflow_context.start:NotStarted"]),
-    ("RecordedKeyedNewRunReason", &["workflow_context.send_keyed:NotSent", "workflow_context.start_keyed:NotStarted"]),
-    ("RecordedSignalReason", &["workflow_context.signal:NotSignaled"]),
-    ("RecordedSignalOrStartReason", &["workflow_context.signal_or_start:NotSignaledOrStarted"]),
-    ("RecordedReadReason", &["workflow_context.state.task:NotRead", "workflow_context.state.workflow:NotRead", "change_of.state:NotRead"]),
-    ("RecordedValueReadReason", &["workflow_context.published:NotRead"]),
+    (
+        "StepEndReason",
+        &[
+            "workflow_context.run_step:NotCompleted",
+            "workflow_context.run_inline_step:NotCompleted",
+            "workflow_context.run_database_step:NotCompleted",
+        ],
+    ),
+    (
+        "DurableChildEndReason",
+        &["workflow_context.run_child.durable:NotCompleted"],
+    ),
+    (
+        "GraphChildEndReason",
+        &["workflow_context.run_child.graph:NotCompleted"],
+    ),
+    (
+        "RecordedNewRunReason",
+        &[
+            "workflow_context.send:NotSent",
+            "workflow_context.start:NotStarted",
+        ],
+    ),
+    (
+        "RecordedKeyedNewRunReason",
+        &[
+            "workflow_context.send_keyed:NotSent",
+            "workflow_context.start_keyed:NotStarted",
+        ],
+    ),
+    (
+        "RecordedSignalReason",
+        &["workflow_context.signal:NotSignaled"],
+    ),
+    (
+        "RecordedSignalOrStartReason",
+        &["workflow_context.signal_or_start:NotSignaledOrStarted"],
+    ),
+    (
+        "RecordedReadReason",
+        &[
+            "workflow_context.state.task:NotRead",
+            "workflow_context.state.workflow:NotRead",
+            "change_of.state:NotRead",
+        ],
+    ),
+    (
+        "RecordedValueReadReason",
+        &["workflow_context.published:NotRead"],
+    ),
     ("ChangeOfTaskEndReason", &["change_of.end.task:NotRead"]),
-    ("ChangeOfWorkflowEndReason", &["change_of.end.durable:NotRead", "change_of.end.graph:NotRead"]),
+    (
+        "ChangeOfWorkflowEndReason",
+        &[
+            "change_of.end.durable:NotRead",
+            "change_of.end.graph:NotRead",
+        ],
+    ),
     ("ChangeOfStateAfterReason", &["change_of.state:NotRead"]),
-    ("ChangeOfPublishedAfterReason", &["change_of.published:NotRead"]),
+    (
+        "ChangeOfPublishedAfterReason",
+        &["change_of.published:NotRead"],
+    ),
     ("ChangeOfPublishedReason", &["change_of.published:NotRead"]),
     ("ChangeOfReplyReason", &["change_of.reply:NotRead"]),
     ("NodeEndReason", &["work_node.outcome:NotCompleted"]),
-    ("GraphNodeEndReason", &["graph_child_node.outcome:NotCompleted"]),
+    (
+        "GraphNodeEndReason",
+        &["graph_child_node.outcome:NotCompleted"],
+    ),
     ("ServeReason", &["app.serve:Err"]),
     ("TestRuntimeReason", &["test_runtime.create:Err"]),
     ("ClockAdvanceReason", &["test_clock.advance:Err"]),
     ("ClockNowReason", &["test_clock.now:Err"]),
     ("RunUntilIdleReason", &["test_runtime.run_until_idle:Err"]),
-    ("TestServiceReason", &["test_runtime.step:Err", "test_runtime.lose_worker:Err"]),
-    ("HeldNewRunReason", &["held.send:NotSent", "held.send_keyed:NotSent", "held.start:NotStarted", "held.start_keyed:NotStarted"]),
-    ("HeldBatchReason", &["held.send_batch:NotSent", "held.start_batch:NotStarted"]),
-    ("HeldKeyedBatchReason", &["held.send_batch_keyed:NotSent", "held.start_batch_keyed:NotStarted"]),
+    (
+        "TestServiceReason",
+        &["test_runtime.step:Err", "test_runtime.lose_worker:Err"],
+    ),
+    (
+        "HeldNewRunReason",
+        &[
+            "held.send:NotSent",
+            "held.send_keyed:NotSent",
+            "held.start:NotStarted",
+            "held.start_keyed:NotStarted",
+        ],
+    ),
+    (
+        "HeldBatchReason",
+        &["held.send_batch:NotSent", "held.start_batch:NotStarted"],
+    ),
+    (
+        "HeldKeyedBatchReason",
+        &[
+            "held.send_batch_keyed:NotSent",
+            "held.start_batch_keyed:NotStarted",
+        ],
+    ),
     ("HeldSignalReason", &["held.signal:NotSignaled"]),
-    ("HeldSignalOrStartReason", &["held.signal_or_start:NotSignaledOrStarted"]),
-    ("HeldRerunReason", &["held.rerun:NotRerun", "held.rerun_keyed:NotRerun"]),
+    (
+        "HeldSignalOrStartReason",
+        &["held.signal_or_start:NotSignaledOrStarted"],
+    ),
+    (
+        "HeldRerunReason",
+        &["held.rerun:NotRerun", "held.rerun_keyed:NotRerun"],
+    ),
     ("ChildStepEndReason", &["value.ChildStepEndReason"]),
-    ("GraphChildStepEndReason", &["value.GraphChildStepEndReason"]),
+    (
+        "GraphChildStepEndReason",
+        &["value.GraphChildStepEndReason"],
+    ),
 ];
 
 /// Every exact code set, by name, with its codes as reason codes.
 #[cfg(test)]
 pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
     vec![
-        ("ApplyRefusedDeploy", ApplyRefusedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ApplyRefusedInvalid", ApplyRefusedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CallAnswerDeploy", CallAnswerDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CallAnswerInvalid", CallAnswerInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CallAnswerTransient", CallAnswerTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ChildEndCancel", ChildEndCancel::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ChildEndDeadline", ChildEndDeadline::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ChildEndFailure", ChildEndFailure::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandDeploy", CommandDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandInvalid", CommandInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandMoveVersionDeploy", CommandMoveVersionDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandMoveVersionInvalid", CommandMoveVersionInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandMoveVersionTransient", CommandMoveVersionTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandRequestEndDeploy", CommandRequestEndDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandRequestEndInvalid", CommandRequestEndInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandRequestEndTransient", CommandRequestEndTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("CommandTransient", CommandTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedReadDeploy", FeedReadDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedReadInvalid", FeedReadInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedReadTransient", FeedReadTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedRegisterDeploy", FeedRegisterDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedRegisterInvalid", FeedRegisterInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedRegisterTransient", FeedRegisterTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedUnregisterDeploy", FeedUnregisterDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedUnregisterInvalid", FeedUnregisterInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FeedUnregisterTransient", FeedUnregisterTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("FireTimesInvalid", FireTimesInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitCommandDeploy", LimitCommandDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitCommandInvalid", LimitCommandInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitCommandTransient", LimitCommandTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitListDeploy", LimitListDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitListInvalid", LimitListInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitListTransient", LimitListTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitReadDeploy", LimitReadDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitReadInvalid", LimitReadInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("LimitReadTransient", LimitReadTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ListRunsDeploy", ListRunsDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ListRunsInvalid", ListRunsInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ListRunsTransient", ListRunsTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("NodeEndCancel", NodeEndCancel::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("NodeEndDeadline", NodeEndDeadline::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("NodeEndFailure", NodeEndFailure::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsDrainDeploy", OpsDrainDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsDrainInvalid", OpsDrainInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsDrainTransient", OpsDrainTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsReadDeploy", OpsReadDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsReadTransient", OpsReadTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsRegisteredWorkflowDeploy", OpsRegisteredWorkflowDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsRegisteredWorkflowInvalid", OpsRegisteredWorkflowInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OpsRegisteredWorkflowTransient", OpsRegisteredWorkflowTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OutboxCallCallerCause", OutboxCallCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OutboxCallDeploy", OutboxCallDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("OutboxCallInvalid", OutboxCallInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ParseDeferredInvalid", ParseDeferredInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ParseInvalid", ParseInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ParseLostInvalid", ParseLostInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("QueueCommandDeploy", QueueCommandDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("QueueCommandInvalid", QueueCommandInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("QueueCommandTransient", QueueCommandTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("QueueReadDeploy", QueueReadDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("QueueReadInvalid", QueueReadInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("QueueReadTransient", QueueReadTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadByIdDeploy", ReadByIdDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadByIdTransient", ReadByIdTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadEndHooksDeploy", ReadEndHooksDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadEndHooksInvalid", ReadEndHooksInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadEndHooksTransient", ReadEndHooksTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadPagesDeploy", ReadPagesDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadPagesInvalid", ReadPagesInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadPagesTransient", ReadPagesTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadPublishedDeploy", ReadPublishedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadPublishedInvalid", ReadPublishedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadPublishedTransient", ReadPublishedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadStateDeploy", ReadStateDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadStateInvalid", ReadStateInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadStateTransient", ReadStateTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadStepDeploy", ReadStepDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadStepInvalid", ReadStepInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadStepTransient", ReadStepTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadValueDeploy", ReadValueDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadValueInvalid", ReadValueInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReadValueTransient", ReadValueTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedCommandInvalid", RecordedCommandInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedMoveVersionInvalid", RecordedMoveVersionInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedPublishedInvalid", RecordedPublishedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedReadInvalid", RecordedReadInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedRequestEndInvalid", RecordedRequestEndInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedSendInvalid", RecordedSendInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedSendKeyedInvalid", RecordedSendKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedSignalInvalid", RecordedSignalInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedSignalOrStartInvalid", RecordedSignalOrStartInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RecordedValueInvalid", RecordedValueInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatRerunTaskDeploy", RepeatRerunTaskDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatRerunTaskTransient", RepeatRerunTaskTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatRerunWorkflowDeploy", RepeatRerunWorkflowDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatRerunWorkflowTransient", RepeatRerunWorkflowTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatSendBatchDeploy", RepeatSendBatchDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatSendBatchTransient", RepeatSendBatchTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatSendDeploy", RepeatSendDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatSendTransient", RepeatSendTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatSignalDeploy", RepeatSignalDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatSignalTransient", RepeatSignalTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatStartBatchDeploy", RepeatStartBatchDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatStartBatchTransient", RepeatStartBatchTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatStartDeploy", RepeatStartDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RepeatStartTransient", RepeatStartTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReplayTestDeploy", ReplayTestDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReplayTestInvalid", ReplayTestInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ReplayTestTransient", ReplayTestTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunTaskDeploy", RerunTaskDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunTaskInvalid", RerunTaskInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunTaskKeyedDeploy", RerunTaskKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunTaskKeyedInvalid", RerunTaskKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunTaskKeyedTransient", RerunTaskKeyedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunTaskTransient", RerunTaskTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunWorkflowDeploy", RerunWorkflowDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunWorkflowInvalid", RerunWorkflowInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunWorkflowKeyedDeploy", RerunWorkflowKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunWorkflowKeyedInvalid", RerunWorkflowKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunWorkflowKeyedTransient", RerunWorkflowKeyedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RerunWorkflowTransient", RerunWorkflowTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RunForKeyDeploy", RunForKeyDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RunForKeyInvalid", RunForKeyInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("RunForKeyTransient", RunForKeyTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleChangeDeploy", ScheduleChangeDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleChangeInvalid", ScheduleChangeInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleChangeTransient", ScheduleChangeTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleCommandDeploy", ScheduleCommandDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleCommandInvalid", ScheduleCommandInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleCommandTransient", ScheduleCommandTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleCreateDeploy", ScheduleCreateDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleCreateInvalid", ScheduleCreateInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleCreateTransient", ScheduleCreateTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleFireDeploy", ScheduleFireDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleFireInvalid", ScheduleFireInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleFireTransient", ScheduleFireTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleFiresDeploy", ScheduleFiresDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleFiresInvalid", ScheduleFiresInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleFiresTransient", ScheduleFiresTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleReadDeploy", ScheduleReadDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleReadInvalid", ScheduleReadInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ScheduleReadTransient", ScheduleReadTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendBatchDeploy", SendBatchDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendBatchInvalid", SendBatchInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendBatchKeyedDeploy", SendBatchKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendBatchKeyedInvalid", SendBatchKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendBatchKeyedTransient", SendBatchKeyedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendBatchTransient", SendBatchTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendDeploy", SendDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendInvalid", SendInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendKeyedDeploy", SendKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendKeyedInvalid", SendKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendKeyedTransient", SendKeyedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SendTransient", SendTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ServeDeploy", ServeDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ServeInvalid", ServeInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("ServeTransient", ServeTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SignalDeploy", SignalDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SignalInvalid", SignalInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SignalOrStartDeploy", SignalOrStartDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SignalOrStartInvalid", SignalOrStartInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SignalOrStartTransient", SignalOrStartTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("SignalTransient", SignalTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartBatchDeploy", StartBatchDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartBatchInvalid", StartBatchInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartBatchKeyedDeploy", StartBatchKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartBatchKeyedInvalid", StartBatchKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartBatchKeyedTransient", StartBatchKeyedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartBatchTransient", StartBatchTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartDeploy", StartDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartInvalid", StartInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartKeyedDeploy", StartKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartKeyedInvalid", StartKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartKeyedTransient", StartKeyedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StartTransient", StartTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StepEndCancel", StepEndCancel::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StepEndDeadline", StepEndDeadline::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("StepEndFailure", StepEndFailure::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TaskRunEndCancel", TaskRunEndCancel::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TaskRunEndDeadline", TaskRunEndDeadline::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TaskRunEndFailure", TaskRunEndFailure::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestClockAdvanceDeploy", TestClockAdvanceDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestClockAdvanceInvalid", TestClockAdvanceInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestClockAdvanceTransient", TestClockAdvanceTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestClockNowDeploy", TestClockNowDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestClockNowTransient", TestClockNowTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestCreateDeploy", TestCreateDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestCreateInvalid", TestCreateInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestCreateTransient", TestCreateTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestRunDeploy", TestRunDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestRunTransient", TestRunTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestRunUntilIdleDeploy", TestRunUntilIdleDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestRunUntilIdleInvalid", TestRunUntilIdleInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TestRunUntilIdleTransient", TestRunUntilIdleTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxRerunCallerCause", TxRerunCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxRerunDeploy", TxRerunDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxRerunInvalid", TxRerunInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxRerunKeyedCallerCause", TxRerunKeyedCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxRerunKeyedDeploy", TxRerunKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxRerunKeyedInvalid", TxRerunKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendBatchCallerCause", TxSendBatchCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendBatchDeploy", TxSendBatchDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendBatchInvalid", TxSendBatchInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendBatchKeyedCallerCause", TxSendBatchKeyedCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendBatchKeyedDeploy", TxSendBatchKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendBatchKeyedInvalid", TxSendBatchKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendCallerCause", TxSendCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendDeploy", TxSendDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendInvalid", TxSendInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendKeyedCallerCause", TxSendKeyedCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendKeyedDeploy", TxSendKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSendKeyedInvalid", TxSendKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSignalCallerCause", TxSignalCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSignalDeploy", TxSignalDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSignalInvalid", TxSignalInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSignalOrStartCallerCause", TxSignalOrStartCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSignalOrStartDeploy", TxSignalOrStartDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxSignalOrStartInvalid", TxSignalOrStartInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartBatchCallerCause", TxStartBatchCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartBatchDeploy", TxStartBatchDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartBatchInvalid", TxStartBatchInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartCallerCause", TxStartCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartDeploy", TxStartDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartInvalid", TxStartInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartKeyedCallerCause", TxStartKeyedCallerCause::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartKeyedDeploy", TxStartKeyedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("TxStartKeyedInvalid", TxStartKeyedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitChangeDeploy", WaitChangeDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitChangeInvalid", WaitChangeInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitChangeTransient", WaitChangeTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitOutputDeploy", WaitOutputDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitOutputInvalid", WaitOutputInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitOutputTransient", WaitOutputTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitPublishedDeploy", WaitPublishedDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitPublishedInvalid", WaitPublishedInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitPublishedTransient", WaitPublishedTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitReplyDeploy", WaitReplyDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitReplyInvalid", WaitReplyInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitReplyTransient", WaitReplyTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitRunDeploy", WaitRunDeploy::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitRunInvalid", WaitRunInvalid::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WaitRunTransient", WaitRunTransient::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WorkflowRunEndCancel", WorkflowRunEndCancel::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WorkflowRunEndDeadline", WorkflowRunEndDeadline::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
-        ("WorkflowRunEndFailure", WorkflowRunEndFailure::ALL.iter().map(|code| ReasonCode::from(*code)).collect()),
+        (
+            "ApplyRefusedDeploy",
+            ApplyRefusedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ApplyRefusedInvalid",
+            ApplyRefusedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CallAnswerDeploy",
+            CallAnswerDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CallAnswerInvalid",
+            CallAnswerInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CallAnswerTransient",
+            CallAnswerTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ChildEndCancel",
+            ChildEndCancel::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ChildEndDeadline",
+            ChildEndDeadline::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ChildEndFailure",
+            ChildEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandDeploy",
+            CommandDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandInvalid",
+            CommandInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandMoveVersionDeploy",
+            CommandMoveVersionDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandMoveVersionInvalid",
+            CommandMoveVersionInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandMoveVersionTransient",
+            CommandMoveVersionTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandRequestEndDeploy",
+            CommandRequestEndDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandRequestEndInvalid",
+            CommandRequestEndInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandRequestEndTransient",
+            CommandRequestEndTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "CommandTransient",
+            CommandTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedReadDeploy",
+            FeedReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedReadInvalid",
+            FeedReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedReadTransient",
+            FeedReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedRegisterDeploy",
+            FeedRegisterDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedRegisterInvalid",
+            FeedRegisterInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedRegisterTransient",
+            FeedRegisterTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedUnregisterDeploy",
+            FeedUnregisterDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedUnregisterInvalid",
+            FeedUnregisterInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FeedUnregisterTransient",
+            FeedUnregisterTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "FireTimesInvalid",
+            FireTimesInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitCommandDeploy",
+            LimitCommandDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitCommandInvalid",
+            LimitCommandInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitCommandTransient",
+            LimitCommandTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitListDeploy",
+            LimitListDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitListInvalid",
+            LimitListInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitListTransient",
+            LimitListTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitReadDeploy",
+            LimitReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitReadInvalid",
+            LimitReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "LimitReadTransient",
+            LimitReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ListRunsDeploy",
+            ListRunsDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ListRunsInvalid",
+            ListRunsInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ListRunsTransient",
+            ListRunsTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "NodeEndCancel",
+            NodeEndCancel::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "NodeEndDeadline",
+            NodeEndDeadline::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "NodeEndFailure",
+            NodeEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsDrainDeploy",
+            OpsDrainDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsDrainInvalid",
+            OpsDrainInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsDrainTransient",
+            OpsDrainTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsReadDeploy",
+            OpsReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsReadTransient",
+            OpsReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsRegisteredWorkflowDeploy",
+            OpsRegisteredWorkflowDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsRegisteredWorkflowInvalid",
+            OpsRegisteredWorkflowInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OpsRegisteredWorkflowTransient",
+            OpsRegisteredWorkflowTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxCallCallerCause",
+            OutboxCallCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxCallDeploy",
+            OutboxCallDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "OutboxCallInvalid",
+            OutboxCallInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ParseDeferredInvalid",
+            ParseDeferredInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ParseInvalid",
+            ParseInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ParseLostInvalid",
+            ParseLostInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "QueueCommandDeploy",
+            QueueCommandDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "QueueCommandInvalid",
+            QueueCommandInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "QueueCommandTransient",
+            QueueCommandTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "QueueReadDeploy",
+            QueueReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "QueueReadInvalid",
+            QueueReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "QueueReadTransient",
+            QueueReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadByIdDeploy",
+            ReadByIdDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadByIdTransient",
+            ReadByIdTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadEndHooksDeploy",
+            ReadEndHooksDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadEndHooksInvalid",
+            ReadEndHooksInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadEndHooksTransient",
+            ReadEndHooksTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadPagesDeploy",
+            ReadPagesDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadPagesInvalid",
+            ReadPagesInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadPagesTransient",
+            ReadPagesTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadPublishedDeploy",
+            ReadPublishedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadPublishedInvalid",
+            ReadPublishedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadPublishedTransient",
+            ReadPublishedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadStateDeploy",
+            ReadStateDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadStateInvalid",
+            ReadStateInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadStateTransient",
+            ReadStateTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadStepDeploy",
+            ReadStepDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadStepInvalid",
+            ReadStepInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadStepTransient",
+            ReadStepTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadValueDeploy",
+            ReadValueDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadValueInvalid",
+            ReadValueInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReadValueTransient",
+            ReadValueTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedCommandInvalid",
+            RecordedCommandInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedMoveVersionInvalid",
+            RecordedMoveVersionInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedPublishedInvalid",
+            RecordedPublishedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedReadInvalid",
+            RecordedReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedRequestEndInvalid",
+            RecordedRequestEndInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedSendInvalid",
+            RecordedSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedSendKeyedInvalid",
+            RecordedSendKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedSignalInvalid",
+            RecordedSignalInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedSignalOrStartInvalid",
+            RecordedSignalOrStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RecordedValueInvalid",
+            RecordedValueInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatRerunTaskDeploy",
+            RepeatRerunTaskDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatRerunTaskTransient",
+            RepeatRerunTaskTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatRerunWorkflowDeploy",
+            RepeatRerunWorkflowDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatRerunWorkflowTransient",
+            RepeatRerunWorkflowTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSendBatchDeploy",
+            RepeatSendBatchDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSendBatchTransient",
+            RepeatSendBatchTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSendDeploy",
+            RepeatSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSendTransient",
+            RepeatSendTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSignalDeploy",
+            RepeatSignalDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSignalTransient",
+            RepeatSignalTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatStartBatchDeploy",
+            RepeatStartBatchDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatStartBatchTransient",
+            RepeatStartBatchTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatStartDeploy",
+            RepeatStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatStartTransient",
+            RepeatStartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReplayTestDeploy",
+            ReplayTestDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReplayTestInvalid",
+            ReplayTestInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ReplayTestTransient",
+            ReplayTestTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunTaskDeploy",
+            RerunTaskDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunTaskInvalid",
+            RerunTaskInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunTaskKeyedDeploy",
+            RerunTaskKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunTaskKeyedInvalid",
+            RerunTaskKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunTaskKeyedTransient",
+            RerunTaskKeyedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunTaskTransient",
+            RerunTaskTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunWorkflowDeploy",
+            RerunWorkflowDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunWorkflowInvalid",
+            RerunWorkflowInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunWorkflowKeyedDeploy",
+            RerunWorkflowKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunWorkflowKeyedInvalid",
+            RerunWorkflowKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunWorkflowKeyedTransient",
+            RerunWorkflowKeyedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RerunWorkflowTransient",
+            RerunWorkflowTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RunForKeyDeploy",
+            RunForKeyDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RunForKeyInvalid",
+            RunForKeyInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RunForKeyTransient",
+            RunForKeyTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleChangeDeploy",
+            ScheduleChangeDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleChangeInvalid",
+            ScheduleChangeInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleChangeTransient",
+            ScheduleChangeTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleCommandDeploy",
+            ScheduleCommandDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleCommandInvalid",
+            ScheduleCommandInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleCommandTransient",
+            ScheduleCommandTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleCreateDeploy",
+            ScheduleCreateDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleCreateInvalid",
+            ScheduleCreateInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleCreateTransient",
+            ScheduleCreateTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleFireDeploy",
+            ScheduleFireDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleFireInvalid",
+            ScheduleFireInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleFireTransient",
+            ScheduleFireTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleFiresDeploy",
+            ScheduleFiresDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleFiresInvalid",
+            ScheduleFiresInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleFiresTransient",
+            ScheduleFiresTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleReadDeploy",
+            ScheduleReadDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleReadInvalid",
+            ScheduleReadInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ScheduleReadTransient",
+            ScheduleReadTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendBatchDeploy",
+            SendBatchDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendBatchInvalid",
+            SendBatchInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendBatchKeyedDeploy",
+            SendBatchKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendBatchKeyedInvalid",
+            SendBatchKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendBatchKeyedTransient",
+            SendBatchKeyedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendBatchTransient",
+            SendBatchTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendDeploy",
+            SendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendInvalid",
+            SendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendKeyedDeploy",
+            SendKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendKeyedInvalid",
+            SendKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendKeyedTransient",
+            SendKeyedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SendTransient",
+            SendTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ServeDeploy",
+            ServeDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ServeInvalid",
+            ServeInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "ServeTransient",
+            ServeTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalDeploy",
+            SignalDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalInvalid",
+            SignalInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalOrStartDeploy",
+            SignalOrStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalOrStartInvalid",
+            SignalOrStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalOrStartTransient",
+            SignalOrStartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalTransient",
+            SignalTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartBatchDeploy",
+            StartBatchDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartBatchInvalid",
+            StartBatchInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartBatchKeyedDeploy",
+            StartBatchKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartBatchKeyedInvalid",
+            StartBatchKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartBatchKeyedTransient",
+            StartBatchKeyedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartBatchTransient",
+            StartBatchTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartDeploy",
+            StartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartInvalid",
+            StartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartKeyedDeploy",
+            StartKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartKeyedInvalid",
+            StartKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartKeyedTransient",
+            StartKeyedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StartTransient",
+            StartTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StepEndCancel",
+            StepEndCancel::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StepEndDeadline",
+            StepEndDeadline::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "StepEndFailure",
+            StepEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskRunEndCancel",
+            TaskRunEndCancel::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskRunEndDeadline",
+            TaskRunEndDeadline::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TaskRunEndFailure",
+            TaskRunEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestClockAdvanceDeploy",
+            TestClockAdvanceDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestClockAdvanceInvalid",
+            TestClockAdvanceInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestClockAdvanceTransient",
+            TestClockAdvanceTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestClockNowDeploy",
+            TestClockNowDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestClockNowTransient",
+            TestClockNowTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestCreateDeploy",
+            TestCreateDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestCreateInvalid",
+            TestCreateInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestCreateTransient",
+            TestCreateTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestRunDeploy",
+            TestRunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestRunTransient",
+            TestRunTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestRunUntilIdleDeploy",
+            TestRunUntilIdleDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestRunUntilIdleInvalid",
+            TestRunUntilIdleInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TestRunUntilIdleTransient",
+            TestRunUntilIdleTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxRerunCallerCause",
+            TxRerunCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxRerunDeploy",
+            TxRerunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxRerunInvalid",
+            TxRerunInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxRerunKeyedCallerCause",
+            TxRerunKeyedCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxRerunKeyedDeploy",
+            TxRerunKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxRerunKeyedInvalid",
+            TxRerunKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendBatchCallerCause",
+            TxSendBatchCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendBatchDeploy",
+            TxSendBatchDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendBatchInvalid",
+            TxSendBatchInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendBatchKeyedCallerCause",
+            TxSendBatchKeyedCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendBatchKeyedDeploy",
+            TxSendBatchKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendBatchKeyedInvalid",
+            TxSendBatchKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendCallerCause",
+            TxSendCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendDeploy",
+            TxSendDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendInvalid",
+            TxSendInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendKeyedCallerCause",
+            TxSendKeyedCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendKeyedDeploy",
+            TxSendKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSendKeyedInvalid",
+            TxSendKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSignalCallerCause",
+            TxSignalCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSignalDeploy",
+            TxSignalDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSignalInvalid",
+            TxSignalInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSignalOrStartCallerCause",
+            TxSignalOrStartCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSignalOrStartDeploy",
+            TxSignalOrStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxSignalOrStartInvalid",
+            TxSignalOrStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartBatchCallerCause",
+            TxStartBatchCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartBatchDeploy",
+            TxStartBatchDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartBatchInvalid",
+            TxStartBatchInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartCallerCause",
+            TxStartCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartDeploy",
+            TxStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartInvalid",
+            TxStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartKeyedCallerCause",
+            TxStartKeyedCallerCause::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartKeyedDeploy",
+            TxStartKeyedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "TxStartKeyedInvalid",
+            TxStartKeyedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitChangeDeploy",
+            WaitChangeDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitChangeInvalid",
+            WaitChangeInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitChangeTransient",
+            WaitChangeTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitOutputDeploy",
+            WaitOutputDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitOutputInvalid",
+            WaitOutputInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitOutputTransient",
+            WaitOutputTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitPublishedDeploy",
+            WaitPublishedDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitPublishedInvalid",
+            WaitPublishedInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitPublishedTransient",
+            WaitPublishedTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitReplyDeploy",
+            WaitReplyDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitReplyInvalid",
+            WaitReplyInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitReplyTransient",
+            WaitReplyTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitRunDeploy",
+            WaitRunDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitRunInvalid",
+            WaitRunInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WaitRunTransient",
+            WaitRunTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WorkflowRunEndCancel",
+            WorkflowRunEndCancel::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WorkflowRunEndDeadline",
+            WorkflowRunEndDeadline::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "WorkflowRunEndFailure",
+            WorkflowRunEndFailure::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
     ]
 }

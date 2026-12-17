@@ -5,7 +5,7 @@
 //! [`HorsiesDefect`] at the edge of each call.
 
 use std::future::Future;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -15,8 +15,8 @@ use horsies_core::operations::wire::operation::WireOperation;
 use horsies_core::refusal::{DefectSubject, Refusal as CoreRefusal};
 use horsies_core::text_forms::TextFormError;
 
-use crate::reasons::{CallName, InvalidCall, ReasonSubject};
 use crate::HorsiesDefect;
+use crate::reasons::{CallName, InvalidCall, ReasonSubject};
 
 /// Panics with the defect payload. A defect is a programmer defect or a failure that no catalog names; it is never
 /// returned.
@@ -52,10 +52,15 @@ pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {
 }
 
 /// The code of the client for a core `InvalidCallCode`. A code that API v10 removed is a defect of the core.
-pub(crate) fn invalid_call_code_of_core(code: horsies_core::catalog::InvalidCallCode) -> crate::reasons::InvalidCallCode {
+pub(crate) fn invalid_call_code_of_core(
+    code: horsies_core::catalog::InvalidCallCode,
+) -> crate::reasons::InvalidCallCode {
     match crate::mirror::invalid_call_code_of_core(code) {
         Some(found) => found,
-        None => defect("core".to_owned(), format!("the core gave the invalid-call code {code:?}, which API v10 does not list")),
+        None => defect(
+            "core".to_owned(),
+            format!("the core gave the invalid-call code {code:?}, which API v10 does not list"),
+        ),
     }
 }
 
@@ -63,15 +68,23 @@ pub(crate) fn invalid_call_code_of_core(code: horsies_core::catalog::InvalidCall
 pub(crate) fn call_name_of_core(call: horsies_core::operations::CallName) -> CallName {
     match crate::mirror::call_name_of_core(call) {
         Some(found) => found,
-        None => defect("core".to_owned(), format!("the core named the call {call:?}, which API v10 does not list")),
+        None => defect(
+            "core".to_owned(),
+            format!("the core named the call {call:?}, which API v10 does not list"),
+        ),
     }
 }
 
 /// The built-in code of the client for a core code.
-pub(crate) fn built_in_code_of_core(code: horsies_core::catalog::BuiltInCode) -> crate::definitions::BuiltInCode {
+pub(crate) fn built_in_code_of_core(
+    code: horsies_core::catalog::BuiltInCode,
+) -> crate::definitions::BuiltInCode {
     match crate::mirror::built_in_code_of_core(code) {
         Some(found) => found,
-        None => defect("core".to_owned(), format!("the core gave the built-in code {code:?}, which API v10 does not list")),
+        None => defect(
+            "core".to_owned(),
+            format!("the core gave the built-in code {code:?}, which API v10 does not list"),
+        ),
     }
 }
 
@@ -90,12 +103,17 @@ pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
 
 /// The `InvalidCall` of a text that does not parse, with the codes of the parse calls. A code outside `ParseInvalid` is a
 /// defect of the core.
-pub(crate) fn invalid_parse_text(error: &TextFormError) -> InvalidCall<crate::code_sets::ParseInvalid> {
+pub(crate) fn invalid_parse_text(
+    error: &TextFormError,
+) -> InvalidCall<crate::code_sets::ParseInvalid> {
     match invalid_text(error).narrow::<crate::code_sets::ParseInvalid>() {
         Ok(narrow) => narrow,
         Err(other) => defect(
             "parse".to_owned(),
-            format!("the core refused a text with the code {:?}, which the parse calls do not list", other.code),
+            format!(
+                "the core refused a text with the code {:?}, which the parse calls do not list",
+                other.code
+            ),
         ),
     }
 }
@@ -332,7 +350,9 @@ mod tests {
     fn narrowed_is_a_defect_for_a_value_that_does_not_fit() {
         let caught = catch_unwind(|| narrowed::<u32, u8>("count", 300));
         let payload = caught.expect_err("a defect");
-        let defect = payload.downcast::<HorsiesDefect>().expect("the payload is a HorsiesDefect");
+        let defect = payload
+            .downcast::<HorsiesDefect>()
+            .expect("the payload is a HorsiesDefect");
         assert_eq!(defect.subject, "count");
         assert!(defect.cause.contains("300"));
     }
@@ -340,13 +360,21 @@ mod tests {
     #[test]
     fn a_defect_has_the_subject_and_the_cause_it_was_given() {
         let caught = catch_unwind(|| defect("link".to_owned(), "cause".to_owned()));
-        let defect = caught.expect_err("a panic").downcast::<HorsiesDefect>().expect("a HorsiesDefect");
-        assert_eq!((defect.subject.as_str(), defect.cause.as_str()), ("link", "cause"));
+        let defect = caught
+            .expect_err("a panic")
+            .downcast::<HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(
+            (defect.subject.as_str(), defect.cause.as_str()),
+            ("link", "cause")
+        );
     }
 
     #[test]
     fn a_text_that_does_not_parse_is_an_invalid_call_of_the_parse_call() {
-        let refused = "not an id".parse::<crate::TaskRunId>().expect_err("refused");
+        let refused = "not an id"
+            .parse::<crate::TaskRunId>()
+            .expect_err("refused");
         assert_eq!(refused.subject.call, CallName::Parse);
         assert_eq!(refused.field, "text");
     }

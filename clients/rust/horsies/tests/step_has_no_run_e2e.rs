@@ -6,9 +6,10 @@
 use std::time::Duration;
 
 use horsies::{
-    AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, PageRequest, Queue, Retention,
-    RunLimit, RunStop, StepFacts, StepKind, StepRun, StepStateCode, Task, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, WaitAnswer, WorkflowContext, WhenFull,
+    AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
+    PageRequest, Queue, Retention, RunLimit, RunStop, StepFacts, StepKind, StepRun, StepStateCode,
+    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WhenFull,
+    WorkflowContext,
 };
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
@@ -27,10 +28,17 @@ struct ScratchDatabase {
 
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .expect("HORSIES_TEST_DATABASE_URL must be set");
         let name = format!("horsies_l3n_{suffix}");
-        let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
-        let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            name,
+        };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
         scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
         scratch
@@ -50,7 +58,6 @@ impl Drop for ScratchDatabase {
         self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
     }
 }
-
 
 struct Limited;
 
@@ -161,8 +168,14 @@ fn assert_applied<T: std::fmt::Debug>(outcome: horsies::CommandOutcome<T>) {
 }
 
 /// The one step of a workflow run, as the read gives it.
-async fn only_step(app: &horsies::Client, run: &horsies::DurableRunRef<i64, i64, NoError>) -> StepFacts {
-    let page = app.steps(run, PageRequest::first(10)).await.expect("the steps read");
+async fn only_step(
+    app: &horsies::Client,
+    run: &horsies::DurableRunRef<i64, i64, NoError>,
+) -> StepFacts {
+    let page = app
+        .steps(run, PageRequest::first(10))
+        .await
+        .expect("the steps read");
     assert_eq!(page.items.len(), 1, "{:?}", page.items);
     page.items.into_iter().next().expect("one step")
 }
@@ -170,19 +183,31 @@ async fn only_step(app: &horsies::Client, run: &horsies::DurableRunRef<i64, i64,
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run() {
     let database = ScratchDatabase::create("norun_task");
-    let scope: Result<(), TestRuntimeReason> =
-        TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
             // A run of the limit that stays open (its queue is paused) holds the only place.
             assert_applied(app.queues().pause("norun_held_q", "hold the place").await);
             let holder = app.send(Limited::call(0)).await;
-            assert!(matches!(holder, horsies::SendOutcome::Sent(_)), "{holder:?}");
+            assert!(
+                matches!(holder, horsies::SendOutcome::Sent(_)),
+                "{holder:?}"
+            );
             let started = match app.start(TaskStepWorkflow::call(7)).await {
                 horsies::StartOutcome::Started(started) => started,
                 other => panic!("start: {other:?}"),
             };
-            runtime.run_until_idle(100).await.expect("the workflow runs");
-            match app.wait(&started.run, Duration::from_secs(5)).await.expect("the run completes") {
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("the workflow runs");
+            match app
+                .wait(&started.run, Duration::from_secs(5))
+                .await
+                .expect("the run completes")
+            {
                 WaitAnswer::Completed(output) => assert_eq!(output, -1, "the step was refused"),
                 WaitAnswer::StillOpen(open) => panic!("the run is still open: {open:?}"),
             }
@@ -190,31 +215,48 @@ async fn a_task_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run(
             assert_eq!(step.kind(), StepKind::Task);
             assert_eq!(step.state(), StepStateCode::Failed);
             match step {
-                StepFacts::Ended(ended) => assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}"),
+                StepFacts::Ended(ended) => {
+                    assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}")
+                }
                 other => panic!("the step ended: {other:?}"),
             }
             Ok(())
-        })
-        .await;
+        },
+    )
+    .await;
     scope.expect("the test runtime runs");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run() {
     let database = ScratchDatabase::create("norun_child");
-    let scope: Result<(), TestRuntimeReason> =
-        TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
             assert_applied(app.queues().pause("norun_child_q", "hold the place").await);
             let holder = app.start(LimitedChild::call(0)).await;
-            assert!(matches!(holder, horsies::StartOutcome::Started(_)), "{holder:?}");
+            assert!(
+                matches!(holder, horsies::StartOutcome::Started(_)),
+                "{holder:?}"
+            );
             let started = match app.start(ChildStepWorkflow::call(7)).await {
                 horsies::StartOutcome::Started(started) => started,
                 other => panic!("start: {other:?}"),
             };
-            runtime.run_until_idle(100).await.expect("the workflow runs");
-            match app.wait(&started.run, Duration::from_secs(5)).await.expect("the run completes") {
-                WaitAnswer::Completed(output) => assert_eq!(output, -1, "the child step was refused"),
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("the workflow runs");
+            match app
+                .wait(&started.run, Duration::from_secs(5))
+                .await
+                .expect("the run completes")
+            {
+                WaitAnswer::Completed(output) => {
+                    assert_eq!(output, -1, "the child step was refused")
+                }
                 WaitAnswer::StillOpen(open) => {
                     let state = app.state(&started.run).await;
                     panic!("the run is still open: {open:?} {state:?}")
@@ -224,11 +266,14 @@ async fn a_child_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run
             assert_eq!(step.kind(), StepKind::Child);
             assert_eq!(step.state(), StepStateCode::Failed);
             match step {
-                StepFacts::Ended(ended) => assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}"),
+                StepFacts::Ended(ended) => {
+                    assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}")
+                }
                 other => panic!("the step ended: {other:?}"),
             }
             Ok(())
-        })
-        .await;
+        },
+    )
+    .await;
     scope.expect("the test runtime runs");
 }

@@ -32,7 +32,9 @@ impl BlockingRuntime {
                 .map_err(|cause| cause.to_string())
         });
         match built {
-            Ok(runtime) => BlockingRuntime { runtime: Arc::clone(runtime) },
+            Ok(runtime) => BlockingRuntime {
+                runtime: Arc::clone(runtime),
+            },
             Err(cause) => std::panic::panic_any(HorsiesDefect {
                 subject: "blocking runtime".to_owned(),
                 cause: cause.clone(),
@@ -60,7 +62,9 @@ impl BlockingRuntime {
             started.store(true, std::sync::atomic::Ordering::Release);
             future.await
         };
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.runtime.block_on(guarded))) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.runtime.block_on(guarded)
+        })) {
             Ok(output) => output,
             Err(payload) => match started.load(std::sync::atomic::Ordering::Acquire) {
                 true => std::panic::resume_unwind(payload),
@@ -75,7 +79,11 @@ pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
     /// Runs a query and answers rows of column text values (`None` for SQL NULL).
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
 /// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
@@ -86,10 +94,18 @@ pub struct ConnectionAdapter<'c, C: CallerConnection> {
 }
 
 impl<C: CallerConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
-    async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+    async fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
         self.connection.execute(statement, params)
     }
-    async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+    async fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
         self.connection.query(statement, params)
     }
 }
@@ -104,10 +120,22 @@ pub struct StepConnection {
 
 impl CallerConnection for StepConnection {
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        self.runtime.run(crate::CallerConnection::execute(&mut self.inner, statement, params))
+        self.runtime.run(crate::CallerConnection::execute(
+            &mut self.inner,
+            statement,
+            params,
+        ))
     }
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.runtime.run(crate::CallerConnection::query(&mut self.inner, statement, params))
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        self.runtime.run(crate::CallerConnection::query(
+            &mut self.inner,
+            statement,
+            params,
+        ))
     }
 }
 
@@ -121,7 +149,10 @@ pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
 impl StepConnection {
     /// The connection that serves its statements and caller calls through `requests`.
     pub(crate) fn of_requests(requests: crate::step_connection::StepRequests) -> StepConnection {
-        StepConnection { inner: crate::StepConnection::of_requests(requests), runtime: BlockingRuntime::shared() }
+        StepConnection {
+            inner: crate::StepConnection::of_requests(requests),
+            runtime: BlockingRuntime::shared(),
+        }
     }
 }
 
@@ -202,11 +233,26 @@ impl Client {
     pub(crate) fn of(inner: crate::Client) -> Client {
         let runtime = BlockingRuntime::shared();
         Client {
-            schedules: Schedules { inner: inner.schedules().clone(), runtime: runtime.clone() },
-            queues: Queues { inner: inner.queues().clone(), runtime: runtime.clone() },
-            limits: Limits { inner: inner.limits().clone(), runtime: runtime.clone() },
-            feed: Feed { inner: inner.feed().clone(), runtime: runtime.clone() },
-            ops: Ops { inner: inner.ops().clone(), runtime: runtime.clone() },
+            schedules: Schedules {
+                inner: inner.schedules().clone(),
+                runtime: runtime.clone(),
+            },
+            queues: Queues {
+                inner: inner.queues().clone(),
+                runtime: runtime.clone(),
+            },
+            limits: Limits {
+                inner: inner.limits().clone(),
+                runtime: runtime.clone(),
+            },
+            feed: Feed {
+                inner: inner.feed().clone(),
+                runtime: runtime.clone(),
+            },
+            ops: Ops {
+                inner: inner.ops().clone(),
+                runtime: runtime.clone(),
+            },
             inner,
             runtime,
         }
@@ -241,8 +287,14 @@ impl Attempt {
     pub(crate) fn of(inner: crate::Attempt) -> Attempt {
         let runtime = BlockingRuntime::shared();
         Attempt {
-            output: OutputWriter { inner: inner.output().clone(), runtime: runtime.clone() },
-            app: NoWaitApp { inner: inner.app().clone(), runtime: runtime.clone() },
+            output: OutputWriter {
+                inner: inner.output().clone(),
+                runtime: runtime.clone(),
+            },
+            app: NoWaitApp {
+                inner: inner.app().clone(),
+                runtime: runtime.clone(),
+            },
             inner,
             runtime,
         }
@@ -259,7 +311,10 @@ pub struct WorkflowContext {
 impl WorkflowContext {
     /// The blocking context of an async context.
     pub(crate) fn of(inner: crate::WorkflowContext) -> WorkflowContext {
-        WorkflowContext { inner, runtime: BlockingRuntime::shared() }
+        WorkflowContext {
+            inner,
+            runtime: BlockingRuntime::shared(),
+        }
     }
 
     /// The slot that holds the end request that the body accepted.
@@ -285,7 +340,10 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedSendReason> {
+    ) -> Result<
+        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        TransactionKeyedSendReason,
+    > {
         self.runtime.run(self.inner.send_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
@@ -299,10 +357,16 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, TransactionKeyedBatchSendReason> {
+    ) -> Result<
+        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        TransactionKeyedBatchSendReason,
+    > {
         self.runtime.run(self.inner.send_batch_keyed(items))
     }
-    pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, TransactionStartReason> {
+    pub fn start<S: StartCall>(
+        &mut self,
+        call: S,
+    ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
         self.runtime.run(self.inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
@@ -321,7 +385,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
-    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason> {
+    ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
+    {
         self.runtime.run(self.inner.start_batch_keyed(items))
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -339,10 +404,15 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
-        self.runtime.run(self.inner.signal_or_start(call, key, signal))
+        self.runtime
+            .run(self.inner.signal_or_start(call, key, signal))
     }
     /// An unkeyed rerun, written in the transaction.
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
         self.runtime.run(self.inner.rerun(source, reason))
     }
     /// A keyed rerun, held.
@@ -352,7 +422,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
-        self.runtime.run(self.inner.rerun_keyed(source, key, reason))
+        self.runtime
+            .run(self.inner.rerun_keyed(source, key, reason))
     }
 }
 
@@ -371,7 +442,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>, OutboxCallReason> {
+    ) -> Result<
+        SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
+        OutboxCallReason,
+    > {
         self.runtime.run(self.inner.send_keyed(call, key))
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -383,7 +457,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>, OutboxBatchReason> {
+    ) -> Result<
+        SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
+        OutboxBatchReason,
+    > {
         self.runtime.run(self.inner.send_batch_keyed(items))
     }
     pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
@@ -421,9 +498,14 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
-        self.runtime.run(self.inner.signal_or_start(call, key, signal))
+        self.runtime
+            .run(self.inner.signal_or_start(call, key, signal))
     }
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<RerunHeld<R>, OutboxCallReason> {
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunHeld<R>, OutboxCallReason> {
         self.runtime.run(self.inner.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
@@ -432,7 +514,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
-        self.runtime.run(self.inner.rerun_keyed(source, key, reason))
+        self.runtime
+            .run(self.inner.rerun_keyed(source, key, reason))
     }
 }
 
@@ -443,11 +526,7 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // v10 decision: `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
-    pub fn change(
-        &self,
-        schedule: Schedule,
-        reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
         self.runtime.run(self.inner.change(schedule, reason))
     }
     pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
@@ -495,13 +574,9 @@ impl Queues {
 }
 
 impl Limits {
-    pub fn set_max_open(
-        &self,
-        name: &str,
-        max_open: u32,
-        reason: &str,
-    ) -> SetMaxOpenOutcome {
-        self.runtime.run(self.inner.set_max_open(name, max_open, reason))
+    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> SetMaxOpenOutcome {
+        self.runtime
+            .run(self.inner.set_max_open(name, max_open, reason))
     }
     pub fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
         self.runtime.run(self.inner.state(name))
@@ -515,7 +590,8 @@ impl Limits {
         role: Option<LimitRole>,
         page: PageRequest,
     ) -> Result<RunPage, LimitRunsReadReason> {
-        self.runtime.run(self.inner.list_runs(name, key, role, page))
+        self.runtime
+            .run(self.inner.list_runs(name, key, role, page))
     }
 }
 
@@ -541,7 +617,11 @@ impl Feed {
 }
 
 impl Ops {
-    pub fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
+    pub fn list_runs(
+        &self,
+        filter: RunFilter,
+        page: PageRequest,
+    ) -> Result<RunPage, ListRunsReason> {
         self.runtime.run(self.inner.list_runs(filter, page))
     }
     /// The health checks of the cluster and the live worker snapshots.
@@ -558,7 +638,8 @@ impl Ops {
         name: &str,
         version: Option<u16>,
     ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
-        self.runtime.run(self.inner.registered_workflow(name, version))
+        self.runtime
+            .run(self.inner.registered_workflow(name, version))
     }
     pub fn database_time(&self) -> Result<Timestamp, OpsReadReason> {
         self.runtime.run(self.inner.database_time())
@@ -640,7 +721,8 @@ impl Client {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
+    {
         self.runtime.run(self.inner.send_batch_keyed(items))
     }
     /// Starts one workflow run (a durable function or a graph).
@@ -648,11 +730,7 @@ impl Client {
         self.runtime.run(self.inner.start(call))
     }
     /// Starts one workflow run guarded by an idempotency key.
-    pub fn start_keyed<S: StartCall>(
-        &self,
-        call: S,
-        key: Once,
-    ) -> KeyedStartOutcome<S::Run> {
+    pub fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
         self.runtime.run(self.inner.start_keyed(call, key))
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
@@ -681,7 +759,8 @@ impl Client {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> SignalOrStartOutcome<S::Run, R> {
-        self.runtime.run(self.inner.signal_or_start(call, key, signal))
+        self.runtime
+            .run(self.inner.signal_or_start(call, key, signal))
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
     pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
@@ -693,7 +772,8 @@ impl Client {
         key: Once,
         reason: &str,
     ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
-        self.runtime.run(self.inner.rerun_keyed(source, key, reason))
+        self.runtime
+            .run(self.inner.rerun_keyed(source, key, reason))
     }
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
     /// makes the same request now.
@@ -701,7 +781,10 @@ impl Client {
         self.runtime.run(self.inner.repeat(maybe))
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
-    pub fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
+    pub fn workflow_run(
+        &self,
+        id: &WorkflowRunId,
+    ) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
         self.runtime.run(self.inner.workflow_run(id))
     }
     /// The run that an idempotency key of `definition` names now.
@@ -713,8 +796,16 @@ impl Client {
         self.runtime.run(self.inner.run_for_key(definition, key))
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
-    pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
-        CallerTransaction { inner: self.inner.transaction_owned(ConnectionAdapter { connection }), runtime: self.runtime.clone() }
+    pub fn transaction<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+    ) -> CallerTransaction<'c, C> {
+        CallerTransaction {
+            inner: self
+                .inner
+                .transaction_owned(ConnectionAdapter { connection }),
+            runtime: self.runtime.clone(),
+        }
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
     /// No I/O.
@@ -723,7 +814,12 @@ impl Client {
         connection: &'c mut C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        OutboxTransaction { inner: self.inner.transaction_in_owned(ConnectionAdapter { connection }, app_database), runtime: self.runtime.clone() }
+        OutboxTransaction {
+            inner: self
+                .inner
+                .transaction_in_owned(ConnectionAdapter { connection }, app_database),
+            runtime: self.runtime.clone(),
+        }
     }
     /// Reads the answer of the apply of a held call (`held.call`).
     pub fn call_answer<D: HeldCall>(
@@ -756,7 +852,8 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
-        self.runtime.run(self.inner.wait_change_after(run, after, max_wait))
+        self.runtime
+            .run(self.inner.wait_change_after(run, after, max_wait))
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
     pub fn wait_published<R: RunRef, V: Value>(
@@ -765,7 +862,8 @@ impl Client {
         value: PublishedValue<V>,
         max_wait: Duration,
     ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitReason> {
-        self.runtime.run(self.inner.wait_published(run, value, max_wait))
+        self.runtime
+            .run(self.inner.wait_published(run, value, max_wait))
     }
     /// Waits up to `max_wait` for the next published value after `after`.
     pub fn wait_published_after<R: RunRef, V: Value>(
@@ -775,7 +873,8 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
-        self.runtime.run(self.inner.wait_published_after(run, value, after, max_wait))
+        self.runtime
+            .run(self.inner.wait_published_after(run, value, after, max_wait))
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
     pub fn wait_reply<R: Value>(
@@ -793,7 +892,8 @@ impl Client {
         after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputWaitAnswer, OutputWaitReason> {
-        self.runtime.run(self.inner.wait_output(run, after, max_wait))
+        self.runtime
+            .run(self.inner.wait_output(run, after, max_wait))
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -811,10 +911,17 @@ impl Client {
         self.runtime.run(self.inner.published(run, value))
     }
     /// The attempts of a task run, in attempt order.
-    pub fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
+    pub fn attempts<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+    ) -> Result<Vec<AttemptFacts>, ReadReason> {
         self.runtime.run(self.inner.attempts(run))
     }
-    pub fn steps<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<StepFacts>, W::StepsReadReason> {
+    pub fn steps<W: WorkflowRef>(
+        &self,
+        run: &W,
+        page: PageRequest,
+    ) -> Result<Page<StepFacts>, W::StepsReadReason> {
         self.runtime.run(self.inner.steps(run, page))
     }
     /// One step read with the definition that it ran.
@@ -839,7 +946,11 @@ impl Client {
         self.runtime.run(self.inner.step_end_hooks(run, step))
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
-    pub fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
+    pub fn history<W: WorkflowRef>(
+        &self,
+        run: &W,
+        page: PageRequest,
+    ) -> Result<Page<HistoryRow>, PageReadReason> {
         self.runtime.run(self.inner.history(run, page))
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
@@ -852,10 +963,18 @@ impl Client {
     ) -> CommandOutcome<R::CancelReason> {
         self.runtime.run(self.inner.cancel(run, how, reason))
     }
-    pub fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
+    pub fn pause<W: WorkflowRef>(
+        &self,
+        run: &W,
+        reason: &str,
+    ) -> CommandOutcome<WorkflowCommandReason> {
         self.runtime.run(self.inner.pause(run, reason))
     }
-    pub fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
+    pub fn resume<W: WorkflowRef>(
+        &self,
+        run: &W,
+        reason: &str,
+    ) -> CommandOutcome<WorkflowCommandReason> {
         self.runtime.run(self.inner.resume(run, reason))
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
@@ -865,7 +984,8 @@ impl Client {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> CommandOutcome<UnblockReason> {
-        self.runtime.run(self.inner.unblock(run, quarantine, reason))
+        self.runtime
+            .run(self.inner.unblock(run, quarantine, reason))
     }
     /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
     pub fn fail<W: WorkflowRef>(
@@ -874,7 +994,8 @@ impl Client {
         running_steps: RunningSteps,
         reason: &str,
     ) -> CommandOutcome<WorkflowCommandReason> {
-        self.runtime.run(self.inner.fail(run, running_steps, reason))
+        self.runtime
+            .run(self.inner.fail(run, running_steps, reason))
     }
     /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
     /// takes only a `DurableRunRef`, so a graph run here fails the build.
@@ -884,7 +1005,8 @@ impl Client {
         window: Duration,
         reason: &str,
     ) -> EndRequestOutcome<RequestEndReason> {
-        self.runtime.run(self.inner.request_end(run, window, reason))
+        self.runtime
+            .run(self.inner.request_end(run, window, reason))
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
     pub fn move_to_version<In, T, E>(
@@ -893,7 +1015,8 @@ impl Client {
         version: u16,
         reason: &str,
     ) -> VersionMoveOutcome<VersionMoveReason> {
-        self.runtime.run(self.inner.move_to_version(run, version, reason))
+        self.runtime
+            .run(self.inner.move_to_version(run, version, reason))
     }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
@@ -937,24 +1060,18 @@ impl NoWaitApp {
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
+    {
         self.runtime.run(self.inner.send_batch_keyed(items))
     }
     pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
         self.runtime.run(self.inner.start(call))
     }
-    pub fn start_keyed<S: StartCall>(
-        &self,
-        call: S,
-        key: Once,
-    ) -> KeyedStartOutcome<S::Run> {
+    pub fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
         self.runtime.run(self.inner.start_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
-    pub fn start_batch<S: StartCall>(
-        &self,
-        calls: Vec<S>,
-    ) -> BatchStartOutcome<S::Run> {
+    pub fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
         self.runtime.run(self.inner.start_batch(calls))
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
@@ -979,7 +1096,8 @@ impl NoWaitApp {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> SignalOrStartOutcome<S::Run, R> {
-        self.runtime.run(self.inner.signal_or_start(call, key, signal))
+        self.runtime
+            .run(self.inner.signal_or_start(call, key, signal))
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
         self.runtime.run(self.inner.state(run))
@@ -1030,7 +1148,8 @@ impl NoWaitApp {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> CommandOutcome<NoWaitUnblockReason> {
-        self.runtime.run(self.inner.unblock(run, quarantine, reason))
+        self.runtime
+            .run(self.inner.unblock(run, quarantine, reason))
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub fn fail<W: WorkflowRef>(
@@ -1039,7 +1158,8 @@ impl NoWaitApp {
         running_steps: RunningSteps,
         reason: &str,
     ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
-        self.runtime.run(self.inner.fail(run, running_steps, reason))
+        self.runtime
+            .run(self.inner.fail(run, running_steps, reason))
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub fn request_end<In, T, E>(
@@ -1048,7 +1168,8 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> EndRequestOutcome<NoWaitRequestEndReason> {
-        self.runtime.run(self.inner.request_end(run, window, reason))
+        self.runtime
+            .run(self.inner.request_end(run, window, reason))
     }
     pub fn move_to_version<In, T, E>(
         &self,
@@ -1056,7 +1177,8 @@ impl NoWaitApp {
         version: u16,
         reason: &str,
     ) -> VersionMoveOutcome<NoWaitVersionMoveReason> {
-        self.runtime.run(self.inner.move_to_version(run, version, reason))
+        self.runtime
+            .run(self.inner.move_to_version(run, version, reason))
     }
 }
 
@@ -1115,7 +1237,10 @@ impl Attempt {
 
 impl WorkflowContext {
     /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
-    pub fn run_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> StepOutcome<T, E> {
+    pub fn run_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> StepOutcome<T, E> {
         self.runtime.run(self.inner.run_step(call))
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
@@ -1124,7 +1249,8 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        self.runtime.run(self.inner.run_step_with_end_hooks(call, hooks))
+        self.runtime
+            .run(self.inner.run_step_with_end_hooks(call, hooks))
     }
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub fn start_step<In: Value, T: Value, E: HorsiesError>(
@@ -1139,7 +1265,8 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
-        self.runtime.run(self.inner.start_step_with_end_hooks(call, hooks))
+        self.runtime
+            .run(self.inner.start_step_with_end_hooks(call, hooks))
     }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (an isolated or limited task is a check
     /// problem). Its call (`Task::inline_call`) has no deadline and no priority.
@@ -1155,7 +1282,8 @@ impl WorkflowContext {
         call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        self.runtime.run(self.inner.run_inline_step_with_end_hooks(call, hooks))
+        self.runtime
+            .run(self.inner.run_inline_step_with_end_hooks(call, hooks))
     }
     /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
     pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
@@ -1170,13 +1298,15 @@ impl WorkflowContext {
         call: DatabaseStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
-        self.runtime.run(self.inner.run_database_step_with_end_hooks(call, hooks))
+        self.runtime
+            .run(self.inner.run_database_step_with_end_hooks(call, hooks))
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
     pub fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run>
     where
-        S::Run: StartCallRunTypes, {
+        S::Run: StartCallRunTypes,
+    {
         self.runtime.run(self.inner.run_child(call))
     }
     /// As `run_child`, with 1 to 8 end hooks.
@@ -1186,8 +1316,10 @@ impl WorkflowContext {
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> ChildOutcome<S::Run>
     where
-        S::Run: StartCallRunTypes, {
-        self.runtime.run(self.inner.run_child_with_end_hooks(call, hooks))
+        S::Run: StartCallRunTypes,
+    {
+        self.runtime
+            .run(self.inner.run_child_with_end_hooks(call, hooks))
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
@@ -1197,8 +1329,10 @@ impl WorkflowContext {
         when_parent_ends: ChildAtParentEnd,
     ) -> Pending<ChildOutcome<S::Run>>
     where
-        S::Run: StartCallRunTypes, {
-        self.runtime.run(self.inner.start_child(call, when_parent_ends))
+        S::Run: StartCallRunTypes,
+    {
+        self.runtime
+            .run(self.inner.start_child(call, when_parent_ends))
     }
     /// As `start_child`, with 1 to 8 end hooks.
     pub fn start_child_with_end_hooks<S: StartCall>(
@@ -1208,8 +1342,12 @@ impl WorkflowContext {
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
     ) -> Pending<ChildOutcome<S::Run>>
     where
-        S::Run: StartCallRunTypes, {
-        self.runtime.run(self.inner.start_child_with_end_hooks(call, when_parent_ends, hooks))
+        S::Run: StartCallRunTypes,
+    {
+        self.runtime.run(
+            self.inner
+                .start_child_with_end_hooks(call, when_parent_ends, hooks),
+        )
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one
     /// failed fact, `Err(reason)`.
@@ -1250,7 +1388,8 @@ impl WorkflowContext {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, RecordedSignalOrStartReason> {
-        self.runtime.run(self.inner.signal_or_start(call, key, signal))
+        self.runtime
+            .run(self.inner.signal_or_start(call, key, signal))
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadReason> {
         self.runtime.run(self.inner.state(run))
@@ -1282,7 +1421,11 @@ impl WorkflowContext {
         self.runtime.run(self.inner.wait_all(pending))
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
-    pub fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> {
+    pub fn wait_all_until<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> FirstOf1<M::AllAnswers> {
         self.runtime.run(self.inner.wait_all_until(members, until))
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
@@ -1293,15 +1436,21 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
-        self.runtime.run(self.inner.wait_all_or_signal(members, early, until))
+        self.runtime
+            .run(self.inner.wait_all_or_signal(members, early, until))
     }
     /// Waits for every pending member of one type (1 to 10,000).
     pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
         self.runtime.run(self.inner.wait_all_list(pending))
     }
     /// As `wait_all_list`, bounded by `until`.
-    pub fn wait_all_list_until<A>(&self, pending: Vec<Pending<A>>, until: impl TimeBound) -> FirstOf1<Vec<A>> {
-        self.runtime.run(self.inner.wait_all_list_until(pending, until))
+    pub fn wait_all_list_until<A>(
+        &self,
+        pending: Vec<Pending<A>>,
+        until: impl TimeBound,
+    ) -> FirstOf1<Vec<A>> {
+        self.runtime
+            .run(self.inner.wait_all_list_until(pending, until))
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
     pub fn wait_all_list_or_signal<A, S: 'static>(
@@ -1310,7 +1459,8 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<Vec<A>, S> {
-        self.runtime.run(self.inner.wait_all_list_or_signal(pending, early, until))
+        self.runtime
+            .run(self.inner.wait_all_list_or_signal(pending, early, until))
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.
@@ -1328,7 +1478,10 @@ impl WorkflowContext {
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the
     /// recorded value maximum: `InvalidCall` (`ValueTooLarge`).
-    pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall<RecordedValueInvalid>> {
+    pub fn record<V: Value>(
+        &self,
+        compute: impl FnOnce() -> V + Send,
+    ) -> Result<V, InvalidCall<RecordedValueInvalid>> {
         self.runtime.run(self.inner.record(compute))
     }
     /// The recorded current UTC time (the same in every replay).
@@ -1351,7 +1504,10 @@ impl WorkflowContext {
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
     /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
-    pub fn new_segment<D: BlockingDurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    pub fn new_segment<D: BlockingDurableFunction>(
+        &self,
+        input: D::Input,
+    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
         crate::durable_calls::new_segment(&self.inner.inner, D::NAME, D::VERSION, &input)
     }
     /// What made this run.
@@ -1390,7 +1546,8 @@ impl WorkflowContext {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, RecordedUnblockReason> {
-        self.runtime.run(self.inner.unblock(run, quarantine, reason))
+        self.runtime
+            .run(self.inner.unblock(run, quarantine, reason))
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub fn fail<W: WorkflowRef>(
@@ -1399,7 +1556,8 @@ impl WorkflowContext {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, RecordedWorkflowCommandReason> {
-        self.runtime.run(self.inner.fail(run, running_steps, reason))
+        self.runtime
+            .run(self.inner.fail(run, running_steps, reason))
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub fn request_end<In, T, E>(
@@ -1408,7 +1566,8 @@ impl WorkflowContext {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestAnswer, RecordedRequestEndReason> {
-        self.runtime.run(self.inner.request_end(run, window, reason))
+        self.runtime
+            .run(self.inner.request_end(run, window, reason))
     }
     /// Moves an open durable-function run to `version` (checked by replay).
     pub fn move_to_version<In, T, E>(
@@ -1417,6 +1576,7 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedVersionMoveReason> {
-        self.runtime.run(self.inner.move_to_version(run, version, reason))
+        self.runtime
+            .run(self.inner.move_to_version(run, version, reason))
     }
 }

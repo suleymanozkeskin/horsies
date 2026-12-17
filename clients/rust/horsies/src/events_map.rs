@@ -15,13 +15,13 @@ use horsies_core::events::{
 use horsies_core::text_forms::WorkerIdText;
 
 use crate::definitions::ExecutionKind;
-use crate::reasons::RunId;
 use crate::outcomes::SignalDelivery;
+use crate::reasons::RunId;
 use crate::runs::{
     AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, FeedEvent, FireRefusalCode,
-    FireRefused, InboxItemKind, IncidentSuspects, Origin, QuarantineId,
-    StateChangeCause, StepKind, StepStateCode, SuspectGroup, TaskRunEndCause, TaskRunEvent,
-    TaskRunId, WakeUpEndCode, WorkerId, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
+    FireRefused, InboxItemKind, IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind,
+    StepStateCode, SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
+    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
 };
 
 pub(crate) fn feed_event_of_notice(notice: &FeedNotice) -> FeedEvent {

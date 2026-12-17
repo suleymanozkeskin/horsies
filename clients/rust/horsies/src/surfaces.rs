@@ -8,20 +8,22 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies_core::operations::commands::types::VersionNumber;
 use horsies_core::operations::commands::{
-    ChangeSchedule, CreateSchedule, FireSchedule, ListScheduleFires, PauseSchedule, ReadScheduleState, RemoveSchedule,
-    ResumeSchedule, ScheduleFireEntryKind, ScheduleRefusalCause,
+    ChangeSchedule, CreateSchedule, FireSchedule, ListScheduleFires, PauseSchedule,
+    ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleFireEntryKind, ScheduleRefusalCause,
 };
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
-    DrainWorker, ListRuns, NotCompletedEnd, OpenTaskState, ReadDatabaseTime, ReadRegisteredWorkflow,
-    RunFilter as CoreRunFilter, RunListCursor, RunPageScan, RunState, RunSubject, RunsBefore, TaskRunScope, TaskTarget,
-    WorkflowRunScope, WorkflowTarget,
+    DrainWorker, ListRuns, NotCompletedEnd, OpenTaskState, ReadDatabaseTime,
+    ReadRegisteredWorkflow, RunFilter as CoreRunFilter, RunListCursor, RunPageScan, RunState,
+    RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
-use horsies_core::operations::wire::families::commands::{DefinitionArgs, FiresArgs, FireArgs, NameArgs, NamedCommandArgs};
+use horsies_core::operations::wire::families::commands::{
+    DefinitionArgs, FireArgs, FiresArgs, NameArgs, NamedCommandArgs,
+};
 use horsies_core::operations::wire::families::feed_ops::{
     DrainWorkerRequest, ListRunsRequest, ReasonWire, RegisteredWorkflowRequest, VersionWire,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::calls::reason_of_invalid;
 use crate::client::{ClientShared, PageRequest, RunFilter};
@@ -30,10 +32,12 @@ use crate::commands::command_error;
 use crate::definitions::{Retention, Schedule};
 use crate::outcomes::*;
 use crate::reasons::*;
-use crate::refusal_map::{any_refusal, from_any, refusal_of, AnyRefusal};
+use crate::refusal_map::{AnyRefusal, any_refusal, from_any, refusal_of};
 use crate::registry::{CodeScheduleEntry, ListKind, PatternData, Registry, ScheduleTargetKind};
 use crate::runs::*;
-use crate::state_map::{command_applied_of, quarantine_of, task_run_of, version_of, workflow_run_of};
+use crate::state_map::{
+    command_applied_of, quarantine_of, task_run_of, version_of, workflow_run_of,
+};
 use crate::wire::{self, Args};
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -60,15 +64,27 @@ fn definition_request(
             call,
             InvalidCallCode::InputRefused,
             "target",
-            format!("schedule target call sets option(s) refused on schedules: {}", target.forbidden_options.join(", ")),
+            format!(
+                "schedule target call sets option(s) refused on schedules: {}",
+                target.forbidden_options.join(", ")
+            ),
         ));
     }
     let input = match &target.input {
         Ok(bytes) => bytes.clone(),
-        Err(cause) => return Err(wire::invalid_call(call, InvalidCallCode::InputRefused, "target", cause.clone())),
+        Err(cause) => {
+            return Err(wire::invalid_call(
+                call,
+                InvalidCallCode::InputRefused,
+                "target",
+                cause.clone(),
+            ));
+        }
     };
     let resolved_retention = entry.retention.unwrap_or_else(|| match target.kind {
-        ScheduleTargetKind::Task => registry.task(target.name).map_or(Retention::forever(), |found| found.spec.retention),
+        ScheduleTargetKind::Task => registry
+            .task(target.name)
+            .map_or(Retention::forever(), |found| found.spec.retention),
         ScheduleTargetKind::Workflow => target
             .workflow_version
             .and_then(|version| registry.workflow(target.name, version))
@@ -84,7 +100,10 @@ fn definition_request(
                 members.insert("priority".to_owned(), json!(priority));
             }
             if let Some(after) = entry.deadline_after {
-                members.insert("deadline_after".to_owned(), wire::duration_micros(call, "deadline_after", after)?);
+                members.insert(
+                    "deadline_after".to_owned(),
+                    wire::duration_micros(call, "deadline_after", after)?,
+                );
             }
             Value::Object(members)
         }
@@ -93,7 +112,11 @@ fn definition_request(
                 return Err(wire::invalid_call(
                     call,
                     InvalidCallCode::InputRefused,
-                    if entry.deadline_after.is_some() { "deadline_after" } else { "priority" },
+                    if entry.deadline_after.is_some() {
+                        "deadline_after"
+                    } else {
+                        "priority"
+                    },
                     "deadline_after and priority are task target options; the target is a workflow",
                 ));
             }
@@ -103,7 +126,12 @@ fn definition_request(
     let pattern_member = match &entry.pattern {
         PatternData::Document(text) => Value::String(text.clone()),
         PatternData::Invalid(reason) => {
-            return Err(wire::invalid_call(call, InvalidCallCode::TextFormMalformed, "pattern", reason.clone()))
+            return Err(wire::invalid_call(
+                call,
+                InvalidCallCode::TextFormMalformed,
+                "pattern",
+                reason.clone(),
+            ));
         }
     };
     Args::new()
@@ -132,7 +160,10 @@ pub(crate) async fn schedule_create(
     };
     match shared.link.run::<CreateSchedule>(request).await {
         Ok(created) => ScheduleCreateOutcome::Created {
-            schedule: ScheduleCreated { name: entry.name, first_fire_at: created.first_fire_at },
+            schedule: ScheduleCreated {
+                name: entry.name,
+                first_fire_at: created.first_fire_at,
+            },
         },
         Err(refusal) => create_result(refusal),
     }
@@ -143,7 +174,9 @@ pub(crate) async fn schedule_create(
 fn create_result(refusal: horsies_core::refusal::Refusal) -> ScheduleCreateOutcome {
     match any_refusal(refusal) {
         AnyRefusal::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
-        AnyRefusal::LostReplySameCall(reply) => ScheduleCreateOutcome::MaybeCreated(MaybeCreated { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => {
+            ScheduleCreateOutcome::MaybeCreated(MaybeCreated { reason: reply })
+        }
         other => ScheduleCreateOutcome::NotCreated(from_any(other)),
     }
 }
@@ -174,9 +207,9 @@ async fn named_command<O, N: crate::refusal_map::FromAnyRefusal>(
 ) -> CommandOutcome<N>
 where
     O: horsies_core::operations::wire::operation::WireOperation<
-        Request = NamedCommandArgs,
-        Answer = horsies_core::operations::commands::types::CommandApplied,
-    >,
+            Request = NamedCommandArgs,
+            Answer = horsies_core::operations::commands::types::CommandApplied,
+        >,
 {
     let name = match wire::registered_name(call, "name", name) {
         Ok(name) => name,
@@ -186,7 +219,11 @@ where
         Ok(reason) => reason,
         Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid::<N>(invalid)),
     };
-    match shared.link.run::<O>(NamedCommandArgs { name, reason }).await {
+    match shared
+        .link
+        .run::<O>(NamedCommandArgs { name, reason })
+        .await
+    {
         Ok(applied) => command_applied_of(applied).into(),
         Err(refusal) => command_error(refusal).into(),
     }
@@ -240,8 +277,15 @@ pub(crate) async fn schedule_fire(
         Ok(fired) => {
             let run = crate::refusal_map::run_id_of(fired.run);
             match fired.already_fired {
-                true => FireOutcome::AlreadyFired { fire_time: fired.fire_time, run },
-                false => FireOutcome::Fired { fire_time: fired.fire_time, run, skipped_before: fired.skipped_before },
+                true => FireOutcome::AlreadyFired {
+                    fire_time: fired.fire_time,
+                    run,
+                },
+                false => FireOutcome::Fired {
+                    fire_time: fired.fire_time,
+                    run,
+                    skipped_before: fired.skipped_before,
+                },
             }
         }
         Err(refusal) => fire_failure(refusal),
@@ -251,17 +295,26 @@ pub(crate) async fn schedule_fire(
 /// THE PLACE of `MaybeFired`: the core refusal of a manual fire as the outcome of `fire`.
 fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => FireOutcome::MaybeFired(MaybeFired { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => {
+            FireOutcome::MaybeFired(MaybeFired { reason: reply })
+        }
         other => FireOutcome::NotFired(from_any(other)),
     }
 }
 
 /// `Schedules::state`.
-pub(crate) async fn schedule_state(shared: &ClientShared, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
+pub(crate) async fn schedule_state(
+    shared: &ClientShared,
+    name: &str,
+) -> Result<ScheduleState, ScheduleReadReason> {
     use horsies_core::operations::commands::{ScheduleFiringState, ScheduleOwner as CoreOwner};
     let name = wire::registered_name(CallName::ScheduleState, "name", name)
         .map_err(reason_of_invalid::<ScheduleReadReason>)?;
-    match shared.link.run::<ReadScheduleState>(NameArgs { name }).await {
+    match shared
+        .link
+        .run::<ReadScheduleState>(NameArgs { name })
+        .await
+    {
         Ok(read) => Ok(ScheduleState {
             state: match read.firing {
                 ScheduleFiringState::Firing => ScheduleStateCode::Firing,
@@ -287,7 +340,9 @@ pub(crate) async fn schedule_fires(
     page: PageRequest,
 ) -> Result<Page<Fire>, ScheduleFiresReadReason> {
     let call = CallName::ScheduleFires;
-    let mut args = Args::new().plain("name", json!(name)).plain("page_size", json!(page.size()));
+    let mut args = Args::new()
+        .plain("name", json!(name))
+        .plain("page_size", json!(page.size()));
     if let Some(after) = page.after_cursor() {
         args = args.plain("after", json!(after.as_text()));
     }
@@ -297,7 +352,9 @@ pub(crate) async fn schedule_fires(
     if let Some(to_at) = to {
         args = args.typed("to_at", &to_at);
     }
-    let request = args.read::<FiresArgs>(call).map_err(reason_of_invalid::<ScheduleFiresReadReason>)?;
+    let request = args
+        .read::<FiresArgs>(call)
+        .map_err(reason_of_invalid::<ScheduleFiresReadReason>)?;
     match shared.link.run::<ListScheduleFires>(request).await {
         Ok(page) => {
             let items = page
@@ -306,31 +363,62 @@ pub(crate) async fn schedule_fires(
                 .map(|entry| {
                     let fire_time = entry.fire_time;
                     match entry.kind {
-                        ScheduleFireEntryKind::FiredTaskRun { task_run_id, skipped_before, .. } => Fire::Fired {
+                        ScheduleFireEntryKind::FiredTaskRun {
+                            task_run_id,
+                            skipped_before,
+                            ..
+                        } => Fire::Fired {
                             fire_time,
                             run: RunId::Task(task_run_of(task_run_id)),
-                            skipped_before: crate::link::narrowed::<_, u32>("schedule fires", skipped_before),
+                            skipped_before: crate::link::narrowed::<_, u32>(
+                                "schedule fires",
+                                skipped_before,
+                            ),
                         },
-                        ScheduleFireEntryKind::FiredWorkflowRun { workflow_run_id, skipped_before, .. } => Fire::Fired {
+                        ScheduleFireEntryKind::FiredWorkflowRun {
+                            workflow_run_id,
+                            skipped_before,
+                            ..
+                        } => Fire::Fired {
                             fire_time,
                             run: RunId::Workflow(workflow_run_of(workflow_run_id)),
-                            skipped_before: crate::link::narrowed::<_, u32>("schedule fires", skipped_before),
+                            skipped_before: crate::link::narrowed::<_, u32>(
+                                "schedule fires",
+                                skipped_before,
+                            ),
                         },
-                        ScheduleFireEntryKind::Refused { cause, skipped_before, .. } => Fire::Refused(FireRefused {
+                        ScheduleFireEntryKind::Refused {
+                            cause,
+                            skipped_before,
+                            ..
+                        } => Fire::Refused(FireRefused {
                             fire_time,
                             code: match cause {
-                                ScheduleRefusalCause::IdRangeClosed => FireRefusalCode::IdRangeClosed,
+                                ScheduleRefusalCause::IdRangeClosed => {
+                                    FireRefusalCode::IdRangeClosed
+                                }
                                 ScheduleRefusalCause::RunLimitFull => FireRefusalCode::RunLimitFull,
-                                ScheduleRefusalCause::QueueNotServedForTaskMode => FireRefusalCode::QueueNotServedForTaskMode,
-                                ScheduleRefusalCause::ValueOverRegisteredLimit => FireRefusalCode::ValueOverRegisteredLimit,
-                                ScheduleRefusalCause::FireTimeHeldByAnotherRun => FireRefusalCode::FireTimeTakenByAnotherRun,
+                                ScheduleRefusalCause::QueueNotServedForTaskMode => {
+                                    FireRefusalCode::QueueNotServedForTaskMode
+                                }
+                                ScheduleRefusalCause::ValueOverRegisteredLimit => {
+                                    FireRefusalCode::ValueOverRegisteredLimit
+                                }
+                                ScheduleRefusalCause::FireTimeHeldByAnotherRun => {
+                                    FireRefusalCode::FireTimeTakenByAnotherRun
+                                }
                             },
-                            skipped_before: crate::link::narrowed::<_, u32>("schedule fires", skipped_before),
+                            skipped_before: crate::link::narrowed::<_, u32>(
+                                "schedule fires",
+                                skipped_before,
+                            ),
                         }),
                     }
                 })
                 .collect();
-            let next_page = page.next_cursor.map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text())));
+            let next_page = page
+                .next_cursor
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text())));
             Ok(Page { items, next_page })
         }
         Err(refusal) => Err(refusal_of(refusal)),
@@ -343,7 +431,10 @@ pub(crate) async fn schedule_fires(
 
 /// A filter whose builders do not fit its list is a defect of the caller's program: it panics with the builder named.
 fn misused(builder: &str, list: &ListKind) -> ! {
-    crate::link::defect("list_runs".to_owned(), format!("the builder {builder} does not apply to the list {list:?}"))
+    crate::link::defect(
+        "list_runs".to_owned(),
+        format!("the builder {builder} does not apply to the list {list:?}"),
+    )
 }
 
 fn not_completed_end(end: RunEndKind, list: &ListKind) -> NotCompletedEnd {
@@ -370,7 +461,9 @@ fn task_target(filter: &RunFilter) -> TaskTarget {
     match (&filter.name, &filter.definition) {
         (None, None) => TaskTarget::EveryTask,
         (Some(name), None) => TaskTarget::Task { name: name.clone() },
-        (None, Some((name, None))) => TaskTarget::Task { name: (*name).to_owned() },
+        (None, Some((name, None))) => TaskTarget::Task {
+            name: (*name).to_owned(),
+        },
         (None, Some((_, Some(_)))) => misused("definition (a workflow)", &filter.list),
         (Some(_), Some(_)) => misused("name together with definition", &filter.list),
     }
@@ -381,7 +474,10 @@ fn workflow_target(filter: &RunFilter) -> WorkflowTarget {
         (None, None) => WorkflowTarget::EveryWorkflow,
         (Some(name), None) => WorkflowTarget::AllVersions { name: name.clone() },
         (None, Some((name, Some(version)))) => match i16::try_from(*version) {
-            Ok(version) => WorkflowTarget::OneVersion { name: (*name).to_owned(), version },
+            Ok(version) => WorkflowTarget::OneVersion {
+                name: (*name).to_owned(),
+                version,
+            },
             Err(_) => misused("definition (a version above 15 bits)", &filter.list),
         },
         (None, Some((_, None))) => misused("definition (a task)", &filter.list),
@@ -407,7 +503,9 @@ fn forbid(filter: &RunFilter, task_state: bool, workflow_state: bool, end: bool,
 
 /// The filter of the core for `filter`.
 fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
-    let before = filter.before.map_or(RunsBefore::NoBound, RunsBefore::Before);
+    let before = filter
+        .before
+        .map_or(RunsBefore::NoBound, RunsBefore::Before);
     let list = &filter.list;
     match list {
         ListKind::TaskRuns => {
@@ -418,29 +516,46 @@ fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
                 (None, Some(end)) => TaskRunScope::NotCompleted(Some(not_completed_end(end, list))),
                 (Some(_), Some(_)) => misused("task_state together with end", list),
             };
-            CoreRunFilter::TaskRuns { target: task_target(filter), scope, before }
+            CoreRunFilter::TaskRuns {
+                target: task_target(filter),
+                scope,
+                before,
+            }
         }
         ListKind::NotCompletedTaskRuns => {
             forbid(filter, false, false, true, false);
             CoreRunFilter::TaskRuns {
                 target: task_target(filter),
-                scope: TaskRunScope::NotCompleted(filter.end.map(|end| not_completed_end(end, list))),
+                scope: TaskRunScope::NotCompleted(
+                    filter.end.map(|end| not_completed_end(end, list)),
+                ),
                 before,
             }
         }
         ListKind::LiveTaskRuns => {
             forbid(filter, false, false, false, false);
-            CoreRunFilter::LiveTaskRuns { target: task_target(filter), before }
+            CoreRunFilter::LiveTaskRuns {
+                target: task_target(filter),
+                before,
+            }
         }
         ListKind::WorkflowRuns => {
             forbid(filter, false, true, true, false);
             let scope = match (filter.workflow_state, filter.end) {
                 (None, None) => WorkflowRunScope::EveryRun,
-                (Some(state), None) => WorkflowRunScope::InState(crate::mirror::workflow_run_state_code_to_core(state)),
-                (None, Some(end)) => WorkflowRunScope::EndedAs(crate::mirror::run_end_kind_to_core(end)),
+                (Some(state), None) => {
+                    WorkflowRunScope::InState(crate::mirror::workflow_run_state_code_to_core(state))
+                }
+                (None, Some(end)) => {
+                    WorkflowRunScope::EndedAs(crate::mirror::run_end_kind_to_core(end))
+                }
                 (Some(_), Some(_)) => misused("workflow_state together with end", list),
             };
-            CoreRunFilter::WorkflowRuns { target: workflow_target(filter), scope, before }
+            CoreRunFilter::WorkflowRuns {
+                target: workflow_target(filter),
+                scope,
+                before,
+            }
         }
         ListKind::NotCompletedWorkflowRuns => {
             forbid(filter, false, false, true, false);
@@ -454,12 +569,21 @@ fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
             forbid(filter, false, false, false, true);
             CoreRunFilter::Quarantined {
                 target: workflow_target(filter),
-                reasons: filter.reasons.iter().copied().map(crate::mirror::quarantine_reason_to_core).collect(),
+                reasons: filter
+                    .reasons
+                    .iter()
+                    .copied()
+                    .map(crate::mirror::quarantine_reason_to_core)
+                    .collect(),
                 before,
             }
         }
-        ListKind::ChildrenOf(run) => CoreRunFilter::ChildrenOf { parent: run.to_core().uuid() },
-        ListKind::StepsOf(run) => CoreRunFilter::StepsOf { run: run.to_core().uuid() },
+        ListKind::ChildrenOf(run) => CoreRunFilter::ChildrenOf {
+            parent: run.to_core().uuid(),
+        },
+        ListKind::StepsOf(run) => CoreRunFilter::StepsOf {
+            run: run.to_core().uuid(),
+        },
         ListKind::RerunsOf(run) => CoreRunFilter::RerunsOf {
             source: match run {
                 RunId::Task(id) => RunSubject::TaskRun(id.to_core().uuid()),
@@ -476,7 +600,10 @@ fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
         TaskRunStateCode::Claimed => TaskRunOpenCode::Claimed,
         TaskRunStateCode::Running => TaskRunOpenCode::Running,
         TaskRunStateCode::Cancelling => TaskRunOpenCode::Cancelling,
-        TaskRunStateCode::Ended => crate::link::defect("list_runs".to_owned(), "an open task run has the state Ended".to_owned()),
+        TaskRunStateCode::Ended => crate::link::defect(
+            "list_runs".to_owned(),
+            "an open task run has the state Ended".to_owned(),
+        ),
     }
 }
 
@@ -491,14 +618,23 @@ async fn form_and_pause_of(
     version: u16,
     need_pause: bool,
 ) -> (WorkflowForm, Option<crate::runs::PauseReason>) {
-    let listed = shared.registry.workflow(name, version).map(|entry| match entry.kind {
-        crate::registry::WorkflowKindEntry::Durable { .. } => WorkflowForm::DurableFunction,
-        crate::registry::WorkflowKindEntry::Graph { .. } => WorkflowForm::Graph,
-    });
+    let listed = shared
+        .registry
+        .workflow(name, version)
+        .map(|entry| match entry.kind {
+            crate::registry::WorkflowKindEntry::Durable { .. } => WorkflowForm::DurableFunction,
+            crate::registry::WorkflowKindEntry::Graph { .. } => WorkflowForm::Graph,
+        });
     if let (Some(form), false) = (listed, need_pause) {
         return (form, None);
     }
-    match crate::reads::state_workflow(&crate::link::CallRunner::client(shared.link.clone()), run, "").await {
+    match crate::reads::state_workflow(
+        &crate::link::CallRunner::client(shared.link.clone()),
+        run,
+        "",
+    )
+    .await
+    {
         Ok(state) => {
             let pause = match state.state {
                 WorkflowRunStatus::Paused(paused) => Some(paused.pause_reason),
@@ -515,48 +651,84 @@ async fn form_and_pause_of(
 }
 
 /// The summary of one listed run.
-pub(crate) async fn run_summary_of(shared: &ClientShared, summary: &PublicRunSummary) -> RunSummary {
+pub(crate) async fn run_summary_of(
+    shared: &ClientShared,
+    summary: &PublicRunSummary,
+) -> RunSummary {
     match (summary.subject, summary.state) {
         (RunSubject::TaskRun(id), RunState::Task(code)) => {
             let code = crate::mirror::task_run_state_code_of_core(code);
             let state = match (code, summary.end) {
-                (TaskRunStateCode::Ended, Some(end)) => TaskRunStatus::Ended(RunEnded { end: crate::mirror::run_end_kind_of_core(end) }),
-                (TaskRunStateCode::Ended, None) => {
-                    crate::link::defect("list_runs".to_owned(), "an ended task run has no end kind".to_owned())
-                }
-                (open, _) => TaskRunStatus::Open(TaskRunOpen { code: task_open_code(open) }),
+                (TaskRunStateCode::Ended, Some(end)) => TaskRunStatus::Ended(RunEnded {
+                    end: crate::mirror::run_end_kind_of_core(end),
+                }),
+                (TaskRunStateCode::Ended, None) => crate::link::defect(
+                    "list_runs".to_owned(),
+                    "an ended task run has no end kind".to_owned(),
+                ),
+                (open, _) => TaskRunStatus::Open(TaskRunOpen {
+                    code: task_open_code(open),
+                }),
             };
-            RunSummary::Task(TaskRunSummary { run: task_run_of(id), name: summary.name.clone(), state, sent_at: summary.sent_at })
+            RunSummary::Task(TaskRunSummary {
+                run: task_run_of(id),
+                name: summary.name.clone(),
+                state,
+                sent_at: summary.sent_at,
+            })
         }
         (RunSubject::WorkflowRun(id), RunState::Workflow(code)) => {
             let run = workflow_run_of(id);
             let version = match summary.workflow_version {
                 Some(version) => version_of(version),
-                None => crate::link::defect("list_runs".to_owned(), "a workflow run summary has no version".to_owned()),
+                None => crate::link::defect(
+                    "list_runs".to_owned(),
+                    "a workflow run summary has no version".to_owned(),
+                ),
             };
             let code = crate::mirror::workflow_run_state_code_of_core(code);
-            let need_pause = matches!(code, WorkflowRunStateCode::Paused | WorkflowRunStateCode::QuarantinedWhilePaused);
-            let (form, pause) = form_and_pause_of(shared, &run, &summary.name, version, need_pause).await;
+            let need_pause = matches!(
+                code,
+                WorkflowRunStateCode::Paused | WorkflowRunStateCode::QuarantinedWhilePaused
+            );
+            let (form, pause) =
+                form_and_pause_of(shared, &run, &summary.name, version, need_pause).await;
             let pause_reason = || match pause {
                 Some(reason) => reason,
-                None => crate::link::defect("list_runs".to_owned(), format!("the paused run {run} has no pause reason")),
+                None => crate::link::defect(
+                    "list_runs".to_owned(),
+                    format!("the paused run {run} has no pause reason"),
+                ),
             };
             let quarantine = || match &summary.quarantine {
                 Some(quarantine) => quarantine_of(&run, quarantine),
-                None => crate::link::defect("list_runs".to_owned(), format!("the quarantined run {run} has no quarantine")),
+                None => crate::link::defect(
+                    "list_runs".to_owned(),
+                    format!("the quarantined run {run} has no quarantine"),
+                ),
             };
             let state = match code {
-                WorkflowRunStateCode::Active => WorkflowRunStatus::Open(WorkflowRunOpen { code: WorkflowRunOpenCode::Active }),
-                WorkflowRunStateCode::Ending => WorkflowRunStatus::Open(WorkflowRunOpen { code: WorkflowRunOpenCode::Ending }),
-                WorkflowRunStateCode::Paused => WorkflowRunStatus::Paused(WorkflowRunPaused { pause_reason: pause_reason() }),
-                WorkflowRunStateCode::Quarantined => WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
-                    code: WorkflowRunQuarantinedCode::Quarantined,
-                    quarantine: quarantine(),
+                WorkflowRunStateCode::Active => WorkflowRunStatus::Open(WorkflowRunOpen {
+                    code: WorkflowRunOpenCode::Active,
                 }),
-                WorkflowRunStateCode::QuarantinedWhileEnding => WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
-                    code: WorkflowRunQuarantinedCode::QuarantinedWhileEnding,
-                    quarantine: quarantine(),
+                WorkflowRunStateCode::Ending => WorkflowRunStatus::Open(WorkflowRunOpen {
+                    code: WorkflowRunOpenCode::Ending,
                 }),
+                WorkflowRunStateCode::Paused => WorkflowRunStatus::Paused(WorkflowRunPaused {
+                    pause_reason: pause_reason(),
+                }),
+                WorkflowRunStateCode::Quarantined => {
+                    WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+                        code: WorkflowRunQuarantinedCode::Quarantined,
+                        quarantine: quarantine(),
+                    })
+                }
+                WorkflowRunStateCode::QuarantinedWhileEnding => {
+                    WorkflowRunStatus::Quarantined(WorkflowRunQuarantined {
+                        code: WorkflowRunQuarantinedCode::QuarantinedWhileEnding,
+                        quarantine: quarantine(),
+                    })
+                }
                 WorkflowRunStateCode::QuarantinedWhilePaused => {
                     WorkflowRunStatus::QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused {
                         quarantine: quarantine(),
@@ -564,8 +736,13 @@ pub(crate) async fn run_summary_of(shared: &ClientShared, summary: &PublicRunSum
                     })
                 }
                 WorkflowRunStateCode::Ended => match summary.end {
-                    Some(end) => WorkflowRunStatus::Ended(RunEnded { end: crate::mirror::run_end_kind_of_core(end) }),
-                    None => crate::link::defect("list_runs".to_owned(), "an ended workflow run has no end kind".to_owned()),
+                    Some(end) => WorkflowRunStatus::Ended(RunEnded {
+                        end: crate::mirror::run_end_kind_of_core(end),
+                    }),
+                    None => crate::link::defect(
+                        "list_runs".to_owned(),
+                        "an ended workflow run has no end kind".to_owned(),
+                    ),
                 },
             };
             RunSummary::Workflow(WorkflowRunSummary {
@@ -579,13 +756,19 @@ pub(crate) async fn run_summary_of(shared: &ClientShared, summary: &PublicRunSum
         }
         (subject, state) => crate::link::defect(
             "list_runs".to_owned(),
-            format!("a run summary of {subject:?} has the state {state:?}, which is of another kind of run"),
+            format!(
+                "a run summary of {subject:?} has the state {state:?}, which is of another kind of run"
+            ),
         ),
     }
 }
 
 /// `Ops::list_runs`.
-pub(crate) async fn list_runs(shared: &ClientShared, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
+pub(crate) async fn list_runs(
+    shared: &ClientShared,
+    filter: RunFilter,
+    page: PageRequest,
+) -> Result<RunPage, ListRunsReason> {
     let after = match page.after_cursor() {
         None => None,
         Some(cursor) => match RunListCursor::parse(cursor.as_text()) {
@@ -596,7 +779,7 @@ pub(crate) async fn list_runs(shared: &ClientShared, filter: RunFilter, page: Pa
                     InvalidCallCode::CursorOfAnotherList,
                     "after",
                     error.to_string(),
-                )))
+                )));
             }
         },
     };
@@ -604,7 +787,11 @@ pub(crate) async fn list_runs(shared: &ClientShared, filter: RunFilter, page: Pa
         Ok(size) => size,
         Err(refused) => return Err(reason_of_invalid(refused)),
     };
-    let request = ListRunsRequest { filter: core_filter_of(&filter), page_size, after };
+    let request = ListRunsRequest {
+        filter: core_filter_of(&filter),
+        page_size,
+        after,
+    };
     match shared.link.run::<ListRuns>(request).await {
         Ok(answer) => {
             let mut items = Vec::with_capacity(answer.items.len());
@@ -613,7 +800,9 @@ pub(crate) async fn list_runs(shared: &ClientShared, filter: RunFilter, page: Pa
             }
             Ok(RunPage {
                 items,
-                next_page: answer.next_after.map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
+                next_page: answer
+                    .next_after
+                    .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
                 position: FeedPosition::of_core(answer.position),
                 scan_limit_reached: matches!(answer.scan, RunPageScan::ScanLimitReached),
             })
@@ -634,11 +823,16 @@ pub(crate) async fn drain_worker(
 ) -> CommandOutcome<DrainReason> {
     let reason = match wire::operator_reason(CallName::DrainWorker, reason) {
         Ok(reason) => reason,
-        Err(refused) => return CommandOutcome::NotApplied(reason_of_invalid::<DrainReason>(refused)),
+        Err(refused) => {
+            return CommandOutcome::NotApplied(reason_of_invalid::<DrainReason>(refused));
+        }
     };
     match shared
         .link
-        .run::<DrainWorker>(DrainWorkerRequest { worker: worker.to_core(), reason: ReasonWire(reason) })
+        .run::<DrainWorker>(DrainWorkerRequest {
+            worker: worker.to_core(),
+            reason: ReasonWire(reason),
+        })
         .await
     {
         Ok(applied) => command_applied_of(applied).into(),
@@ -653,7 +847,8 @@ pub(crate) async fn registered_workflow(
     version: Option<u16>,
 ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
     let call = CallName::RegisteredWorkflow;
-    let name = wire::registered_name(call, "name", name).map_err(reason_of_invalid::<RegisteredWorkflowReason>)?;
+    let name = wire::registered_name(call, "name", name)
+        .map_err(reason_of_invalid::<RegisteredWorkflowReason>)?;
     let version = match version {
         None => None,
         Some(number) => match VersionNumber::new(number) {
@@ -669,7 +864,11 @@ pub(crate) async fn registered_workflow(
             }
         },
     };
-    match shared.link.run::<ReadRegisteredWorkflow>(RegisteredWorkflowRequest { name, version }).await {
+    match shared
+        .link
+        .run::<ReadRegisteredWorkflow>(RegisteredWorkflowRequest { name, version })
+        .await
+    {
         Ok(found) => Ok(RegisteredWorkflow {
             name: found.name,
             versions: found
@@ -687,7 +886,9 @@ pub(crate) async fn registered_workflow(
     }
 }
 
-fn execution_kind_of_mode(mode: horsies_core::definitions::ExecutionMode) -> crate::definitions::ExecutionKind {
+fn execution_kind_of_mode(
+    mode: horsies_core::definitions::ExecutionMode,
+) -> crate::definitions::ExecutionKind {
     use horsies_core::definitions::ExecutionMode;
     match mode {
         ExecutionMode::Isolated => crate::definitions::ExecutionKind::Isolated,
@@ -708,14 +909,32 @@ pub(crate) async fn database_time(shared: &ClientShared) -> Result<Timestamp, Op
 // The feed
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn feed_reader_name(call: CallName, name: &str) -> Result<horsies_core::operations::feed::FeedReaderName, InvalidCall> {
-    horsies_core::operations::feed::FeedReaderName::parse(name)
-        .map_err(|error| wire::invalid_call(call, InvalidCallCode::TextSizeOutOfRange, "name", error.to_string()))
+fn feed_reader_name(
+    call: CallName,
+    name: &str,
+) -> Result<horsies_core::operations::feed::FeedReaderName, InvalidCall> {
+    horsies_core::operations::feed::FeedReaderName::parse(name).map_err(|error| {
+        wire::invalid_call(
+            call,
+            InvalidCallCode::TextSizeOutOfRange,
+            "name",
+            error.to_string(),
+        )
+    })
 }
 
-fn feed_max_lag(call: CallName, max_lag: Duration) -> Result<horsies_core::operations::feed::FeedMaxLag, InvalidCall> {
-    horsies_core::operations::feed::FeedMaxLag::new(max_lag)
-        .map_err(|error| wire::invalid_call(call, InvalidCallCode::DurationOutOfRange, "max_lag", error.to_string()))
+fn feed_max_lag(
+    call: CallName,
+    max_lag: Duration,
+) -> Result<horsies_core::operations::feed::FeedMaxLag, InvalidCall> {
+    horsies_core::operations::feed::FeedMaxLag::new(max_lag).map_err(|error| {
+        wire::invalid_call(
+            call,
+            InvalidCallCode::DurationOutOfRange,
+            "max_lag",
+            error.to_string(),
+        )
+    })
 }
 
 /// `Feed::register`.
@@ -727,7 +946,8 @@ pub(crate) async fn feed_register(
 ) -> RegisterOutcome {
     use horsies_core::operations::feed::{FeedStartAt, RegisterFeedReader};
     let call = CallName::RegisterFeedReader;
-    let not_registered = |invalid: InvalidCall| RegisterOutcome::NotRegistered(reason_of_invalid(invalid));
+    let not_registered =
+        |invalid: InvalidCall| RegisterOutcome::NotRegistered(reason_of_invalid(invalid));
     let name = match feed_reader_name(call, name) {
         Ok(name) => name,
         Err(invalid) => return not_registered(invalid),
@@ -741,7 +961,15 @@ pub(crate) async fn feed_register(
         FeedStart::Oldest => FeedStartAt::Oldest,
         FeedStart::After(position) => FeedStartAt::After(position.to_core()),
     };
-    match shared.link.run::<RegisterFeedReader>(RegisterFeedReader { name, start, max_lag }).await {
+    match shared
+        .link
+        .run::<RegisterFeedReader>(RegisterFeedReader {
+            name,
+            start,
+            max_lag,
+        })
+        .await
+    {
         Ok(registered) => {
             let position = FeedPosition::of_core(registered.position);
             match registered.already_registered {
@@ -756,7 +984,9 @@ pub(crate) async fn feed_register(
 /// THE PLACE of `MaybeRegistered`: the core refusal of a feed register as the outcome of `register`.
 fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => RegisterOutcome::MaybeRegistered(MaybeRegistered { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => {
+            RegisterOutcome::MaybeRegistered(MaybeRegistered { reason: reply })
+        }
         other => RegisterOutcome::NotRegistered(from_any(other)),
     }
 }
@@ -768,7 +998,11 @@ pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> Unregi
         Ok(name) => name,
         Err(invalid) => return UnregisterOutcome::NotRemoved(reason_of_invalid(invalid)),
     };
-    match shared.link.run::<UnregisterFeedReader>(UnregisterFeedReader { name }).await {
+    match shared
+        .link
+        .run::<UnregisterFeedReader>(UnregisterFeedReader { name })
+        .await
+    {
         Ok(removed) => match removed.already_absent {
             true => UnregisterOutcome::ReaderAlreadyAbsent,
             false => UnregisterOutcome::ReaderRemoved,
@@ -780,7 +1014,9 @@ pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> Unregi
 /// THE PLACE of `MaybeRemoved`: the core refusal of a feed unregister as the outcome of `unregister`.
 fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> UnregisterOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => UnregisterOutcome::MaybeRemoved(MaybeRemoved { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => {
+            UnregisterOutcome::MaybeRemoved(MaybeRemoved { reason: reply })
+        }
         other => UnregisterOutcome::NotRemoved(from_any(other)),
     }
 }
@@ -803,8 +1039,18 @@ pub(crate) async fn feed_read(
         Ok(max_wait) => max_wait,
         Err(invalid) => return not_read(invalid),
     };
-    match shared.link.run::<ReadFeed>(ReadFeed { name, after: after.to_core(), max_wait }).await {
-        Ok(CoreAnswer::Empty { position }) => FeedReadOutcome::FeedEmpty { position: FeedPosition::of_core(position) },
+    match shared
+        .link
+        .run::<ReadFeed>(ReadFeed {
+            name,
+            after: after.to_core(),
+            max_wait,
+        })
+        .await
+    {
+        Ok(CoreAnswer::Empty { position }) => FeedReadOutcome::FeedEmpty {
+            position: FeedPosition::of_core(position),
+        },
         Ok(CoreAnswer::Window(window)) => FeedReadOutcome::FeedWindow {
             events: window
                 .events
@@ -824,13 +1070,17 @@ pub(crate) async fn feed_read(
 /// THE PLACE of `MaybeRead`: the core refusal of a feed read as the outcome of `read`.
 fn feed_read_failure(refusal: horsies_core::refusal::Refusal) -> FeedReadOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => FeedReadOutcome::MaybeRead(MaybeRead { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => {
+            FeedReadOutcome::MaybeRead(MaybeRead { reason: reply })
+        }
         other => FeedReadOutcome::NotRead(from_any(other)),
     }
 }
 
 /// `Feed::current_position`.
-pub(crate) async fn feed_current_position(shared: &ClientShared) -> Result<FeedPosition, OpsReadReason> {
+pub(crate) async fn feed_current_position(
+    shared: &ClientShared,
+) -> Result<FeedPosition, OpsReadReason> {
     use horsies_core::operations::feed::ReadFeedPosition;
     match shared.link.run::<ReadFeedPosition>(ReadFeedPosition).await {
         Ok(position) => Ok(FeedPosition::of_core(position)),
@@ -913,9 +1163,15 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                 started_at: worker.started_at,
                 snapshot_at: snap.snapshot_at,
                 last_beat_at: worker.last_beat_at,
-                memory_bytes: snap.memory_bytes.and_then(|bytes| u64::try_from(bytes).ok()),
-                children_memory_bytes: snap.children_memory_bytes.and_then(|bytes| u64::try_from(bytes).ok()),
-                cpu_millicores: snap.cpu_millicores.and_then(|cores| u32::try_from(cores).ok()),
+                memory_bytes: snap
+                    .memory_bytes
+                    .and_then(|bytes| u64::try_from(bytes).ok()),
+                children_memory_bytes: snap
+                    .children_memory_bytes
+                    .and_then(|bytes| u64::try_from(bytes).ok()),
+                cpu_millicores: snap
+                    .cpu_millicores
+                    .and_then(|cores| u32::try_from(cores).ok()),
                 attempts_running: snap.attempts_running,
                 attempts_claimed: snap.attempts_claimed,
                 wake_ups_running: snap.wake_ups_running,
@@ -952,7 +1208,12 @@ pub(crate) async fn health(shared: &ClientShared) -> Result<HealthReport, OpsRea
     use horsies_core::operations::wire::families::feed_ops::NoArguments;
     match shared.link.run::<ReadHealth>(NoArguments {}).await {
         Ok(report) => Ok(HealthReport {
-            workers: report.workers.workers.into_iter().map(worker_entry_of).collect(),
+            workers: report
+                .workers
+                .workers
+                .into_iter()
+                .map(worker_entry_of)
+                .collect(),
             checks: report
                 .checks
                 .into_iter()
@@ -974,25 +1235,41 @@ pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer,
     match shared.link.run::<CheckLive>(NoArguments {}).await {
         Ok(Core::Passed(_)) => Ok(LiveCheckAnswer::LiveCheckPassed),
         Ok(Core::Problems(problems)) => Ok(LiveCheckAnswer::LiveCheckFoundProblems {
-            problems: problems.problems.problems().iter().map(crate::checks::config_problem_of).collect(),
+            problems: problems
+                .problems
+                .problems()
+                .iter()
+                .map(crate::checks::config_problem_of)
+                .collect(),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
 
 /// `Ops::replay_test`.
-pub(crate) async fn replay_test(shared: &ClientShared, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
+pub(crate) async fn replay_test(
+    shared: &ClientShared,
+    max_runs: u32,
+) -> Result<ReplayAnswer, ReplayTestReason> {
     use horsies_core::operations::ops::replay_test::{
-        ReplayCouldNotTestReason as CoreReason, ReplayReachedStep, ReplayTest, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM,
+        REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM, ReplayCouldNotTestReason as CoreReason,
+        ReplayReachedStep, ReplayTest,
     };
     use horsies_core::operations::wire::families::feed_ops::ReplayTestRequest;
-    let max_runs_wire = wire::int::<{ REPLAY_RUNS_MINIMUM as i64 }, { REPLAY_RUNS_MAXIMUM as i64 }>(
-        CallName::ReplayTest,
-        "max_runs",
-        i64::from(max_runs),
-    )
-    .map_err(reason_of_invalid::<ReplayTestReason>)?;
-    match shared.link.run::<ReplayTest>(ReplayTestRequest { max_runs: max_runs_wire }).await {
+    let max_runs_wire =
+        wire::int::<{ REPLAY_RUNS_MINIMUM as i64 }, { REPLAY_RUNS_MAXIMUM as i64 }>(
+            CallName::ReplayTest,
+            "max_runs",
+            i64::from(max_runs),
+        )
+        .map_err(reason_of_invalid::<ReplayTestReason>)?;
+    match shared
+        .link
+        .run::<ReplayTest>(ReplayTestRequest {
+            max_runs: max_runs_wire,
+        })
+        .await
+    {
         Ok(report) => {
             let clean = report.clean();
             let groups: Vec<ReplayQuarantineGroup> = report
@@ -1000,7 +1277,10 @@ pub(crate) async fn replay_test(shared: &ClientShared, max_runs: u32) -> Result<
                 .into_iter()
                 .map(|group| ReplayQuarantineGroup {
                     workflow_name: group.workflow_name,
-                    workflow_version: crate::link::narrowed::<_, u16>("replay_test", group.workflow_version),
+                    workflow_version: crate::link::narrowed::<_, u16>(
+                        "replay_test",
+                        group.workflow_version,
+                    ),
                     first_difference: group.first_difference,
                     runs: group.runs.into_iter().map(workflow_run_of).collect(),
                     total: group.total,
@@ -1011,15 +1291,22 @@ pub(crate) async fn replay_test(shared: &ClientShared, max_runs: u32) -> Result<
                 .into_iter()
                 .map(|group| ReplayCouldNotTestGroup {
                     workflow_name: group.workflow_name,
-                    workflow_version: crate::link::narrowed::<_, u16>("replay_test", group.workflow_version),
+                    workflow_version: crate::link::narrowed::<_, u16>(
+                        "replay_test",
+                        group.workflow_version,
+                    ),
                     step: match group.step {
                         ReplayReachedStep::NoStepReached => ReplayStopStep::NoStepReached,
                         ReplayReachedStep::Step(number) => ReplayStopStep::Step(number),
                     },
                     reason: match group.reason {
-                        CoreReason::NoBodyInThisBuild => ReplayCouldNotTestReason::NoBodyInThisBuild,
+                        CoreReason::NoBodyInThisBuild => {
+                            ReplayCouldNotTestReason::NoBodyInThisBuild
+                        }
                         CoreReason::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
-                        CoreReason::RunEndedDuringTest => ReplayCouldNotTestReason::RunEndedDuringTest,
+                        CoreReason::RunEndedDuringTest => {
+                            ReplayCouldNotTestReason::RunEndedDuringTest
+                        }
                         CoreReason::BodyCallRefused => ReplayCouldNotTestReason::BodyCallRefused,
                         CoreReason::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
                     },
@@ -1027,7 +1314,11 @@ pub(crate) async fn replay_test(shared: &ClientShared, max_runs: u32) -> Result<
                     total: group.total,
                 })
                 .collect();
-            let replay = ReplayReport { tested: report.tested, not_tested: report.not_tested, could_not_test };
+            let replay = ReplayReport {
+                tested: report.tested,
+                not_tested: report.not_tested,
+                could_not_test,
+            };
             Ok(match (groups.is_empty(), clean) {
                 (false, _) => ReplayAnswer::ReplayFoundProblems { groups },
                 (true, true) => ReplayAnswer::ReplayClean { report: replay },
@@ -1039,8 +1330,14 @@ pub(crate) async fn replay_test(shared: &ClientShared, max_runs: u32) -> Result<
 }
 
 /// `Ops::on_notice`. The core raises a defect for a handler with no worker, after `serve` started, or past the limit.
-pub(crate) fn on_notice(shared: &ClientShared, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-    let index = shared.host.notice_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+pub(crate) fn on_notice(
+    shared: &ClientShared,
+    handler: impl Fn(&FeedEvent) + Send + Sync + 'static,
+) {
+    let index = shared
+        .host
+        .notice_counter
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = format!("on_notice_{}", index + 1);
     let handler = std::sync::Arc::new(handler);
     let child_handler = std::sync::Arc::clone(&handler);
@@ -1055,21 +1352,32 @@ pub(crate) fn on_notice(shared: &ClientShared, handler: impl Fn(&FeedEvent) + Se
         })
     });
     if let Err(refused) = result {
-        crate::link::defect("on_notice".to_owned(), format!("failed to register notice handler: {refused}"));
+        crate::link::defect(
+            "on_notice".to_owned(),
+            format!("failed to register notice handler: {refused}"),
+        );
     }
     shared.host.with_notice_handlers(|set| {
-        if let Err(refused) = set.add_blocking::<horsies_core::events::FeedNotice>(child_name, move |notice| {
-            let event = crate::events_map::feed_event_of_notice(&notice);
-            child_handler(&event);
-            Ok(())
-        }) {
-            crate::link::defect("on_notice".to_owned(), format!("failed to register the child notice handler: {refused}"));
+        if let Err(refused) =
+            set.add_blocking::<horsies_core::events::FeedNotice>(child_name, move |notice| {
+                let event = crate::events_map::feed_event_of_notice(&notice);
+                child_handler(&event);
+                Ok(())
+            })
+        {
+            crate::link::defect(
+                "on_notice".to_owned(),
+                format!("failed to register the child notice handler: {refused}"),
+            );
         }
     });
 }
 
 /// The handler of the web UI of a shared.
-pub(crate) fn web_ui_handler(shared: &ClientShared, allow_commands: bool) -> horsies_core::web::WebHandler {
+pub(crate) fn web_ui_handler(
+    shared: &ClientShared,
+    allow_commands: bool,
+) -> horsies_core::web::WebHandler {
     horsies_core::web::WebHandler::from_client(shared.link.core_arc(), allow_commands)
 }
 
@@ -1090,11 +1398,21 @@ pub(crate) async fn web_ui_handle(
     };
     let access = handler.route_access(&http_method, path_only);
     let grant = match access.need {
-        AccessNeed::Public => AccessGrant { view: Verdict::NotAsked, act: Verdict::NotAsked },
-        AccessNeed::View => AccessGrant { view: Verdict::Allowed, act: Verdict::NotAsked },
+        AccessNeed::Public => AccessGrant {
+            view: Verdict::NotAsked,
+            act: Verdict::NotAsked,
+        },
+        AccessNeed::View => AccessGrant {
+            view: Verdict::Allowed,
+            act: Verdict::NotAsked,
+        },
         AccessNeed::ViewReportAct | AccessNeed::ViewAndAct => AccessGrant {
             view: Verdict::Allowed,
-            act: if allow_commands { Verdict::Allowed } else { Verdict::Refused },
+            act: if allow_commands {
+                Verdict::Allowed
+            } else {
+                Verdict::Refused
+            },
         },
     };
     let request = RequestParts {
@@ -1107,5 +1425,8 @@ pub(crate) async fn web_ui_handle(
         base_path: String::new(),
     };
     let response = crate::link::with_defects(handler.handle(request, grant)).await;
-    (response.status.as_u16(), String::from_utf8_lossy(&response.body).into_owned())
+    (
+        response.status.as_u16(),
+        String::from_utf8_lossy(&response.body).into_owned(),
+    )
 }

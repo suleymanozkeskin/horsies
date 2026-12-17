@@ -7,9 +7,9 @@
 //! the child host with any registered notice handlers.
 
 use horsies_core::host::{
-    child_mode, run_child_host, AppCode, AppCodeParts, BodyScope, ChildApp, ChildArgs,
-    ChildHostFacts, ChildLogSetup, ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet,
-    EventLoopWatch, HandlerChildApp, HostCoreWatch,
+    AppCode, AppCodeParts, BodyScope, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
+    ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    HostCoreWatch, child_mode, run_child_host,
 };
 use horsies_core::process_exit::ProcessExit;
 

@@ -13,6 +13,9 @@ import pathlib
 import re
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # `python3 -I` does not put the script folder on the path
+from rustfmt_text import formatted  # noqa: E402
+
 SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
 CHECK = "--check" in sys.argv
 
@@ -463,7 +466,8 @@ def render() -> tuple[str, list[str]]:
 
 
 def main() -> int:
-    text, unwritten = render()
+    unformatted, unwritten = render()
+    text = formatted(unformatted)
     target = SOURCE / "blocking_forms.rs"
     if unwritten:
         print(f"methods with no body template in scripts/gen_blocking.py: {unwritten}")

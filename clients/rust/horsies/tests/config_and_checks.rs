@@ -1,8 +1,8 @@
 //! Offline tests for configuration compilation, definitions, static checks,
 //! run limits, schedules, and graph shape validation.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
@@ -48,8 +48,12 @@ impl Task for GoodTask {
     type Output = i64;
     type Error = WorkErr;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(Q_DEFAULT).cancel_grace(Duration::from_secs(2)).retry(Retry::fixed(2, Duration::from_secs(1)).on(WorkErr::TRANSIENT)).retention(Retention::days(7))
-        .publish(PUB_STAGE)
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(2, Duration::from_secs(1)).on(WorkErr::TRANSIENT))
+            .retention(Retention::days(7))
+            .publish(PUB_STAGE)
     }
     async fn run(_attempt: Attempt, input: KeyedIn) -> Result<i64, AttemptStop<WorkErr>> {
         Ok(input.id)
@@ -63,7 +67,11 @@ impl Task for GoodTaskDupName {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(Q_DEFAULT).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -77,7 +85,11 @@ impl Task for HighQueueTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_HIGH).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_HIGH)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -91,7 +103,11 @@ impl Task for ConflictPrioTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(Q_CONFLICT_PRIO).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_CONFLICT_PRIO)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -105,7 +121,11 @@ impl Task for ConflictCapTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_CONFLICT_CAP).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_CONFLICT_CAP)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -119,7 +139,11 @@ impl Task for ZeroPrioTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_ZERO_PRIO).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_ZERO_PRIO)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -133,7 +157,11 @@ impl Task for OverPrioTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_OVER_PRIO).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_OVER_PRIO)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -147,7 +175,11 @@ impl Task for ZeroCapTask {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_ZERO_CAP).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_ZERO_CAP)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
@@ -161,7 +193,11 @@ impl Task for EmptyRetryCodesTask {
     type Output = ();
     type Error = WorkErr;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_DEFAULT).cancel_grace(Duration::from_secs(2)).retry(Retry::fixed(2, Duration::from_secs(1))).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(2, Duration::from_secs(1)))
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
         Ok(())
@@ -175,9 +211,15 @@ impl Task for DuplicateRetryCodeTask {
     type Output = ();
     type Error = WorkErr;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_DEFAULT).cancel_grace(Duration::from_secs(2)).retry(Retry::fixed(2, Duration::from_secs(1))
-                .on(WorkErr::TRANSIENT)
-                .on(WorkErr::TRANSIENT)).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(
+                Retry::fixed(2, Duration::from_secs(1))
+                    .on(WorkErr::TRANSIENT)
+                    .on(WorkErr::TRANSIENT),
+            )
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
         Ok(())
@@ -191,8 +233,14 @@ impl Task for UnknownRetryCodeTask {
     type Output = ();
     type Error = WorkErr;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(30)).queue(Q_DEFAULT).cancel_grace(Duration::from_secs(2)).retry(Retry::fixed(2, Duration::from_secs(1))
-                .on(ErrorCode::<WorkErr>::declared("NO_SUCH_CODE"))).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(
+                Retry::fixed(2, Duration::from_secs(1))
+                    .on(ErrorCode::<WorkErr>::declared("NO_SUCH_CODE")),
+            )
+            .retention(Retention::days(7))
     }
     async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
         Ok(())
@@ -220,7 +268,11 @@ impl Task for HookConsumer {
     type Output = ();
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Isolated, Duration::from_secs(10)).queue(Q_DEFAULT).cancel_grace(Duration::from_secs(2)).retry(Retry::none()).retention(Retention::days(7))
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(10))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
     async fn run(
         _attempt: Attempt,
@@ -256,7 +308,12 @@ impl DurableFunction for SimpleDurableV1 {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(60))).queue(Q_DEFAULT).retention(Retention::days(7))
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
         .signal(SIG_PING)
         .publish(PUB_STAGE)
     }
@@ -274,7 +331,12 @@ impl DurableFunction for SimpleDurableV1Dup {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(60))).queue(Q_DEFAULT).retention(Retention::days(7))
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -290,7 +352,12 @@ impl DurableFunction for SimpleDurableV2ConflictSignal {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(60))).queue(Q_DEFAULT).retention(Retention::days(7))
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
         .signal(SIG_PING_16)
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
@@ -306,7 +373,9 @@ impl Graph for SimpleDurableAsGraph {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let n = g.task("h", HighQueueTask::call(()));
@@ -323,8 +392,10 @@ impl DurableFunction for LimitedWaitNoDeadlineWf {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline).queue(Q_DEFAULT).retention(Retention::days(7))
-        .run_limit(LIMIT_WAIT)
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+            .run_limit(LIMIT_WAIT)
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -340,8 +411,10 @@ impl DurableFunction for LimitedRefuseNoDeadlineWf {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline).queue(Q_DEFAULT).retention(Retention::days(7))
-        .run_limit(LIMIT_REFUSE)
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+            .run_limit(LIMIT_REFUSE)
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -357,7 +430,12 @@ impl DurableFunction for SelfCycleLimitedWf {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(60))).queue(Q_DEFAULT).retention(Retention::days(7))
+        DurableFunctionSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
         .run_limit(LIMIT_WAIT)
         .waits_on(SelfCycleLimitedWf::definition())
     }
@@ -374,7 +452,13 @@ impl Graph for LimitedGraphOk {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(60)), ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+            (),
+        )
+        .queue(Q_DEFAULT)
+        .retention(Retention::days(7))
         .run_limit(LIMIT_WAIT)
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
@@ -392,11 +476,13 @@ impl DurableFunction for BadEndHookUnlistedWf {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline).queue(Q_DEFAULT).retention(Retention::days(7))
-        .end_hook(EndHook::task(
-            HookConsumer::definition(),
-            Some(Duration::from_secs(30)),
-        ))
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+            .end_hook(EndHook::task(
+                HookConsumer::definition(),
+                Some(Duration::from_secs(30)),
+            ))
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -412,11 +498,13 @@ impl DurableFunction for BadEndHookDbStepWf {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline).queue(Q_DEFAULT).retention(Retention::days(7))
-        .end_hook(EndHook::task(
-            DbStepHookConsumer::definition(),
-            Some(Duration::from_secs(30)),
-        ))
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+            .end_hook(EndHook::task(
+                DbStepHookConsumer::definition(),
+                Some(Duration::from_secs(30)),
+            ))
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -432,11 +520,13 @@ impl DurableFunction for DupSignalAndPubWf {
     type Output = ();
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline).queue(Q_DEFAULT).retention(Retention::days(7))
-        .signal(SIG_PING)
-        .signal(SIG_PING)
-        .publish(PUB_STAGE)
-        .publish(PUB_STAGE)
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+            .signal(SIG_PING)
+            .signal(SIG_PING)
+            .publish(PUB_STAGE)
+            .publish(PUB_STAGE)
     }
     async fn run(_ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
         Ok(())
@@ -451,7 +541,9 @@ impl Graph for BadGraphDupNode {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let a = g.task("same", HighQueueTask::call(()));
@@ -468,7 +560,9 @@ impl Graph for BadGraphQuorumZero {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let a = g.task("a", HighQueueTask::call(()));
@@ -485,7 +579,9 @@ impl Graph for BadGraphQuorumTooHigh {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let a = g.task("a", HighQueueTask::call(()));
@@ -502,7 +598,9 @@ impl Graph for BadGraphSinkNotInEndJoin {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         let a = g.task("a", HighQueueTask::call(()));
@@ -519,7 +617,9 @@ impl Graph for BadGraphPanics {
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ()).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(_g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
         panic!("boom inside check_inputs build");
@@ -1062,7 +1162,9 @@ impl Graph for UnencodableGraph {
     type Input = Unencodable;
     type Output = ();
     fn spec() -> GraphSpec<Self> {
-        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, Unencodable).queue(Q_DEFAULT).retention(Retention::days(7))
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, Unencodable)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
     }
     fn build(_g: &mut GraphBuilder, _input: Unencodable) -> GraphEnd<()> {
         unreachable!("not run in a check")
@@ -1071,11 +1173,20 @@ impl Graph for UnencodableGraph {
 
 #[test]
 fn check_reports_a_check_input_that_does_not_encode_with_its_own_code_and_subject() {
-    let err = horsies::check(&Definitions::new().task::<HighQueueTask>().graph::<UnencodableGraph>())
-        .expect_err("a check input that does not encode must fail check");
-    let listed: Vec<(CheckProblemCode, &str)> = err.problems.iter().map(|p| (p.code, p.subject.text.as_str())).collect();
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<UnencodableGraph>(),
+    )
+    .expect_err("a check input that does not encode must fail check");
+    let listed: Vec<(CheckProblemCode, &str)> = err
+        .problems
+        .iter()
+        .map(|p| (p.code, p.subject.text.as_str()))
+        .collect();
     assert!(
-        listed.iter().any(|(code, subject)| *code == CheckProblemCode::GraphCheckInputDoesNotEncode
+        listed.iter().any(|(code, subject)| *code
+            == CheckProblemCode::GraphCheckInputDoesNotEncode
             && *subject == "workflow unencodable_graph version 1 check input 0"),
         "{listed:?}"
     );
@@ -1112,8 +1223,11 @@ fn run_limit_per_key_drops_closure_without_leaking() {
 #[test]
 fn a_zero_give_up_after_is_one_try_and_is_accepted_by_the_config_and_by_with_give_up_after() {
     let defs = Definitions::new().task::<HighQueueTask>();
-    let client = Client::create(defs, Config::new(Database::new(UNUSED_DB)).give_up_after(Duration::ZERO))
-        .expect("a zero give_up_after is a valid config");
+    let client = Client::create(
+        defs,
+        Config::new(Database::new(UNUSED_DB)).give_up_after(Duration::ZERO),
+    )
+    .expect("a zero give_up_after is a valid config");
     let one_try = client.with_give_up_after(Duration::ZERO);
     let longer = one_try.with_give_up_after(Duration::from_secs(1));
     drop((one_try, longer));

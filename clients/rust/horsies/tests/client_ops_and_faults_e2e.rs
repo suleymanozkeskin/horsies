@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Attempt, AttemptStop, CallName, Config, CrashPoint, Database, Definitions,
-    DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, LimitKey, NoError, Once, PageRequest, Queue,
-    QueueStateCode, Retention, Retry, RunFilter, RunLimit, RunStop, Schedule, ScheduleStateCode, SchedulePattern,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WhenFull,
-    WorkflowContext,
+    Attempt, AttemptStop, CallName, Config, CrashPoint, Database, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, HorsiesDefect, LimitKey, NoError, Once, PageRequest, Queue,
+    QueueStateCode, Retention, Retry, RunFilter, RunLimit, RunStop, Schedule, SchedulePattern,
+    ScheduleStateCode, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WhenFull, WorkflowContext,
 };
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
@@ -29,10 +29,17 @@ struct ScratchDatabase {
 
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .expect("HORSIES_TEST_DATABASE_URL must be set");
         let name = format!("horsies_l3m_{suffix}");
-        let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
-        let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            name,
+        };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
         scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
         scratch
@@ -83,16 +90,23 @@ impl DurableFunction for SimpleWf {
     type Output = i64;
     type Error = NoError;
     fn spec() -> DurableFunctionSpec<Self> {
-        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(60)).queue(Q).retention(Retention::days(7))
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(60))
+            .queue(Q)
+            .retention(Retention::days(7))
     }
     async fn run(ctx: WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
-        let doubled = ctx.run_step(DoubleTask::call(input)).await.expect("step succeeds");
+        let doubled = ctx
+            .run_step(DoubleTask::call(input))
+            .await
+            .expect("step succeeds");
         Ok(doubled + 1)
     }
 }
 
 fn defs() -> Definitions {
-    Definitions::new().task::<DoubleTask>().durable_function::<SimpleWf>()
+    Definitions::new()
+        .task::<DoubleTask>()
+        .durable_function::<SimpleWf>()
 }
 
 /// The output of a completed run; any other answer ends the test.
@@ -102,7 +116,12 @@ where
     R::Error: std::fmt::Debug,
     R::EndReason: std::fmt::Debug,
 {
-    match runtime.app().wait(run, Duration::from_secs(5)).await.expect("the run completes") {
+    match runtime
+        .app()
+        .wait(run, Duration::from_secs(5))
+        .await
+        .expect("the run completes")
+    {
         WaitAnswer::Completed(output) => output,
         WaitAnswer::StillOpen(open) => panic!("the run is still open: {open:?}"),
     }
@@ -141,8 +160,10 @@ fn batch_started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
     let database = ScratchDatabase::create("ops_surface");
-    let scope: Result<(), TestRuntimeReason> =
-        TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |rt| {
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |rt| {
             let app = rt.app();
 
             // Queues: pause -> state -> resume -> state
@@ -174,31 +195,64 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             let created = app
                 .schedules()
                 .create(
-                    Schedule::new("dyn_sched", DoubleTask::call(10), SchedulePattern::interval(Duration::from_secs(3600)), Tz::UTC, 1),
+                    Schedule::new(
+                        "dyn_sched",
+                        DoubleTask::call(10),
+                        SchedulePattern::interval(Duration::from_secs(3600)),
+                        Tz::UTC,
+                        1,
+                    ),
                     "create runtime schedule",
                 )
                 .await;
-            assert!(matches!(created, horsies::ScheduleCreateOutcome::Created { .. }), "{created:?}");
-            let s_state = app.schedules().state("dyn_sched").await.expect("sched state");
+            assert!(
+                matches!(created, horsies::ScheduleCreateOutcome::Created { .. }),
+                "{created:?}"
+            );
+            let s_state = app
+                .schedules()
+                .state("dyn_sched")
+                .await
+                .expect("sched state");
             assert_eq!(s_state.state, ScheduleStateCode::Firing);
 
             let changed_pattern = SchedulePattern::hourly(0, 0);
             assert_applied(
                 app.schedules()
                     .change(
-                        Schedule::new("dyn_sched", DoubleTask::call(20), changed_pattern.clone(), Tz::UTC, 2),
+                        Schedule::new(
+                            "dyn_sched",
+                            DoubleTask::call(20),
+                            changed_pattern.clone(),
+                            Tz::UTC,
+                            2,
+                        ),
                         "update runtime schedule",
                     )
                     .await,
             );
             assert_applied(app.schedules().pause("dyn_sched", "pause sched").await);
-            assert_eq!(app.schedules().state("dyn_sched").await.expect("state").state, ScheduleStateCode::Paused);
+            assert_eq!(
+                app.schedules()
+                    .state("dyn_sched")
+                    .await
+                    .expect("state")
+                    .state,
+                ScheduleStateCode::Paused
+            );
             assert_applied(app.schedules().resume("dyn_sched", "resume sched").await);
             let now = app.ops().database_time().await.expect("db time");
-            let valid_fire_time =
-                changed_pattern.fire_times(Tz::UTC, now, now + chrono::Duration::hours(2), 1).expect("fire_times")[0];
-            let fired = app.schedules().fire("dyn_sched", valid_fire_time, "manual fire").await;
-            assert!(matches!(fired, horsies::FireOutcome::Fired { .. }), "{fired:?}");
+            let valid_fire_time = changed_pattern
+                .fire_times(Tz::UTC, now, now + chrono::Duration::hours(2), 1)
+                .expect("fire_times")[0];
+            let fired = app
+                .schedules()
+                .fire("dyn_sched", valid_fire_time, "manual fire")
+                .await;
+            assert!(
+                matches!(fired, horsies::FireOutcome::Fired { .. }),
+                "{fired:?}"
+            );
             let fires = app
                 .schedules()
                 .fires("dyn_sched", None, None, PageRequest::first(10))
@@ -208,15 +262,26 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             assert_applied(app.schedules().remove("dyn_sched", "cleanup sched").await);
 
             // send_batch & start_batch + ops().list_runs
-            let unkeyed_batch = batch_sent(app.send_batch(vec![DoubleTask::call(3)]).await, "send_batch");
+            let unkeyed_batch = batch_sent(
+                app.send_batch(vec![DoubleTask::call(3)]).await,
+                "send_batch",
+            );
             assert_eq!(unkeyed_batch.answers.len(), 1);
             let keyed_batch = batch_sent(
-                app.send_batch_keyed(vec![(DoubleTask::call(4), Once::keep("b4", Duration::from_secs(3600)))]).await,
+                app.send_batch_keyed(vec![(
+                    DoubleTask::call(4),
+                    Once::keep("b4", Duration::from_secs(3600)),
+                )])
+                .await,
                 "send_batch_keyed",
             );
             assert_eq!(keyed_batch.answers.len(), 1);
 
-            let wf_batch = batch_started(app.start_batch(vec![SimpleWf::call(5), SimpleWf::call(6)]).await, "start_batch");
+            let wf_batch = batch_started(
+                app.start_batch(vec![SimpleWf::call(5), SimpleWf::call(6)])
+                    .await,
+                "start_batch",
+            );
             assert_eq!(wf_batch.answers.len(), 2);
 
             rt.run_until_idle(200).await.expect("run_until_idle");
@@ -227,24 +292,34 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
 
             let wf_page = app
                 .ops()
-                .list_runs(RunFilter::workflow_runs().definition(SimpleWf::definition()), PageRequest::first(10))
+                .list_runs(
+                    RunFilter::workflow_runs().definition(SimpleWf::definition()),
+                    PageRequest::first(10),
+                )
                 .await
                 .expect("list workflow runs");
             assert_eq!(wf_page.items.len(), 2);
 
-            let reg = app.ops().registered_workflow("ops_simple_wf", Some(1)).await.expect("registered_workflow");
+            let reg = app
+                .ops()
+                .registered_workflow("ops_simple_wf", Some(1))
+                .await
+                .expect("registered_workflow");
             assert_eq!(reg.name, "ops_simple_wf");
             Ok(())
-        })
-        .await;
+        },
+    )
+    .await;
     scope.expect("scope");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
     let database = ScratchDatabase::create("ops_fault");
-    let scope: Result<(), TestRuntimeReason> =
-        TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |rt| {
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |rt| {
             rt.with_body::<DoubleTask, _, _>(|_attempt, x| async move { Ok(x * 10) });
             rt.crash_at(CrashPoint::AfterClaimCommit);
             rt.lose_next_reply(CallName::Send);
@@ -255,7 +330,8 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
                 horsies::SendOutcome::Sent(sent) => sent.run,
                 horsies::SendOutcome::MaybeSent(lost) => {
                     let lost_text = lost.to_text();
-                    let parsed = DoubleTask::parse_lost_send(&lost_text).expect("parse_lost_send round-trips");
+                    let parsed = DoubleTask::parse_lost_send(&lost_text)
+                        .expect("parse_lost_send round-trips");
                     match rt.app().repeat(parsed).await {
                         horsies::SendOutcome::Sent(sent) => sent.run,
                         other => panic!("repeat repairs lost send: {other:?}"),
@@ -265,10 +341,15 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
             };
 
             rt.run_until_idle(100).await.expect("run_until_idle");
-            assert_eq!(completed(rt, &run).await, 70, "the stand-in body returns 70");
+            assert_eq!(
+                completed(rt, &run).await,
+                70,
+                "the stand-in body returns 70"
+            );
             Ok(())
-        })
-        .await;
+        },
+    )
+    .await;
     scope.expect("scope");
 }
 

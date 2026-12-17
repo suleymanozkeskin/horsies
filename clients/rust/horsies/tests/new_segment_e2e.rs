@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use horsies::{
-    blocking, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Queue, Retention, RunStop,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
+    BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, NoError, Queue, Retention, RunStop, TestRuntime,
+    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
 };
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
@@ -21,10 +22,17 @@ struct ScratchDatabase {
 
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .expect("HORSIES_TEST_DATABASE_URL must be set");
         let name = format!("horsies_l3n_{suffix}");
-        let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
-        let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            name,
+        };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
         scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
         scratch
@@ -138,44 +146,61 @@ impl BlockingDurableFunction for BlockingRollV2 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_async_durable_function_rolls_over_into_its_next_version_and_completes_there() {
     let database = ScratchDatabase::create("segment_async");
-    let definitions = Definitions::new().durable_function::<RollV1>().durable_function::<RollV2>();
-    let scope: Result<(), TestRuntimeReason> =
-        TestRuntime::run(definitions, TestSettings::new(database.url.clone()), async |runtime| {
+    let definitions = Definitions::new()
+        .durable_function::<RollV1>()
+        .durable_function::<RollV2>();
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions,
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
             let started = match app.start(RollV1::call("x".to_owned())).await {
                 horsies::StartOutcome::Started(started) => started,
                 other => panic!("start: {other:?}"),
             };
             runtime.run_until_idle(100).await.expect("the segments run");
-            match app.wait(&started.run, Duration::from_secs(5)).await.expect("the run completes") {
+            match app
+                .wait(&started.run, Duration::from_secs(5))
+                .await
+                .expect("the run completes")
+            {
                 WaitAnswer::Completed(output) => assert_eq!(output, "done:x>v2"),
                 WaitAnswer::StillOpen(open) => panic!("the run is still open: {open:?}"),
             }
             Ok(())
-        })
-        .await;
+        },
+    )
+    .await;
     scope.expect("the test runtime runs");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_durable_function_rolls_over_into_its_next_version_and_completes_there() {
     let database = ScratchDatabase::create("segment_blocking");
-    let definitions =
-        Definitions::new().blocking_durable_function::<BlockingRollV1>().blocking_durable_function::<BlockingRollV2>();
-    let scope: Result<(), TestRuntimeReason> =
-        TestRuntime::run(definitions, TestSettings::new(database.url.clone()), async |runtime| {
+    let definitions = Definitions::new()
+        .blocking_durable_function::<BlockingRollV1>()
+        .blocking_durable_function::<BlockingRollV2>();
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions,
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
             let started = match app.start(BlockingRollV1::call("y".to_owned())).await {
                 horsies::StartOutcome::Started(started) => started,
                 other => panic!("start: {other:?}"),
             };
             runtime.run_until_idle(100).await.expect("the segments run");
-            match app.wait(&started.run, Duration::from_secs(5)).await.expect("the run completes") {
+            match app
+                .wait(&started.run, Duration::from_secs(5))
+                .await
+                .expect("the run completes")
+            {
                 WaitAnswer::Completed(output) => assert_eq!(output, "done:y>v2"),
                 WaitAnswer::StillOpen(open) => panic!("the run is still open: {open:?}"),
             }
             Ok(())
-        })
-        .await;
+        },
+    )
+    .await;
     scope.expect("the test runtime runs");
 }

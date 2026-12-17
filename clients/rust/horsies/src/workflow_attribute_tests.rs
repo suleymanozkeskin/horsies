@@ -1,6 +1,8 @@
 //! `#[horsies::workflow]` on a durable function: the facts it writes into `BODY_FACTS`.
 
-use crate::{BodyFacts, DurableFunction, DurableFunctionSpec, NoError, Patch, RunStop, Task, WorkflowContext};
+use crate::{
+    BodyFacts, DurableFunction, DurableFunctionSpec, NoError, Patch, RunStop, Task, WorkflowContext,
+};
 
 const NEW_FLOW: Patch = Patch::new("new-flow");
 

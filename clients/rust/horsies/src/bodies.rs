@@ -14,10 +14,12 @@ use std::sync::Arc;
 use horsies_core::catalog::BuiltInCode as CoreBuiltInCode;
 use horsies_core::check::CheckText;
 use horsies_core::host::{
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace, DatabaseStepBody, DatabaseStepBodyError,
-    DatabaseStepFuture, DatabaseStepTx, DurableBody,
-    DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook, RawTaskResult, RegisteredTask, ResultBlocks,
-    QuarantineDetail, ReturnedFailedOutcome, StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
+    DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
+    DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
+    GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook, QuarantineDetail,
+    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, StoredValueTypeCheck,
+    TaskError, TaskMetadata, TypeMismatch,
 };
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
@@ -25,15 +27,18 @@ use horsies_core::values::{
 };
 use serde::de::DeserializeOwned;
 
-use crate::client::{ChildProcessStart, CodecContext, CodecRole, CodecRoot, Decoded, ValueCodec};
 use crate::blocking_forms;
-use crate::context::{Attempt, AttemptCallFailure, AttemptStop, CallFailure, RunStop, StepNotCompleted, WorkflowContext};
+use crate::client::{ChildProcessStart, CodecContext, CodecRole, CodecRoot, Decoded, ValueCodec};
+use crate::context::{
+    Attempt, AttemptCallFailure, AttemptStop, CallFailure, RunStop, StepNotCompleted,
+    WorkflowContext,
+};
+use crate::definitions::{
+    BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, DatabaseStepTask,
+    DurableFunction, Graph, HorsiesError, Task,
+};
 use crate::durable_calls::SuspendMode;
 use crate::reasons::{Reason, ReasonSubject};
-use crate::definitions::{
-    BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, DatabaseStepTask, DurableFunction, Graph,
-    HorsiesError, Task,
-};
 use crate::registry::CallSpecs;
 use crate::runs::{TaskRunId, WorkflowRunId};
 
@@ -51,7 +56,10 @@ pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
         }
     };
     match serde_json::to_string(error).map(|text| horsies_core::values::JsonText::parse(&text)) {
-        Ok(Ok(data)) => TaskError { data: Some(data), ..stored },
+        Ok(Ok(data)) => TaskError {
+            data: Some(data),
+            ..stored
+        },
         Ok(Err(refused)) => TaskError::from_built_in_code(
             CoreBuiltInCode::ReturnTypeMismatch,
             format!("the data of the declared error {code} is not strict JSON: {refused}"),
@@ -66,12 +74,18 @@ pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
 /// The core's record of a failed outcome that a body returned: its call, its kind and its reason code. The core
 /// makes the message, so the three clients give one message form. A call, kind or code that the core refuses (empty,
 /// or longer than a definition name) is a defect.
-fn returned_failed_outcome(call: &ReasonSubject, kind: &str, reason_code: &str) -> ReturnedFailedOutcome {
+fn returned_failed_outcome(
+    call: &ReasonSubject,
+    kind: &str,
+    reason_code: &str,
+) -> ReturnedFailedOutcome {
     match ReturnedFailedOutcome::new(&format!("{:?}", call.call), kind, reason_code) {
         Ok(returned) => returned,
         Err(refused) => crate::link::defect(
             "returned failed outcome".to_owned(),
-            format!("the core refuses the call, kind or reason code of the failed outcome: {refused:?}"),
+            format!(
+                "the core refuses the call, kind or reason code of the failed outcome: {refused:?}"
+            ),
         ),
     }
 }
@@ -80,9 +94,13 @@ fn returned_failed_outcome(call: &ReasonSubject, kind: &str, reason_code: &str) 
 /// `FailedOutcomeReturned`, with the message that the core makes.
 fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
     let (outcome, reason) = match failure {
-        AttemptCallFailure::Not { outcome, reason } | AttemptCallFailure::Maybe { outcome, reason, .. } => (outcome, reason),
+        AttemptCallFailure::Not { outcome, reason }
+        | AttemptCallFailure::Maybe {
+            outcome, reason, ..
+        } => (outcome, reason),
     };
-    returned_failed_outcome(&reason.subject, &format!("{outcome:?}"), reason.code.text()).into_task_error()
+    returned_failed_outcome(&reason.subject, &format!("{outcome:?}"), reason.code.text())
+        .into_task_error()
 }
 
 /// The result of a body that stopped with `stop`.
@@ -91,7 +109,9 @@ fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
 fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
     match stop {
         AttemptStop::Failed(error) => RawTaskResult::Err(task_error_of(error)),
-        AttemptStop::CallFailed(failure) => RawTaskResult::Err(failed_outcome_returned_error(failure)),
+        AttemptStop::CallFailed(failure) => {
+            RawTaskResult::Err(failed_outcome_returned_error(failure))
+        }
         AttemptStop::Stopped(requested) => crate::link::defect(
             "AttemptStop::Stopped".to_owned(),
             format!(
@@ -161,7 +181,8 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
             Ok(input) => input,
             Err(cause) => return unreadable_input(&cause),
         };
-        let attempt = blocking_forms::Attempt::of(Attempt::of_current_scope(Arc::clone(&self.specs)));
+        let attempt =
+            blocking_forms::Attempt::of(Attempt::of_current_scope(Arc::clone(&self.specs)));
         match D::run(attempt, input) {
             Ok(output) => result_of_output(&output),
             Err(stop) => result_of_stop(&stop),
@@ -172,7 +193,10 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
 /// The registered body of the async task `D`.
 pub(crate) fn async_task_body<D: Task>(specs: Arc<CallSpecs>) -> RegisteredTask {
     RegisteredTask::Async {
-        task: Arc::new(AsyncBodyOf::<D> { specs, definition: PhantomData }),
+        task: Arc::new(AsyncBodyOf::<D> {
+            specs,
+            definition: PhantomData,
+        }),
         metadata: TaskMetadata::in_module(module_path!()),
     }
 }
@@ -180,7 +204,10 @@ pub(crate) fn async_task_body<D: Task>(specs: Arc<CallSpecs>) -> RegisteredTask 
 /// The registered body of the blocking task `D`.
 pub(crate) fn blocking_task_body<D: BlockingTask>(specs: Arc<CallSpecs>) -> RegisteredTask {
     RegisteredTask::Blocking {
-        task: Arc::new(BlockingBodyOf::<D> { specs, definition: PhantomData }),
+        task: Arc::new(BlockingBodyOf::<D> {
+            specs,
+            definition: PhantomData,
+        }),
         metadata: TaskMetadata::in_module(module_path!()),
     }
 }
@@ -196,7 +223,9 @@ fn step_declared_error<E: HorsiesError>(error: &E) -> DatabaseStepBodyError {
         },
         Err(cause) => DatabaseStepBodyError::Declared {
             error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
-            error_message: Some(format!("the declared error {code} does not encode: {cause}")),
+            error_message: Some(format!(
+                "the declared error {code} does not encode: {cause}"
+            )),
             error_data: None,
         },
     }
@@ -206,7 +235,9 @@ fn step_declared_error<E: HorsiesError>(error: &E) -> DatabaseStepBodyError {
 fn step_unreadable_input(cause: &serde_json::Error) -> DatabaseStepBodyError {
     DatabaseStepBodyError::Declared {
         error_code: CoreBuiltInCode::StoredInputUnreadable.as_str().to_owned(),
-        error_message: Some(format!("the stored input does not read as the input type: {cause}")),
+        error_message: Some(format!(
+            "the stored input does not read as the input type: {cause}"
+        )),
         error_data: None,
     }
 }
@@ -255,12 +286,14 @@ where
 {
     Box::pin(async move {
         let mut tx = tx;
-        let input = serde_json::from_slice::<In>(&plain_input).map_err(|cause| step_unreadable_input(&cause))?;
+        let input = serde_json::from_slice::<In>(&plain_input)
+            .map_err(|cause| step_unreadable_input(&cause))?;
         let (requests, jobs) = crate::step_connection::step_channel();
         let connection = crate::StepConnection::of_requests(requests);
         let mut transaction = crate::CallerTransaction::of_step(specs, connection);
         let user = body(&mut transaction, input);
-        let (result, deciding_failure) = crate::step_connection::serve_step(&mut tx, jobs, user).await;
+        let (result, deciding_failure) =
+            crate::step_connection::serve_step(&mut tx, jobs, user).await;
         step_end(result, deciding_failure)
     })
 }
@@ -281,21 +314,24 @@ where
 {
     Box::pin(async move {
         let mut tx = tx;
-        let input = serde_json::from_slice::<In>(&plain_input).map_err(|cause| step_unreadable_input(&cause))?;
+        let input = serde_json::from_slice::<In>(&plain_input)
+            .map_err(|cause| step_unreadable_input(&cause))?;
         let (requests, jobs) = crate::step_connection::step_channel();
         let user = tokio::task::spawn_blocking(move || {
             let mut connection = blocking_forms::StepConnection::of_requests(requests);
-            let mut transaction = blocking_forms::CallerTransaction::of_step(specs, &mut connection);
+            let mut transaction =
+                blocking_forms::CallerTransaction::of_step(specs, &mut connection);
             body(&mut transaction, input)
         });
-        let (joined, deciding_failure) = crate::step_connection::serve_step(&mut tx, jobs, user).await;
+        let (joined, deciding_failure) =
+            crate::step_connection::serve_step(&mut tx, jobs, user).await;
         match joined {
             Ok(result) => step_end(result, deciding_failure),
             Err(join_error) => match join_error.try_into_panic() {
                 Ok(payload) => std::panic::resume_unwind(payload),
-                Err(cancelled) => {
-                    Err(DatabaseStepBodyError::Unhandled(format!("the blocking database step body did not finish: {cancelled}")))
-                }
+                Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
+                    "the blocking database step body did not finish: {cancelled}"
+                ))),
             },
         }
     })
@@ -314,8 +350,17 @@ fn run_of_async_step<'c, D: DatabaseStepTask>(
 }
 
 impl<D: DatabaseStepTask> DatabaseStepBody for DatabaseStepBodyOf<D> {
-    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
-        run_async_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, run_of_async_step::<D>)
+    fn run<'a, 'tx>(
+        &self,
+        tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        run_async_step::<D::Input, D::Output, D::Error, _>(
+            Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            run_of_async_step::<D>,
+        )
     }
 }
 
@@ -325,19 +370,38 @@ struct BlockingDatabaseStepBodyOf<D> {
 }
 
 impl<D: BlockingDatabaseStepTask> DatabaseStepBody for BlockingDatabaseStepBodyOf<D> {
-    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
-        run_blocking_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, D::run)
+    fn run<'a, 'tx>(
+        &self,
+        tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        run_blocking_step::<D::Input, D::Output, D::Error, _>(
+            Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            D::run,
+        )
     }
 }
 
 /// The registered body of the database step task `D`.
-pub(crate) fn database_step_body<D: DatabaseStepTask>(specs: Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> {
-    Arc::new(DatabaseStepBodyOf::<D> { specs, definition: PhantomData })
+pub(crate) fn database_step_body<D: DatabaseStepTask>(
+    specs: Arc<CallSpecs>,
+) -> Arc<dyn DatabaseStepBody> {
+    Arc::new(DatabaseStepBodyOf::<D> {
+        specs,
+        definition: PhantomData,
+    })
 }
 
 /// The registered body of the blocking database step task `D`.
-pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>(specs: Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> {
-    Arc::new(BlockingDatabaseStepBodyOf::<D> { specs, definition: PhantomData })
+pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>(
+    specs: Arc<CallSpecs>,
+) -> Arc<dyn DatabaseStepBody> {
+    Arc::new(BlockingDatabaseStepBodyOf::<D> {
+        specs,
+        definition: PhantomData,
+    })
 }
 
 /// A test stand-in for the body of the database step task `D`.
@@ -349,7 +413,11 @@ pub(crate) struct DatabaseStepStandInOf<D, F> {
 
 impl<D, F> DatabaseStepStandInOf<D, F> {
     pub(crate) fn new(specs: Arc<CallSpecs>, stand_in: F) -> Self {
-        DatabaseStepStandInOf { specs, stand_in: Arc::new(stand_in), definition: PhantomData }
+        DatabaseStepStandInOf {
+            specs,
+            stand_in: Arc::new(stand_in),
+            definition: PhantomData,
+        }
     }
 }
 
@@ -358,16 +426,24 @@ where
     F: for<'c> Fn(
             &'c mut crate::CallerTransaction<'c>,
             D::Input,
-        ) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
+        )
+            -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
         + Send
         + Sync
         + 'static,
 {
-    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
+    fn run<'a, 'tx>(
+        &self,
+        tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
         let stand_in = Arc::clone(&self.stand_in);
-        run_async_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, move |tx, input| {
-            stand_in(tx, input)
-        })
+        run_async_step::<D::Input, D::Output, D::Error, _>(
+            Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            move |tx, input| stand_in(tx, input),
+        )
     }
 }
 
@@ -380,35 +456,66 @@ pub(crate) struct BlockingDatabaseStepStandInOf<D, F> {
 
 impl<D, F> BlockingDatabaseStepStandInOf<D, F> {
     pub(crate) fn new(specs: Arc<CallSpecs>, stand_in: F) -> Self {
-        BlockingDatabaseStepStandInOf { specs, stand_in: Arc::new(stand_in), definition: PhantomData }
+        BlockingDatabaseStepStandInOf {
+            specs,
+            stand_in: Arc::new(stand_in),
+            definition: PhantomData,
+        }
     }
 }
 
 impl<D: BlockingDatabaseStepTask, F> DatabaseStepBody for BlockingDatabaseStepStandInOf<D, F>
 where
-    F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
+    F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
+        + Send
+        + Sync
+        + 'static,
 {
-    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
+    fn run<'a, 'tx>(
+        &self,
+        tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
         let stand_in = Arc::clone(&self.stand_in);
-        run_blocking_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, move |tx, input| {
-            stand_in(tx, input)
-        })
+        run_blocking_step::<D::Input, D::Output, D::Error, _>(
+            Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            move |tx, input| stand_in(tx, input),
+        )
     }
 }
 
 /// The end of a durable run whose body returned the failed outcome of one of its calls: the built-in code
 /// `FailedOutcomeReturned`, with the message that the core makes.
 fn call_failure_result(failure: &CallFailure) -> DurableBodyResult {
-    returned_failed_outcome(failure.subject(), failure.kind_name(), failure.code().text()).into_body_result()
+    returned_failed_outcome(
+        failure.subject(),
+        failure.kind_name(),
+        failure.code().text(),
+    )
+    .into_body_result()
 }
 
 /// The end of a durable run whose body returned a step or child that did not complete: the built-in code
 /// `FailedOutcomeReturned`, with the message that the core makes. The kind names the three places of the step.
 fn step_not_completed_result(not_completed: &StepNotCompleted) -> DurableBodyResult {
     let (kind, subject, code) = match not_completed {
-        StepNotCompleted::Step(step) => ("StepNotCompleted", step.reason.subject(), step.reason.code()),
-        StepNotCompleted::DurableChild(child) => ("DurableChildNotCompleted", child.reason.subject(), child.reason.code()),
-        StepNotCompleted::GraphChild(child) => ("GraphChildNotCompleted", child.reason.subject(), child.reason.code()),
+        StepNotCompleted::Step(step) => (
+            "StepNotCompleted",
+            step.reason.subject(),
+            step.reason.code(),
+        ),
+        StepNotCompleted::DurableChild(child) => (
+            "DurableChildNotCompleted",
+            child.reason.subject(),
+            child.reason.code(),
+        ),
+        StepNotCompleted::GraphChild(child) => (
+            "GraphChildNotCompleted",
+            child.reason.subject(),
+            child.reason.code(),
+        ),
     };
     returned_failed_outcome(subject, kind, code.text()).into_body_result()
 }
@@ -419,22 +526,31 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
     end_run_cancelled_slot: &std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let quarantine = |what: String| {
-        DurableBodyError::Quarantine(QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &what))
+        DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+            CodePlace::DurableFunctionBody,
+            &what,
+        ))
     };
     match result {
         Ok(output) => match serde_json::to_vec(&output) {
             Ok(bytes) => Ok(DurableBodyResult::Completed(bytes)),
-            Err(cause) => Err(quarantine(format!("the workflow output did not encode as JSON: {cause}"))),
+            Err(cause) => Err(quarantine(format!(
+                "the workflow output did not encode as JSON: {cause}"
+            ))),
         },
         Err(RunStop::Failed(error)) => {
             let error_code = error.code().to_owned();
             match serde_json::to_vec(&error) {
                 Ok(bytes) => Ok(DurableBodyResult::Failed {
-                    error_message: Some(format!("the workflow failed with the declared error {error_code}")),
+                    error_message: Some(format!(
+                        "the workflow failed with the declared error {error_code}"
+                    )),
                     error_code,
                     error_data: Some(bytes),
                 }),
-                Err(cause) => Err(quarantine(format!("the workflow error `{error_code}` did not encode as JSON: {cause}"))),
+                Err(cause) => Err(quarantine(format!(
+                    "the workflow error `{error_code}` did not encode as JSON: {cause}"
+                ))),
             }
         }
         Err(RunStop::StepNotCompleted(not_completed)) => {
@@ -442,7 +558,10 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
         }
         Err(RunStop::CallFailed(failure)) => Ok(call_failure_result(&failure)),
         Err(RunStop::CancelledByEndRequest(_)) => {
-            let accepted = end_run_cancelled_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            let accepted = end_run_cancelled_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             match accepted {
                 Some(token) => Ok(DurableBodyResult::CancelledByEndRequest(token)),
                 None => Err(quarantine(
@@ -450,14 +569,17 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
                 )),
             }
         }
-        Err(RunStop::NewSegment(segment)) => {
-            Ok(DurableBodyResult::NewSegment { carry_bytes: segment.carry_bytes, target_version: segment.target_version })
-        }
+        Err(RunStop::NewSegment(segment)) => Ok(DurableBodyResult::NewSegment {
+            carry_bytes: segment.carry_bytes,
+            target_version: segment.target_version,
+        }),
     }
 }
 
 /// The stored input of a durable run, read as the input type. An input that does not read quarantines the run.
-fn durable_input<In: DeserializeOwned>(context: &DurableContextHandle) -> Result<In, DurableBodyError> {
+fn durable_input<In: DeserializeOwned>(
+    context: &DurableContextHandle,
+) -> Result<In, DurableBodyError> {
     serde_json::from_slice::<In>(&context.facts().input).map_err(|cause| {
         DurableBodyError::Quarantine(QuarantineDetail::code_raised(
             CodePlace::DurableFunctionBody,
@@ -478,7 +600,8 @@ impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
         let codec = Arc::clone(&self.codec);
         Box::pin(async move {
             let input = durable_input::<D::Input>(&context)?;
-            let ctx = WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::AsyncPending);
+            let ctx =
+                WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::AsyncPending);
             let end_run_slot = ctx.end_run_cancelled_slot();
             let result = D::run(ctx, input).await;
             durable_result_of(result, &end_run_slot)
@@ -498,16 +621,24 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
         let codec = Arc::clone(&self.codec);
         Box::pin(async move {
             let input = durable_input::<D::Input>(&context)?;
-            let ctx = blocking_forms::WorkflowContext::of(WorkflowContext::new(context, specs, codec, D::NAME, SuspendMode::BlockingUnwind));
+            let ctx = blocking_forms::WorkflowContext::of(WorkflowContext::new(
+                context,
+                specs,
+                codec,
+                D::NAME,
+                SuspendMode::BlockingUnwind,
+            ));
             let end_run_slot = ctx.end_run_cancelled_slot();
             match tokio::task::spawn_blocking(move || D::run(ctx, input)).await {
                 Ok(result) => durable_result_of(result, &end_run_slot),
                 Err(failed) => match failed.try_into_panic() {
                     Ok(payload) => std::panic::resume_unwind(payload),
-                    Err(cancelled) => Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
-                        CodePlace::DurableFunctionBody,
-                        &format!("the blocking durable body did not finish: {cancelled}"),
-                    ))),
+                    Err(cancelled) => {
+                        Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                            CodePlace::DurableFunctionBody,
+                            &format!("the blocking durable body did not finish: {cancelled}"),
+                        )))
+                    }
                 },
             }
         })
@@ -519,7 +650,11 @@ pub(crate) fn async_durable_body<D: DurableFunction>(
     specs: Arc<CallSpecs>,
     codec: Arc<dyn CoreValueCodec>,
 ) -> Arc<dyn DurableBody> {
-    Arc::new(AsyncDurableBodyOf::<D> { specs, codec, definition: PhantomData })
+    Arc::new(AsyncDurableBodyOf::<D> {
+        specs,
+        codec,
+        definition: PhantomData,
+    })
 }
 
 /// The registered body of the blocking durable function `D`.
@@ -527,7 +662,11 @@ pub(crate) fn blocking_durable_body<D: BlockingDurableFunction>(
     specs: Arc<CallSpecs>,
     codec: Arc<dyn CoreValueCodec>,
 ) -> Arc<dyn DurableBody> {
-    Arc::new(BlockingDurableBodyOf::<D> { specs, codec, definition: PhantomData })
+    Arc::new(BlockingDurableBodyOf::<D> {
+        specs,
+        codec,
+        definition: PhantomData,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -548,7 +687,10 @@ impl<D: Graph> GraphBuilder for GraphBuilderOf<D> {
 
 /// The graph builder that the worker runs for the graph `D`.
 pub(crate) fn graph_builder<D: Graph>(specs: Arc<CallSpecs>) -> Arc<dyn GraphBuilder> {
-    Arc::new(GraphBuilderOf::<D> { specs, definition: PhantomData })
+    Arc::new(GraphBuilderOf::<D> {
+        specs,
+        definition: PhantomData,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -561,12 +703,15 @@ impl<V: DeserializeOwned + Send + Sync + 'static> StoredValueTypeCheck for JsonT
     fn check(&self, stored: &[u8]) -> Result<(), TypeMismatch> {
         serde_json::from_slice::<V>(stored)
             .map(|_| ())
-            .map_err(|cause| TypeMismatch { detail: CheckText::new(&cause.to_string()) })
+            .map_err(|cause| TypeMismatch {
+                detail: CheckText::new(&cause.to_string()),
+            })
     }
 }
 
 /// The check that a stored value reads as the type `V`.
-pub(crate) fn json_type_check<V: DeserializeOwned + Send + Sync + 'static>() -> Arc<dyn StoredValueTypeCheck> {
+pub(crate) fn json_type_check<V: DeserializeOwned + Send + Sync + 'static>()
+-> Arc<dyn StoredValueTypeCheck> {
     Arc::new(JsonTypeCheck::<V>(PhantomData))
 }
 
@@ -602,7 +747,10 @@ fn codec_root_of_core(root: CoreCodecRoot) -> CodecRoot {
 }
 
 fn codec_context_of_core(ctx: &CoreCodecContext) -> CodecContext {
-    CodecContext { role: codec_role_of_core(ctx.role), root: codec_root_of_core(ctx.root) }
+    CodecContext {
+        role: codec_role_of_core(ctx.role),
+        root: codec_root_of_core(ctx.root),
+    }
 }
 
 impl CoreValueCodec for ValueCodecBridge {
@@ -647,7 +795,9 @@ pub(crate) fn child_start_hook_of(start: Option<&ChildProcessStart>) -> ChildSta
                     Box::pin(async move {
                         match tokio::task::spawn_blocking(move || function()).await {
                             Ok(()) => Ok(()),
-                            Err(refused) => Err(ChildHookFailure { cause: refused.to_string() }),
+                            Err(refused) => Err(ChildHookFailure {
+                                cause: refused.to_string(),
+                            }),
                         }
                     })
                 }),
@@ -659,9 +809,9 @@ pub(crate) fn child_start_hook_of(start: Option<&ChildProcessStart>) -> ChildSta
 #[cfg(test)]
 mod task_body_tests {
     use super::*;
-    use crate::reasons::*;
     use crate::code_sets::*;
     use crate::outcomes::OutcomeKind;
+    use crate::reasons::*;
 
     fn error_of(result: RawTaskResult) -> TaskError {
         match result {
@@ -674,17 +824,30 @@ mod task_body_tests {
         crate::context::ReasonFacts {
             code: ReasonCode::from(TransientCode::DatabaseUnreachable),
             retry: RetryCondition::AfterCallerTransactionRestart,
-            subject: ReasonSubject { call: CallName::Send, target: None },
+            subject: ReasonSubject {
+                call: CallName::Send,
+                target: None,
+            },
             detail: "no route".to_owned(),
         }
     }
 
     #[test]
     fn a_returned_failed_outcome_ends_the_task_with_the_code_failed_outcome_returned() {
-        let failure = AttemptCallFailure::Not { outcome: OutcomeKind::NotSent, reason: facts() };
-        let result = result_of_stop(&AttemptStop::<crate::definitions::NoError>::CallFailed(failure));
+        let failure = AttemptCallFailure::Not {
+            outcome: OutcomeKind::NotSent,
+            reason: facts(),
+        };
+        let result = result_of_stop(&AttemptStop::<crate::definitions::NoError>::CallFailed(
+            failure,
+        ));
         let error = error_of(result);
-        assert_eq!(error.built_in_code(), Some(CoreBuiltInCode::FailedOutcomeReturned), "{:?}", error.error_code);
+        assert_eq!(
+            error.built_in_code(),
+            Some(CoreBuiltInCode::FailedOutcomeReturned),
+            "{:?}",
+            error.error_code
+        );
         let message = error.message.expect("a message");
         assert!(message.contains("NotSent"), "{message}");
         assert!(message.contains(facts().code.text()), "{message}");
@@ -692,19 +855,29 @@ mod task_body_tests {
 
     #[test]
     fn a_maybe_outcome_that_is_returned_names_the_runs_that_may_exist() {
-        let failure = AttemptCallFailure::Maybe { outcome: OutcomeKind::MaybeSent, runs: Vec::new(), reason: facts() };
-        let error = error_of(result_of_stop(&AttemptStop::<crate::definitions::NoError>::CallFailed(failure)));
+        let failure = AttemptCallFailure::Maybe {
+            outcome: OutcomeKind::MaybeSent,
+            runs: Vec::new(),
+            reason: facts(),
+        };
+        let error = error_of(result_of_stop(
+            &AttemptStop::<crate::definitions::NoError>::CallFailed(failure),
+        ));
         assert!(error.message.expect("a message").contains("MaybeSent"));
     }
 
     #[test]
     fn a_stop_that_the_core_cannot_end_cleanly_yet_is_a_loud_defect() {
-        let stop = AttemptStop::<crate::definitions::NoError>::Stopped(crate::runs::StopRequested {
-            cause: crate::runs::StopCause::WorkerDraining,
-            requested_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
-        });
+        let stop =
+            AttemptStop::<crate::definitions::NoError>::Stopped(crate::runs::StopRequested {
+                cause: crate::runs::StopCause::WorkerDraining,
+                requested_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
+            });
         let caught = std::panic::catch_unwind(|| result_of_stop(&stop));
-        let defect = caught.expect_err("a defect").downcast::<crate::HorsiesDefect>().expect("a HorsiesDefect");
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
         assert!(defect.cause.contains("clean end"), "{}", defect.cause);
     }
 }
@@ -712,10 +885,10 @@ mod task_body_tests {
 #[cfg(test)]
 mod durable_body_tests {
     use super::*;
-    use crate::definitions::NoError;
-    use crate::outcomes::NotCompleted;
     use crate::code_sets::StepEndReason;
+    use crate::definitions::NoError;
     use crate::error_codec::EndReasonWire as _;
+    use crate::outcomes::NotCompleted;
 
     fn slot() -> std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>> {
         std::sync::Mutex::new(None)
@@ -728,9 +901,12 @@ mod durable_body_tests {
             ended_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
         })
         .expect("listed");
-        let stop = RunStop::<NoError>::StepNotCompleted(StepNotCompleted::Step(NotCompleted { reason }));
+        let stop =
+            RunStop::<NoError>::StepNotCompleted(StepNotCompleted::Step(NotCompleted { reason }));
         match durable_result_of::<u32, NoError>(Err(stop), &slot()).expect("a result") {
-            DurableBodyResult::Failed { error_code, .. } => assert_eq!(error_code, "FAILED_OUTCOME_RETURNED"),
+            DurableBodyResult::Failed { error_code, .. } => {
+                assert_eq!(error_code, "FAILED_OUTCOME_RETURNED")
+            }
             other => panic!("another result: {other:?}"),
         }
     }
@@ -742,8 +918,13 @@ mod durable_body_tests {
             other => panic!("another result: {other:?}"),
         }
         let segment = crate::context::NewSegment::of_parts(b"{}".to_vec(), Some(2));
-        match durable_result_of::<u32, NoError>(Err(RunStop::NewSegment(segment)), &slot()).expect("a result") {
-            DurableBodyResult::NewSegment { carry_bytes, target_version } => {
+        match durable_result_of::<u32, NoError>(Err(RunStop::NewSegment(segment)), &slot())
+            .expect("a result")
+        {
+            DurableBodyResult::NewSegment {
+                carry_bytes,
+                target_version,
+            } => {
                 assert_eq!((carry_bytes, target_version), (b"{}".to_vec(), Some(2)));
             }
             other => panic!("another result: {other:?}"),
@@ -752,7 +933,8 @@ mod durable_body_tests {
 
     #[test]
     fn a_body_that_ends_cancelled_by_an_end_request_nobody_took_is_quarantined() {
-        let stop = RunStop::<NoError>::CancelledByEndRequest(crate::context::EndRunCancelled::for_test());
+        let stop =
+            RunStop::<NoError>::CancelledByEndRequest(crate::context::EndRunCancelled::for_test());
         assert!(durable_result_of::<u32, NoError>(Err(stop), &slot()).is_err());
     }
 }

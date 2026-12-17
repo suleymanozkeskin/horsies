@@ -7,8 +7,8 @@ use horsies_core::text_forms::TextFormError;
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
 use crate::outcomes::{LostCall, MaybeSent, MaybeStarted};
-use crate::reasons::{CallName, InvalidCall, LostReply, ReasonSubject, RetryCondition};
 use crate::reasons::RunId;
+use crate::reasons::{CallName, InvalidCall, LostReply, ReasonSubject, RetryCondition};
 use crate::runs::{DurableRunRef, EncodedValue, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId};
 
 fn code_of(error: &LostCallUnreadable) -> ParseLostInvalid {
@@ -18,8 +18,12 @@ fn code_of(error: &LostCallUnreadable) -> ParseLostInvalid {
         | LostCallUnreadable::TextForm(TextFormError::Malformed { .. })
         | LostCallUnreadable::CommandRecord(_)
         | LostCallUnreadable::RequestNotBuilt { .. } => ParseLostInvalid::TextFormMalformed,
-        LostCallUnreadable::TextForm(TextFormError::WrongKind { .. }) => ParseLostInvalid::TextOfAnotherKind,
-        LostCallUnreadable::TextForm(TextFormError::NewerFormat { .. }) => ParseLostInvalid::TextFromNewerFormat,
+        LostCallUnreadable::TextForm(TextFormError::WrongKind { .. }) => {
+            ParseLostInvalid::TextOfAnotherKind
+        }
+        LostCallUnreadable::TextForm(TextFormError::NewerFormat { .. }) => {
+            ParseLostInvalid::TextFromNewerFormat
+        }
     }
 }
 
@@ -27,7 +31,10 @@ fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInval
     InvalidCall {
         code,
         field: "text".to_owned(),
-        subject: ReasonSubject { call: CallName::Parse, target: None },
+        subject: ReasonSubject {
+            call: CallName::Parse,
+            target: None,
+        },
         detail,
     }
 }
@@ -37,25 +44,39 @@ fn read(text: &str) -> Result<Repeat, InvalidCall<ParseLostInvalid>> {
 }
 
 fn new_runs(repeat: &Repeat) -> Vec<RunId> {
-    repeat.new_runs().into_iter().map(crate::refusal_map::run_id_of).collect()
+    repeat
+        .new_runs()
+        .into_iter()
+        .map(crate::refusal_map::run_id_of)
+        .collect()
 }
 
 fn lost_reply(call: CallName, detail: String, text: &str) -> LostReply {
-    LostReply::new(ReasonSubject { call, target: None }, detail, RetryCondition::OnlyAsRepeat)
-        .with_lost_text(text.to_owned())
+    LostReply::new(
+        ReasonSubject { call, target: None },
+        detail,
+        RetryCondition::OnlyAsRepeat,
+    )
+    .with_lost_text(text.to_owned())
 }
 
 fn first_task_run(repeat: &Repeat) -> TaskRunId {
     match new_runs(repeat).into_iter().next() {
         Some(RunId::Task(id)) => id,
-        _ => crate::link::defect("parse_lost_send".to_owned(), "the lost send names no task run".to_owned()),
+        _ => crate::link::defect(
+            "parse_lost_send".to_owned(),
+            "the lost send names no task run".to_owned(),
+        ),
     }
 }
 
 fn first_workflow_run(repeat: &Repeat) -> WorkflowRunId {
     match new_runs(repeat).into_iter().next() {
         Some(RunId::Workflow(id)) => id,
-        _ => crate::link::defect("parse_lost_start".to_owned(), "the lost start names no workflow run".to_owned()),
+        _ => crate::link::defect(
+            "parse_lost_start".to_owned(),
+            "the lost start names no workflow run".to_owned(),
+        ),
     }
 }
 
@@ -68,13 +89,23 @@ pub(crate) fn parse_lost_task_send<In: Value, T: Value, E: HorsiesError>(
     match repeat.call() {
         RepeatedCall::TaskSend(send) if send.task_name() == task_name => Ok(MaybeSent {
             run: TaskRunRef::of_parts(first_task_run(&repeat), task_name.to_owned()),
-            reason: lost_reply(CallName::Send, format!("parsed lost send of task `{task_name}`"), text),
+            reason: lost_reply(
+                CallName::Send,
+                format!("parsed lost send of task `{task_name}`"),
+                text,
+            ),
         }),
         RepeatedCall::TaskSend(send) => Err(invalid(
             ParseLostInvalid::TextOfAnotherDefinition,
-            format!("lost call is for task `{}`, not `{task_name}`", send.task_name()),
+            format!(
+                "lost call is for task `{}`, not `{task_name}`",
+                send.task_name()
+            ),
         )),
-        _ => Err(invalid(ParseLostInvalid::TextOfAnotherKind, "lost call text is not a single task send".to_owned())),
+        _ => Err(invalid(
+            ParseLostInvalid::TextOfAnotherKind,
+            "lost call text is not a single task send".to_owned(),
+        )),
     }
 }
 
@@ -88,7 +119,9 @@ pub(crate) fn parse_lost_workflow_start<R>(
     let repeat = read(text)?;
     match repeat.call() {
         RepeatedCall::WorkflowStart(start) => {
-            let version_matches = start.workflow_version().is_none_or(|found| u16::try_from(found) == Ok(version));
+            let version_matches = start
+                .workflow_version()
+                .is_none_or(|found| u16::try_from(found) == Ok(version));
             if start.workflow_name() != workflow_name || !version_matches {
                 return Err(invalid(
                     ParseLostInvalid::TextOfAnotherDefinition,
@@ -144,14 +177,18 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
             ParseLostInvalid::TextFormMalformed => ParseInvalid::TextFormMalformed,
             ParseLostInvalid::TextOfAnotherKind => ParseInvalid::TextOfAnotherKind,
             ParseLostInvalid::TextFromNewerFormat => ParseInvalid::TextFromNewerFormat,
-            ParseLostInvalid::TextOfAnotherDefinition => {
-                crate::link::defect("parse_lost_call".to_owned(), "an unreadable text has no definition".to_owned())
-            }
+            ParseLostInvalid::TextOfAnotherDefinition => crate::link::defect(
+                "parse_lost_call".to_owned(),
+                "an unreadable text has no definition".to_owned(),
+            ),
         };
         InvalidCall {
             code,
             field: "text".to_owned(),
-            subject: ReasonSubject { call: CallName::Parse, target: None },
+            subject: ReasonSubject {
+                call: CallName::Parse,
+                target: None,
+            },
             detail: error.to_string(),
         }
     })?;
@@ -167,7 +204,9 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
         // signal, a rerun or a batch through an accessor): these kinds are not read yet.
         other => crate::link::defect(
             "parse_lost_call".to_owned(),
-            format!("the core gives no accessor for the facts of this lost call (waits for the core): {other:?}"),
+            format!(
+                "the core gives no accessor for the facts of this lost call (waits for the core): {other:?}"
+            ),
         ),
     }
 }

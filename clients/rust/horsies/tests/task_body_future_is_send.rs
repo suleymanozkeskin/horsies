@@ -8,8 +8,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, KeyedSendOutcome, NoError, NoWaitApp, Once, Queue, Retention, Retry, Task,
-    TaskRunRef, TaskSpec,
+    Attempt, AttemptStop, Execution, KeyedSendOutcome, NoError, NoWaitApp, Once, Queue, Retention,
+    Retry, Task, TaskRunRef, TaskSpec,
 };
 
 const Q: Queue = Queue::new("depth.q", 5);
@@ -37,7 +37,13 @@ impl Task for Leaf {
 type LeafRun = TaskRunRef<String, String, NoError>;
 
 async fn send_leaf(app: &NoWaitApp, key: &str) -> Result<Option<LeafRun>, AttemptStop<NoError>> {
-    match app.send_keyed(Leaf::call(key.to_owned()), Once::keep(key.to_owned(), Duration::from_secs(60))).await {
+    match app
+        .send_keyed(
+            Leaf::call(key.to_owned()),
+            Once::keep(key.to_owned(), Duration::from_secs(60)),
+        )
+        .await
+    {
         KeyedSendOutcome::Sent(sent) => Ok(Some(sent.run)),
         KeyedSendOutcome::KeyConflict(_) => Ok(None),
         KeyedSendOutcome::NotSent(reason) => Err(reason.into()),

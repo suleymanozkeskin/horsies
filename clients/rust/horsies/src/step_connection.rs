@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use horsies_core::db::{ParameterType, RefusalCause, Row, StatementFailure, ToSql};
-use horsies_core::host::{transaction_control_word, DatabaseStepTx};
+use horsies_core::host::{DatabaseStepTx, transaction_control_word};
 use horsies_core::operations::wire::operation::WireCallerOperation;
 use horsies_core::refusal::Refusal;
 use tokio::sync::{mpsc, oneshot};
@@ -282,13 +282,11 @@ fn cell_of(row: &Row, index: usize) -> Result<Option<String>, CallerStatementErr
     use uuid::Uuid;
 
     let type_name = row.columns()[index].type_().name().to_owned();
-    let unreadable = |cause: &dyn std::fmt::Display| {
-        CallerStatementError {
+    let unreadable = |cause: &dyn std::fmt::Display| CallerStatementError {
         sqlstate: String::new(),
         message: format!(
             "column {index} of type {type_name} cannot be read as text by the database step connection: {cause}"
         ),
-    }
     };
     let array = |items: Vec<String>| format!("{{{}}}", items.join(","));
     let text = match type_name.as_str() {
@@ -404,7 +402,11 @@ pub(crate) async fn serve_step<F: Future>(
 
 impl StepRequests {
     /// Runs a statement of the step connection.
-    pub(crate) async fn execute_statement(&self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+    pub(crate) async fn execute_statement(
+        &self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
         self.execute(statement, params).await
     }
 

@@ -7,13 +7,17 @@
 use std::time::Duration;
 
 use horsies::{
-    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError, Once, PublishedAnswer,
-    PublishedValue, ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError,
+    Once, PublishedAnswer, PublishedValue, ReplyAnswer, RunEndAnswer, RunStop, RunningSteps,
+    Signal, SignaledOrStarted, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
+    WorkflowContext, WorkflowRunId,
 };
 
 /// The started run of a start that must have started: any other outcome fails the test with its facts.
-fn started<R, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::StartOutcome<R, N, M>, what: &str) -> horsies::Started<R>
+fn started<R, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::StartOutcome<R, N, M>,
+    what: &str,
+) -> horsies::Started<R>
 where
     R: std::fmt::Debug,
 {
@@ -37,10 +41,17 @@ struct ScratchDatabase {
 
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .expect("HORSIES_TEST_DATABASE_URL must be set");
         let name = format!("horsies_l3m_{suffix}");
-        let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
-        let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            name,
+        };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
         scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
         scratch
@@ -120,12 +131,20 @@ impl DurableFunction for Commander {
         let paused = ctx.pause(&target, "pause for the test").await;
         let paused_again = ctx.pause(&target, "pause again").await;
         let resumed = ctx.resume(&target, "resume for the test").await;
-        let requested = ctx.request_end(&target, Duration::from_secs(60), "end for the test").await;
-        let requested_again = ctx.request_end(&target, Duration::from_secs(60), "end again").await;
+        let requested = ctx
+            .request_end(&target, Duration::from_secs(60), "end for the test")
+            .await;
+        let requested_again = ctx
+            .request_end(&target, Duration::from_secs(60), "end again")
+            .await;
         let moved = ctx.move_to_version(&target, 2, "move for the test").await;
-        let failed = ctx.fail(&target, RunningSteps::StopRunningSteps, "fail for the test").await;
+        let failed = ctx
+            .fail(&target, RunningSteps::StopRunningSteps, "fail for the test")
+            .await;
         let paused_late = ctx.pause(&target, "pause late").await;
-        let cancelled_late = ctx.cancel(&target, RunningSteps::StopRunningSteps, "cancel late").await;
+        let cancelled_late = ctx
+            .cancel(&target, RunningSteps::StopRunningSteps, "cancel late")
+            .await;
         let empty_reason = ctx.pause(&target, "").await;
         Ok(format!(
             "paused={paused:?}|paused_again={paused_again:?}|resumed={resumed:?}|requested={requested:?}|\
@@ -152,7 +171,11 @@ impl DurableFunction for Reader {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
         let target = Sleeper::ref_of(id);
         let state = ctx.state(&target).await.expect("recorded state read");
-        let published = match ctx.published(&target, STAGE).await.expect("recorded published read") {
+        let published = match ctx
+            .published(&target, STAGE)
+            .await
+            .expect("recorded published read")
+        {
             PublishedAnswer::Published(value) => format!("published:{value}"),
             PublishedAnswer::NotPublishedYet => "not published".to_owned(),
         };
@@ -209,14 +232,22 @@ impl DurableFunction for Greeter {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let key = || Once::keep(format!("receiver-{input}"), Duration::from_secs(60));
         let first = ctx
-            .signal_or_start(Receiver::call(input.clone()), key(), GREET.with("a".to_owned()))
+            .signal_or_start(
+                Receiver::call(input.clone()),
+                key(),
+                GREET.with("a".to_owned()),
+            )
             .await
             .expect("signal_or_start");
         let SignaledOrStarted::StartedWithSignal(started) = first else {
             return Ok(format!("the first call gave {first:?}"));
         };
         let second = ctx
-            .signal_or_start(Receiver::call(input.clone()), key(), GREET.with("b".to_owned()))
+            .signal_or_start(
+                Receiver::call(input.clone()),
+                key(),
+                GREET.with("b".to_owned()),
+            )
             .await
             .expect("signal_or_start again");
         let SignaledOrStarted::SignaledOpenRun(open) = second else {
@@ -224,11 +255,18 @@ impl DurableFunction for Greeter {
         };
         let reply = ctx.wait_first((ChangeOf::reply(&started.sent),), DAY).await;
         let reply_b = ctx.wait_first((ChangeOf::reply(&open.sent),), DAY).await;
-        let text = |answer: FirstOf1<Result<ReplyAnswer<String>, horsies::ChangeOfReplyReason>>| match answer {
-            FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => reply,
-            other => format!("{other:?}"),
+        let text = |answer: FirstOf1<Result<ReplyAnswer<String>, horsies::ChangeOfReplyReason>>| {
+            match answer {
+                FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => reply,
+                other => format!("{other:?}"),
+            }
         };
-        Ok(format!("{}|{}|same_run={}", text(reply), text(reply_b), started.run.id() == open.run.id()))
+        Ok(format!(
+            "{}|{}|same_run={}",
+            text(reply),
+            text(reply_b),
+            started.run.id() == open.run.id()
+        ))
     }
 }
 
@@ -248,7 +286,10 @@ impl DurableFunction for Pinger {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
         let receiver = Receiver::ref_of(id);
-        let signaled = ctx.signal(&receiver, GREET.with("ping".to_owned())).await.expect("recorded signal");
+        let signaled = ctx
+            .signal(&receiver, GREET.with("ping".to_owned()))
+            .await
+            .expect("recorded signal");
         match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
             FirstOf1::First(Ok(ReplyAnswer::Replied(reply))) => Ok(reply),
             other => Ok(format!("reply wait gave {other:?}")),
@@ -267,9 +308,17 @@ fn definitions() -> Definitions {
         .durable_function::<Pinger>()
 }
 
-async fn text_of(runtime: &TestRuntime, run: &horsies::DurableRunRef<String, String, NoError>) -> String {
+async fn text_of(
+    runtime: &TestRuntime,
+    run: &horsies::DurableRunRef<String, String, NoError>,
+) -> String {
     runtime.run_until_idle(200).await.expect("idle");
-    match runtime.app().wait(run, Duration::from_secs(5)).await.expect("the run completes") {
+    match runtime
+        .app()
+        .wait(run, Duration::from_secs(5))
+        .await
+        .expect("the run completes")
+    {
         WaitAnswer::Completed(text) => text,
         WaitAnswer::StillOpen(open) => panic!("the run is still open: {open:?}"),
     }
@@ -278,42 +327,82 @@ async fn text_of(runtime: &TestRuntime, run: &horsies::DurableRunRef<String, Str
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_commands_another_run() {
     let database = ScratchDatabase::create("recorded_commands");
-    let summary: Result<String, TestRuntimeReason> =
-        TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
+    let summary: Result<String, TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
-            let target = started(app.start(Sleeper::call("t".to_owned())).await, "start the sleeper");
+            let target = started(
+                app.start(Sleeper::call("t".to_owned())).await,
+                "start the sleeper",
+            );
             runtime.run_until_idle(100).await.expect("idle after start");
-            let commander =
-                started(app.start(Commander::call(target.run.id().to_string())).await, "start the commander");
+            let commander = started(
+                app.start(Commander::call(target.run.id().to_string()))
+                    .await,
+                "start the commander",
+            );
             Ok(text_of(runtime, &commander.run).await)
-        })
-        .await;
+        },
+    )
+    .await;
     let summary = summary.expect("scope");
     assert!(summary.contains("paused=Ok(Applied"), "{summary}");
-    assert!(summary.contains("paused_again=Ok(AlreadyInTargetState)"), "{summary}");
+    assert!(
+        summary.contains("paused_again=Ok(AlreadyInTargetState)"),
+        "{summary}"
+    );
     assert!(summary.contains("resumed=Ok(Applied"), "{summary}");
-    assert!(summary.contains("requested=Ok(EndRequestRecorded"), "{summary}");
-    assert!(summary.contains("requested_again=Ok(EarlierEndRequestKept"), "{summary}");
-    assert!(summary.contains("moved=Ok(VersionMoveRecorded"), "{summary}");
+    assert!(
+        summary.contains("requested=Ok(EndRequestRecorded"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("requested_again=Ok(EarlierEndRequestKept"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("moved=Ok(VersionMoveRecorded"),
+        "{summary}"
+    );
     assert!(summary.contains("failed=Ok(Applied"), "{summary}");
     assert!(summary.contains("paused_late=Err("), "{summary}");
-    assert!(summary.contains("empty_reason=Err(InvalidCall("), "{summary}");
+    assert!(
+        summary.contains("empty_reason=Err(InvalidCall("),
+        "{summary}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_reads_the_state_and_the_published_value_of_another_run() {
     let database = ScratchDatabase::create("recorded_reads");
-    let summary: Result<String, TestRuntimeReason> =
-        TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
+    let summary: Result<String, TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
-            let target = started(app.start(Sleeper::call("t".to_owned())).await, "start the sleeper");
+            let target = started(
+                app.start(Sleeper::call("t".to_owned())).await,
+                "start the sleeper",
+            );
             runtime.run_until_idle(100).await.expect("idle after start");
-            let reader = started(app.start(Reader::call(target.run.id().to_string())).await, "start the reader");
-            runtime.run_until_idle(100).await.expect("idle with the reader waiting");
-            runtime.clock().advance(Duration::from_secs(3_601)).await.expect("advance past the sleep");
+            let reader = started(
+                app.start(Reader::call(target.run.id().to_string())).await,
+                "start the reader",
+            );
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle with the reader waiting");
+            runtime
+                .clock()
+                .advance(Duration::from_secs(3_601))
+                .await
+                .expect("advance past the sleep");
             Ok(text_of(runtime, &reader.run).await)
-        })
-        .await;
+        },
+    )
+    .await;
     let summary = summary.expect("scope");
     assert!(summary.contains("state=OPEN ACTIVE"), "{summary}");
     assert!(summary.contains("published:stage:t"), "{summary}");
@@ -323,19 +412,34 @@ async fn a_durable_function_reads_the_state_and_the_published_value_of_another_r
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_signals_another_run_and_waits_for_the_reply() {
     let database = ScratchDatabase::create("recorded_signals");
-    let summary: Result<(String, String), TestRuntimeReason> =
-        TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
+    let summary: Result<(String, String), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
             let app = runtime.app();
-            let greeter = started(app.start(Greeter::call("g".to_owned())).await, "start the greeter");
+            let greeter = started(
+                app.start(Greeter::call("g".to_owned())).await,
+                "start the greeter",
+            );
             let by_key = text_of(runtime, &greeter.run).await;
 
-            let receiver = started(app.start(Receiver::call("r".to_owned())).await, "start the receiver");
-            runtime.run_until_idle(100).await.expect("idle with the receiver waiting");
-            let pinger = started(app.start(Pinger::call(receiver.run.id().to_string())).await, "start the pinger");
+            let receiver = started(
+                app.start(Receiver::call("r".to_owned())).await,
+                "start the receiver",
+            );
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("idle with the receiver waiting");
+            let pinger = started(
+                app.start(Pinger::call(receiver.run.id().to_string())).await,
+                "start the pinger",
+            );
             let by_run = text_of(runtime, &pinger.run).await;
             Ok((by_key, by_run))
-        })
-        .await;
+        },
+    )
+    .await;
     let (by_key, by_run) = summary.expect("scope");
     assert_eq!(by_key, "hello a|hello b|same_run=true");
     assert_eq!(by_run, "hello ping");

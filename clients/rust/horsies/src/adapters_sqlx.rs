@@ -8,11 +8,11 @@ use sqlx::{
 };
 use uuid::Uuid;
 
-use crate::client::{CallerConnection, CallerStatementError};
 use crate::caller_adapter::{
     format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
     parse_pg_timestamptz,
 };
+use crate::client::{CallerConnection, CallerStatementError};
 
 fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
     let sqlstate = match &err {

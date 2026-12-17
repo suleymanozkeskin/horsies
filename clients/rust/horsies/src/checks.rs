@@ -1,8 +1,8 @@
 //! The check of a config and its definitions, and the conversion of its problems to the v9 types.
 
 use horsies_core::check::{
-    check_client, check_definitions, merge_problems, CheckProblem, CheckSeverity as CoreSeverity,
-    CheckedClient, ClientInputs, DefinitionInputs, InvalidConfig as CoreInvalidConfig,
+    CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs, DefinitionInputs,
+    InvalidConfig as CoreInvalidConfig, check_client, check_definitions, merge_problems,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};
@@ -10,9 +10,9 @@ use horsies_core::host::{AppCode, ChildCommand};
 use crate::client::{
     CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
 };
-use crate::reasons::{CallName, InvalidConfig, ReasonSubject};
 use crate::compile::compile;
 use crate::config_data::client_config_data;
+use crate::reasons::{CallName, InvalidConfig, ReasonSubject};
 use crate::registry::Registry;
 
 /// The problem of the client for a core check problem. A code that API v10 does not list is a defect of the core.
@@ -20,7 +20,10 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
     let Some(code) = crate::mirror::check_problem_code_of_core(problem.code) else {
         crate::link::defect(
             "check".to_owned(),
-            format!("the core gave the check problem code {:?}, which API v10 does not list", problem.code),
+            format!(
+                "the core gave the check problem code {:?}, which API v10 does not list",
+                problem.code
+            ),
         )
     };
     ConfigProblem {
@@ -29,7 +32,9 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
             CoreSeverity::Problem => CheckSeverity::Problem,
             CoreSeverity::Finding => CheckSeverity::Finding,
         },
-        subject: CheckSubject { text: problem.subject.as_str().to_owned() },
+        subject: CheckSubject {
+            text: problem.subject.as_str().to_owned(),
+        },
         detail: problem.detail.as_str().to_owned(),
     }
 }
@@ -38,7 +43,12 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
 pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) -> InvalidConfig {
     let mut detail = format!("invalid horsies config ({} item(s))", problems.len());
     for problem in &problems {
-        detail.push_str(&format!("; {} [{}]: {}", problem.code.text(), problem.subject, problem.detail));
+        detail.push_str(&format!(
+            "; {} [{}]: {}",
+            problem.code.text(),
+            problem.subject,
+            problem.detail
+        ));
     }
     InvalidConfig {
         problems,
@@ -58,12 +68,16 @@ fn answer_with_refusals<Passed>(
     match (core, refusals.is_empty()) {
         (Ok(passed), true) => Ok(passed),
         (Err(invalid), true) => Err(invalid_config_of(call, listed(invalid.problems.problems()))),
-        (Ok(_passed), false) => {
-            Err(invalid_config_of(call, listed(&merge_problems(refusals.to_vec(), Vec::new()))))
-        }
+        (Ok(_passed), false) => Err(invalid_config_of(
+            call,
+            listed(&merge_problems(refusals.to_vec(), Vec::new())),
+        )),
         (Err(invalid), false) => Err(invalid_config_of(
             call,
-            listed(&merge_problems(invalid.problems.problems().to_vec(), refusals.to_vec())),
+            listed(&merge_problems(
+                invalid.problems.problems().to_vec(),
+                refusals.to_vec(),
+            )),
         )),
     }
 }
@@ -76,7 +90,9 @@ fn child_command() -> Result<ChildCommand, InvalidConfig> {
             vec![ConfigProblem {
                 code: CheckProblemCode::ValueOutOfBound,
                 severity: CheckSeverity::Problem,
-                subject: CheckSubject { text: "worker".to_owned() },
+                subject: CheckSubject {
+                    text: "worker".to_owned(),
+                },
                 detail: format!("the path of this program is unreadable: {cause}"),
             }],
         )
@@ -134,10 +150,12 @@ pub(crate) fn check_config(
                 vec![ConfigProblem {
                     code: CheckProblemCode::ValueOutOfBound,
                     severity: CheckSeverity::Problem,
-                    subject: CheckSubject { text: refused.subject },
+                    subject: CheckSubject {
+                        text: refused.subject,
+                    },
                     detail: refused.detail,
                 }],
-            ))
+            ));
         }
     };
     let refusals = compiled.refusals;

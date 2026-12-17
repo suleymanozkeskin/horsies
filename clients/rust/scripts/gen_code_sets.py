@@ -24,6 +24,9 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` does not put the script folder on the path
+from rustfmt_text import formatted  # noqa: E402
+
 RUST_DIR = Path(__file__).resolve().parent.parent
 TARGET = RUST_DIR / "horsies" / "src" / "code_sets.rs"
 
@@ -533,7 +536,7 @@ def main() -> int:
     if model.problems:
         print(f"the model has {len(model.problems)} problems: run tools/model.py")
         return 1
-    text = render(model)
+    text = formatted(render(model))
     if args.check:
         if not TARGET.is_file() or TARGET.read_text() != text:
             print("code_sets.rs differs from the generated text")

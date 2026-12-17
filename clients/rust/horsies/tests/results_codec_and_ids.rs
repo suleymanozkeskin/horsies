@@ -7,9 +7,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, CallName, CodecContext, Config, Database, Decoded, Definitions, DeferredCall, Execution,
-    HorsiesError, NoError, ParseInvalid, ParseLostInvalid, Queue, ReasonCode, Retention, Retry, Task,
-    TaskRunId, TaskSpec, ValueCodec, WorkflowRunId,
+    Attempt, AttemptStop, CallName, CodecContext, Config, Database, Decoded, DeferredCall,
+    Definitions, Execution, HorsiesError, NoError, ParseInvalid, ParseLostInvalid, Queue,
+    ReasonCode, Retention, Retry, Task, TaskRunId, TaskSpec, ValueCodec, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -124,7 +124,8 @@ fn deferred_call_and_lost_send_parse_refuse_corrupt_text() {
     let err = DeferredCall::parse("not-valid-deferred-call").expect_err("corrupt text must fail");
     assert_eq!(err.code, horsies::ParseDeferredInvalid::TextFormMalformed);
 
-    let err = ChargeTask::parse_lost_send("corrupt-lost-send").expect_err("corrupt lost send text must fail");
+    let err = ChargeTask::parse_lost_send("corrupt-lost-send")
+        .expect_err("corrupt lost send text must fail");
     assert_eq!(err.code, ParseLostInvalid::TextFormMalformed);
 }
 

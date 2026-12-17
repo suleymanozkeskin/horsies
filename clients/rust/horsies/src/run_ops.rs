@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use crate::calls::BoxedCall;
 use crate::client::ClientShared;
-use crate::link::CallRunner;
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError, PublishedValue, Value};
-use crate::outcomes::{StepError, CommandApplied, CommandOutcome, PublishedAnswer, PublishedWaitAnswer, WaitAnswer, WaitError};
+use crate::link::CallRunner;
+use crate::outcomes::{
+    CommandApplied, CommandOutcome, PublishedAnswer, PublishedWaitAnswer, StepError, WaitAnswer,
+    WaitError,
+};
 use crate::reasons::*;
 use crate::refusal_map::FromAnyRefusal;
 use crate::runs::*;
@@ -32,7 +35,10 @@ impl StoredError for EncodedError {
         match serde_json::value::RawValue::from_string(data.to_owned()) {
             Ok(_) => Ok(EncodedError {
                 code: code.to_owned(),
-                data: EncodedValue { text: data.to_owned(), size_bytes: data.len() as u64 },
+                data: EncodedValue {
+                    text: data.to_owned(),
+                    size_bytes: data.len() as u64,
+                },
             }),
             Err(cause) => Err(cause.to_string()),
         }
@@ -100,9 +106,18 @@ pub trait RunOps: Sized {
         shared: &'a ClientShared,
         run: &'a Self,
         max_wait: Duration,
-    ) -> BoxedCall<'a, Result<WaitAnswer<Self::OpsOut, Self::OpsCode>, WaitError<Self::OpsFail, Self::OpsEnd>>>;
-    fn state<'a>(shared: &'a CallRunner, run: &'a Self) -> BoxedCall<'a, Result<Self::OpsState, ReadReason>>;
-    fn input<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<Self::OpsIn, ValueReadReason>>;
+    ) -> BoxedCall<
+        'a,
+        Result<WaitAnswer<Self::OpsOut, Self::OpsCode>, WaitError<Self::OpsFail, Self::OpsEnd>>,
+    >;
+    fn state<'a>(
+        shared: &'a CallRunner,
+        run: &'a Self,
+    ) -> BoxedCall<'a, Result<Self::OpsState, ReadReason>>;
+    fn input<'a>(
+        shared: &'a ClientShared,
+        run: &'a Self,
+    ) -> BoxedCall<'a, Result<Self::OpsIn, ValueReadReason>>;
     fn published<'a, V: Value>(
         shared: &'a CallRunner,
         run: &'a Self,
@@ -142,7 +157,9 @@ pub trait RunOps: Sized {
         reason: &'a str,
     ) -> BoxedCall<'a, Result<CommandApplied, N>>;
     /// The state of this kind of run from a recorded read. `Err`: the answer of the core is no state of this kind.
-    fn recorded_state_of(read: horsies_core::host::RecordedRead) -> Result<Self::OpsState, horsies_core::host::RecordedRead>;
+    fn recorded_state_of(
+        read: horsies_core::host::RecordedRead,
+    ) -> Result<Self::OpsState, horsies_core::host::RecordedRead>;
     /// The outcome that a step of this kind of run has in a step read. `None`: the step has no outcome yet.
     fn step_outcome(
         step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
@@ -318,7 +335,9 @@ mod tests {
             remaining_dependencies: None,
             succeeded_dependencies: None,
             failed_dependencies: None,
-            outcome: Some(PublicStepOutcome::Succeeded { value: DecodedValue::Decoded(value.as_bytes().to_vec()) }),
+            outcome: Some(PublicStepOutcome::Succeeded {
+                value: DecodedValue::Decoded(value.as_bytes().to_vec()),
+            }),
         }
     }
 
@@ -333,16 +352,21 @@ mod tests {
     #[test]
     fn a_ref_rebuilt_from_its_wire_form_reads_typed_like_any_other_ref() {
         let made: TaskRunRef<String, String, NoError> = TaskRunRef::of_parts(
-            TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(7))),
+            TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+                uuid::Uuid::from_u128(7),
+            )),
             "echo".to_owned(),
         );
         let wire = serde_json::to_string(&made).expect("a ref serializes");
-        let rebuilt: TaskRunRef<String, String, NoError> = serde_json::from_str(&wire).expect("a ref reads back");
+        let rebuilt: TaskRunRef<String, String, NoError> =
+            serde_json::from_str(&wire).expect("a ref reads back");
         let step = succeeded_step("\"done\"");
         match read_through(&rebuilt, &step) {
             Some(Ok(value)) => assert_eq!(value, "done"),
             Some(Err(StepError::Failed(never))) => match never {},
-            Some(Err(StepError::NotCompleted(other))) => panic!("a completed step is not an end reason: {other:?}"),
+            Some(Err(StepError::NotCompleted(other))) => {
+                panic!("a completed step is not an end reason: {other:?}")
+            }
             None => panic!("the step has an outcome"),
         }
         assert_eq!(rebuilt.id(), made.id());
@@ -351,7 +375,9 @@ mod tests {
 
     #[test]
     fn a_ref_of_an_id_alone_keeps_the_stored_value_encoded() {
-        let by_id = TaskRunRef::of_id(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(9))));
+        let by_id = TaskRunRef::of_id(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+            uuid::Uuid::from_u128(9),
+        )));
         let step = succeeded_step("{\"a\": 1}");
         match read_through(&by_id, &step) {
             Some(Ok(value)) => assert_eq!(value.text, "{\"a\": 1}"),

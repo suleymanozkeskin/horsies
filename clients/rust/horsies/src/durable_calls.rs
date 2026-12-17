@@ -12,27 +12,32 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    ChildAtParentEnd as CoreChildAtParentEnd, ContextAnswer, ContextReply, DatabaseStepCall as CoreDatabaseStepCall,
-    DatabaseStepConfig, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
+    ChildAtParentEnd as CoreChildAtParentEnd, ContextAnswer, ContextReply,
+    DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
+    DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
-    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError, RecordBegun,
-    RecordComputed,
+    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
+    RecordBegun, RecordComputed,
 };
+use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
+use horsies_core::operations::wire::context::members::TimerWire;
 use horsies_core::operations::wire::context::members::{HandleWire, MatchKeyWire};
-use horsies_core::operations::wire::context::request_members::{RetryWire, SignalArrivalWire, WaitMemberWire, WaitUntilWire};
+use horsies_core::operations::wire::context::request_members::{
+    RetryWire, SignalArrivalWire, WaitMemberWire, WaitUntilWire,
+};
 use horsies_core::operations::wire::context::requests::{WaitAllCall, WaitFirstCall};
 use horsies_core::operations::wire::context::scalars::EngineList;
-use horsies_core::operations::wire::context::members::TimerWire;
 use horsies_core::operations::wire::context::scalars::SignedMicros;
-use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::scalars::TextSlot;
 use horsies_core::values::ValueCodec as CoreValueCodec;
 use uuid::Uuid;
 
 use crate::code_sets::*;
 use crate::context::{ChildAtParentEnd, NewSegment, Pending, StepEndHookInput, WaitMemberKind};
-use crate::definitions::{DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value};
+use crate::definitions::{
+    DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
+};
 use crate::error_codec::{EndReasonWire, EndWire};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
@@ -57,7 +62,8 @@ pub struct DurableInner {
     pub(crate) root_origin: Origin,
     pub(crate) workflow_name: &'static str,
     pub(crate) suspend_mode: SuspendMode,
-    pub(crate) end_run_cancelled: Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>>,
+    pub(crate) end_run_cancelled:
+        Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>>,
 }
 
 impl std::fmt::Debug for DurableInner {
@@ -93,7 +99,10 @@ impl DurableInner {
     }
 
     pub(crate) fn record_end_run_cancelled(&self, token: horsies_core::host::EndRunCancelled) {
-        let mut slot = self.end_run_cancelled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = self
+            .end_run_cancelled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *slot = Some(token);
     }
 
@@ -112,18 +121,28 @@ impl DurableInner {
 
     /// Dispatches a named wire call. A wake-up that ends suspends the body; a call that the core refuses is an
     /// `InvalidCall` for the caller to turn into a failure or a defect.
-    pub(crate) async fn dispatch_named(&self, call: CallName, wire: WireContextCall) -> Result<ContextAnswer, InvalidCall> {
+    pub(crate) async fn dispatch_named(
+        &self,
+        call: CallName,
+        wire: WireContextCall,
+    ) -> Result<ContextAnswer, InvalidCall> {
         match self.handle.dispatch_named(wire).await {
             ContextReply::Answer(answer) => Ok(answer),
             ContextReply::Suspended | ContextReply::Stopped => self.suspend_now().await,
             ContextReply::Failed(error) => self.handle_body_error(call, error).await,
-            ContextReply::Defect(defect) => crate::link::defect(defect.subject.text(), defect.cause.text()),
+            ContextReply::Defect(defect) => {
+                crate::link::defect(defect.subject.text(), defect.cause.text())
+            }
         }
     }
 
     /// Maps the error of a call on the handle. Every error that ends the wake-up suspends the body; a refused call
     /// is an `InvalidCall`.
-    pub(crate) async fn handle_body_error<T>(&self, call: CallName, error: DurableBodyError) -> Result<T, InvalidCall> {
+    pub(crate) async fn handle_body_error<T>(
+        &self,
+        call: CallName,
+        error: DurableBodyError,
+    ) -> Result<T, InvalidCall> {
         match error {
             DurableBodyError::InvalidCall(invalid) => Err(invalid_from_durable(call, &invalid)),
             DurableBodyError::Suspend(_)
@@ -139,7 +158,9 @@ impl DurableInner {
             | DurableBodyError::WorkflowFailed { .. } => self.suspend_now().await,
             DurableBodyError::NewSegment(refused) => crate::link::defect(
                 format!("{call:?}"),
-                format!("the core gave a new_segment error to a call that is no new_segment: {refused}"),
+                format!(
+                    "the core gave a new_segment error to a call that is no new_segment: {refused}"
+                ),
             ),
         }
     }
@@ -167,26 +188,43 @@ pub(crate) fn subject_none(call: CallName) -> ReasonSubject {
 fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> InvalidCall {
     let detail = invalid.to_string();
     let (code, field) = match invalid {
-        InvalidDurableCall::WireValueRefused { code, field, .. } => {
-            (crate::link::invalid_call_code_of_core(*code), format!("{field:?}"))
+        InvalidDurableCall::WireValueRefused { code, field, .. } => (
+            crate::link::invalid_call_code_of_core(*code),
+            format!("{field:?}"),
+        ),
+        InvalidDurableCall::PublishedValueTooLarge { .. } => {
+            (InvalidCallCode::ValueTooLarge, "current".to_owned())
         }
-        InvalidDurableCall::PublishedValueTooLarge { .. } => (InvalidCallCode::ValueTooLarge, "current".to_owned()),
-        InvalidDurableCall::PublishedValueNotDeclared { .. } => {
-            (InvalidCallCode::PublishedValueNotDeclared, "value".to_owned())
+        InvalidDurableCall::PublishedValueNotDeclared { .. } => (
+            InvalidCallCode::PublishedValueNotDeclared,
+            "value".to_owned(),
+        ),
+        InvalidDurableCall::RunLimitKeyMissingAtRun { .. } => {
+            (InvalidCallCode::InputRefused, "input".to_owned())
         }
-        InvalidDurableCall::RunLimitKeyMissingAtRun { .. } => (InvalidCallCode::InputRefused, "input".to_owned()),
         InvalidDurableCall::SignalRefused(refused) => {
             let (code, field) = refused.invalid_call();
-            (crate::link::invalid_call_code_of_core(code), field.text(horsies_core::client::ClientFamily::Rust))
+            (
+                crate::link::invalid_call_code_of_core(code),
+                field.text(horsies_core::client::ClientFamily::Rust),
+            )
         }
         _ => (InvalidCallCode::InputRefused, "call".to_owned()),
     };
-    InvalidCall { code, field, subject: subject_none(call), detail }
+    InvalidCall {
+        code,
+        field,
+        subject: subject_none(call),
+        detail,
+    }
 }
 
 /// A refused call of a method that the API gives no failure is a defect of the body.
 pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
-    crate::link::defect(format!("{call:?}"), format!("{}: {}", invalid.field, invalid.detail))
+    crate::link::defect(
+        format!("{call:?}"),
+        format!("{}: {}", invalid.field, invalid.detail),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -196,7 +234,10 @@ pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
 fn need_ended_at(subject: &str, ended_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
     match ended_at {
         Some(ended_at) => ended_at,
-        None => crate::link::defect(subject.to_owned(), "the core answered an end with no ended_at".to_owned()),
+        None => crate::link::defect(
+            subject.to_owned(),
+            "the core answered an end with no ended_at".to_owned(),
+        ),
     }
 }
 
@@ -205,7 +246,10 @@ fn need_ended_at(subject: &str, ended_at: Option<DateTime<Utc>>) -> DateTime<Utc
 fn end_reason_of<N: EndReasonWire>(subject: &str, wire: EndWire) -> N {
     match N::from_wire(wire) {
         Ok(reason) => reason,
-        Err(refused) => crate::link::defect(subject.to_owned(), format!("the core ended the step in a way this call does not list: {refused}")),
+        Err(refused) => crate::link::defect(
+            subject.to_owned(),
+            format!("the core ended the step in a way this call does not list: {refused}"),
+        ),
     }
 }
 
@@ -225,7 +269,8 @@ fn end_wire_of_failed(
     deadline_cause: Option<horsies_core::catalog::DeadlineCause>,
 ) -> EndWire {
     if error_code == "END_JOIN_NOT_MET" {
-        let detail = error_data.and_then(|bytes| serde_json::from_slice::<EndJoinNotMetData>(bytes).ok());
+        let detail =
+            error_data.and_then(|bytes| serde_json::from_slice::<EndJoinNotMetData>(bytes).ok());
         let (not_completed, total) = match detail {
             Some(detail) => (
                 detail.not_completed_node_ids,
@@ -233,7 +278,11 @@ fn end_wire_of_failed(
             ),
             None => (Vec::new(), 0),
         };
-        return EndWire::EndJoinNotMet { not_completed, total, ended_at: need_ended_at(subject, ended_at) };
+        return EndWire::EndJoinNotMet {
+            not_completed,
+            total,
+            ended_at: need_ended_at(subject, ended_at),
+        };
     }
     if let Some(cause) = deadline_cause {
         return EndWire::DeadlinePassed {
@@ -242,7 +291,10 @@ fn end_wire_of_failed(
         };
     }
     if let Some(cause) = crate::error_codec::cancel_cause_from_str(error_code) {
-        return EndWire::Cancelled { cause, ended_at: need_ended_at(subject, ended_at) };
+        return EndWire::Cancelled {
+            cause,
+            ended_at: need_ended_at(subject, ended_at),
+        };
     }
     match crate::error_codec::failure_cause_from_str(error_code) {
         Some(cause) => EndWire::SystemFailure {
@@ -252,7 +304,9 @@ fn end_wire_of_failed(
         },
         None => crate::link::defect(
             subject.to_owned(),
-            format!("the core ended a step with the code `{error_code}`, which API v10 does not list"),
+            format!(
+                "the core ended a step with the code `{error_code}`, which API v10 does not list"
+            ),
         ),
     }
 }
@@ -271,8 +325,17 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                 format!("the output of a step does not read as its type: {cause}"),
             ),
         },
-        DurableStepOutcome::Failed { error_code, error_message, error_data, ended_at, deadline_cause } => {
-            let data = error_data.as_deref().map(serde_json::from_slice::<serde_json::Value>).transpose();
+        DurableStepOutcome::Failed {
+            error_code,
+            error_message,
+            error_data,
+            ended_at,
+            deadline_cause,
+        } => {
+            let data = error_data
+                .as_deref()
+                .map(serde_json::from_slice::<serde_json::Value>)
+                .transpose();
             let data = match data {
                 Ok(data) => data,
                 Err(cause) => crate::link::defect(
@@ -288,27 +351,53 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                     format!("the declared error `{error_code}` does not read: {cause}"),
                 ),
             }
-            let wire = end_wire_of_failed(SUBJECT, &error_code, error_message, error_data.as_deref(), ended_at, deadline_cause);
-            Err(StepError::NotCompleted(NotCompleted { reason: end_reason_of::<N>(SUBJECT, wire) }))
+            let wire = end_wire_of_failed(
+                SUBJECT,
+                &error_code,
+                error_message,
+                error_data.as_deref(),
+                ended_at,
+                deadline_cause,
+            );
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: end_reason_of::<N>(SUBJECT, wire),
+            }))
         }
-        DurableStepOutcome::Cancelled { ended_at, cancel_cause, deadline_cause } => {
+        DurableStepOutcome::Cancelled {
+            ended_at,
+            cancel_cause,
+            deadline_cause,
+        } => {
             let ended_at = need_ended_at(SUBJECT, ended_at);
             let wire = match (deadline_cause, cancel_cause) {
-                (Some(cause), _) => EndWire::DeadlinePassed { cause: crate::mirror::deadline_cause_of_core(cause), ended_at },
-                (None, Some(cause)) => EndWire::Cancelled { cause: crate::mirror::cancel_cause_of_core(cause), ended_at },
+                (Some(cause), _) => EndWire::DeadlinePassed {
+                    cause: crate::mirror::deadline_cause_of_core(cause),
+                    ended_at,
+                },
+                (None, Some(cause)) => EndWire::Cancelled {
+                    cause: crate::mirror::cancel_cause_of_core(cause),
+                    ended_at,
+                },
                 (None, None) => crate::link::defect(
                     SUBJECT.to_owned(),
-                    "the core answered a cancelled end with no cancel cause and no deadline cause".to_owned(),
+                    "the core answered a cancelled end with no cancel cause and no deadline cause"
+                        .to_owned(),
                 ),
             };
-            Err(StepError::NotCompleted(NotCompleted { reason: end_reason_of::<N>(SUBJECT, wire) }))
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: end_reason_of::<N>(SUBJECT, wire),
+            }))
         }
         DurableStepOutcome::Released { child, released_at } => {
             let wire = EndWire::ChildStepReleased {
-                child: crate::runs::WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(child)),
+                child: crate::runs::WorkflowRunId::of_core(
+                    horsies_core::refusal::WorkflowRunId::new(child),
+                ),
                 released_at,
             };
-            Err(StepError::NotCompleted(NotCompleted { reason: end_reason_of::<N>(SUBJECT, wire) }))
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: end_reason_of::<N>(SUBJECT, wire),
+            }))
         }
     }
 }
@@ -317,7 +406,10 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
 // Wire builders
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn end_hooks_of<I>(call: CallName, hooks: impl IntoIterator<Item = EndHook<I>>) -> Result<Vec<HookTargetSpec>, InvalidCall> {
+fn end_hooks_of<I>(
+    call: CallName,
+    hooks: impl IntoIterator<Item = EndHook<I>>,
+) -> Result<Vec<HookTargetSpec>, InvalidCall> {
     let mut specs = Vec::new();
     for hook in hooks {
         match hook.into_data() {
@@ -337,7 +429,10 @@ fn end_hooks_of<I>(call: CallName, hooks: impl IntoIterator<Item = EndHook<I>>) 
                         format!("the hook workflow version {version} is outside 1..=32,767"),
                     )
                 })?;
-                specs.push(HookTargetSpec::WorkflowVersion { workflow_name: name.to_owned(), version: version_i16 });
+                specs.push(HookTargetSpec::WorkflowVersion {
+                    workflow_name: name.to_owned(),
+                    version: version_i16,
+                });
             }
         }
     }
@@ -345,7 +440,11 @@ fn end_hooks_of<I>(call: CallName, hooks: impl IntoIterator<Item = EndHook<I>>) 
 }
 
 /// The key text of a run limit that keys by an input field.
-fn limit_key_text_of(call: CallName, limit: Option<&RunLimitData>, input: &dyn std::any::Any) -> Result<Option<String>, InvalidCall> {
+fn limit_key_text_of(
+    call: CallName,
+    limit: Option<&RunLimitData>,
+    input: &dyn std::any::Any,
+) -> Result<Option<String>, InvalidCall> {
     let Some(limit) = limit else {
         return Ok(None);
     };
@@ -354,19 +453,30 @@ fn limit_key_text_of(call: CallName, limit: Option<&RunLimitData>, input: &dyn s
             call,
             InvalidCallCode::InputRefused,
             "input",
-            format!("the key function of the run limit `{}` did not match the input", limit.name),
+            format!(
+                "the key function of the run limit `{}` did not match the input",
+                limit.name
+            ),
         )
     };
     match &limit.scope {
         ScopeData::WholeLimit | ScopeData::CreatingRun => Ok(None),
-        ScopeData::InputField { key: KeyFn::Text(extract), .. } => extract(input).map(Some).ok_or_else(refused),
-        ScopeData::InputField { key: KeyFn::Int(extract), .. } => {
-            extract(input).map(|number| Some(number.to_string())).ok_or_else(refused)
-        }
+        ScopeData::InputField {
+            key: KeyFn::Text(extract),
+            ..
+        } => extract(input).map(Some).ok_or_else(refused),
+        ScopeData::InputField {
+            key: KeyFn::Int(extract),
+            ..
+        } => extract(input)
+            .map(|number| Some(number.to_string()))
+            .ok_or_else(refused),
     }
 }
 
-fn retry_of_stored(options: Option<&String>) -> horsies_core::operations::wire::context::request_members::RetryWire {
+fn retry_of_stored(
+    options: Option<&String>,
+) -> horsies_core::operations::wire::context::request_members::RetryWire {
     match options.map(|options| TextSlot::new(options.clone())) {
         Some(Ok(slot)) => RetryWire::ByTaskOptions { options: slot },
         Some(Err(_)) | None => RetryWire::NoRetry {},
@@ -388,13 +498,18 @@ fn build_task_step_request<In: Value, T, E>(
             "a delay, a queue and a retention are refused on a workflow step",
         ));
     }
-    let plain_input = call
-        .encoded_input()
-        .clone()
-        .map_err(|cause| crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause))?;
+    let plain_input = call.encoded_input().clone().map_err(|cause| {
+        crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
+    })?;
     let spec = inner.specs.task(call.task_name());
-    let max_attempts = spec.map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts)).unwrap_or(1);
-    let limit_key_text = limit_key_text_of(name, spec.and_then(|spec| spec.run_limit.as_ref()), call.input())?;
+    let max_attempts = spec
+        .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
+        .unwrap_or(1);
+    let limit_key_text = limit_key_text_of(
+        name,
+        spec.and_then(|spec| spec.run_limit.as_ref()),
+        call.input(),
+    )?;
     Ok(DurableTaskRequest {
         task_name: call.task_name().to_owned(),
         plain_input,
@@ -403,7 +518,11 @@ fn build_task_step_request<In: Value, T, E>(
         max_attempts,
         limit_key_text,
         end_hooks: end_hooks_of(name, hooks)?,
-        deadline: options.deadline.as_ref().map(|deadline| crate::wire::task_send_deadline_of(name, deadline)).transpose()?,
+        deadline: options
+            .deadline
+            .as_ref()
+            .map(|deadline| crate::wire::task_send_deadline_of(name, deadline))
+            .transpose()?,
     })
 }
 
@@ -416,8 +535,11 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     call: TaskCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
-    let request = build_task_step_request(inner, &call, hooks).unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
-    let outcome = inner.answer(CallName::Send, inner.handle.run_step(request).await).await;
+    let request = build_task_step_request(inner, &call, hooks)
+        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
+    let outcome = inner
+        .answer(CallName::Send, inner.handle.run_step(request).await)
+        .await;
     decode_step_end::<T, E, StepEndReason>(outcome)
 }
 
@@ -426,8 +548,11 @@ pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
     call: TaskCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Pending<Result<T, StepError<E>>> {
-    let request = build_task_step_request(inner, &call, hooks).unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
-    let handle = inner.answer(CallName::Send, inner.handle.start_step(request).await).await;
+    let request = build_task_step_request(inner, &call, hooks)
+        .unwrap_or_else(|invalid| defect_on_invalid(CallName::Send, invalid));
+    let handle = inner
+        .answer(CallName::Send, inner.handle.start_step(request).await)
+        .await;
     Pending::of_core(handle, decode_step_end::<T, E, StepEndReason>)
 }
 
@@ -437,19 +562,29 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = call
-        .encoded_input()
-        .clone()
-        .unwrap_or_else(|cause| defect_on_invalid(name, crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)));
-    let end_hooks = end_hooks_of(name, hooks).unwrap_or_else(|invalid| defect_on_invalid(name, invalid));
+    let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
+        defect_on_invalid(
+            name,
+            crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
+        )
+    });
+    let end_hooks =
+        end_hooks_of(name, hooks).unwrap_or_else(|invalid| defect_on_invalid(name, invalid));
     let spec = inner.specs.task(call.task_name());
     let config = InlineStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         attempt_timeout: spec.map(|spec| spec.timeout),
         stored_value_limit: inner.specs.stored_value_limit,
     };
-    let step = CoreInlineStepCall { task_name: call.task_name().to_owned(), plain_input, config, end_hooks };
-    let outcome = inner.answer(name, inner.handle.run_inline_step(step).await).await;
+    let step = CoreInlineStepCall {
+        task_name: call.task_name().to_owned(),
+        plain_input,
+        config,
+        end_hooks,
+    };
+    let outcome = inner
+        .answer(name, inner.handle.run_inline_step(step).await)
+        .await;
     decode_step_end::<T, E, StepEndReason>(outcome)
 }
 
@@ -459,19 +594,29 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = call
-        .encoded_input()
-        .clone()
-        .unwrap_or_else(|cause| defect_on_invalid(name, crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)));
-    let end_hooks = end_hooks_of(name, hooks).unwrap_or_else(|invalid| defect_on_invalid(name, invalid));
+    let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
+        defect_on_invalid(
+            name,
+            crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
+        )
+    });
+    let end_hooks =
+        end_hooks_of(name, hooks).unwrap_or_else(|invalid| defect_on_invalid(name, invalid));
     let spec = inner.specs.database_step(call.task_name());
     let config = DatabaseStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         step_timeout: spec.map(|spec| spec.timeout),
         stored_value_limit: inner.specs.stored_value_limit,
     };
-    let step = CoreDatabaseStepCall { task_name: call.task_name().to_owned(), plain_input, config, end_hooks };
-    let outcome = inner.answer(name, inner.handle.run_database_step(step).await).await;
+    let step = CoreDatabaseStepCall {
+        task_name: call.task_name().to_owned(),
+        plain_input,
+        config,
+        end_hooks,
+    };
+    let outcome = inner
+        .answer(name, inner.handle.run_database_step(step).await)
+        .await;
     decode_step_end::<T, E, StepEndReason>(outcome)
 }
 
@@ -491,12 +636,16 @@ fn build_child_request<S: crate::definitions::StartCall>(
             "a delay and a retention are refused on a child workflow",
         ));
     }
-    let plain_input = parts
-        .encoded_input
-        .clone()
-        .map_err(|cause| crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause))?;
+    let plain_input = parts.encoded_input.clone().map_err(|cause| {
+        crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
+    })?;
     let version = i16::try_from(parts.version).map_err(|_| {
-        crate::wire::invalid_call(name, InvalidCallCode::CountOutOfRange, "version", "the workflow version is outside 1..=32,767")
+        crate::wire::invalid_call(
+            name,
+            InvalidCallCode::CountOutOfRange,
+            "version",
+            "the workflow version is outside 1..=32,767",
+        )
     })?;
     let entry = inner.specs.workflow(parts.name, parts.version);
     let limit = entry.and_then(|entry| entry.run_limit.as_ref());
@@ -513,7 +662,11 @@ fn build_child_request<S: crate::definitions::StartCall>(
         },
         limit_key_text,
         end_hooks: end_hooks_of(name, hooks)?,
-        deadline: crate::wire::workflow_start_deadline_of(name, parts.options.deadline, version_deadline)?,
+        deadline: crate::wire::workflow_start_deadline_of(
+            name,
+            parts.options.deadline,
+            version_deadline,
+        )?,
     })
 }
 
@@ -527,7 +680,9 @@ where
 {
     let request = build_child_request(inner, &call, ChildAtParentEnd::Cancel, hooks)
         .unwrap_or_else(|invalid| defect_on_invalid(CallName::Start, invalid));
-    let outcome = inner.answer(CallName::Start, inner.handle.run_child(request).await).await;
+    let outcome = inner
+        .answer(CallName::Start, inner.handle.run_child(request).await)
+        .await;
     <S::Run as StartCallRunTypes>::decode_child(outcome)
 }
 
@@ -542,7 +697,9 @@ where
 {
     let request = build_child_request(inner, &call, when_parent_ends, hooks)
         .unwrap_or_else(|invalid| defect_on_invalid(CallName::Start, invalid));
-    let handle = inner.answer(CallName::Start, inner.handle.start_child(request).await).await;
+    let handle = inner
+        .answer(CallName::Start, inner.handle.start_child(request).await)
+        .await;
     Pending::of_core(handle, <S::Run as StartCallRunTypes>::decode_child)
 }
 
@@ -556,9 +713,17 @@ pub(crate) async fn publish<V: Value>(inner: &DurableInner, value: PublishedValu
     let call = CallName::Publish;
     let plain = match serde_json::to_vec(&current) {
         Ok(plain) => plain,
-        Err(cause) => crate::link::defect(format!("{call:?}"), format!("the value does not encode: {cause}")),
+        Err(cause) => crate::link::defect(
+            format!("{call:?}"),
+            format!("the value does not encode: {cause}"),
+        ),
     };
-    inner.answer(call, inner.handle.publish(value.name().to_owned(), plain).await).await;
+    inner
+        .answer(
+            call,
+            inner.handle.publish(value.name().to_owned(), plain).await,
+        )
+        .await;
 }
 
 pub(crate) fn timer_of(call: CallName, bound: Bound) -> GraphTimerTarget {
@@ -573,16 +738,23 @@ pub(crate) fn timer_of(call: CallName, bound: Bound) -> GraphTimerTarget {
 
 pub(crate) async fn sleep(inner: &DurableInner, until: Bound) {
     let call = CallName::Wait;
-    let request = DurableSleepRequest { target: timer_of(call, until) };
+    let request = DurableSleepRequest {
+        target: timer_of(call, until),
+    };
     inner.answer(call, inner.handle.sleep(request).await).await;
 }
 
 pub(crate) async fn stop_steps(inner: &DurableInner, handles: Vec<DurableHandle>) {
-    inner.answer(CallName::CancelRun, inner.handle.stop_steps(handles).await).await;
+    inner
+        .answer(CallName::CancelRun, inner.handle.stop_steps(handles).await)
+        .await;
 }
 
 fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
-    match (payload.downcast_ref::<&str>(), payload.downcast_ref::<String>()) {
+    match (
+        payload.downcast_ref::<&str>(),
+        payload.downcast_ref::<String>(),
+    ) {
         (Some(text), _) => (*text).to_owned(),
         (None, Some(text)) => text.clone(),
         (None, None) => "a panic with a payload that is no text".to_owned(),
@@ -601,14 +773,21 @@ pub(crate) async fn record<V: Value>(
             let computed = match std::panic::catch_unwind(AssertUnwindSafe(compute)) {
                 Ok(value) => match serde_json::to_vec(&value) {
                     Ok(bytes) => RecordComputed::Value(bytes),
-                    Err(cause) => crate::link::defect(format!("{call:?}"), format!("the computed value does not encode: {cause}")),
+                    Err(cause) => crate::link::defect(
+                        format!("{call:?}"),
+                        format!("the computed value does not encode: {cause}"),
+                    ),
                 },
                 Err(payload) => RecordComputed::Raised {
                     error_type: horsies_core::refusal::BoundedText::new("panic"),
-                    message: horsies_core::refusal::BoundedText::new(&panic_payload_text(payload.as_ref())),
+                    message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
+                        payload.as_ref(),
+                    )),
                 },
             };
-            inner.answer(call, inner.handle.record_finish(slot, computed).await).await
+            inner
+                .answer(call, inner.handle.record_finish(slot, computed).await)
+                .await
         }
     };
     match outcome {
@@ -619,28 +798,42 @@ pub(crate) async fn record<V: Value>(
                 format!("the recorded value does not read as its type: {cause}"),
             ),
         },
-        DurableStepOutcome::Failed { error_code, error_message, .. } if error_code == "VALUE_TOO_LARGE_TO_RECORD" => {
-            Err(InvalidCall {
-                code: RecordedValueInvalid::ValueTooLarge,
-                field: "compute".to_owned(),
-                subject: subject_none(call),
-                detail: error_message.unwrap_or(error_code),
-            })
-        }
-        other => crate::link::defect("record".to_owned(), format!("the core gave the recorded value the outcome {other:?}")),
+        DurableStepOutcome::Failed {
+            error_code,
+            error_message,
+            ..
+        } if error_code == "VALUE_TOO_LARGE_TO_RECORD" => Err(InvalidCall {
+            code: RecordedValueInvalid::ValueTooLarge,
+            field: "compute".to_owned(),
+            subject: subject_none(call),
+            detail: error_message.unwrap_or(error_code),
+        }),
+        other => crate::link::defect(
+            "record".to_owned(),
+            format!("the core gave the recorded value the outcome {other:?}"),
+        ),
     }
 }
 
 pub(crate) async fn now(inner: &DurableInner) -> DateTime<Utc> {
-    inner.answer(CallName::DatabaseTime, inner.handle.now().await).await
+    inner
+        .answer(CallName::DatabaseTime, inner.handle.now().await)
+        .await
 }
 
 pub(crate) async fn new_id(inner: &DurableInner) -> Uuid {
-    inner.answer(CallName::Start, inner.handle.new_id().await).await
+    inner
+        .answer(CallName::Start, inner.handle.new_id().await)
+        .await
 }
 
 pub(crate) async fn patch_applies(inner: &DurableInner, patch_name: &str) -> bool {
-    inner.answer(CallName::Start, inner.handle.patch_applies(patch_name.to_owned()).await).await
+    inner
+        .answer(
+            CallName::Start,
+            inner.handle.patch_applies(patch_name.to_owned()).await,
+        )
+        .await
 }
 
 pub(crate) fn segment_steps_left(inner: &DurableInner) -> u32 {
@@ -660,20 +853,40 @@ pub(crate) fn new_segment<In: Value>(
     if target_workflow != inner.workflow_name {
         crate::link::defect(
             "new_segment".to_owned(),
-            format!("the target workflow `{target_workflow}` differs from `{}`", inner.workflow_name),
+            format!(
+                "the target workflow `{target_workflow}` differs from `{}`",
+                inner.workflow_name
+            ),
         );
     }
     let Ok(version) = i16::try_from(target_version) else {
-        crate::link::defect("new_segment".to_owned(), format!("the target version {target_version} is above 32,767"))
+        crate::link::defect(
+            "new_segment".to_owned(),
+            format!("the target version {target_version} is above 32,767"),
+        )
     };
     let carry = match serde_json::to_vec(input) {
         Ok(bytes) => bytes,
-        Err(cause) => crate::link::defect("new_segment".to_owned(), format!("the carried input does not encode: {cause}")),
+        Err(cause) => crate::link::defect(
+            "new_segment".to_owned(),
+            format!("the carried input does not encode: {cause}"),
+        ),
     };
-    match inner.handle.new_segment_of(target_workflow, carry, Some(version)) {
-        Ok(DurableBodyResult::NewSegment { carry_bytes, target_version }) => Ok(NewSegment::of_parts(carry_bytes, target_version)),
-        Ok(other) => crate::link::defect("new_segment".to_owned(), format!("the core gave new_segment the body result {other:?}")),
-        Err(DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps { open_steps })) => Err(NewSegmentWithOpenSteps {
+    match inner
+        .handle
+        .new_segment_of(target_workflow, carry, Some(version))
+    {
+        Ok(DurableBodyResult::NewSegment {
+            carry_bytes,
+            target_version,
+        }) => Ok(NewSegment::of_parts(carry_bytes, target_version)),
+        Ok(other) => crate::link::defect(
+            "new_segment".to_owned(),
+            format!("the core gave new_segment the body result {other:?}"),
+        ),
+        Err(DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps {
+            open_steps,
+        })) => Err(NewSegmentWithOpenSteps {
             open_steps: crate::link::narrowed::<_, u32>("new_segment", open_steps),
             subject: subject_none(call),
             detail: format!("{open_steps} open step(s) remain in the current segment"),
@@ -710,13 +923,19 @@ where
 
 fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, InvalidCall> {
     match key {
-        Some(key) => Ok(MatchKeyWire::Key { key: crate::wire::text(call, "match_key", &key)? }),
+        Some(key) => Ok(MatchKeyWire::Key {
+            key: crate::wire::text(call, "match_key", &key)?,
+        }),
         None => Ok(MatchKeyWire::NoKey {}),
     }
 }
 
 /// The wire form of a wait member.
-pub(crate) fn wait_member_wire_of(call: CallName, specs: &CallSpecs, kind: &WaitMemberKind) -> Result<WaitMemberWire, InvalidCall> {
+pub(crate) fn wait_member_wire_of(
+    call: CallName,
+    specs: &CallSpecs,
+    kind: &WaitMemberKind,
+) -> Result<WaitMemberWire, InvalidCall> {
     match kind {
         WaitMemberKind::Signal { name, match_key } => Ok(WaitMemberWire::Signal {
             arrival: SignalArrivalWire::Declared {
@@ -724,16 +943,23 @@ pub(crate) fn wait_member_wire_of(call: CallName, specs: &CallSpecs, kind: &Wait
                 match_key: match_key_wire(call, match_key.clone())?,
             },
         }),
-        WaitMemberKind::EndRequest => Ok(WaitMemberWire::Signal { arrival: SignalArrivalWire::EndRequest {} }),
+        WaitMemberKind::EndRequest => Ok(WaitMemberWire::Signal {
+            arrival: SignalArrivalWire::EndRequest {},
+        }),
         WaitMemberKind::ChangeEnd { .. }
         | WaitMemberKind::ChangeState { .. }
         | WaitMemberKind::ChangePublished { .. }
-        | WaitMemberKind::ChangeReply { .. } => crate::change_waits::change_member_wire_of(specs, call, kind),
+        | WaitMemberKind::ChangeReply { .. } => {
+            crate::change_waits::change_member_wire_of(specs, call, kind)
+        }
     }
 }
 
 /// The wire form of the `early` member of `wait_all_or_signal`: a signal or the end request.
-pub(crate) fn early_signal_wire_of(call: CallName, kind: &WaitMemberKind) -> Result<SignalArrivalWire, InvalidCall> {
+pub(crate) fn early_signal_wire_of(
+    call: CallName,
+    kind: &WaitMemberKind,
+) -> Result<SignalArrivalWire, InvalidCall> {
     match kind {
         WaitMemberKind::Signal { name, match_key } => Ok(SignalArrivalWire::Declared {
             name: crate::wire::text(call, "signal", name)?,
@@ -753,23 +979,36 @@ pub(crate) fn early_signal_wire_of(call: CallName, kind: &WaitMemberKind) -> Res
 }
 
 pub(crate) fn pending_handle_wire<A>(pending: &Pending<A>) -> WaitMemberWire {
-    WaitMemberWire::Step { handle: HandleWire::from(pending.core_handle()) }
+    WaitMemberWire::Step {
+        handle: HandleWire::from(pending.core_handle()),
+    }
 }
 
 fn timer_wire(target: GraphTimerTarget) -> TimerWire {
     match target {
-        GraphTimerTarget::AfterDuration { duration_micros } => TimerWire::AfterDuration { duration_micros: SignedMicros(duration_micros) },
+        GraphTimerTarget::AfterDuration { duration_micros } => TimerWire::AfterDuration {
+            duration_micros: SignedMicros(duration_micros),
+        },
         GraphTimerTarget::Until(instant) => TimerWire::Until { instant },
     }
 }
 
-pub(crate) async fn run_wait_first(inner: &DurableInner, members: Vec<WaitMemberWire>, until: Bound) -> WaitFirstAnswer {
+pub(crate) async fn run_wait_first(
+    inner: &DurableInner,
+    members: Vec<WaitMemberWire>,
+    until: Bound,
+) -> WaitFirstAnswer {
     let call = CallName::Wait;
     let wire = WaitFirstCall {
         members: EngineList(members),
-        until: WaitUntilWire::Bound { target: timer_wire(timer_of(call, until)) },
+        until: WaitUntilWire::Bound {
+            target: timer_wire(timer_of(call, until)),
+        },
     };
-    let answer = match inner.dispatch_named(call, WireContextCall::WaitFirst(wire)).await {
+    let answer = match inner
+        .dispatch_named(call, WireContextCall::WaitFirst(wire))
+        .await
+    {
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
@@ -780,7 +1019,10 @@ pub(crate) async fn run_wait_first(inner: &DurableInner, members: Vec<WaitMember
             }
             answer
         }
-        other => crate::link::defect(format!("{call:?}"), format!("the core gave wait_first the answer {other:?}")),
+        other => crate::link::defect(
+            format!("{call:?}"),
+            format!("the core gave wait_first the answer {other:?}"),
+        ),
     }
 }
 
@@ -793,10 +1035,19 @@ pub(crate) async fn run_wait_all(
     let call = CallName::Wait;
     let until = match until {
         None => WaitUntilWire::NoTimeBound {},
-        Some(bound) => WaitUntilWire::Bound { target: timer_wire(timer_of(call, bound)) },
+        Some(bound) => WaitUntilWire::Bound {
+            target: timer_wire(timer_of(call, bound)),
+        },
     };
-    let wire = WaitAllCall { members: EngineList(members), early: EngineList(early), until };
-    let answer = match inner.dispatch_named(call, WireContextCall::WaitAll(wire)).await {
+    let wire = WaitAllCall {
+        members: EngineList(members),
+        early: EngineList(early),
+        until,
+    };
+    let answer = match inner
+        .dispatch_named(call, WireContextCall::WaitAll(wire))
+        .await
+    {
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
@@ -807,7 +1058,10 @@ pub(crate) async fn run_wait_all(
             }
             answer
         }
-        other => crate::link::defect(format!("{call:?}"), format!("the core gave wait_all the answer {other:?}")),
+        other => crate::link::defect(
+            format!("{call:?}"),
+            format!("the core gave wait_all the answer {other:?}"),
+        ),
     }
 }
 
@@ -832,12 +1086,19 @@ mod tests {
 
     #[test]
     fn a_published_value_over_the_maximum_is_an_invalid_call_with_the_code_value_too_large() {
-        let refused = InvalidDurableCall::PublishedValueTooLarge { actual: 9, limit: 4 };
+        let refused = InvalidDurableCall::PublishedValueTooLarge {
+            actual: 9,
+            limit: 4,
+        };
         let invalid = invalid_from_durable(CallName::Published, &refused);
         assert_eq!(invalid.code, InvalidCallCode::ValueTooLarge);
         assert_eq!(invalid.field, "current");
         assert_eq!(invalid.subject.call, CallName::Published);
-        assert!(invalid.detail.contains('9') && invalid.detail.contains('4'), "{}", invalid.detail);
+        assert!(
+            invalid.detail.contains('9') && invalid.detail.contains('4'),
+            "{}",
+            invalid.detail
+        );
     }
 
     fn at() -> DateTime<Utc> {
@@ -865,7 +1126,9 @@ mod tests {
     #[test]
     fn a_declared_error_decodes_as_the_error_of_the_step() {
         register_error::<Declined>();
-        let error = Declined::CardDeclined { reason: "no funds".into() };
+        let error = Declined::CardDeclined {
+            reason: "no funds".into(),
+        };
         let data = serde_json::to_vec(&error).expect("writes");
         match decode_step_end::<u32, Declined, StepEndReason>(failed("CARD_DECLINED", Some(data))) {
             Err(StepError::Failed(found)) => assert_eq!(found, error),
@@ -877,7 +1140,9 @@ mod tests {
     fn a_system_failure_keeps_its_cause_message_and_time() {
         register_error::<Declined>();
         match decode_step_end::<u32, Declined, StepEndReason>(failed("TASK_TIMEOUT", None)) {
-            Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::SystemFailure(found) })) => {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: StepEndReason::SystemFailure(found),
+            })) => {
                 assert_eq!(found.detail, "boom");
                 assert_eq!(found.ended_at, at());
             }
@@ -893,23 +1158,38 @@ mod tests {
             deadline_cause: None,
         };
         match decode_step_end::<u32, Declined, StepEndReason>(cancelled) {
-            Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::Cancelled(_) })) => {}
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: StepEndReason::Cancelled(_),
+            })) => {}
             other => panic!("another end: {other:?}"),
         }
     }
 
     #[test]
     fn a_code_that_the_client_does_not_list_is_a_defect_that_names_the_code() {
-        let caught = std::panic::catch_unwind(|| decode_step_end::<u32, Declined, StepEndReason>(failed("NOT_A_CODE", None)));
-        let defect = caught.expect_err("a defect").downcast::<crate::HorsiesDefect>().expect("a HorsiesDefect");
+        let caught = std::panic::catch_unwind(|| {
+            decode_step_end::<u32, Declined, StepEndReason>(failed("NOT_A_CODE", None))
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
         assert!(defect.cause.contains("NOT_A_CODE"), "{}", defect.cause);
     }
 
     #[test]
     fn a_child_graph_that_did_not_meet_its_end_join_decodes_with_its_nodes() {
-        let data = serde_json::to_vec(&serde_json::json!({ "not_completed_node_ids": ["a", "b"], "total_not_completed": 2 })).expect("writes");
-        match decode_step_end::<u32, Declined, GraphChildEndReason>(failed("END_JOIN_NOT_MET", Some(data))) {
-            Err(StepError::NotCompleted(NotCompleted { reason: GraphChildEndReason::EndJoinNotMet(found) })) => {
+        let data = serde_json::to_vec(
+            &serde_json::json!({ "not_completed_node_ids": ["a", "b"], "total_not_completed": 2 }),
+        )
+        .expect("writes");
+        match decode_step_end::<u32, Declined, GraphChildEndReason>(failed(
+            "END_JOIN_NOT_MET",
+            Some(data),
+        )) {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: GraphChildEndReason::EndJoinNotMet(found),
+            })) => {
                 assert_eq!(found.not_completed, vec!["a".to_owned(), "b".to_owned()]);
                 assert_eq!(found.total, 2);
             }

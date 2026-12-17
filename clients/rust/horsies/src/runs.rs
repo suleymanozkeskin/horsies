@@ -10,9 +10,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
+use crate::code_sets::*;
 use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
 use crate::outcomes::StepError;
-use crate::code_sets::*;
 use crate::reasons::*;
 use crate::run_ops::StoredError;
 use crate::sealed::Sealed;
@@ -78,8 +78,8 @@ macro_rules! opaque_id {
 }
 
 use horsies_core::text_forms::{
-    ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
-    WorkflowRunIdText,
+    ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
+    WorkerIdText, WorkflowRunIdText,
 };
 
 // v10 decision: an id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
@@ -121,10 +121,16 @@ impl WorkflowRunId {
 
 impl QuarantineId {
     pub(crate) fn of_core(id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
-        QuarantineId::of_text_form(QuarantineIdText { event_seq: id.event_seq(), workflow_run_id: None })
+        QuarantineId::of_text_form(QuarantineIdText {
+            event_seq: id.event_seq(),
+            workflow_run_id: None,
+        })
     }
     /// The id of a quarantine of the workflow run `run`: its text form names the run.
-    pub(crate) fn of_core_in(run: &WorkflowRunId, id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
+    pub(crate) fn of_core_in(
+        run: &WorkflowRunId,
+        id: horsies_core::operations::reads::QuarantineId,
+    ) -> QuarantineId {
         QuarantineId::of_text_form(QuarantineIdText {
             event_seq: id.event_seq(),
             workflow_run_id: Some(run.to_core().uuid()),
@@ -199,7 +205,8 @@ pub struct EncodedValue {
 /// The wire form of an encoded value is its JSON text, as stored (the form of `serde_json`).
 impl serde::Serialize for EncodedValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let raw = serde_json::value::RawValue::from_string(self.text.clone()).map_err(serde::ser::Error::custom)?;
+        let raw = serde_json::value::RawValue::from_string(self.text.clone())
+            .map_err(serde::ser::Error::custom)?;
         raw.serialize(serializer)
     }
 }
@@ -237,7 +244,10 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
             data: EncodedValue,
         }
         let parts = Parts::deserialize(deserializer)?;
-        Ok(EncodedError { code: parts.code, data: parts.data })
+        Ok(EncodedError {
+            code: parts.code,
+            data: parts.data,
+        })
     }
 }
 
@@ -273,7 +283,8 @@ pub trait RunRef:
         OpsCancel = <Self as RunRef>::CancelReason,
         OpsChangeEnd = <Self as RunRef>::ChangeOfEndReason,
         OpsStep = <Self as RunRef>::StepOutcome,
-    > + Clone
+    >
+    + Clone
     + fmt::Debug
     + Send
     + Sync
@@ -316,7 +327,9 @@ pub trait RunRef:
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
 /// state waits and the step reads take both.
-pub trait WorkflowRef: RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState> {
+pub trait WorkflowRef:
+    RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState>
+{
     /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
     type StepsReadReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `step`: a step number of a durable function, a node of a graph.
@@ -384,7 +397,11 @@ struct RefWire {
 
 impl<In, T, E> Clone for TaskRunRef<In, T, E> {
     fn clone(&self) -> Self {
-        TaskRunRef { id: self.id.clone(), task_name: self.task_name.clone(), types: PhantomData }
+        TaskRunRef {
+            id: self.id.clone(),
+            task_name: self.task_name.clone(),
+            types: PhantomData,
+        }
     }
 }
 
@@ -412,29 +429,44 @@ impl<In, T> Clone for GraphRunRef<In, T> {
 
 impl<In, T, E> serde::Serialize for TaskRunRef<In, T, E> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RefWire { id: self.id.to_string(), name: self.task_name.clone(), version: None }.serialize(serializer)
+        RefWire {
+            id: self.id.to_string(),
+            name: self.task_name.clone(),
+            version: None,
+        }
+        .serialize(serializer)
     }
 }
 
 impl<'de, In, T, E> serde::Deserialize<'de> for TaskRunRef<In, T, E> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = RefWire::deserialize(deserializer)?;
-        let id = wire.id.parse::<TaskRunId>().map_err(serde::de::Error::custom)?;
+        let id = wire
+            .id
+            .parse::<TaskRunId>()
+            .map_err(serde::de::Error::custom)?;
         Ok(TaskRunRef::of_parts(id, wire.name))
     }
 }
 
 impl<In, T, E> serde::Serialize for DurableRunRef<In, T, E> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RefWire { id: self.id.to_string(), name: self.workflow_name.clone(), version: Some(self.workflow_version) }
-            .serialize(serializer)
+        RefWire {
+            id: self.id.to_string(),
+            name: self.workflow_name.clone(),
+            version: Some(self.workflow_version),
+        }
+        .serialize(serializer)
     }
 }
 
 impl<'de, In, T, E> serde::Deserialize<'de> for DurableRunRef<In, T, E> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = RefWire::deserialize(deserializer)?;
-        let id = wire.id.parse::<WorkflowRunId>().map_err(serde::de::Error::custom)?;
+        let id = wire
+            .id
+            .parse::<WorkflowRunId>()
+            .map_err(serde::de::Error::custom)?;
         match wire.version {
             Some(version) => Ok(DurableRunRef::of_parts(id, wire.name, version)),
             None => Err(serde::de::Error::missing_field("version")),
@@ -444,15 +476,22 @@ impl<'de, In, T, E> serde::Deserialize<'de> for DurableRunRef<In, T, E> {
 
 impl<In, T> serde::Serialize for GraphRunRef<In, T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RefWire { id: self.id.to_string(), name: self.workflow_name.clone(), version: Some(self.workflow_version) }
-            .serialize(serializer)
+        RefWire {
+            id: self.id.to_string(),
+            name: self.workflow_name.clone(),
+            version: Some(self.workflow_version),
+        }
+        .serialize(serializer)
     }
 }
 
 impl<'de, In, T> serde::Deserialize<'de> for GraphRunRef<In, T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = RefWire::deserialize(deserializer)?;
-        let id = wire.id.parse::<WorkflowRunId>().map_err(serde::de::Error::custom)?;
+        let id = wire
+            .id
+            .parse::<WorkflowRunId>()
+            .map_err(serde::de::Error::custom)?;
         match wire.version {
             Some(version) => Ok(GraphRunRef::of_parts(id, wire.name, version)),
             None => Err(serde::de::Error::missing_field("version")),
@@ -467,7 +506,11 @@ ref_common!(GraphRunRef<In, T>, WorkflowRunId);
 impl<In, T, E> TaskRunRef<In, T, E> {
     /// A ref of the task `task_name` for the run `id`.
     pub(crate) fn of_parts(id: TaskRunId, task_name: String) -> TaskRunRef<In, T, E> {
-        TaskRunRef { id, task_name, types: PhantomData }
+        TaskRunRef {
+            id,
+            task_name,
+            types: PhantomData,
+        }
     }
 
     pub(crate) fn run_id(&self) -> RunId {
@@ -477,10 +520,17 @@ impl<In, T, E> TaskRunRef<In, T, E> {
     /// A ref of the same task, with the same readers, for the task run `id`. A workflow run id is a defect.
     pub(crate) fn with_run_id(&self, id: &RunId) -> TaskRunRef<In, T, E> {
         match id {
-            RunId::Task(id) => TaskRunRef { id: id.clone(), task_name: self.task_name.clone(), types: PhantomData },
+            RunId::Task(id) => TaskRunRef {
+                id: id.clone(),
+                task_name: self.task_name.clone(),
+                types: PhantomData,
+            },
             RunId::Workflow(id) => crate::link::defect(
                 "run ref".to_owned(),
-                format!("the workflow run {id} was given to a ref of the task {}", self.task_name),
+                format!(
+                    "the workflow run {id} was given to a ref of the task {}",
+                    self.task_name
+                ),
             ),
         }
     }
@@ -501,8 +551,17 @@ impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
 
 impl<In, T, E> DurableRunRef<In, T, E> {
     /// A ref of the durable function `workflow_name` version `workflow_version` for the run `id`.
-    pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> DurableRunRef<In, T, E> {
-        DurableRunRef { id, workflow_name, workflow_version, types: PhantomData }
+    pub(crate) fn of_parts(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+    ) -> DurableRunRef<In, T, E> {
+        DurableRunRef {
+            id,
+            workflow_name,
+            workflow_version,
+            types: PhantomData,
+        }
     }
 
     pub(crate) fn run_id(&self) -> RunId {
@@ -516,11 +575,14 @@ impl<In, T, E> DurableRunRef<In, T, E> {
                 id: id.clone(),
                 workflow_name: self.workflow_name.clone(),
                 workflow_version: self.workflow_version,
-                    types: PhantomData,
+                types: PhantomData,
             },
             RunId::Task(id) => crate::link::defect(
                 "run ref".to_owned(),
-                format!("the task run {id} was given to a ref of the workflow {}", self.workflow_name),
+                format!(
+                    "the task run {id} was given to a ref of the workflow {}",
+                    self.workflow_name
+                ),
             ),
         }
     }
@@ -537,8 +599,17 @@ impl<In, T, E> DurableRunRef<In, T, E> {
 
 impl<In, T> GraphRunRef<In, T> {
     /// A ref of the graph `workflow_name` version `workflow_version` for the run `id`.
-    pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> GraphRunRef<In, T> {
-        GraphRunRef { id, workflow_name, workflow_version, types: PhantomData }
+    pub(crate) fn of_parts(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+    ) -> GraphRunRef<In, T> {
+        GraphRunRef {
+            id,
+            workflow_name,
+            workflow_version,
+            types: PhantomData,
+        }
     }
 
     pub(crate) fn run_id(&self) -> RunId {
@@ -552,11 +623,14 @@ impl<In, T> GraphRunRef<In, T> {
                 id: id.clone(),
                 workflow_name: self.workflow_name.clone(),
                 workflow_version: self.workflow_version,
-                    types: PhantomData,
+                types: PhantomData,
             },
             RunId::Task(id) => crate::link::defect(
                 "run ref".to_owned(),
-                format!("the task run {id} was given to a ref of the workflow {}", self.workflow_name),
+                format!(
+                    "the task run {id} was given to a ref of the workflow {}",
+                    self.workflow_name
+                ),
             ),
         }
     }
@@ -587,7 +661,9 @@ impl GraphRunRef<EncodedValue, EncodedValue> {
     }
 }
 
-impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef for TaskRunRef<In, T, E> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef
+    for TaskRunRef<In, T, E>
+{
     type Id = TaskRunId;
     type Input = In;
     type Output = T;
@@ -612,7 +688,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     }
 }
 
-impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef for DurableRunRef<In, T, E> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef
+    for DurableRunRef<In, T, E>
+{
     type Id = WorkflowRunId;
     type Input = In;
     type Output = T;
@@ -662,13 +740,17 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     }
 }
 
-impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> WorkflowRef for DurableRunRef<In, T, E> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static>
+    WorkflowRef for DurableRunRef<In, T, E>
+{
     type StepsReadReason = PageReadReason;
     type StepReadReason = DurableStepReadReason;
     type StepEndHooksReadReason = DurableStepEndHooksReadReason;
     type Step = u32;
 }
-impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> WorkflowRef for GraphRunRef<In, T> {
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> WorkflowRef
+    for GraphRunRef<In, T>
+{
     type StepsReadReason = GraphStepsReadReason;
     type StepReadReason = GraphStepReadReason;
     type StepEndHooksReadReason = GraphStepEndHooksReadReason;
@@ -711,7 +793,9 @@ impl<'de> serde::Deserialize<'de> for RunEndKind {
             "FAILED" => Ok(RunEndKind::Failed),
             "CANCELLED" => Ok(RunEndKind::Cancelled),
             "DEADLINE_PASSED" => Ok(RunEndKind::DeadlinePassed),
-            other => Err(serde::de::Error::custom(format!("`{other}` is not a run end kind"))),
+            other => Err(serde::de::Error::custom(format!(
+                "`{other}` is not a run end kind"
+            ))),
         }
     }
 }
@@ -836,14 +920,20 @@ pub enum Origin {
     /// A caller outside every run sent or started it.
     SentByCaller,
     /// A schedule fired it.
-    ScheduledFire { schedule: String, fire_time: Timestamp },
+    ScheduledFire {
+        schedule: String,
+        fire_time: Timestamp,
+    },
     /// A run's code sent or started it: a workflow run (`step`: the step that made it, when it is a step), or a task
     /// run whose attempt sent or started it through `attempt.app()` (`step` is `None`).
     SentByRun { run: RunId, step: Option<u32> },
     /// A rerun of `source`.
     RerunOf { source: RunId },
     /// An end hook of `run` (`step`: the step whose end started it; `None`: the run's end).
-    EndHookOf { run: WorkflowRunId, step: Option<u32> },
+    EndHookOf {
+        run: WorkflowRunId,
+        step: Option<u32>,
+    },
 }
 
 /// Where a task run is in its life, with its facts. `state` holds the end once the run ended.
@@ -940,7 +1030,11 @@ impl fmt::Display for WorkflowRunStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.code))),
-            Self::Paused(paused) => write!(f, "PAUSED {}", screaming(&format!("{:?}", paused.pause_reason))),
+            Self::Paused(paused) => write!(
+                f,
+                "PAUSED {}",
+                screaming(&format!("{:?}", paused.pause_reason))
+            ),
             Self::Quarantined(quarantined) => write!(
                 f,
                 "{} {}",
@@ -1044,7 +1138,6 @@ pub enum QuarantineReason {
     StepStartDeploymentProblem,
 }
 
-
 /// The current quarantine of a run.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -1111,10 +1204,22 @@ pub enum EndedBy {
 /// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
 #[derive(Debug, Clone)]
 pub enum AttemptEnd {
-    Completed { ended_at: Timestamp },
-    Failed { error: EncodedError, ended_at: Timestamp },
-    EndedByHorsies { code: BuiltInCode, ended_by: EndedBy, ended_at: Timestamp },
-    Cancelled { cause: CancelCause, ended_at: Timestamp },
+    Completed {
+        ended_at: Timestamp,
+    },
+    Failed {
+        error: EncodedError,
+        ended_at: Timestamp,
+    },
+    EndedByHorsies {
+        code: BuiltInCode,
+        ended_by: EndedBy,
+        ended_at: Timestamp,
+    },
+    Cancelled {
+        cause: CancelCause,
+        ended_at: Timestamp,
+    },
 }
 
 /// One attempt of a task run, open or ended. An open attempt has no end and no exit facts; they exist only in an
@@ -1134,8 +1239,12 @@ impl fmt::Display for AttemptFacts {
             Self::Ended(ended) => match &ended.end {
                 AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
                 AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
-                AttemptEnd::EndedByHorsies { code, .. } => write!(f, "ENDED BY_HORSIES {}", code.text()),
-                AttemptEnd::Cancelled { cause, .. } => write!(f, "ENDED CANCELLED {}", cause.text()),
+                AttemptEnd::EndedByHorsies { code, .. } => {
+                    write!(f, "ENDED BY_HORSIES {}", code.text())
+                }
+                AttemptEnd::Cancelled { cause, .. } => {
+                    write!(f, "ENDED CANCELLED {}", cause.text())
+                }
             },
         }
     }
@@ -1627,7 +1736,11 @@ pub struct FireRefused {
 /// One entry of a schedule's fire history: the run that it made, or why it made none.
 #[derive(Debug, Clone)]
 pub enum Fire {
-    Fired { fire_time: Timestamp, run: RunId, skipped_before: u32 },
+    Fired {
+        fire_time: Timestamp,
+        run: RunId,
+        skipped_before: u32,
+    },
     Refused(FireRefused),
 }
 
@@ -1745,7 +1858,12 @@ pub struct WorkerFacts {
 #[derive(Debug, Clone)]
 pub enum WorkerEntry {
     Reported(WorkerFacts),
-    WithoutSnapshot { id: WorkerId, state: WorkerStateCode, started_at: Timestamp, last_beat_at: Timestamp },
+    WithoutSnapshot {
+        id: WorkerId,
+        state: WorkerStateCode,
+        started_at: Timestamp,
+        last_beat_at: Timestamp,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1890,9 +2008,21 @@ pub enum WorkflowRunEndCause {
 /// An event of a task run.
 #[derive(Debug, Clone)]
 pub enum TaskRunEvent {
-    Sent { run: TaskRunId, task_name: String, origin: Origin },
-    Ended { run: TaskRunId, end: RunEndKind, cause: Option<TaskRunEndCause> },
-    AttemptSuperseded { run: TaskRunId, attempt: u32, code: AttemptFailureCode },
+    Sent {
+        run: TaskRunId,
+        task_name: String,
+        origin: Origin,
+    },
+    Ended {
+        run: TaskRunId,
+        end: RunEndKind,
+        cause: Option<TaskRunEndCause>,
+    },
+    AttemptSuperseded {
+        run: TaskRunId,
+        attempt: u32,
+        code: AttemptFailureCode,
+    },
 }
 
 /// Why an end hook did not start a run.
@@ -1955,12 +2085,32 @@ pub enum WakeUpEndCode {
 /// An event of a workflow run (its history; the feed holds the same events).
 #[derive(Debug, Clone)]
 pub enum WorkflowRunEvent {
-    Started { run: WorkflowRunId, workflow_name: String, workflow_version: u16, origin: Origin },
+    Started {
+        run: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+        origin: Origin,
+    },
     /// `cause` is `None` when `end` is `RunEndKind::Completed`.
-    Ended { run: WorkflowRunId, end: RunEndKind, cause: Option<WorkflowRunEndCause> },
-    SignalAccepted { run: WorkflowRunId, signal: String, delivery: crate::outcomes::SignalDelivery },
-    SignalConsumed { run: WorkflowRunId, signal: String, step: u32 },
-    SignalNotConsumedAtEnd { run: WorkflowRunId, signal: String },
+    Ended {
+        run: WorkflowRunId,
+        end: RunEndKind,
+        cause: Option<WorkflowRunEndCause>,
+    },
+    SignalAccepted {
+        run: WorkflowRunId,
+        signal: String,
+        delivery: crate::outcomes::SignalDelivery,
+    },
+    SignalConsumed {
+        run: WorkflowRunId,
+        signal: String,
+        step: u32,
+    },
+    SignalNotConsumedAtEnd {
+        run: WorkflowRunId,
+        signal: String,
+    },
     WakeUpEnded {
         run: WorkflowRunId,
         began_at: Timestamp,
@@ -1972,21 +2122,63 @@ pub enum WorkflowRunEvent {
         generation: u64,
         worker: WorkerId,
     },
-    StateChanged { run: WorkflowRunId, state: WorkflowRunStateCode, cause: StateChangeCause },
+    StateChanged {
+        run: WorkflowRunId,
+        state: WorkflowRunStateCode,
+        cause: StateChangeCause,
+    },
     /// No `detail` (it can hold user exception text); read the run's [`Quarantine`] for it.
-    Quarantined { run: WorkflowRunId, quarantine_id: QuarantineId, reason: QuarantineReason, since: Timestamp },
+    Quarantined {
+        run: WorkflowRunId,
+        quarantine_id: QuarantineId,
+        reason: QuarantineReason,
+        since: Timestamp,
+    },
     /// A command that changed no state was applied to workflow run `run`. `issued_by` is `None` for an operator.
-    CommandApplied { run: WorkflowRunId, command: WorkflowCommand, reason: String, issued_by: Option<RunId> },
-    EndRequested { run: WorkflowRunId, window_ends_at: Timestamp, reason: String },
+    CommandApplied {
+        run: WorkflowRunId,
+        command: WorkflowCommand,
+        reason: String,
+        issued_by: Option<RunId>,
+    },
+    EndRequested {
+        run: WorkflowRunId,
+        window_ends_at: Timestamp,
+        reason: String,
+    },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
-    EndHookNotStarted { run: WorkflowRunId, step: Option<u32>, hook: u32, code: EndHookNotStartedCause },
+    EndHookNotStarted {
+        run: WorkflowRunId,
+        step: Option<u32>,
+        hook: u32,
+        code: EndHookNotStartedCause,
+    },
     /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
-    ChildStepReleased { run: WorkflowRunId, step: u32, child: WorkflowRunId },
-    StepRecorded { run: WorkflowRunId, step: u32, kind: StepKind, state: StepStateCode },
+    ChildStepReleased {
+        run: WorkflowRunId,
+        step: u32,
+        child: WorkflowRunId,
+    },
+    StepRecorded {
+        run: WorkflowRunId,
+        step: u32,
+        kind: StepKind,
+        state: StepStateCode,
+    },
     /// A duplicate inbox item (equal to a delivery already recorded) was dropped.
-    DuplicateInboxItemDropped { run: WorkflowRunId, item_kind: InboxItemKind },
-    VersionMoved { run: WorkflowRunId, version: u16 },
-    VersionMoveRefused { run: WorkflowRunId, version: u16, detail: String },
+    DuplicateInboxItemDropped {
+        run: WorkflowRunId,
+        item_kind: InboxItemKind,
+    },
+    VersionMoved {
+        run: WorkflowRunId,
+        version: u16,
+    },
+    VersionMoveRefused {
+        run: WorkflowRunId,
+        version: u16,
+        detail: String,
+    },
 }
 
 /// The suspects of a child process incident: the groups, or `DroppedByRetention` after the incident record window.
@@ -2012,7 +2204,10 @@ pub enum FeedEvent {
         suspect_count: u16,
         suspects: IncidentSuspects,
     },
-    ScheduleFireRefused { schedule: String, fire: FireRefused },
+    ScheduleFireRefused {
+        schedule: String,
+        fire: FireRefused,
+    },
 }
 
 /// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
@@ -2029,7 +2224,9 @@ mod id_tests {
     use super::*;
 
     fn task_id() -> TaskRunId {
-        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(7)))
+        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+            uuid::Uuid::from_u128(7),
+        ))
     }
 
     #[test]
@@ -2046,8 +2243,13 @@ mod id_tests {
 
     #[test]
     fn a_text_of_another_kind_is_refused_with_its_code() {
-        let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::from_u128(1)));
-        let refused = workflow.to_string().parse::<TaskRunId>().expect_err("another kind");
+        let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            uuid::Uuid::from_u128(1),
+        ));
+        let refused = workflow
+            .to_string()
+            .parse::<TaskRunId>()
+            .expect_err("another kind");
         assert_eq!(refused.code, ParseInvalid::TextOfAnotherKind);
     }
 

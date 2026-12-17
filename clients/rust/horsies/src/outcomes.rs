@@ -24,8 +24,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::definitions::HorsiesError;
 use crate::code_sets::*;
+use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
     DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
@@ -228,7 +228,8 @@ pub struct Signaled<R> {
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
     pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
-    pub(crate) receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    pub(crate) receiver_retention:
+        horsies_core::operations::wire::families::sends::values::RetentionWire,
     pub(crate) reply: PhantomData<fn() -> R>,
 }
 
@@ -240,7 +241,9 @@ impl<R> Signaled<R> {
         receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
     ) -> Signaled<R> {
         Signaled {
-            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(sent.receiver.workflow_run_id)),
+            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+                sent.receiver.workflow_run_id,
+            )),
             delivery,
             buffered,
             sent,
@@ -413,7 +416,14 @@ macro_rules! lost_text {
     )*};
 }
 
-lost_text!(MaybeSent<R>, MaybeBatchSent<R>, MaybeStarted<R>, MaybeBatchStarted<R>, MaybeSignaled<R>, MaybeRerun<R>);
+lost_text!(
+    MaybeSent<R>,
+    MaybeBatchSent<R>,
+    MaybeStarted<R>,
+    MaybeBatchStarted<R>,
+    MaybeSignaled<R>,
+    MaybeRerun<R>
+);
 
 impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
     /// The text of the lost call, for a log line. The key makes the same call again the repair.
@@ -639,7 +649,10 @@ impl DeferredCall {
                 Ok(narrow) => Err(narrow),
                 Err(other) => crate::link::defect(
                     "parse".to_owned(),
-                    format!("the core refused a held call text with the code {:?}, which parse does not list", other.code),
+                    format!(
+                        "the core refused a held call text with the code {:?}, which parse does not list",
+                        other.code
+                    ),
                 ),
             };
         }
@@ -647,7 +660,8 @@ impl DeferredCall {
         // whether the call was keyed or unkeyed, so the closed union of held verbs cannot be chosen from it.
         crate::link::defect(
             "parse".to_owned(),
-            "a valid held call text names no keyed or unkeyed verb yet (waits for the core)".to_owned(),
+            "a valid held call text names no keyed or unkeyed verb yet (waits for the core)"
+                .to_owned(),
         )
     }
 }
@@ -848,21 +862,30 @@ impl<N: crate::error_codec::EndReasonWire> serde::Serialize for NotCompleted<N> 
 }
 impl<'de, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de> for NotCompleted<N> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::error_codec::deserialize_end::<N, D>(deserializer).map(|reason| NotCompleted { reason })
+        crate::error_codec::deserialize_end::<N, D>(deserializer)
+            .map(|reason| NotCompleted { reason })
     }
 }
 /// A `StepError` writes and reads as the failed half of the core's outcome JSON: a declared error (`kind: "err"` with
 /// the code of `E`), or an end object. An outcome that completed is refused when it is read.
-impl<E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Serialize for StepError<E, N> {
+impl<E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Serialize
+    for StepError<E, N>
+{
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::error_codec::serialize_step_error(self, serializer)
     }
 }
-impl<'de, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de> for StepError<E, N> {
+impl<'de, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de>
+    for StepError<E, N>
+{
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
-        match crate::error_codec::deserialize_step_outcome::<serde::de::IgnoredAny, E, N, D>(deserializer)? {
-            Ok(_) => Err(D::Error::custom("an outcome that completed is no step error")),
+        match crate::error_codec::deserialize_step_outcome::<serde::de::IgnoredAny, E, N, D>(
+            deserializer,
+        )? {
+            Ok(_) => Err(D::Error::custom(
+                "an outcome that completed is no step error",
+            )),
             Err(error) => Ok(error),
         }
     }
@@ -921,9 +944,17 @@ pub enum PublishedWaitAnswer<V, S> {
 #[derive(Debug, Clone)]
 #[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
-    OutputRead { attempt: u32, chunks: Vec<OutputChunk>, end_marker: Option<u32> },
-    OutputDone { end: RunEndKind },
-    NoOutputYet { state: TaskRunStateCode },
+    OutputRead {
+        attempt: u32,
+        chunks: Vec<OutputChunk>,
+        end_marker: Option<u32>,
+    },
+    OutputDone {
+        end: RunEndKind,
+    },
+    NoOutputYet {
+        state: TaskRunStateCode,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -985,7 +1016,11 @@ impl<R> fmt::Display for KeyedRun<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             KeyedRun::Open(_) => f.write_str("OPEN"),
-            KeyedRun::Ended(ended) => write!(f, "ENDED {}", crate::runs::screaming(&format!("{:?}", ended.end))),
+            KeyedRun::Ended(ended) => write!(
+                f,
+                "ENDED {}",
+                crate::runs::screaming(&format!("{:?}", ended.end))
+            ),
         }
     }
 }
@@ -1075,8 +1110,15 @@ pub struct MaybeFired {
 #[derive(Debug, Clone)]
 #[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
 pub enum FireOutcome {
-    Fired { fire_time: Timestamp, run: RunId, skipped_before: u32 },
-    AlreadyFired { fire_time: Timestamp, run: RunId },
+    Fired {
+        fire_time: Timestamp,
+        run: RunId,
+        skipped_before: u32,
+    },
+    AlreadyFired {
+        fire_time: Timestamp,
+        run: RunId,
+    },
     NotFired(ScheduleFireReason),
     MaybeFired(MaybeFired),
 }
@@ -1135,8 +1177,13 @@ pub struct MaybeRead {
 #[derive(Debug, Clone)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
 pub enum FeedReadOutcome {
-    FeedWindow { events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>, last_position: crate::runs::FeedPosition },
-    FeedEmpty { position: crate::runs::FeedPosition },
+    FeedWindow {
+        events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>,
+        last_position: crate::runs::FeedPosition,
+    },
+    FeedEmpty {
+        position: crate::runs::FeedPosition,
+    },
     NotRead(FeedReadReason),
     MaybeRead(MaybeRead),
 }
@@ -1223,7 +1270,9 @@ pub enum ReplayAnswer {
 #[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
 pub enum LiveCheckAnswer {
     LiveCheckPassed,
-    LiveCheckFoundProblems { problems: Vec<crate::client::ConfigProblem> },
+    LiveCheckFoundProblems {
+        problems: Vec<crate::client::ConfigProblem>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -7,13 +7,17 @@
 use std::time::Duration;
 
 use horsies::{
-    blocking, BlockingDatabaseStepTask, BlockingDatabaseStepSpec, CallerConnection, CallerTransaction, DatabaseStepSpec,
-    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Retry, RunStop, Task,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
+    BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerConnection, CallerTransaction,
+    DatabaseStepSpec, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec,
+    Execution, NoError, Retry, RunStop, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WaitAnswer, WorkflowContext, blocking,
 };
 
 /// The start that committed; any other outcome fails the test with its facts.
-fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::StartOutcome<R, N, M>, what: &str) -> horsies::Started<R> {
+fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::StartOutcome<R, N, M>,
+    what: &str,
+) -> horsies::Started<R> {
     match outcome {
         horsies::StartOutcome::Started(started) => started,
         other => panic!("{what}: {other:?}"),
@@ -31,10 +35,17 @@ struct ScratchDatabase {
 
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .expect("HORSIES_TEST_DATABASE_URL must be set");
         let name = format!("horsies_l3m_{suffix}");
-        let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
-        let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            name,
+        };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
         scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
         scratch
@@ -65,7 +76,10 @@ impl Task for Echo {
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, Duration::from_secs(30))
     }
-    async fn run(_attempt: horsies::Attempt, input: String) -> Result<String, horsies::AttemptStop<NoError>> {
+    async fn run(
+        _attempt: horsies::Attempt,
+        input: String,
+    ) -> Result<String, horsies::AttemptStop<NoError>> {
         Ok(input)
     }
 }
@@ -83,22 +97,45 @@ impl DatabaseStepTask for Ledger {
     }
     async fn run(tx: &mut CallerTransaction<'_>, input: String) -> Result<String, NoError> {
         let connection = tx.connection();
-        connection.execute("DROP TABLE IF EXISTS step_notes", &[]).await.expect("drop table");
-        connection.execute("CREATE TABLE step_notes (id int PRIMARY KEY, note text)", &[]).await.expect("create table");
-        let inserted =
-            connection.execute("INSERT INTO step_notes VALUES ($1::int, $2::text)", &["7", &input]).await.expect("insert");
-        let rows = connection.query("SELECT id, note FROM step_notes", &[]).await.expect("select");
+        connection
+            .execute("DROP TABLE IF EXISTS step_notes", &[])
+            .await
+            .expect("drop table");
+        connection
+            .execute(
+                "CREATE TABLE step_notes (id int PRIMARY KEY, note text)",
+                &[],
+            )
+            .await
+            .expect("create table");
+        let inserted = connection
+            .execute(
+                "INSERT INTO step_notes VALUES ($1::int, $2::text)",
+                &["7", &input],
+            )
+            .await
+            .expect("insert");
+        let rows = connection
+            .query("SELECT id, note FROM step_notes", &[])
+            .await
+            .expect("select");
         let refused = connection.execute("COMMIT", &[]).await;
         assert!(refused.is_err(), "transaction control is refused");
         let sent = tx.send(Echo::call(format!("from-step:{input}"))).await;
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
         let batch = tx
-            .send_batch(vec![Echo::call("b1".to_owned()), Echo::call("b2".to_owned())])
+            .send_batch(vec![
+                Echo::call("b1".to_owned()),
+                Echo::call("b2".to_owned()),
+            ])
             .await
             .expect("unkeyed batch is written at once");
         assert_eq!(batch.runs.len(), 2);
         let keyed = tx
-            .send_batch_keyed(vec![(Echo::call("k1".to_owned()), horsies::Once::keep("step-batch-key", Duration::from_secs(60)))])
+            .send_batch_keyed(vec![(
+                Echo::call("k1".to_owned()),
+                horsies::Once::keep("step-batch-key", Duration::from_secs(60)),
+            )])
             .await;
         assert!(keyed.is_ok(), "keyed batch is deferred: {keyed:?}");
         Ok(format!("{inserted}|{rows:?}"))
@@ -135,7 +172,8 @@ impl BlockingDatabaseStepTask for BlockingLedger {
     }
     fn run(tx: &mut blocking::CallerTransaction<'_>, input: String) -> Result<String, NoError> {
         let connection = tx.connection();
-        let rows = blocking::CallerConnection::query(connection, "SELECT $1::int + 1", &["41"]).expect("select");
+        let rows = blocking::CallerConnection::query(connection, "SELECT $1::int + 1", &["41"])
+            .expect("select");
         let sent = tx.send(Echo::call(format!("blocking:{input}")));
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
         Ok(format!("{rows:?}"))
@@ -169,9 +207,17 @@ fn defs() -> Definitions {
 }
 
 /// Starts `call`, runs the engine until idle and answers the output of the run.
-async fn output_of_flow(runtime: &TestRuntime, run: &horsies::DurableRunRef<String, String, NoError>) -> String {
+async fn output_of_flow(
+    runtime: &TestRuntime,
+    run: &horsies::DurableRunRef<String, String, NoError>,
+) -> String {
     runtime.run_until_idle(200).await.expect("run");
-    match runtime.app().wait(run, Duration::from_secs(5)).await.expect("flow completes") {
+    match runtime
+        .app()
+        .wait(run, Duration::from_secs(5))
+        .await
+        .expect("flow completes")
+    {
         WaitAnswer::Completed(output) => output,
         WaitAnswer::StillOpen(open) => panic!("the flow is still open: {open:?}"),
     }
@@ -180,36 +226,59 @@ async fn output_of_flow(runtime: &TestRuntime, run: &horsies::DurableRunRef<Stri
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_step_body_runs_statements_and_sends_in_its_transaction() {
     let database = ScratchDatabase::create("step_runs");
-    let output: Result<String, TestRuntimeReason> =
-        TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
-            let started = started(runtime.app().start(Flow::call("hi".to_owned())).await, "start");
+    let output: Result<String, TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let started = started(
+                runtime.app().start(Flow::call("hi".to_owned())).await,
+                "start",
+            );
             Ok(output_of_flow(runtime, &started.run).await)
-        })
-        .await;
+        },
+    )
+    .await;
     assert_eq!(output.expect("scope"), "1|[[Some(\"7\"), Some(\"hi\")]]");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stand_in_runs_in_place_of_a_step_body() {
     let database = ScratchDatabase::create("step_stand_in");
-    let output: Result<String, TestRuntimeReason> =
-        TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
-            runtime.with_database_step_body::<Ledger, _>(|_tx, input| Box::pin(async move { Ok(format!("stand-in:{input}")) }));
-            let started = started(runtime.app().start(Flow::call("x".to_owned())).await, "start");
+    let output: Result<String, TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            runtime.with_database_step_body::<Ledger, _>(|_tx, input| {
+                Box::pin(async move { Ok(format!("stand-in:{input}")) })
+            });
+            let started = started(
+                runtime.app().start(Flow::call("x".to_owned())).await,
+                "start",
+            );
             Ok(output_of_flow(runtime, &started.run).await)
-        })
-        .await;
+        },
+    )
+    .await;
     assert_eq!(output.expect("scope"), "stand-in:x");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_step_body_runs_statements_and_sends_in_its_transaction() {
     let database = ScratchDatabase::create("step_blocking");
-    let output: Result<String, TestRuntimeReason> =
-        TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
-            let started = started(runtime.app().start(BlockingFlow::call("hi".to_owned())).await, "start");
+    let output: Result<String, TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let started = started(
+                runtime
+                    .app()
+                    .start(BlockingFlow::call("hi".to_owned()))
+                    .await,
+                "start",
+            );
             Ok(output_of_flow(runtime, &started.run).await)
-        })
-        .await;
+        },
+    )
+    .await;
     assert_eq!(output.expect("scope"), "[[Some(\"42\")]]");
 }
