@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from horsies import ChildStepReleased, HorsiesDefect
+from horsies import ChildStepReleased, HorsiesDefect, NotCompleted
 from horsies._catalog import wire_context as wc
 from horsies.core.durable import DurableContextEngine, _ended_failure_of, decode_step_outcome_fields
 
@@ -21,9 +21,10 @@ def test_a_released_step_answer_decodes_to_its_child_run_and_its_release_time() 
     child = uuid.uuid4()
     answer = wc.CtxRunChildAnsReleased(child_run=child, released_at=RELEASED_AT)
     decoded = decode_step_outcome_fields(answer, ok_type=object, error_map={})
-    assert isinstance(decoded, ChildStepReleased)
-    assert decoded.child._uuid == child
-    assert decoded.released_at == RELEASED_AT
+    assert isinstance(decoded, NotCompleted)
+    assert isinstance(decoded.reason, ChildStepReleased)
+    assert decoded.reason.child._uuid == child
+    assert decoded.reason.released_at == RELEASED_AT
 
 
 def test_a_failed_run_with_a_given_message_gives_its_code_and_its_text() -> None:

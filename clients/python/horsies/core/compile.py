@@ -9,13 +9,28 @@ import os
 import sys
 from collections.abc import Callable
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import horsies._core as _core
-from horsies._catalog.catalog import BuiltInCode, CheckProblemCode
-from horsies._results import Err, Ok
+from horsies._outcome_support import (
+    BodyEndClean,
+    FailedOutcomeReturned,
+    LookedAtLedger,
+    UnhandledFailedOutcome,
+    begin_ledger,
+    end_ledger,
+    judge_body_end,
+)
+from horsies._reasons import BuiltInCode, CallName, CheckProblemCode
+from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
-from horsies.core.checks import check_definitions_host
+from horsies.core.client_checks import (
+    HOST_FINDING_CODES,
+    HostSubject,
+    ClientOnlyProblem,
+    client_only_problems,
+    run_client_checks,
+)
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
@@ -53,7 +68,7 @@ if TYPE_CHECKING:
         RunLimit,
         Schedule,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 
@@ -182,7 +197,7 @@ def _collect_queues(definitions: Definitions) -> list[dict[str, object]]:
             if q.name not in seen:
                 seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
     for wf in definitions._workflows:
-        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        wf_impl = cast('WorkflowDefinition', wf)
         q = wf_impl._execution.queue
         if q.name not in seen:
             seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
@@ -207,7 +222,7 @@ def compile_app_definitions(
     cluster: Cluster | None = None,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
     """Compile `Definitions` into `(app_definitions_dict, task_checks_list)` for core."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task
+    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
 
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[dict[str, object]] = []
@@ -246,7 +261,7 @@ def compile_app_definitions(
 
     for t in definitions._tasks:
         if isinstance(t, Task):
-            _add_ret('TASK', t._retention)
+            _add_ret('TASK', retention_of(cast('Task[Any, Any, Any]', t)))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
             error_codes_seen.update(decl_codes)
@@ -295,8 +310,8 @@ def compile_app_definitions(
             )
 
     for wf in definitions._workflows:
-        wf_impl = cast('Workflow[Any, Any, Any]', wf)
-        _add_ret('WORKFLOW', wf_impl._retention)
+        wf_impl = cast('WorkflowDefinition', wf)
+        _add_ret('WORKFLOW', retention_of(wf_impl))
         _add_run_limit(wf_impl._run_limit)
         error_codes_seen.update(wf_impl._error_map.keys())
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
@@ -409,7 +424,8 @@ def _compile_code_schedule(
 
 def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None) -> tuple[Callable[..., Any], bool]:
     """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
-    from horsies._context import AsyncAttempt, Attempt
+    from horsies._blocking import Attempt
+    from horsies._context import AsyncAttempt
 
     fn = stand_in if stand_in is not None else task._body
     is_async = inspect.iscoroutinefunction(fn)
@@ -418,22 +434,28 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
     if is_async:
 
         async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+            ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
                 res = await fn(AsyncAttempt(core_attempt), decoded_in)
-                return _encode_task_result(res)
+                return _encode_task_end(res, ledger)
             except Exception as exc:
                 return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            finally:
+                end_ledger(token)
 
         return _async_runner, False
 
     def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
             res = fn(Attempt(core_attempt), decoded_in)
-            return _encode_task_result(res)
+            return _encode_task_end(res, ledger)
         except Exception as exc:
             return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+        finally:
+            end_ledger(token)
 
     return _sync_runner, True
 
@@ -452,26 +474,49 @@ def wrap_database_step_body(
     if is_async:
 
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+            ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
                 res = await fn(tx, decoded_in)
-                return _encode_task_result(res)
+                return _encode_task_end(res, ledger)
             except Exception as exc:
                 return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            finally:
+                end_ledger(token)
 
         return _async_runner, False
 
     def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
             tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in)
-            return _encode_task_result(res)
+            return _encode_task_end(res, ledger)
         except Exception as exc:
             return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+        finally:
+            end_ledger(token)
 
     return _sync_runner, True
+
+
+def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
+    """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
+    unlooked at (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`)."""
+    match judge_body_end(res, ledger):
+        case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
+            return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
+        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
+            return {
+                'kind': 'FAILED_OUTCOME_RETURNED',
+                'call': call,
+                'outcome': outcome_type,
+                'reason_code': reason_code,
+            }
+        case BodyEndClean():
+            return _encode_task_result(res)
 
 
 def _encode_task_result(res: object) -> dict[str, object]:
@@ -542,7 +587,7 @@ def compile_app_code(
         if wf_key in seen_wf_keys:
             continue
         seen_wf_keys.add(wf_key)
-        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        wf_impl = cast('WorkflowDefinition', wf)
         value_types.append(
             {'kind': 'WORKFLOW_INPUT', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._input_type)}
         )
@@ -638,6 +683,7 @@ def compile_client_config(
     app_databases: tuple[AppDatabase, ...],
     telemetry: Telemetry,
     refuse_sends_and_starts: bool,
+    give_up_after: timedelta | None = None,
 ) -> dict[str, object]:
     app_dbs: dict[str, dict[str, object]] = {}
     for adb in app_databases:
@@ -721,6 +767,7 @@ def compile_client_config(
         'scheduler': sched_dict,
         'telemetry': tel_dict,
         'sends_and_starts_allowed': not refuse_sends_and_starts,
+        'give_up_after_micros': None if give_up_after is None else _td_us(give_up_after),
     }
 
 
@@ -822,7 +869,8 @@ def _enrich_workflow_version_targets(
 
 def compile_check_inputs(definitions: Definitions) -> dict[str, object]:
     app_defs, task_checks = compile_app_definitions(definitions)
-    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    found = run_client_checks(definitions)
+    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions)
     return {
@@ -845,10 +893,12 @@ def compile_client_inputs(
     telemetry: Telemetry,
     value_codec: ValueCodec | None,
     refuse_sends_and_starts: bool,
+    give_up_after: timedelta | None,
 ) -> dict[str, object]:
     cluster = worker._cluster if worker is not None else None
     app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
-    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    found = run_client_checks(definitions)
+    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
     config = compile_client_config(
@@ -859,6 +909,7 @@ def compile_client_inputs(
         app_databases=app_databases,
         telemetry=telemetry,
         refuse_sends_and_starts=refuse_sends_and_starts,
+        give_up_after=give_up_after,
     )
     return {
         'config': config,
@@ -873,7 +924,8 @@ def compile_client_inputs(
 
 def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     app_defs, task_checks = compile_app_definitions(definitions)
-    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    found = run_client_checks(definitions)
+    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions)
     return {
@@ -887,15 +939,15 @@ def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     }
 
 
-def decode_invalid_config(raw_problems: object) -> InvalidConfig:
-    from horsies._app import ConfigProblem, InvalidConfig
+def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig:
+    from horsies._app import CheckSubject, ConfigProblem, InvalidConfig
 
     items = cast('list[dict[str, str]]', raw_problems)
     parsed: list[ConfigProblem] = [
         ConfigProblem(
             code=CheckProblemCode(p['code']),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
-            subject=p['subject'],
+            subject=CheckSubject(text=p['subject']),
             detail=p['detail'],
         )
         for p in items
@@ -905,8 +957,96 @@ def decode_invalid_config(raw_problems: object) -> InvalidConfig:
             ConfigProblem(
                 code=CheckProblemCode.VALUE_OUT_OF_BOUND,
                 severity='PROBLEM',
-                subject='config',
+                subject=CheckSubject(text='config'),
                 detail='configuration check failed',
             )
         )
-    return InvalidConfig(problems=(parsed[0], *parsed[1:]))
+    return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
+
+
+def config_problem_of_client_only(problem: ClientOnlyProblem) -> ConfigProblem:
+    """The public problem of a client-only problem."""
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+
+    return PublicConfigProblem(
+        code=CheckProblemCode(problem.code),
+        severity=problem.severity,
+        subject=PublicCheckSubject(text=str(problem.subject)),
+        detail=problem.detail,
+    )
+
+
+GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
+"""The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits (`GiveUpAfter::from_micros`)."""
+
+
+def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:
+    """A `VALUE_OUT_OF_BOUND` problem when `give_up_after` is negative or above `GIVE_UP_AFTER_MAXIMUM_MICROSECONDS`.
+    Zero is allowed: it means one try (the meaning of the core). `None` is the default of the core. Pure."""
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+
+    if give_up_after is None:
+        return None
+    microseconds = _td_us(give_up_after)
+    detail: str
+    if microseconds < 0:
+        detail = f'give_up_after is {give_up_after}; the least is 0 (one try)'
+    elif microseconds > GIVE_UP_AFTER_MAXIMUM_MICROSECONDS:
+        detail = f'give_up_after is {give_up_after}; the most is {GIVE_UP_AFTER_MAXIMUM_MICROSECONDS} microseconds'
+    else:
+        return None
+    return PublicConfigProblem(
+        code=CheckProblemCode.VALUE_OUT_OF_BOUND,
+        severity='PROBLEM',
+        subject=PublicCheckSubject(text='give_up_after'),
+        detail=detail,
+    )
+
+
+def client_refusal(
+    definitions: Definitions, call: CallName, *, give_up_after: timedelta | None = None
+) -> InvalidConfig | None:
+    """`InvalidConfig` when `create` must refuse for a reason that the core does not see: a `give_up_after` out of
+    bound, or a `PROBLEM` of a client-only code (a code that the core catalog does not hold yet). `None` when there is
+    none. A client-only `FINDING` never refuses. Pure, no I/O.
+
+    CLIENT-SIDE until a later core package adds the three codes. The refusal also lists the problems that the core
+    finds in the definitions (not the ones of the config), so the definitions are refused all at once.
+    """
+    from horsies._app import InvalidConfig as PublicInvalidConfig
+
+    found = [config_problem_of_client_only(item) for item in client_only_problems(definitions)]
+    blocking = [item for item in found if item.severity == 'PROBLEM']
+    bound = give_up_after_problem(give_up_after)
+    if bound is not None:
+        blocking.insert(0, bound)
+    if not blocking:
+        return None
+    raw = _core.check_definitions(compile_check_inputs(definitions))
+    core_problems: tuple[ConfigProblem, ...] = ()
+    if not raw.get('ok'):
+        core_problems = decode_invalid_config(raw.get('problems', []), call).problems
+    problems = (*core_problems, *blocking, *(item for item in found if item.severity != 'PROBLEM'))
+    return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
+
+
+def host_findings(host_problems: object) -> list[ConfigProblem]:
+    """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
+    `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+
+    return [
+        PublicConfigProblem(
+            code=CheckProblemCode(cast('str', item['code'])),
+            severity='FINDING',
+            subject=PublicCheckSubject(text=str(HostSubject.of_wire(cast('dict[str, object]', item['subject'])))),
+            detail=cast('str', item['detail']),
+        )
+        for item in cast('list[dict[str, object]]', host_problems)
+        if item['code'] in HOST_FINDING_CODES
+    ]
+
+
+def host_problems_that_block(host_problems: object) -> list[dict[str, object]]:
+    """The host problems without the findings (`HOST_FINDING_CODES`)."""
+    return [item for item in cast('list[dict[str, object]]', host_problems) if item['code'] not in HOST_FINDING_CODES]
