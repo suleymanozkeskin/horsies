@@ -51,6 +51,9 @@ pub enum ClientCheckCode {
     PatchNotDeclared,
     NewSegmentOfAnotherWorkflow,
     AppImportRaised,
+    OutcomeDiscardedWithoutIgnore,
+    DeclaredErrorIsFinal,
+    CancelGraceOnBlockingSharedTask,
 }
 
 /// Why a code is not a client check code.
@@ -66,7 +69,7 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 28] = [
+    pub const ALL: [ClientCheckCode; 31] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
@@ -95,6 +98,9 @@ impl ClientCheckCode {
         ClientCheckCode::PatchNotDeclared,
         ClientCheckCode::NewSegmentOfAnotherWorkflow,
         ClientCheckCode::AppImportRaised,
+        ClientCheckCode::OutcomeDiscardedWithoutIgnore,
+        ClientCheckCode::DeclaredErrorIsFinal,
+        ClientCheckCode::CancelGraceOnBlockingSharedTask,
     ];
 
     /// The member of the closed catalog of check problem codes. Pure.
@@ -152,6 +158,13 @@ impl ClientCheckCode {
                 CheckProblemCode::NewSegmentOfAnotherWorkflow
             }
             ClientCheckCode::AppImportRaised => CheckProblemCode::AppImportRaised,
+            ClientCheckCode::OutcomeDiscardedWithoutIgnore => {
+                CheckProblemCode::OutcomeDiscardedWithoutIgnore
+            }
+            ClientCheckCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
+            ClientCheckCode::CancelGraceOnBlockingSharedTask => {
+                CheckProblemCode::CancelGraceOnBlockingSharedTask
+            }
         }
     }
 
@@ -188,7 +201,10 @@ impl ClientCheckCode {
             | ClientCheckCode::PanicStrategyIsAbort
             | ClientCheckCode::PatchNotDeclared
             | ClientCheckCode::NewSegmentOfAnotherWorkflow
-            | ClientCheckCode::AppImportRaised => CheckSeverity::Problem,
+            | ClientCheckCode::AppImportRaised
+            | ClientCheckCode::OutcomeDiscardedWithoutIgnore
+            | ClientCheckCode::DeclaredErrorIsFinal
+            | ClientCheckCode::CancelGraceOnBlockingSharedTask => CheckSeverity::Problem,
         }
     }
 

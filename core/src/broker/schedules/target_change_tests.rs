@@ -155,7 +155,7 @@ async fn scheduler_fire(h: &GraphTestHarness, schedule_name_id: i32) -> FireSlot
         },
         other @ (FireScheduleSlotOutcome::NotFoundOrRemoved
         | FireScheduleSlotOutcome::NotDueYet { .. }
-        | FireScheduleSlotOutcome::PausedSkipped { .. }) => {
+        | FireScheduleSlotOutcome::Paused { .. }) => {
             panic!("expected a processed fire, got {other:?}")
         }
     }

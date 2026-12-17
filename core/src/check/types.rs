@@ -160,13 +160,17 @@ pub struct LiveCheckProblems {
     pub problems: ProblemList,
 }
 
-/// `check` found no problem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `check` found no problem that blocks `create`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckPassed {
     /// The definitions that the check read.
     pub definitions: u32,
     /// The graph builders that the check ran.
     pub builders_run: u32,
+    /// The findings of the check: every problem of severity
+    /// [`CheckSeverity::Finding`], in the order of the check, at most
+    /// [`CHECK_PROBLEM_LIST_MAXIMUM`]. Empty when the check found nothing.
+    pub findings: Vec<CheckProblem>,
 }
 
 /// What a client gives to `create`.

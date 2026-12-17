@@ -81,20 +81,11 @@ impl FireTimesError {
 /// Planned catch-up and slot-fire batch for an active schedule tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueSlotsPlan {
-    /// Fire times skipped in this pass (before `resumed_at` or beyond `catch_up`).
+    /// Fire times skipped in this pass (beyond `catch_up`).
     pub skipped: i32,
     /// Ordered oldest-first slots to fire in this transaction (`<= max_batch`).
     pub slots_to_fire: Vec<DateTime<Utc>>,
     /// Next `horsies_schedule_state.next_fire_at` to persist after this batch.
-    pub next_fire_at: DateTime<Utc>,
-}
-
-/// Planned skip advance for a paused schedule whose `next_fire_at <= db_now`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PausedSkipPlan {
-    /// Number of due fire times skipped while paused.
-    pub skipped: i32,
-    /// First fire time strictly after `db_now`.
     pub next_fire_at: DateTime<Utc>,
 }
 
@@ -646,7 +637,9 @@ fn saturating_i128_to_i32(v: i128) -> i32 {
 /// Plan the due slots to fire and the skipped count for an active schedule
 /// (`firing_state = 1`) whose locked `current_next_fire_at <= db_now`.
 ///
-/// - Any fire time strictly before `resumed_at` is skipped and never fired.
+/// - A fire time that passed while the schedule was paused is a due fire time
+///   like any other: it waits for the resume, and `catch_up` decides which of
+///   the missed times fire.
 /// - Among remaining due fire times (`<= db_now`), only the newest `catch_up`
 ///   (`>= 1`, unbounded upper cap) are eligible to fire; older ones are counted
 ///   in `skipped`.
@@ -657,7 +650,6 @@ pub fn compute_due_slots(
     pattern: &SchedulePattern,
     timezone: &str,
     current_next_fire_at: DateTime<Utc>,
-    resumed_at: Option<DateTime<Utc>>,
     catch_up: i32,
     db_now: DateTime<Utc>,
     max_batch: usize,
@@ -682,16 +674,9 @@ pub fn compute_due_slots(
         let elapsed_us = diff_micros_i128(db_now, current_next_fire_at);
         let total_due: i128 = (elapsed_us / every_us) + 1;
 
-        let before_resume: i128 = match resumed_at {
-            Some(r) if r > current_next_fire_at => {
-                let r_diff = diff_micros_i128(r, current_next_fire_at);
-                (((r_diff - 1) / every_us) + 1).min(total_due)
-            }
-            _ => 0,
-        };
-        let eligible = total_due - before_resume;
+        let eligible = total_due;
         let beyond_catch_up = (eligible - catch_up_i128).max(0);
-        let total_skipped = before_resume + beyond_catch_up;
+        let total_skipped = beyond_catch_up;
         let remaining_to_fire = eligible - beyond_catch_up;
         let emit_count = remaining_to_fire.min(batch_cap as i128) as usize;
 
@@ -726,21 +711,10 @@ pub fn compute_due_slots(
     // Calendar patterns (Hourly, Daily, Weekly, Monthly, Cron): O(1) extra memory
     // two-pointer walk across arbitrary catch_up bounds.
     let mut cursor = current_next_fire_at;
-    let mut skipped_before_resume: i128 = 0;
-
-    if let Some(resumed) = resumed_at {
-        while cursor <= db_now && cursor < resumed {
-            skipped_before_resume += 1;
-            let Some(next) = next_run_at_tz(pattern, cursor, tz) else {
-                return Ok(None);
-            };
-            cursor = next;
-        }
-    }
 
     if cursor > db_now {
         return Ok(Some(DueSlotsPlan {
-            skipped: saturating_i128_to_i32(skipped_before_resume),
+            skipped: 0,
             slots_to_fire: Vec::new(),
             next_fire_at: cursor,
         }));
@@ -785,59 +759,9 @@ pub fn compute_due_slots(
     };
 
     Ok(Some(DueSlotsPlan {
-        skipped: saturating_i128_to_i32(skipped_before_resume + skipped_catch_up),
+        skipped: saturating_i128_to_i32(skipped_catch_up),
         slots_to_fire,
         next_fire_at,
-    }))
-}
-
-/// Plan the advance past `db_now` for a paused schedule (`firing_state = 2`).
-/// Counts every fire time in `[current_next_fire_at, db_now]` as skipped and
-/// returns the first fire time strictly after `db_now`.
-pub fn compute_paused_skip(
-    pattern: &SchedulePattern,
-    timezone: &str,
-    current_next_fire_at: DateTime<Utc>,
-    db_now: DateTime<Utc>,
-) -> Result<Option<PausedSkipPlan>, InvalidTimezone> {
-    let tz = parse_timezone(timezone)?;
-    if current_next_fire_at > db_now {
-        return Ok(None);
-    }
-
-    if let SchedulePattern::Interval(interval) = pattern {
-        let every_secs = interval.every.as_secs();
-        let every_us = i128::from(every_secs) * 1_000_000;
-        if every_us <= 0 {
-            return Ok(None);
-        }
-        let elapsed_us = diff_micros_i128(db_now, current_next_fire_at);
-        let skipped = (elapsed_us / every_us) + 1;
-        let next_delta_secs = skipped.saturating_mul(i128::from(every_secs));
-        let Some(next_fire_at) = i64::try_from(next_delta_secs)
-            .ok()
-            .and_then(|s| current_next_fire_at.checked_add_signed(chrono::Duration::seconds(s)))
-        else {
-            return Ok(None);
-        };
-        return Ok(Some(PausedSkipPlan {
-            skipped: saturating_i128_to_i32(skipped),
-            next_fire_at,
-        }));
-    }
-
-    let mut cursor = current_next_fire_at;
-    let mut skipped: i128 = 0;
-    while cursor <= db_now {
-        skipped += 1;
-        let Some(next) = next_run_at_tz(pattern, cursor, tz) else {
-            return Ok(None);
-        };
-        cursor = next;
-    }
-    Ok(Some(PausedSkipPlan {
-        skipped: saturating_i128_to_i32(skipped),
-        next_fire_at: cursor,
     }))
 }
 
@@ -1751,14 +1675,14 @@ mod tests {
     }
 
     #[test]
-    fn compute_due_slots_handles_large_catch_up_resumed_at_and_batching() {
+    fn compute_due_slots_handles_large_catch_up_and_batching() {
         let one_sec = SchedulePattern::Interval(IntervalSchedule {
             every: Duration::from_secs(1),
         });
         let start = utc(2026, 6, 1, 0, 0, 0);
         // 60,000 due slots (start..=start+59,999s), catch_up = 50_000, max_batch = 100.
         let db_now = start + chrono::Duration::seconds(59_999);
-        let plan = compute_due_slots(&one_sec, "UTC", start, None, 50_000, db_now, 100)
+        let plan = compute_due_slots(&one_sec, "UTC", start, 50_000, db_now, 100)
             .unwrap()
             .unwrap();
         assert_eq!(plan.skipped, 10_000);
@@ -1778,7 +1702,6 @@ mod tests {
             &one_sec,
             "UTC",
             plan.next_fire_at,
-            None,
             50_000,
             db_now,
             100,
@@ -1789,36 +1712,6 @@ mod tests {
         assert_eq!(
             plan2.slots_to_fire[0],
             start + chrono::Duration::seconds(10_100)
-        );
-
-        // Resumed_at skips slots strictly before resumed_at.
-        let every_10 = SchedulePattern::Interval(IntervalSchedule {
-            every: Duration::from_secs(10),
-        });
-        let resumed_plan = compute_due_slots(
-            &every_10,
-            "UTC",
-            start,
-            Some(start + chrono::Duration::seconds(25)),
-            10,
-            start + chrono::Duration::seconds(50),
-            100,
-        )
-        .unwrap()
-        .unwrap();
-        // Slots: 0, 10, 20 skipped (< 25s); 30, 40, 50 fire.
-        assert_eq!(resumed_plan.skipped, 3);
-        assert_eq!(
-            resumed_plan.slots_to_fire,
-            vec![
-                start + chrono::Duration::seconds(30),
-                start + chrono::Duration::seconds(40),
-                start + chrono::Duration::seconds(50),
-            ]
-        );
-        assert_eq!(
-            resumed_plan.next_fire_at,
-            start + chrono::Duration::seconds(60)
         );
     }
 

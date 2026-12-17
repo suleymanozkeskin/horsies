@@ -278,4 +278,12 @@ pub enum CheckProblemCode {
     AppDatabaseUnreadable,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
     ServerConnectionLimitUnreadable,
+    /// A task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`).
+    OutcomeDiscardedWithoutIgnore,
+    /// A declared error class is final, so the copy of a run cannot subclass it (Python).
+    DeclaredErrorIsFinal,
+    /// A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled.
+    CancelGraceOnBlockingSharedTask,
+    /// The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it.
+    WorkerHasNoSeatForTaskMode,
 }

@@ -649,7 +649,7 @@ async fn data_owned_crud_pagination_idempotency_and_removed_errors() {
 }
 
 #[tokio::test]
-async fn inline_pause_prevents_firing_and_resume_skips_backlog_without_prior_ticks() {
+async fn inline_pause_prevents_firing_and_resume_follows_catch_up_for_the_missed_fire_times() {
     let fx = TaskSendFixture::new().await;
 
     let cmd = fx.mint_id_at_db_now().await;
@@ -665,7 +665,7 @@ async fn inline_pause_prevents_firing_and_resume_skips_backlog_without_prior_tic
             target: task_target("plain_task"),
             plain_input: br#"{"job":1}"#.to_vec(),
             retention_class_id: fx.period_14d_class,
-            catch_up: 50,
+            catch_up: 4,
         },
         None,
     )
@@ -694,23 +694,20 @@ async fn inline_pause_prevents_firing_and_resume_skips_backlog_without_prior_tic
     .await
     .unwrap();
 
-    // Advance 35s (3 slots elapsed: first_slot, +10s, +20s) and fire while paused -> PausedSkipped(3), 0 runs!
+    // Advance 35s (3 slots elapsed: first_slot, +10s, +20s) and fire while paused: nothing fires,
+    // nothing moves.
     fx.advance_clock(Duration::from_secs(35)).await;
     let paused_out = fire_schedule_slot(&fx.core, StatementLog::Off, None, sched_id, 32)
         .await
         .unwrap();
     match paused_out {
-        FireScheduleSlotOutcome::PausedSkipped {
-            skipped,
-            next_fire_at,
-        } => {
-            assert_eq!(skipped, 3);
-            assert_eq!(next_fire_at, first_slot + ChronoDuration::seconds(30));
+        FireScheduleSlotOutcome::Paused { next_fire_at } => {
+            assert_eq!(next_fire_at, first_slot);
         }
-        other => panic!("expected PausedSkipped, got {other:?}"),
+        other => panic!("expected Paused, got {other:?}"),
     }
 
-    // Advance another 25s WITHOUT firing during pause (2 more slots pass: +30s, +40s), then resume!
+    // Advance another 25s WITHOUT firing during pause (3 more slots pass: +30s, +40s, +50s), then resume.
     fx.advance_clock(Duration::from_secs(25)).await;
     let res_cmd = fx.mint_id_at_db_now().await;
     let resumed = resume_schedule(
@@ -726,28 +723,31 @@ async fn inline_pause_prevents_firing_and_resume_skips_backlog_without_prior_tic
     .unwrap();
     assert!(matches!(resumed, ResumeScheduleOutcome::Applied { .. }));
 
-    // Advance 10s so the first post-resume slot (+50s or +60s) becomes due.
-    // Crucially, NONE of the slots before resumed_at may fire even though catch_up = 50!
+    // Seven slots are due now (first_slot, +10s ... +60s). The schedule's catch_up is 4: the newest
+    // four fire, oldest first; the three older ones, which passed during the pause, are skipped and
+    // counted.
     fx.advance_clock(Duration::from_secs(10)).await;
     let after_resume = fire_schedule_slot(&fx.core, StatementLog::Off, None, sched_id, 32)
         .await
         .unwrap();
     match after_resume {
         FireScheduleSlotOutcome::Processed { slots, .. } => {
-            assert_eq!(slots.len(), 1, "only post-resume slot must fire: {slots:?}");
+            let fire_times: Vec<_> = slots
+                .iter()
+                .map(|slot| match slot {
+                    FireSlotOutcome::Fired { fire_time, .. } => *fire_time,
+                    other => panic!("expected Fired, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                fire_times,
+                (3..=6)
+                    .map(|index| first_slot + ChronoDuration::seconds(10 * index))
+                    .collect::<Vec<_>>()
+            );
             match slots[0] {
-                FireSlotOutcome::Fired {
-                    skipped_before,
-                    fire_time,
-                    ..
-                } => {
-                    assert!(
-                        skipped_before >= 5,
-                        "expected all paused + pre-resume skipped slots counted, got {skipped_before}"
-                    );
-                    assert!(fire_time >= first_slot + ChronoDuration::seconds(50));
-                }
-                other => panic!("expected Fired, got {other:?}"),
+                FireSlotOutcome::Fired { skipped_before, .. } => assert_eq!(skipped_before, 3),
+                ref other => panic!("expected Fired, got {other:?}"),
             }
         }
         other => panic!("expected Processed, got {other:?}"),
@@ -756,7 +756,7 @@ async fn inline_pause_prevents_firing_and_resume_skips_backlog_without_prior_tic
     let rec = get_schedule(&fx.core, StatementLog::Off, "pause.test")
         .await
         .unwrap();
-    assert_eq!(rec.fire_count, 1);
+    assert_eq!(rec.fire_count, 4);
     assert_eq!(rec.skipped_since_fire, 0);
 }
 

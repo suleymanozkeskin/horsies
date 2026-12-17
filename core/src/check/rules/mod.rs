@@ -17,6 +17,7 @@
 mod config;
 mod found;
 mod graphs;
+mod modes;
 mod names;
 mod references;
 mod scans;

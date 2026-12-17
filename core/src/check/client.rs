@@ -18,7 +18,7 @@ use crate::check::client_problem::ClientCheckProblem;
 use crate::check::merge::merge_problems;
 use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
 use crate::check::{
-    BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
+    BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CHECK_PROBLEM_LIST_MAXIMUM, CheckedClient, ClientInputs,
     DurableBodyScan, InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
 };
 use crate::client::config::CheckedWorker;
@@ -54,6 +54,24 @@ fn listed_host_problems(
         .collect()
 }
 
+/// What the check answers for the merged `problems`: the invalid answer when
+/// one of them blocks `create`, and the findings alone when none does. Pure.
+fn blocked_or_findings(problems: Vec<CheckProblem>) -> Result<Vec<CheckProblem>, InvalidConfig> {
+    let blocks = problems
+        .iter()
+        .any(|problem| problem.severity == CheckSeverity::Problem);
+    if !blocks {
+        return Ok(problems
+            .into_iter()
+            .take(CHECK_PROBLEM_LIST_MAXIMUM)
+            .collect());
+    }
+    match invalid_config_of(problems) {
+        Some(invalid) => Err(invalid),
+        None => unreachable!("a list with a blocking problem is not empty"),
+    }
+}
+
 /// The invalid answer of `problems`, or none when the list is empty. The list
 /// keeps its first problems when it is above the bound of a check.
 fn invalid_config_of(problems: Vec<CheckProblem>) -> Option<InvalidConfig> {
@@ -84,7 +102,9 @@ fn count_of(len: usize) -> u32 {
 /// Pure. Reads no file, no variable and no database.
 ///
 /// Errors: [`InvalidConfig`] with every problem and every finding, in the
-/// order of [`merge_problems`].
+/// order of [`merge_problems`], when at least one problem blocks `create`.
+/// A list of findings alone is not an error: [`CheckPassed::findings`] holds
+/// them.
 ///
 /// # Panics
 ///
@@ -100,17 +120,16 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         wake_up_time_limit: WakeUpTimeLimit::NoWorker,
     });
     let merged = merge_problems(core, listed_host_problems(input.host_problems, false));
-    match invalid_config_of(merged) {
-        Some(invalid) => Err(invalid),
-        None => Ok(CheckPassed {
-            definitions: count_of(
-                input.definitions.tasks.len()
-                    + input.definitions.workflow_versions.len()
-                    + input.definitions.code_schedules.len(),
-            ),
-            builders_run: count_of(input.blueprints.len()),
-        }),
-    }
+    let findings = blocked_or_findings(merged)?;
+    Ok(CheckPassed {
+        definitions: count_of(
+            input.definitions.tasks.len()
+                + input.definitions.workflow_versions.len()
+                + input.definitions.code_schedules.len(),
+        ),
+        builders_run: count_of(input.blueprints.len()),
+        findings,
+    })
 }
 
 /// Checks the config and the definitions of a client, and builds the checked

@@ -28,7 +28,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 28] = [
+pub const RULES: [Rule; 31] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -195,6 +195,24 @@ pub const RULES: [Rule; 28] = [
         "APP_IMPORT_RAISED",
         "Loading the module of the app raised an error.",
         NoReplacement,
+        NoFloorList,
+    ),
+    rule(
+        "OUTCOME_DISCARDED_WITHOUT_IGNORE",
+        "The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard.",
+        Replace("look at the outcome, or discard it with `ignore(...)`"),
+        NoFloorList,
+    ),
+    rule(
+        "DECLARED_ERROR_IS_FINAL",
+        "A declared error class is final; the copy of a run subclasses the declared error, and a final class cannot be subclassed.",
+        Replace("remove the final marker from the declared error class"),
+        NoFloorList,
+    ),
+    rule(
+        "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK",
+        "A blocking task of the shared mode declares a cancel grace; a thread seat cannot be cancelled.",
+        Replace("declare the cancel grace on an async body or an isolated task, or remove it"),
         NoFloorList,
     ),
 ];

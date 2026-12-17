@@ -975,18 +975,13 @@ pub enum InvalidCallCode {
     TextOfAnotherDefinition,
     SignalNotDeclared,
     PublishedValueNotDeclared,
-    CallerTransactionNotOpen,
     NotAFireTimeOfPattern,
     WorkerConfigMissing,
     TestDatabaseIsProduction,
     TestDatabaseInUse,
     DurationOverMaximum,
-    TimeZonePresent,
-    TextOfAnotherList,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
-    NoNodeNamed,
-    GraphBuildRefused,
     AppDatabaseNotInConfig,
     CursorOfAnotherList,
     KeyRepeatedInBatch,
@@ -1008,7 +1003,7 @@ pub enum InvalidCallCode {
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 42] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1026,18 +1021,13 @@ impl InvalidCallCode {
         Self::TextOfAnotherDefinition,
         Self::SignalNotDeclared,
         Self::PublishedValueNotDeclared,
-        Self::CallerTransactionNotOpen,
         Self::NotAFireTimeOfPattern,
         Self::WorkerConfigMissing,
         Self::TestDatabaseIsProduction,
         Self::TestDatabaseInUse,
         Self::DurationOverMaximum,
-        Self::TimeZonePresent,
-        Self::TextOfAnotherList,
         Self::StepOfAnotherDefinition,
         Self::NodeIdOnDurableFunctionRun,
-        Self::NoNodeNamed,
-        Self::GraphBuildRefused,
         Self::AppDatabaseNotInConfig,
         Self::CursorOfAnotherList,
         Self::KeyRepeatedInBatch,
@@ -1077,18 +1067,13 @@ impl InvalidCallCode {
             Self::TextOfAnotherDefinition => "TEXT_OF_ANOTHER_DEFINITION",
             Self::SignalNotDeclared => "SIGNAL_NOT_DECLARED",
             Self::PublishedValueNotDeclared => "PUBLISHED_VALUE_NOT_DECLARED",
-            Self::CallerTransactionNotOpen => "CALLER_TRANSACTION_NOT_OPEN",
             Self::NotAFireTimeOfPattern => "NOT_A_FIRE_TIME_OF_PATTERN",
             Self::WorkerConfigMissing => "WORKER_CONFIG_MISSING",
             Self::TestDatabaseIsProduction => "TEST_DATABASE_IS_PRODUCTION",
             Self::TestDatabaseInUse => "TEST_DATABASE_IN_USE",
             Self::DurationOverMaximum => "DURATION_OVER_MAXIMUM",
-            Self::TimeZonePresent => "TIME_ZONE_PRESENT",
-            Self::TextOfAnotherList => "TEXT_OF_ANOTHER_LIST",
             Self::StepOfAnotherDefinition => "STEP_OF_ANOTHER_DEFINITION",
             Self::NodeIdOnDurableFunctionRun => "NODE_ID_ON_DURABLE_FUNCTION_RUN",
-            Self::NoNodeNamed => "NO_NODE_NAMED",
-            Self::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
             Self::AppDatabaseNotInConfig => "APP_DATABASE_NOT_IN_CONFIG",
             Self::CursorOfAnotherList => "CURSOR_OF_ANOTHER_LIST",
             Self::KeyRepeatedInBatch => "KEY_REPEATED_IN_BATCH",
@@ -1129,18 +1114,13 @@ impl InvalidCallCode {
             "TEXT_OF_ANOTHER_DEFINITION" => Some(Self::TextOfAnotherDefinition),
             "SIGNAL_NOT_DECLARED" => Some(Self::SignalNotDeclared),
             "PUBLISHED_VALUE_NOT_DECLARED" => Some(Self::PublishedValueNotDeclared),
-            "CALLER_TRANSACTION_NOT_OPEN" => Some(Self::CallerTransactionNotOpen),
             "NOT_A_FIRE_TIME_OF_PATTERN" => Some(Self::NotAFireTimeOfPattern),
             "WORKER_CONFIG_MISSING" => Some(Self::WorkerConfigMissing),
             "TEST_DATABASE_IS_PRODUCTION" => Some(Self::TestDatabaseIsProduction),
             "TEST_DATABASE_IN_USE" => Some(Self::TestDatabaseInUse),
             "DURATION_OVER_MAXIMUM" => Some(Self::DurationOverMaximum),
-            "TIME_ZONE_PRESENT" => Some(Self::TimeZonePresent),
-            "TEXT_OF_ANOTHER_LIST" => Some(Self::TextOfAnotherList),
             "STEP_OF_ANOTHER_DEFINITION" => Some(Self::StepOfAnotherDefinition),
             "NODE_ID_ON_DURABLE_FUNCTION_RUN" => Some(Self::NodeIdOnDurableFunctionRun),
-            "NO_NODE_NAMED" => Some(Self::NoNodeNamed),
-            "GRAPH_BUILD_REFUSED" => Some(Self::GraphBuildRefused),
             "APP_DATABASE_NOT_IN_CONFIG" => Some(Self::AppDatabaseNotInConfig),
             "CURSOR_OF_ANOTHER_LIST" => Some(Self::CursorOfAnotherList),
             "KEY_REPEATED_IN_BATCH" => Some(Self::KeyRepeatedInBatch),
@@ -3097,7 +3077,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 56);
-        assert_eq!(InvalidCallCode::ALL.len(), 47);
+        assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
