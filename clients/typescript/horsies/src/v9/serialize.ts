@@ -9,6 +9,7 @@ import { buildGraphBlueprintJson, GraphBuildMistake, staticInputJsonOf } from ".
 import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
+import { durableStepTargets } from "./wait_targets.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
@@ -256,39 +257,20 @@ export function serializeDefinitions(
   const allTaskTargets: {
     readonly name: string;
     readonly norm: string;
-    readonly runLimitName?: string | undefined;
-    readonly runLimitScope?: string | undefined;
     readonly isDbStep: boolean;
-  }[] = defs._tasks.map((t) => {
-    const limit =
-      t._kind === "TASK"
-        ? (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._runLimit
-        : undefined;
-
-    return {
-      name: t._definition.name,
-      norm: normalizeIdentifier(t._definition.name),
-      runLimitName: limit?.name,
-      runLimitScope: limit?._scope,
-      isDbStep: t._kind === "DATABASE_STEP",
-    };
-  });
+  }[] = defs._tasks.map((t) => ({
+    name: t._definition.name,
+    norm: normalizeIdentifier(t._definition.name),
+    isDbStep: t._kind === "DATABASE_STEP",
+  }));
 
   const allWorkflowTargets: {
     readonly name: string;
     readonly norm: string;
-    readonly runLimitName?: string | undefined;
-    readonly runLimitScope?: string | undefined;
-  }[] = defs._workflows.map((w) => {
-    const limit = w._definition._runLimit;
-
-    return {
-      name: w._definition.name,
-      norm: normalizeIdentifier(w._definition.name),
-      runLimitName: limit?.name,
-      runLimitScope: limit?._scope,
-    };
-  });
+  }[] = defs._workflows.map((w) => ({
+    name: w._definition.name,
+    norm: normalizeIdentifier(w._definition.name),
+  }));
 
   for (const impl of defs._tasks) {
     processTaskImpl(impl);
@@ -433,22 +415,6 @@ export function serializeDefinitions(
     return ids;
   }
 
-  function hasPotentialRunLimitConflict(
-    ownerLimit: RunLimitInternal | undefined,
-    targetLimitName: string | undefined,
-    targetLimitScope: string | undefined,
-  ): boolean {
-    if (ownerLimit === undefined || targetLimitName === undefined) {
-      return false;
-    }
-
-    if (ownerLimit.name !== targetLimitName) {
-      return false;
-    }
-
-    return ownerLimit._scope !== "CREATING_RUN" && targetLimitScope !== "CREATING_RUN";
-  }
-
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
     const def = impl._definition;
 
@@ -496,54 +462,58 @@ export function serializeDefinitions(
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
 
-      if (options?.parseProgram !== undefined && impl._durableBody !== undefined) {
+      const bodyScan =
+        options?.parseProgram !== undefined && impl._durableBody !== undefined
+          ? scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, options.parseProgram)
+          : undefined;
+
+      if (bodyScan !== undefined) {
         hostProblemsDto.push(
           ...toHostProblemDtos(
-            problemsOfScan(
-              scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, options.parseProgram),
-              { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
-            ),
+            problemsOfScan(bodyScan, { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }),
           ),
         );
       }
 
       const bodyIds = extractNormalizedIdentifiers(bodySource);
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+
+      const stepDefs = durableStepTargets({
+        declared: explicitWaits,
+        sites:
+          bodyScan?.kind === "SCANNED"
+            ? {
+                kind: "SCANNED",
+                calls: [...bodyScan.facts.stepCalls, ...bodyScan.facts.inlineStepCalls],
+                contextUse: bodyScan.facts.contextUse,
+              }
+            : { kind: "NOT_SCANNED" },
+        candidates: {
+          tasks: allTaskTargets.map((t) => ({ name: t.name, identifierForm: t.norm })),
+          workflows: allWorkflowTargets.map((w) => ({ name: w.name, identifierForm: w.norm })),
+        },
+        self: durDef.name,
+      });
+
+      const listedStepKeys = new Set(stepDefs.map((target) => `${target.kind}:${target.name}`));
       const scannedStepTargets: WaitTargetDto[] = [];
       const scannedInlineTasks: string[] = [];
-      const eligibleTargets: WaitTargetDto[] = [...explicitWaits];
 
       for (const t of allTaskTargets) {
-        const mentioned = bodyIds.has(t.norm);
-
-        if (mentioned) {
+        if (bodyIds.has(t.norm) && listedStepKeys.has(`TASK:${t.name}`)) {
           scannedStepTargets.push({ kind: "TASK", name: t.name });
 
           if (t.isDbStep) {
             scannedInlineTasks.push(t.name);
           }
-
-          eligibleTargets.push({ kind: "TASK", name: t.name });
-        } else if (!hasPotentialRunLimitConflict(durDef._runLimit, t.runLimitName, t.runLimitScope)) {
-          eligibleTargets.push({ kind: "TASK", name: t.name });
         }
       }
 
       for (const w of allWorkflowTargets) {
-        const mentioned = bodyIds.has(w.norm) && w.name !== durDef.name;
-
-        if (mentioned) {
+        if (bodyIds.has(w.norm) && w.name !== durDef.name && listedStepKeys.has(`WORKFLOW:${w.name}`)) {
           scannedStepTargets.push({ kind: "WORKFLOW", name: w.name });
-          eligibleTargets.push({ kind: "WORKFLOW", name: w.name });
-        } else if (
-          w.name !== durDef.name &&
-          !hasPotentialRunLimitConflict(durDef._runLimit, w.runLimitName, w.runLimitScope)
-        ) {
-          eligibleTargets.push({ kind: "WORKFLOW", name: w.name });
         }
       }
-
-      const stepDefs = dedupeTargets(eligibleTargets);
 
       workflowVersionsDto.push({
         workflow_name: durDef.name,
@@ -555,8 +525,8 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(durDef._runLimit),
         run_deadline_us: durDef._deadline !== null ? durationToMicros(durDef._deadline, "deadline") : null,
         max_steps_per_segment: durDef._maxStepsPerSegment,
-        observed_definitions: stepDefs,
-        sent_definitions: stepDefs,
+        observed_definitions: explicitWaits,
+        sent_definitions: [],
         run_hooks: durDef._endHooks.map(serializeHookTarget),
         step_definitions: stepDefs,
         signals: durDef._signals.map((s) => s.name),
