@@ -17,7 +17,7 @@ export const OPERATIONS: Readonly<Record<string, OperationMeta>> = Object.freeze
     rustType: "SendTaskBatch",
     callName: "SEND_BATCH",
     entry: "client",
-    reachedFrom: "app_only",
+    reachedFrom: "app_and_attempt",
     refusals: Object.freeze(["BATCH_ITEM_REFUSED", "BATCH_ITEM_RUN_LIMIT_FULL", "OUTCOME_UNKNOWN", "INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "CALLER_TRANSACTION_NOT_OPEN", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "FEED_START_POSITION_OUT_OF_RANGE", "DURATION_OVER_MAXIMUM", "TIME_ZONE_PRESENT", "TEXT_OF_ANOTHER_LIST", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "NO_NODE_NAMED", "GRAPH_BUILD_REFUSED", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "DATABASE_SERVER_DISK_FULL", "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING", "DATABASE_SCHEMA_NEWER_THAN_CLIENT", "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT", "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_READ_ONLY", "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "NAME_NEVER_REGISTERED", "TASK_NOT_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "RETENTION_CLASS_NOT_REGISTERED", "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS", "SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED", "CLUSTER_SETTINGS_NOT_REGISTERED", "SENDS_AND_STARTS_TURNED_OFF", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT", "BATCH_TOO_LARGE", "CALLER_CONNECTION_OTHER_DATABASE", "APP_DATABASE_READ_REFUSED", "RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED", "END_HOOK_TARGET_MAXIMUM_REACHED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT", "SCHEDULE_NAME_OWNED_BY_DATA", "WORKER_HOST_NAME_INVALID", "REGISTRY_ID_RANGE_EXHAUSTED", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE", "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED", "WORKER_THREADS_ABOVE_MAXIMUM", "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "SESSION_URL_KEEPS_NO_SESSION_STATE", "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT", "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY", "DATABASE_TRANSACTION_CONFLICT", "DATABASE_TRANSACTION_ROLLED_BACK", "DATABASE_LOCK_WAIT_TIMED_OUT", "DATABASE_STATEMENT_TIMED_OUT", "DATABASE_SERVER_UNAVAILABLE", "DATABASE_STATEMENT_COMPLETION_UNKNOWN", "ID_RANGE_NOT_OPEN", "KEY_MOVED_DURING_CALL", "APP_DATABASE_UNREACHABLE"] as const),
   }),
   rerun_task_run: Object.freeze({
@@ -41,7 +41,7 @@ export const OPERATIONS: Readonly<Record<string, OperationMeta>> = Object.freeze
     rustType: "StartWorkflowBatch",
     callName: "START_BATCH",
     entry: "client",
-    reachedFrom: "app_only",
+    reachedFrom: "app_and_attempt",
     refusals: Object.freeze(["BATCH_ITEM_REFUSED", "BATCH_ITEM_RUN_LIMIT_FULL", "OUTCOME_UNKNOWN", "INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "CALLER_TRANSACTION_NOT_OPEN", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "FEED_START_POSITION_OUT_OF_RANGE", "DURATION_OVER_MAXIMUM", "TIME_ZONE_PRESENT", "TEXT_OF_ANOTHER_LIST", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "NO_NODE_NAMED", "GRAPH_BUILD_REFUSED", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "DATABASE_SERVER_DISK_FULL", "DATABASE_AUTHENTICATION_REFUSED", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING", "DATABASE_SCHEMA_NEWER_THAN_CLIENT", "DATABASE_SCHEMA_OLDER_THAN_CLIENT", "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS", "DATABASE_SCHEMA_NOT_OWN_CHAIN", "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT", "DATABASE_OF_OTHER_CLIENT_FAMILY", "DATABASE_READ_ONLY", "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "NAME_NEVER_REGISTERED", "TASK_NOT_REGISTERED", "WORKFLOW_VERSION_NOT_REGISTERED", "QUEUE_NOT_REGISTERED", "QUEUE_NOT_SERVED_FOR_TASK_MODE", "RETENTION_CLASS_NOT_REGISTERED", "RUN_LIMIT_NOT_REGISTERED", "RUN_LIMIT_OF_DEFINITION_DIFFERS", "SCHEDULE_NOT_REGISTERED", "SCHEDULE_TARGET_NOT_REGISTERED", "CLUSTER_SETTINGS_NOT_REGISTERED", "SENDS_AND_STARTS_TURNED_OFF", "CLIENT_CLOCK_SKEW_TOO_LARGE", "VALUE_OVER_REGISTERED_LIMIT", "BATCH_TOO_LARGE", "CALLER_CONNECTION_OTHER_DATABASE", "APP_DATABASE_READ_REFUSED", "RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED", "END_HOOK_TARGET_MAXIMUM_REACHED", "DATABASE_CONNECTION_SETTINGS_UNREADABLE", "RUN_LIMIT_DEFINITION_CONFLICT", "TASK_RUN_LIMIT_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_DEFINITION_CONFLICT", "SCHEDULE_NAME_OWNED_BY_DATA", "WORKER_HOST_NAME_INVALID", "REGISTRY_ID_RANGE_EXHAUSTED", "WORKER_PLACEMENT_NOT_ON_LINUX", "WORKER_ALLOWED_CPUS_UNREADABLE", "WORKER_TOO_FEW_CORES_FOR_OWN_CORE", "WORKER_CPU_TOPOLOGY_UNREADABLE", "WORKER_THREADS_UNLISTED", "WORKER_THREADS_ABOVE_MAXIMUM", "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED", "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "SESSION_URL_KEEPS_NO_SESSION_STATE", "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT", "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY", "DATABASE_TRANSACTION_CONFLICT", "DATABASE_TRANSACTION_ROLLED_BACK", "DATABASE_LOCK_WAIT_TIMED_OUT", "DATABASE_STATEMENT_TIMED_OUT", "DATABASE_SERVER_UNAVAILABLE", "DATABASE_STATEMENT_COMPLETION_UNKNOWN", "ID_RANGE_NOT_OPEN", "KEY_MOVED_DURING_CALL", "APP_DATABASE_UNREACHABLE"] as const),
   }),
   rerun_workflow_run: Object.freeze({
@@ -2537,47 +2537,77 @@ export type SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage =
   | SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld
   | SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox;
 
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend {
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch {
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun {
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind =
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch
-  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun;
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb =
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal
+  | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart;
 
 export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass {
   readonly kind: "in_class";
@@ -2598,7 +2628,7 @@ export interface SendTaskInCallerAnsHorsiesOutcomeWrittenCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage;
-  readonly kind: SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind;
+  readonly verb: SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem>;
 }
@@ -2627,47 +2657,77 @@ export type SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage =
   | SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorageSameDatabaseHeld
   | SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorageSeparateAppOutbox;
 
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend {
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch {
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun {
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind =
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch
-  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun;
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb =
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal
+  | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart;
 
 export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass {
   readonly kind: "in_class";
@@ -2688,7 +2748,7 @@ export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage;
-  readonly kind: SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind;
+  readonly verb: SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItem>;
 }
@@ -2696,6 +2756,7 @@ export interface SendTaskInCallerAnsHorsiesOutcomeDeferredCall {
 export interface SendTaskInCallerAnsHorsiesOutcomeDeferred {
   readonly kind: "deferred";
   readonly call: SendTaskInCallerAnsHorsiesOutcomeDeferredCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -2725,47 +2786,77 @@ export type SendTaskInCallerAnsQueuedCallStorage =
   | SendTaskInCallerAnsQueuedCallStorageSameDatabaseHeld
   | SendTaskInCallerAnsQueuedCallStorageSeparateAppOutbox;
 
-export interface SendTaskInCallerAnsQueuedCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SendTaskInCallerAnsQueuedCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SendTaskInCallerAnsQueuedCallKindTaskSend {
+export interface SendTaskInCallerAnsQueuedCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SendTaskInCallerAnsQueuedCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SendTaskInCallerAnsQueuedCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SendTaskInCallerAnsQueuedCallKindTaskSendBatch {
+export interface SendTaskInCallerAnsQueuedCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SendTaskInCallerAnsQueuedCallKindWorkflowRerun {
+export interface SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SendTaskInCallerAnsQueuedCallKind =
-  | SendTaskInCallerAnsQueuedCallKindWorkflowStart
-  | SendTaskInCallerAnsQueuedCallKindSignal
-  | SendTaskInCallerAnsQueuedCallKindTaskSend
-  | SendTaskInCallerAnsQueuedCallKindTaskRerun
-  | SendTaskInCallerAnsQueuedCallKindSignalOrStart
-  | SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch
-  | SendTaskInCallerAnsQueuedCallKindTaskSendBatch
-  | SendTaskInCallerAnsQueuedCallKindWorkflowRerun;
+export interface SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SendTaskInCallerAnsQueuedCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SendTaskInCallerAnsQueuedCallVerb =
+  | SendTaskInCallerAnsQueuedCallVerbTaskSend
+  | SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed
+  | SendTaskInCallerAnsQueuedCallVerbTaskSendBatch
+  | SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed
+  | SendTaskInCallerAnsQueuedCallVerbTaskRerun
+  | SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed
+  | SendTaskInCallerAnsQueuedCallVerbWorkflowStart
+  | SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed
+  | SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch
+  | SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed
+  | SendTaskInCallerAnsQueuedCallVerbWorkflowRerun
+  | SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed
+  | SendTaskInCallerAnsQueuedCallVerbSignal
+  | SendTaskInCallerAnsQueuedCallVerbSignalOrStart;
 
 export interface SendTaskInCallerAnsQueuedCallRunsItemInClass {
   readonly kind: "in_class";
@@ -2786,7 +2877,7 @@ export interface SendTaskInCallerAnsQueuedCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SendTaskInCallerAnsQueuedCallStorage;
-  readonly kind: SendTaskInCallerAnsQueuedCallKind;
+  readonly verb: SendTaskInCallerAnsQueuedCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SendTaskInCallerAnsQueuedCallRunsItem>;
 }
@@ -2794,6 +2885,7 @@ export interface SendTaskInCallerAnsQueuedCall {
 export interface SendTaskInCallerAnsQueued {
   readonly kind: "queued";
   readonly call: SendTaskInCallerAnsQueuedCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type SendTaskInCallerAns =
@@ -3003,47 +3095,77 @@ export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage =
   | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld
   | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox;
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend {
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch {
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun {
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind =
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch
-  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun;
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb =
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal
+  | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart;
 
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3064,7 +3186,7 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage;
-  readonly kind: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind;
+  readonly verb: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItem>;
 }
@@ -3093,47 +3215,77 @@ export type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage =
   | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorageSameDatabaseHeld
   | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorageSeparateAppOutbox;
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend {
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch {
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun {
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind =
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch
-  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun;
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb =
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal
+  | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart;
 
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3154,7 +3306,7 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage;
-  readonly kind: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind;
+  readonly verb: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItem>;
 }
@@ -3162,6 +3314,7 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall {
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeDeferred {
   readonly kind: "deferred";
   readonly call: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -3191,47 +3344,77 @@ export type SendTaskBatchInCallerAnsQueuedCallStorage =
   | SendTaskBatchInCallerAnsQueuedCallStorageSameDatabaseHeld
   | SendTaskBatchInCallerAnsQueuedCallStorageSeparateAppOutbox;
 
-export interface SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SendTaskBatchInCallerAnsQueuedCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SendTaskBatchInCallerAnsQueuedCallKindTaskSend {
+export interface SendTaskBatchInCallerAnsQueuedCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SendTaskBatchInCallerAnsQueuedCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch {
+export interface SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun {
+export interface SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SendTaskBatchInCallerAnsQueuedCallKind =
-  | SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart
-  | SendTaskBatchInCallerAnsQueuedCallKindSignal
-  | SendTaskBatchInCallerAnsQueuedCallKindTaskSend
-  | SendTaskBatchInCallerAnsQueuedCallKindTaskRerun
-  | SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart
-  | SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch
-  | SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch
-  | SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun;
+export interface SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SendTaskBatchInCallerAnsQueuedCallVerb =
+  | SendTaskBatchInCallerAnsQueuedCallVerbTaskSend
+  | SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed
+  | SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch
+  | SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed
+  | SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun
+  | SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed
+  | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart
+  | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed
+  | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch
+  | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed
+  | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun
+  | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed
+  | SendTaskBatchInCallerAnsQueuedCallVerbSignal
+  | SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart;
 
 export interface SendTaskBatchInCallerAnsQueuedCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3252,7 +3435,7 @@ export interface SendTaskBatchInCallerAnsQueuedCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SendTaskBatchInCallerAnsQueuedCallStorage;
-  readonly kind: SendTaskBatchInCallerAnsQueuedCallKind;
+  readonly verb: SendTaskBatchInCallerAnsQueuedCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SendTaskBatchInCallerAnsQueuedCallRunsItem>;
 }
@@ -3260,6 +3443,7 @@ export interface SendTaskBatchInCallerAnsQueuedCall {
 export interface SendTaskBatchInCallerAnsQueued {
   readonly kind: "queued";
   readonly call: SendTaskBatchInCallerAnsQueuedCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type SendTaskBatchInCallerAns =
@@ -3385,47 +3569,77 @@ export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage =
   | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld
   | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox;
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend {
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch {
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun {
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind =
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch
-  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun;
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb =
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal
+  | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart;
 
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3446,7 +3660,7 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage;
-  readonly kind: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind;
+  readonly verb: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItem>;
 }
@@ -3481,47 +3695,77 @@ export type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage =
   | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorageSameDatabaseHeld
   | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorageSeparateAppOutbox;
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend {
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch {
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun {
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind =
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch
-  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun;
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb =
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal
+  | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart;
 
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3542,7 +3786,7 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage;
-  readonly kind: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind;
+  readonly verb: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItem>;
 }
@@ -3551,6 +3795,7 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeDeferred {
   readonly kind: "deferred";
   readonly lineage: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredLineage;
   readonly call: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -3585,47 +3830,77 @@ export type RerunTaskRunInCallerAnsQueuedCallStorage =
   | RerunTaskRunInCallerAnsQueuedCallStorageSameDatabaseHeld
   | RerunTaskRunInCallerAnsQueuedCallStorageSeparateAppOutbox;
 
-export interface RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface RerunTaskRunInCallerAnsQueuedCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface RerunTaskRunInCallerAnsQueuedCallKindTaskSend {
+export interface RerunTaskRunInCallerAnsQueuedCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface RerunTaskRunInCallerAnsQueuedCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch {
+export interface RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun {
+export interface RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type RerunTaskRunInCallerAnsQueuedCallKind =
-  | RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart
-  | RerunTaskRunInCallerAnsQueuedCallKindSignal
-  | RerunTaskRunInCallerAnsQueuedCallKindTaskSend
-  | RerunTaskRunInCallerAnsQueuedCallKindTaskRerun
-  | RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart
-  | RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch
-  | RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch
-  | RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun;
+export interface RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type RerunTaskRunInCallerAnsQueuedCallVerb =
+  | RerunTaskRunInCallerAnsQueuedCallVerbTaskSend
+  | RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed
+  | RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch
+  | RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed
+  | RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun
+  | RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed
+  | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart
+  | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed
+  | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch
+  | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed
+  | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun
+  | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed
+  | RerunTaskRunInCallerAnsQueuedCallVerbSignal
+  | RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart;
 
 export interface RerunTaskRunInCallerAnsQueuedCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3646,7 +3921,7 @@ export interface RerunTaskRunInCallerAnsQueuedCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: RerunTaskRunInCallerAnsQueuedCallStorage;
-  readonly kind: RerunTaskRunInCallerAnsQueuedCallKind;
+  readonly verb: RerunTaskRunInCallerAnsQueuedCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<RerunTaskRunInCallerAnsQueuedCallRunsItem>;
 }
@@ -3655,6 +3930,7 @@ export interface RerunTaskRunInCallerAnsQueued {
   readonly kind: "queued";
   readonly lineage: RerunTaskRunInCallerAnsQueuedLineage;
   readonly call: RerunTaskRunInCallerAnsQueuedCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type RerunTaskRunInCallerAns =
@@ -3820,47 +4096,77 @@ export type StartWorkflowInCallerAnsSameDatabaseCallStorage =
   | StartWorkflowInCallerAnsSameDatabaseCallStorageSameDatabaseHeld
   | StartWorkflowInCallerAnsSameDatabaseCallStorageSeparateAppOutbox;
 
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend {
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch {
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun {
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type StartWorkflowInCallerAnsSameDatabaseCallKind =
-  | StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart
-  | StartWorkflowInCallerAnsSameDatabaseCallKindSignal
-  | StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend
-  | StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun
-  | StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart
-  | StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch
-  | StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch
-  | StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun;
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type StartWorkflowInCallerAnsSameDatabaseCallVerb =
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbSignal
+  | StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart;
 
 export interface StartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3881,7 +4187,7 @@ export interface StartWorkflowInCallerAnsSameDatabaseCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: StartWorkflowInCallerAnsSameDatabaseCallStorage;
-  readonly kind: StartWorkflowInCallerAnsSameDatabaseCallKind;
+  readonly verb: StartWorkflowInCallerAnsSameDatabaseCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<StartWorkflowInCallerAnsSameDatabaseCallRunsItem>;
 }
@@ -3889,6 +4195,7 @@ export interface StartWorkflowInCallerAnsSameDatabaseCall {
 export interface StartWorkflowInCallerAnsSameDatabase {
   readonly kind: "same_database";
   readonly call: StartWorkflowInCallerAnsSameDatabaseCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -3909,47 +4216,77 @@ export type StartWorkflowInCallerAnsAppOutboxCallStorage =
   | StartWorkflowInCallerAnsAppOutboxCallStorageSameDatabaseHeld
   | StartWorkflowInCallerAnsAppOutboxCallStorageSeparateAppOutbox;
 
-export interface StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface StartWorkflowInCallerAnsAppOutboxCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface StartWorkflowInCallerAnsAppOutboxCallKindTaskSend {
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch {
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun {
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type StartWorkflowInCallerAnsAppOutboxCallKind =
-  | StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart
-  | StartWorkflowInCallerAnsAppOutboxCallKindSignal
-  | StartWorkflowInCallerAnsAppOutboxCallKindTaskSend
-  | StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun
-  | StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart
-  | StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch
-  | StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch
-  | StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun;
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type StartWorkflowInCallerAnsAppOutboxCallVerb =
+  | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend
+  | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed
+  | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch
+  | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed
+  | StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun
+  | StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed
+  | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart
+  | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed
+  | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch
+  | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed
+  | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun
+  | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed
+  | StartWorkflowInCallerAnsAppOutboxCallVerbSignal
+  | StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart;
 
 export interface StartWorkflowInCallerAnsAppOutboxCallRunsItemInClass {
   readonly kind: "in_class";
@@ -3970,7 +4307,7 @@ export interface StartWorkflowInCallerAnsAppOutboxCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: StartWorkflowInCallerAnsAppOutboxCallStorage;
-  readonly kind: StartWorkflowInCallerAnsAppOutboxCallKind;
+  readonly verb: StartWorkflowInCallerAnsAppOutboxCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<StartWorkflowInCallerAnsAppOutboxCallRunsItem>;
 }
@@ -3978,6 +4315,7 @@ export interface StartWorkflowInCallerAnsAppOutboxCall {
 export interface StartWorkflowInCallerAnsAppOutbox {
   readonly kind: "app_outbox";
   readonly call: StartWorkflowInCallerAnsAppOutboxCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type StartWorkflowInCallerAns =
@@ -4143,47 +4481,77 @@ export type StartWorkflowBatchInCallerAnsSameDatabaseCallStorage =
   | StartWorkflowBatchInCallerAnsSameDatabaseCallStorageSameDatabaseHeld
   | StartWorkflowBatchInCallerAnsSameDatabaseCallStorageSeparateAppOutbox;
 
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend {
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch {
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun {
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type StartWorkflowBatchInCallerAnsSameDatabaseCallKind =
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch
-  | StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun;
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type StartWorkflowBatchInCallerAnsSameDatabaseCallVerb =
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal
+  | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart;
 
 export interface StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4204,7 +4572,7 @@ export interface StartWorkflowBatchInCallerAnsSameDatabaseCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: StartWorkflowBatchInCallerAnsSameDatabaseCallStorage;
-  readonly kind: StartWorkflowBatchInCallerAnsSameDatabaseCallKind;
+  readonly verb: StartWorkflowBatchInCallerAnsSameDatabaseCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItem>;
 }
@@ -4212,6 +4580,7 @@ export interface StartWorkflowBatchInCallerAnsSameDatabaseCall {
 export interface StartWorkflowBatchInCallerAnsSameDatabase {
   readonly kind: "same_database";
   readonly call: StartWorkflowBatchInCallerAnsSameDatabaseCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -4232,47 +4601,77 @@ export type StartWorkflowBatchInCallerAnsAppOutboxCallStorage =
   | StartWorkflowBatchInCallerAnsAppOutboxCallStorageSameDatabaseHeld
   | StartWorkflowBatchInCallerAnsAppOutboxCallStorageSeparateAppOutbox;
 
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend {
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch {
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun {
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type StartWorkflowBatchInCallerAnsAppOutboxCallKind =
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch
-  | StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun;
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type StartWorkflowBatchInCallerAnsAppOutboxCallVerb =
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal
+  | StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart;
 
 export interface StartWorkflowBatchInCallerAnsAppOutboxCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4293,7 +4692,7 @@ export interface StartWorkflowBatchInCallerAnsAppOutboxCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: StartWorkflowBatchInCallerAnsAppOutboxCallStorage;
-  readonly kind: StartWorkflowBatchInCallerAnsAppOutboxCallKind;
+  readonly verb: StartWorkflowBatchInCallerAnsAppOutboxCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<StartWorkflowBatchInCallerAnsAppOutboxCallRunsItem>;
 }
@@ -4301,6 +4700,7 @@ export interface StartWorkflowBatchInCallerAnsAppOutboxCall {
 export interface StartWorkflowBatchInCallerAnsAppOutbox {
   readonly kind: "app_outbox";
   readonly call: StartWorkflowBatchInCallerAnsAppOutboxCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type StartWorkflowBatchInCallerAns =
@@ -4401,47 +4801,77 @@ export type RerunWorkflowRunInCallerAnsWrittenCallStorage =
   | RerunWorkflowRunInCallerAnsWrittenCallStorageSameDatabaseHeld
   | RerunWorkflowRunInCallerAnsWrittenCallStorageSeparateAppOutbox;
 
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend {
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch {
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun {
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type RerunWorkflowRunInCallerAnsWrittenCallKind =
-  | RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart
-  | RerunWorkflowRunInCallerAnsWrittenCallKindSignal
-  | RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend
-  | RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun
-  | RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart
-  | RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch
-  | RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch
-  | RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun;
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type RerunWorkflowRunInCallerAnsWrittenCallVerb =
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbSignal
+  | RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart;
 
 export interface RerunWorkflowRunInCallerAnsWrittenCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4462,7 +4892,7 @@ export interface RerunWorkflowRunInCallerAnsWrittenCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: RerunWorkflowRunInCallerAnsWrittenCallStorage;
-  readonly kind: RerunWorkflowRunInCallerAnsWrittenCallKind;
+  readonly verb: RerunWorkflowRunInCallerAnsWrittenCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<RerunWorkflowRunInCallerAnsWrittenCallRunsItem>;
 }
@@ -4494,47 +4924,77 @@ export type RerunWorkflowRunInCallerAnsHeldCallStorage =
   | RerunWorkflowRunInCallerAnsHeldCallStorageSameDatabaseHeld
   | RerunWorkflowRunInCallerAnsHeldCallStorageSeparateAppOutbox;
 
-export interface RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface RerunWorkflowRunInCallerAnsHeldCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface RerunWorkflowRunInCallerAnsHeldCallKindTaskSend {
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch {
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun {
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type RerunWorkflowRunInCallerAnsHeldCallKind =
-  | RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart
-  | RerunWorkflowRunInCallerAnsHeldCallKindSignal
-  | RerunWorkflowRunInCallerAnsHeldCallKindTaskSend
-  | RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun
-  | RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart
-  | RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch
-  | RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch
-  | RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun;
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type RerunWorkflowRunInCallerAnsHeldCallVerb =
+  | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend
+  | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed
+  | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch
+  | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed
+  | RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun
+  | RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed
+  | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart
+  | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed
+  | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch
+  | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed
+  | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun
+  | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed
+  | RerunWorkflowRunInCallerAnsHeldCallVerbSignal
+  | RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart;
 
 export interface RerunWorkflowRunInCallerAnsHeldCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4555,7 +5015,7 @@ export interface RerunWorkflowRunInCallerAnsHeldCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: RerunWorkflowRunInCallerAnsHeldCallStorage;
-  readonly kind: RerunWorkflowRunInCallerAnsHeldCallKind;
+  readonly verb: RerunWorkflowRunInCallerAnsHeldCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<RerunWorkflowRunInCallerAnsHeldCallRunsItem>;
 }
@@ -4563,6 +5023,7 @@ export interface RerunWorkflowRunInCallerAnsHeldCall {
 export interface RerunWorkflowRunInCallerAnsHeld {
   readonly kind: "held";
   readonly call: RerunWorkflowRunInCallerAnsHeldCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -4583,47 +5044,77 @@ export type RerunWorkflowRunInCallerAnsDeferredCallStorage =
   | RerunWorkflowRunInCallerAnsDeferredCallStorageSameDatabaseHeld
   | RerunWorkflowRunInCallerAnsDeferredCallStorageSeparateAppOutbox;
 
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend {
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch {
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun {
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type RerunWorkflowRunInCallerAnsDeferredCallKind =
-  | RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart
-  | RerunWorkflowRunInCallerAnsDeferredCallKindSignal
-  | RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend
-  | RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun
-  | RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart
-  | RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch
-  | RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch
-  | RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun;
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type RerunWorkflowRunInCallerAnsDeferredCallVerb =
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbSignal
+  | RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart;
 
 export interface RerunWorkflowRunInCallerAnsDeferredCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4644,7 +5135,7 @@ export interface RerunWorkflowRunInCallerAnsDeferredCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: RerunWorkflowRunInCallerAnsDeferredCallStorage;
-  readonly kind: RerunWorkflowRunInCallerAnsDeferredCallKind;
+  readonly verb: RerunWorkflowRunInCallerAnsDeferredCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<RerunWorkflowRunInCallerAnsDeferredCallRunsItem>;
 }
@@ -4652,6 +5143,7 @@ export interface RerunWorkflowRunInCallerAnsDeferredCall {
 export interface RerunWorkflowRunInCallerAnsDeferred {
   readonly kind: "deferred";
   readonly call: RerunWorkflowRunInCallerAnsDeferredCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type RerunWorkflowRunInCallerAns =
@@ -4708,47 +5200,77 @@ export type SignalWorkflowInCallerAnsHeldCallStorage =
   | SignalWorkflowInCallerAnsHeldCallStorageSameDatabaseHeld
   | SignalWorkflowInCallerAnsHeldCallStorageSeparateAppOutbox;
 
-export interface SignalWorkflowInCallerAnsHeldCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SignalWorkflowInCallerAnsHeldCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SignalWorkflowInCallerAnsHeldCallKindTaskSend {
+export interface SignalWorkflowInCallerAnsHeldCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SignalWorkflowInCallerAnsHeldCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SignalWorkflowInCallerAnsHeldCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch {
+export interface SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun {
+export interface SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SignalWorkflowInCallerAnsHeldCallKind =
-  | SignalWorkflowInCallerAnsHeldCallKindWorkflowStart
-  | SignalWorkflowInCallerAnsHeldCallKindSignal
-  | SignalWorkflowInCallerAnsHeldCallKindTaskSend
-  | SignalWorkflowInCallerAnsHeldCallKindTaskRerun
-  | SignalWorkflowInCallerAnsHeldCallKindSignalOrStart
-  | SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch
-  | SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch
-  | SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun;
+export interface SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SignalWorkflowInCallerAnsHeldCallVerb =
+  | SignalWorkflowInCallerAnsHeldCallVerbTaskSend
+  | SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed
+  | SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch
+  | SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed
+  | SignalWorkflowInCallerAnsHeldCallVerbTaskRerun
+  | SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed
+  | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart
+  | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed
+  | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch
+  | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed
+  | SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun
+  | SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed
+  | SignalWorkflowInCallerAnsHeldCallVerbSignal
+  | SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart;
 
 export interface SignalWorkflowInCallerAnsHeldCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4769,7 +5291,7 @@ export interface SignalWorkflowInCallerAnsHeldCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SignalWorkflowInCallerAnsHeldCallStorage;
-  readonly kind: SignalWorkflowInCallerAnsHeldCallKind;
+  readonly verb: SignalWorkflowInCallerAnsHeldCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SignalWorkflowInCallerAnsHeldCallRunsItem>;
 }
@@ -4797,47 +5319,77 @@ export type SignalWorkflowInCallerAnsOutboxedCallStorage =
   | SignalWorkflowInCallerAnsOutboxedCallStorageSameDatabaseHeld
   | SignalWorkflowInCallerAnsOutboxedCallStorageSeparateAppOutbox;
 
-export interface SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SignalWorkflowInCallerAnsOutboxedCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SignalWorkflowInCallerAnsOutboxedCallKindTaskSend {
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch {
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun {
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SignalWorkflowInCallerAnsOutboxedCallKind =
-  | SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart
-  | SignalWorkflowInCallerAnsOutboxedCallKindSignal
-  | SignalWorkflowInCallerAnsOutboxedCallKindTaskSend
-  | SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun
-  | SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart
-  | SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch
-  | SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch
-  | SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun;
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SignalWorkflowInCallerAnsOutboxedCallVerb =
+  | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend
+  | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed
+  | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch
+  | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed
+  | SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun
+  | SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed
+  | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart
+  | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed
+  | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch
+  | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed
+  | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun
+  | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed
+  | SignalWorkflowInCallerAnsOutboxedCallVerbSignal
+  | SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart;
 
 export interface SignalWorkflowInCallerAnsOutboxedCallRunsItemInClass {
   readonly kind: "in_class";
@@ -4858,7 +5410,7 @@ export interface SignalWorkflowInCallerAnsOutboxedCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SignalWorkflowInCallerAnsOutboxedCallStorage;
-  readonly kind: SignalWorkflowInCallerAnsOutboxedCallKind;
+  readonly verb: SignalWorkflowInCallerAnsOutboxedCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SignalWorkflowInCallerAnsOutboxedCallRunsItem>;
 }
@@ -5039,47 +5591,77 @@ export type SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage =
   | SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorageSameDatabaseHeld
   | SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorageSeparateAppOutbox;
 
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend {
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch {
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun {
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind =
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch
-  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun;
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb =
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal
+  | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart;
 
 export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass {
   readonly kind: "in_class";
@@ -5100,7 +5682,7 @@ export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage;
-  readonly kind: SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind;
+  readonly verb: SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItem>;
 }
@@ -5108,6 +5690,7 @@ export interface SignalOrStartWorkflowInCallerAnsSameDatabaseCall {
 export interface SignalOrStartWorkflowInCallerAnsSameDatabase {
   readonly kind: "same_database";
   readonly call: SignalOrStartWorkflowInCallerAnsSameDatabaseCall;
+  readonly runs: ReadonlyArray<string>;
   readonly callerTransactionXid: bigint;
 }
 
@@ -5128,47 +5711,77 @@ export type SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage =
   | SignalOrStartWorkflowInCallerAnsAppOutboxCallStorageSameDatabaseHeld
   | SignalOrStartWorkflowInCallerAnsAppOutboxCallStorageSeparateAppOutbox;
 
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart {
-  readonly kind: "workflow_start";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal {
-  readonly kind: "signal";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend {
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend {
   readonly kind: "task_send";
 }
 
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun {
-  readonly kind: "task_rerun";
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed {
+  readonly kind: "task_send_keyed";
 }
 
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart {
-  readonly kind: "signal_or_start";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch {
-  readonly kind: "workflow_start_batch";
-}
-
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch {
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch {
   readonly kind: "task_send_batch";
 }
 
-export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun {
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed {
+  readonly kind: "task_send_batch_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun {
+  readonly kind: "task_rerun";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed {
+  readonly kind: "task_rerun_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart {
+  readonly kind: "workflow_start";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed {
+  readonly kind: "workflow_start_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch {
+  readonly kind: "workflow_start_batch";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed {
+  readonly kind: "workflow_start_batch_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun {
   readonly kind: "workflow_rerun";
 }
 
-export type SignalOrStartWorkflowInCallerAnsAppOutboxCallKind =
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch
-  | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun;
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed {
+  readonly kind: "workflow_rerun_keyed";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal {
+  readonly kind: "signal";
+}
+
+export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart {
+  readonly kind: "signal_or_start";
+}
+
+export type SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb =
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal
+  | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart;
 
 export interface SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItemInClass {
   readonly kind: "in_class";
@@ -5189,7 +5802,7 @@ export interface SignalOrStartWorkflowInCallerAnsAppOutboxCall {
   readonly text: string;
   readonly appDatabase: string;
   readonly storage: SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage;
-  readonly kind: SignalOrStartWorkflowInCallerAnsAppOutboxCallKind;
+  readonly verb: SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb;
   readonly commandId: string;
   readonly runs: ReadonlyArray<SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItem>;
 }
@@ -5197,6 +5810,7 @@ export interface SignalOrStartWorkflowInCallerAnsAppOutboxCall {
 export interface SignalOrStartWorkflowInCallerAnsAppOutbox {
   readonly kind: "app_outbox";
   readonly call: SignalOrStartWorkflowInCallerAnsAppOutboxCall;
+  readonly runs: ReadonlyArray<string>;
 }
 
 export type SignalOrStartWorkflowInCallerAns =
@@ -15990,77 +16604,125 @@ function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: WireJson | 
   }
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend");
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun");
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch");
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun");
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKind(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind {
-  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind.kind");
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal(obj, dec);
     case "task_send":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(obj, dec);
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(obj, dec);
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(obj, dec);
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb`);
   }
 }
 
@@ -16142,12 +16804,12 @@ function decSendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw: WireJson | undefin
   const rawStorage = obj["storage"];
   const fStorage = decSendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSendTaskInCallerAnsHorsiesOutcomeWrittenCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.command_id");
@@ -16167,7 +16829,7 @@ function decSendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw: WireJson | undefin
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -16239,77 +16901,125 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage(raw: WireJson |
   }
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend");
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun");
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch");
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun {
-  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun");
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKind(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind {
-  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind.kind");
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart {
+  dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal(obj, dec);
     case "task_send":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(obj, dec);
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(obj, dec);
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(obj, dec);
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb`);
   }
 }
 
@@ -16391,12 +17101,12 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferredCall(raw: WireJson | undefi
   const rawStorage = obj["storage"];
   const fStorage = decSendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSendTaskInCallerAnsHorsiesOutcomeDeferredCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.command_id");
@@ -16416,7 +17126,7 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferredCall(raw: WireJson | undefi
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -16432,6 +17142,13 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferred(raw: WireJson | undefined,
   const rawCall = obj["call"];
   const fCall = decSendTaskInCallerAnsHorsiesOutcomeDeferredCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "SendTaskInCallerAnsHorsiesOutcomeDeferred.runs").map((item0) => dec.expectUuid(item0, "SendTaskInCallerAnsHorsiesOutcomeDeferred.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid");
   }
@@ -16442,6 +17159,7 @@ function decSendTaskInCallerAnsHorsiesOutcomeDeferred(raw: WireJson | undefined,
   return {
     kind: "deferred",
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -16510,77 +17228,125 @@ function decSendTaskInCallerAnsQueuedCallStorage(raw: WireJson | undefined, dec:
   }
 }
 
-function decSendTaskInCallerAnsQueuedCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindWorkflowStart {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSendTaskInCallerAnsQueuedCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindSignal {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSendTaskInCallerAnsQueuedCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindTaskSend {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindTaskSend");
+function decSendTaskInCallerAnsQueuedCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbTaskSend {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSendTaskInCallerAnsQueuedCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindTaskRerun {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindTaskRerun");
+function decSendTaskInCallerAnsQueuedCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSendTaskInCallerAnsQueuedCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindSignalOrStart {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSendTaskInCallerAnsQueuedCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSendTaskInCallerAnsQueuedCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindTaskSendBatch {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindTaskSendBatch");
+function decSendTaskInCallerAnsQueuedCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSendTaskInCallerAnsQueuedCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKindWorkflowRerun {
-  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKindWorkflowRerun");
+function decSendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbTaskRerun {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbWorkflowStart {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSendTaskInCallerAnsQueuedCallKind(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallKind {
-  const obj = dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsQueuedCallKind.kind");
+function decSendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbSignal {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerbSignalOrStart {
+  dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSendTaskInCallerAnsQueuedCallVerb(raw: WireJson | undefined, dec: WireDecoder): SendTaskInCallerAnsQueuedCallVerb {
+  const obj = dec.expectObject(raw, "SendTaskInCallerAnsQueuedCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskInCallerAnsQueuedCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSendTaskInCallerAnsQueuedCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSendTaskInCallerAnsQueuedCallKindSignal(obj, dec);
     case "task_send":
-      return decSendTaskInCallerAnsQueuedCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSendTaskInCallerAnsQueuedCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSendTaskInCallerAnsQueuedCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSendTaskInCallerAnsQueuedCallKindWorkflowStartBatch(obj, dec);
+      return decSendTaskInCallerAnsQueuedCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSendTaskInCallerAnsQueuedCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSendTaskInCallerAnsQueuedCallKindTaskSendBatch(obj, dec);
+      return decSendTaskInCallerAnsQueuedCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSendTaskInCallerAnsQueuedCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSendTaskInCallerAnsQueuedCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSendTaskInCallerAnsQueuedCallKindWorkflowRerun(obj, dec);
+      return decSendTaskInCallerAnsQueuedCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSendTaskInCallerAnsQueuedCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSendTaskInCallerAnsQueuedCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsQueuedCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskInCallerAnsQueuedCallVerb`);
   }
 }
 
@@ -16662,12 +17428,12 @@ function decSendTaskInCallerAnsQueuedCall(raw: WireJson | undefined, dec: WireDe
   const rawStorage = obj["storage"];
   const fStorage = decSendTaskInCallerAnsQueuedCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SendTaskInCallerAnsQueuedCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsQueuedCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSendTaskInCallerAnsQueuedCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSendTaskInCallerAnsQueuedCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SendTaskInCallerAnsQueuedCall.command_id");
@@ -16687,7 +17453,7 @@ function decSendTaskInCallerAnsQueuedCall(raw: WireJson | undefined, dec: WireDe
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -16703,9 +17469,17 @@ function decSendTaskInCallerAnsQueued(raw: WireJson | undefined, dec: WireDecode
   const rawCall = obj["call"];
   const fCall = decSendTaskInCallerAnsQueuedCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member SendTaskInCallerAnsQueued.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "SendTaskInCallerAnsQueued.runs").map((item0) => dec.expectUuid(item0, "SendTaskInCallerAnsQueued.runs"));
+
   return {
     kind: "queued",
     call: fCall,
+    runs: fRuns,
   };
 }
 
@@ -17185,77 +17959,125 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: WireJs
   }
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind {
-  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind.kind");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal(obj, dec);
     case "task_send":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(obj, dec);
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(obj, dec);
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(obj, dec);
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb`);
   }
 }
 
@@ -17337,12 +18159,12 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall(raw: WireJson | un
   const rawStorage = obj["storage"];
   const fStorage = decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.command_id");
@@ -17362,7 +18184,7 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall(raw: WireJson | un
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -17434,77 +18256,125 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage(raw: WireJ
   }
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind {
-  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind.kind");
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal(obj, dec);
     case "task_send":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(obj, dec);
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(obj, dec);
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(obj, dec);
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb`);
   }
 }
 
@@ -17586,12 +18456,12 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall(raw: WireJson | u
   const rawStorage = obj["storage"];
   const fStorage = decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.command_id");
@@ -17611,7 +18481,7 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall(raw: WireJson | u
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -17627,6 +18497,13 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferred(raw: WireJson | undef
   const rawCall = obj["call"];
   const fCall = decSendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.runs").map((item0) => dec.expectUuid(item0, "SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid");
   }
@@ -17637,6 +18514,7 @@ function decSendTaskBatchInCallerAnsHorsiesOutcomeDeferred(raw: WireJson | undef
   return {
     kind: "deferred",
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -17705,77 +18583,125 @@ function decSendTaskBatchInCallerAnsQueuedCallStorage(raw: WireJson | undefined,
   }
 }
 
-function decSendTaskBatchInCallerAnsQueuedCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSendTaskBatchInCallerAnsQueuedCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindSignal {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSendTaskBatchInCallerAnsQueuedCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindTaskSend {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindTaskSend");
+function decSendTaskBatchInCallerAnsQueuedCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbTaskSend {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSendTaskBatchInCallerAnsQueuedCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindTaskRerun {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindTaskRerun");
+function decSendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSendTaskBatchInCallerAnsQueuedCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch");
+function decSendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun {
-  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun");
+function decSendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSendTaskBatchInCallerAnsQueuedCallKind(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallKind {
-  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsQueuedCallKind.kind");
+function decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbSignal {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart {
+  dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSendTaskBatchInCallerAnsQueuedCallVerb(raw: WireJson | undefined, dec: WireDecoder): SendTaskBatchInCallerAnsQueuedCallVerb {
+  const obj = dec.expectObject(raw, "SendTaskBatchInCallerAnsQueuedCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SendTaskBatchInCallerAnsQueuedCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSendTaskBatchInCallerAnsQueuedCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSendTaskBatchInCallerAnsQueuedCallKindSignal(obj, dec);
     case "task_send":
-      return decSendTaskBatchInCallerAnsQueuedCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSendTaskBatchInCallerAnsQueuedCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSendTaskBatchInCallerAnsQueuedCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch(obj, dec);
+      return decSendTaskBatchInCallerAnsQueuedCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch(obj, dec);
+      return decSendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun(obj, dec);
+      return decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsQueuedCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SendTaskBatchInCallerAnsQueuedCallVerb`);
   }
 }
 
@@ -17857,12 +18783,12 @@ function decSendTaskBatchInCallerAnsQueuedCall(raw: WireJson | undefined, dec: W
   const rawStorage = obj["storage"];
   const fStorage = decSendTaskBatchInCallerAnsQueuedCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsQueuedCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsQueuedCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSendTaskBatchInCallerAnsQueuedCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSendTaskBatchInCallerAnsQueuedCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SendTaskBatchInCallerAnsQueuedCall.command_id");
@@ -17882,7 +18808,7 @@ function decSendTaskBatchInCallerAnsQueuedCall(raw: WireJson | undefined, dec: W
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -17898,9 +18824,17 @@ function decSendTaskBatchInCallerAnsQueued(raw: WireJson | undefined, dec: WireD
   const rawCall = obj["call"];
   const fCall = decSendTaskBatchInCallerAnsQueuedCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member SendTaskBatchInCallerAnsQueued.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "SendTaskBatchInCallerAnsQueued.runs").map((item0) => dec.expectUuid(item0, "SendTaskBatchInCallerAnsQueued.runs"));
+
   return {
     kind: "queued",
     call: fCall,
+    runs: fRuns,
   };
 }
 
@@ -18237,77 +19171,125 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: WireJso
   }
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind {
-  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind.kind");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal(obj, dec);
     case "task_send":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(obj, dec);
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(obj, dec);
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(obj, dec);
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb`);
   }
 }
 
@@ -18389,12 +19371,12 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall(raw: WireJson | und
   const rawStorage = obj["storage"];
   const fStorage = decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.command_id");
@@ -18414,7 +19396,7 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall(raw: WireJson | und
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -18517,77 +19499,125 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage(raw: WireJs
   }
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind {
-  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind.kind");
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal(obj, dec);
     case "task_send":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(obj, dec);
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(obj, dec);
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(obj, dec);
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb`);
   }
 }
 
@@ -18669,12 +19699,12 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall(raw: WireJson | un
   const rawStorage = obj["storage"];
   const fStorage = decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.command_id");
@@ -18694,7 +19724,7 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall(raw: WireJson | un
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -18717,6 +19747,13 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferred(raw: WireJson | undefi
   const rawCall = obj["call"];
   const fCall = decRerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs").map((item0) => dec.expectUuid(item0, "RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid");
   }
@@ -18728,6 +19765,7 @@ function decRerunTaskRunInCallerAnsHorsiesOutcomeDeferred(raw: WireJson | undefi
     kind: "deferred",
     lineage: fLineage,
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -18819,77 +19857,125 @@ function decRerunTaskRunInCallerAnsQueuedCallStorage(raw: WireJson | undefined, 
   }
 }
 
-function decRerunTaskRunInCallerAnsQueuedCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decRerunTaskRunInCallerAnsQueuedCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindSignal {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decRerunTaskRunInCallerAnsQueuedCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindTaskSend {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindTaskSend");
+function decRerunTaskRunInCallerAnsQueuedCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbTaskSend {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decRerunTaskRunInCallerAnsQueuedCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindTaskRerun {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindTaskRerun");
+function decRerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decRerunTaskRunInCallerAnsQueuedCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decRerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decRerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch");
+function decRerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decRerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun {
-  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun");
+function decRerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decRerunTaskRunInCallerAnsQueuedCallKind(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallKind {
-  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsQueuedCallKind.kind");
+function decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbSignal {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart {
+  dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decRerunTaskRunInCallerAnsQueuedCallVerb(raw: WireJson | undefined, dec: WireDecoder): RerunTaskRunInCallerAnsQueuedCallVerb {
+  const obj = dec.expectObject(raw, "RerunTaskRunInCallerAnsQueuedCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "RerunTaskRunInCallerAnsQueuedCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decRerunTaskRunInCallerAnsQueuedCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decRerunTaskRunInCallerAnsQueuedCallKindSignal(obj, dec);
     case "task_send":
-      return decRerunTaskRunInCallerAnsQueuedCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decRerunTaskRunInCallerAnsQueuedCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decRerunTaskRunInCallerAnsQueuedCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decRerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch(obj, dec);
+      return decRerunTaskRunInCallerAnsQueuedCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decRerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch(obj, dec);
+      return decRerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decRerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun(obj, dec);
+      return decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decRerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsQueuedCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunTaskRunInCallerAnsQueuedCallVerb`);
   }
 }
 
@@ -18971,12 +20057,12 @@ function decRerunTaskRunInCallerAnsQueuedCall(raw: WireJson | undefined, dec: Wi
   const rawStorage = obj["storage"];
   const fStorage = decRerunTaskRunInCallerAnsQueuedCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsQueuedCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsQueuedCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decRerunTaskRunInCallerAnsQueuedCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decRerunTaskRunInCallerAnsQueuedCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member RerunTaskRunInCallerAnsQueuedCall.command_id");
@@ -18996,7 +20082,7 @@ function decRerunTaskRunInCallerAnsQueuedCall(raw: WireJson | undefined, dec: Wi
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -19019,10 +20105,18 @@ function decRerunTaskRunInCallerAnsQueued(raw: WireJson | undefined, dec: WireDe
   const rawCall = obj["call"];
   const fCall = decRerunTaskRunInCallerAnsQueuedCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member RerunTaskRunInCallerAnsQueued.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "RerunTaskRunInCallerAnsQueued.runs").map((item0) => dec.expectUuid(item0, "RerunTaskRunInCallerAnsQueued.runs"));
+
   return {
     kind: "queued",
     lineage: fLineage,
     call: fCall,
+    runs: fRuns,
   };
 }
 
@@ -19318,77 +20412,125 @@ function decStartWorkflowInCallerAnsSameDatabaseCallStorage(raw: WireJson | unde
   }
 }
 
-function decStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decStartWorkflowInCallerAnsSameDatabaseCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindSignal {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend");
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun");
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch");
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun");
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decStartWorkflowInCallerAnsSameDatabaseCallKind(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallKind {
-  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsSameDatabaseCallKind.kind");
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbSignal {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decStartWorkflowInCallerAnsSameDatabaseCallVerb(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsSameDatabaseCallVerb {
+  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsSameDatabaseCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsSameDatabaseCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindSignal(obj, dec);
     case "task_send":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(obj, dec);
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(obj, dec);
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(obj, dec);
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsSameDatabaseCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsSameDatabaseCallVerb`);
   }
 }
 
@@ -19470,12 +20612,12 @@ function decStartWorkflowInCallerAnsSameDatabaseCall(raw: WireJson | undefined, 
   const rawStorage = obj["storage"];
   const fStorage = decStartWorkflowInCallerAnsSameDatabaseCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member StartWorkflowInCallerAnsSameDatabaseCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member StartWorkflowInCallerAnsSameDatabaseCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decStartWorkflowInCallerAnsSameDatabaseCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decStartWorkflowInCallerAnsSameDatabaseCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member StartWorkflowInCallerAnsSameDatabaseCall.command_id");
@@ -19495,7 +20637,7 @@ function decStartWorkflowInCallerAnsSameDatabaseCall(raw: WireJson | undefined, 
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -19511,6 +20653,13 @@ function decStartWorkflowInCallerAnsSameDatabase(raw: WireJson | undefined, dec:
   const rawCall = obj["call"];
   const fCall = decStartWorkflowInCallerAnsSameDatabaseCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member StartWorkflowInCallerAnsSameDatabase.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "StartWorkflowInCallerAnsSameDatabase.runs").map((item0) => dec.expectUuid(item0, "StartWorkflowInCallerAnsSameDatabase.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member StartWorkflowInCallerAnsSameDatabase.caller_transaction_xid");
   }
@@ -19521,6 +20670,7 @@ function decStartWorkflowInCallerAnsSameDatabase(raw: WireJson | undefined, dec:
   return {
     kind: "same_database",
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -19559,77 +20709,125 @@ function decStartWorkflowInCallerAnsAppOutboxCallStorage(raw: WireJson | undefin
   }
 }
 
-function decStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decStartWorkflowInCallerAnsAppOutboxCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindSignal {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decStartWorkflowInCallerAnsAppOutboxCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindTaskSend {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindTaskSend");
+function decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun");
+function decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch");
+function decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun {
-  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun");
+function decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decStartWorkflowInCallerAnsAppOutboxCallKind(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallKind {
-  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsAppOutboxCallKind.kind");
+function decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbSignal {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart {
+  dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decStartWorkflowInCallerAnsAppOutboxCallVerb(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowInCallerAnsAppOutboxCallVerb {
+  const obj = dec.expectObject(raw, "StartWorkflowInCallerAnsAppOutboxCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowInCallerAnsAppOutboxCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindSignal(obj, dec);
     case "task_send":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(obj, dec);
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(obj, dec);
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(obj, dec);
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsAppOutboxCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowInCallerAnsAppOutboxCallVerb`);
   }
 }
 
@@ -19711,12 +20909,12 @@ function decStartWorkflowInCallerAnsAppOutboxCall(raw: WireJson | undefined, dec
   const rawStorage = obj["storage"];
   const fStorage = decStartWorkflowInCallerAnsAppOutboxCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member StartWorkflowInCallerAnsAppOutboxCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member StartWorkflowInCallerAnsAppOutboxCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decStartWorkflowInCallerAnsAppOutboxCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decStartWorkflowInCallerAnsAppOutboxCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member StartWorkflowInCallerAnsAppOutboxCall.command_id");
@@ -19736,7 +20934,7 @@ function decStartWorkflowInCallerAnsAppOutboxCall(raw: WireJson | undefined, dec
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -19752,9 +20950,17 @@ function decStartWorkflowInCallerAnsAppOutbox(raw: WireJson | undefined, dec: Wi
   const rawCall = obj["call"];
   const fCall = decStartWorkflowInCallerAnsAppOutboxCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member StartWorkflowInCallerAnsAppOutbox.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "StartWorkflowInCallerAnsAppOutbox.runs").map((item0) => dec.expectUuid(item0, "StartWorkflowInCallerAnsAppOutbox.runs"));
+
   return {
     kind: "app_outbox",
     call: fCall,
+    runs: fRuns,
   };
 }
 
@@ -20050,77 +21256,125 @@ function decStartWorkflowBatchInCallerAnsSameDatabaseCallStorage(raw: WireJson |
   }
 }
 
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend");
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun");
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch");
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun");
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decStartWorkflowBatchInCallerAnsSameDatabaseCallKind(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallKind {
-  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsSameDatabaseCallKind.kind");
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decStartWorkflowBatchInCallerAnsSameDatabaseCallVerb(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsSameDatabaseCallVerb {
+  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsSameDatabaseCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsSameDatabaseCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal(obj, dec);
     case "task_send":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch(obj, dec);
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch(obj, dec);
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decStartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun(obj, dec);
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decStartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsSameDatabaseCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsSameDatabaseCallVerb`);
   }
 }
 
@@ -20202,12 +21456,12 @@ function decStartWorkflowBatchInCallerAnsSameDatabaseCall(raw: WireJson | undefi
   const rawStorage = obj["storage"];
   const fStorage = decStartWorkflowBatchInCallerAnsSameDatabaseCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decStartWorkflowBatchInCallerAnsSameDatabaseCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decStartWorkflowBatchInCallerAnsSameDatabaseCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.command_id");
@@ -20227,7 +21481,7 @@ function decStartWorkflowBatchInCallerAnsSameDatabaseCall(raw: WireJson | undefi
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -20243,6 +21497,13 @@ function decStartWorkflowBatchInCallerAnsSameDatabase(raw: WireJson | undefined,
   const rawCall = obj["call"];
   const fCall = decStartWorkflowBatchInCallerAnsSameDatabaseCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsSameDatabase.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "StartWorkflowBatchInCallerAnsSameDatabase.runs").map((item0) => dec.expectUuid(item0, "StartWorkflowBatchInCallerAnsSameDatabase.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsSameDatabase.caller_transaction_xid");
   }
@@ -20253,6 +21514,7 @@ function decStartWorkflowBatchInCallerAnsSameDatabase(raw: WireJson | undefined,
   return {
     kind: "same_database",
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -20291,77 +21553,125 @@ function decStartWorkflowBatchInCallerAnsAppOutboxCallStorage(raw: WireJson | un
   }
 }
 
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend");
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun");
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch");
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun {
-  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun");
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decStartWorkflowBatchInCallerAnsAppOutboxCallKind(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallKind {
-  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsAppOutboxCallKind.kind");
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart {
+  dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decStartWorkflowBatchInCallerAnsAppOutboxCallVerb(raw: WireJson | undefined, dec: WireDecoder): StartWorkflowBatchInCallerAnsAppOutboxCallVerb {
+  const obj = dec.expectObject(raw, "StartWorkflowBatchInCallerAnsAppOutboxCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "StartWorkflowBatchInCallerAnsAppOutboxCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindSignal(obj, dec);
     case "task_send":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch(obj, dec);
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch(obj, dec);
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decStartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun(obj, dec);
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decStartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsAppOutboxCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for StartWorkflowBatchInCallerAnsAppOutboxCallVerb`);
   }
 }
 
@@ -20443,12 +21753,12 @@ function decStartWorkflowBatchInCallerAnsAppOutboxCall(raw: WireJson | undefined
   const rawStorage = obj["storage"];
   const fStorage = decStartWorkflowBatchInCallerAnsAppOutboxCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsAppOutboxCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsAppOutboxCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decStartWorkflowBatchInCallerAnsAppOutboxCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decStartWorkflowBatchInCallerAnsAppOutboxCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsAppOutboxCall.command_id");
@@ -20468,7 +21778,7 @@ function decStartWorkflowBatchInCallerAnsAppOutboxCall(raw: WireJson | undefined
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -20484,9 +21794,17 @@ function decStartWorkflowBatchInCallerAnsAppOutbox(raw: WireJson | undefined, de
   const rawCall = obj["call"];
   const fCall = decStartWorkflowBatchInCallerAnsAppOutboxCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member StartWorkflowBatchInCallerAnsAppOutbox.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "StartWorkflowBatchInCallerAnsAppOutbox.runs").map((item0) => dec.expectUuid(item0, "StartWorkflowBatchInCallerAnsAppOutbox.runs"));
+
   return {
     kind: "app_outbox",
     call: fCall,
+    runs: fRuns,
   };
 }
 
@@ -20721,77 +22039,125 @@ function decRerunWorkflowRunInCallerAnsWrittenCallStorage(raw: WireJson | undefi
   }
 }
 
-function decRerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decRerunWorkflowRunInCallerAnsWrittenCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindSignal {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decRerunWorkflowRunInCallerAnsWrittenCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend");
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decRerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun");
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decRerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decRerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decRerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch");
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decRerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun");
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decRerunWorkflowRunInCallerAnsWrittenCallKind(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallKind {
-  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsWrittenCallKind.kind");
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbSignal {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decRerunWorkflowRunInCallerAnsWrittenCallVerb(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsWrittenCallVerb {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsWrittenCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsWrittenCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindSignal(obj, dec);
     case "task_send":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch(obj, dec);
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch(obj, dec);
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decRerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun(obj, dec);
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decRerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsWrittenCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsWrittenCallVerb`);
   }
 }
 
@@ -20873,12 +22239,12 @@ function decRerunWorkflowRunInCallerAnsWrittenCall(raw: WireJson | undefined, de
   const rawStorage = obj["storage"];
   const fStorage = decRerunWorkflowRunInCallerAnsWrittenCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsWrittenCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsWrittenCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decRerunWorkflowRunInCallerAnsWrittenCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decRerunWorkflowRunInCallerAnsWrittenCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsWrittenCall.command_id");
@@ -20898,7 +22264,7 @@ function decRerunWorkflowRunInCallerAnsWrittenCall(raw: WireJson | undefined, de
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -20994,77 +22360,125 @@ function decRerunWorkflowRunInCallerAnsHeldCallStorage(raw: WireJson | undefined
   }
 }
 
-function decRerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decRerunWorkflowRunInCallerAnsHeldCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindSignal {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decRerunWorkflowRunInCallerAnsHeldCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindTaskSend {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindTaskSend");
+function decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decRerunWorkflowRunInCallerAnsHeldCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun");
+function decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decRerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decRerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decRerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch");
+function decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decRerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun");
+function decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decRerunWorkflowRunInCallerAnsHeldCallKind(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallKind {
-  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsHeldCallKind.kind");
+function decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbSignal {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decRerunWorkflowRunInCallerAnsHeldCallVerb(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsHeldCallVerb {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsHeldCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsHeldCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindSignal(obj, dec);
     case "task_send":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch(obj, dec);
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch(obj, dec);
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decRerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun(obj, dec);
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decRerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsHeldCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsHeldCallVerb`);
   }
 }
 
@@ -21146,12 +22560,12 @@ function decRerunWorkflowRunInCallerAnsHeldCall(raw: WireJson | undefined, dec: 
   const rawStorage = obj["storage"];
   const fStorage = decRerunWorkflowRunInCallerAnsHeldCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsHeldCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsHeldCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decRerunWorkflowRunInCallerAnsHeldCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decRerunWorkflowRunInCallerAnsHeldCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsHeldCall.command_id");
@@ -21171,7 +22585,7 @@ function decRerunWorkflowRunInCallerAnsHeldCall(raw: WireJson | undefined, dec: 
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -21187,6 +22601,13 @@ function decRerunWorkflowRunInCallerAnsHeld(raw: WireJson | undefined, dec: Wire
   const rawCall = obj["call"];
   const fCall = decRerunWorkflowRunInCallerAnsHeldCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsHeld.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "RerunWorkflowRunInCallerAnsHeld.runs").map((item0) => dec.expectUuid(item0, "RerunWorkflowRunInCallerAnsHeld.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsHeld.caller_transaction_xid");
   }
@@ -21197,6 +22618,7 @@ function decRerunWorkflowRunInCallerAnsHeld(raw: WireJson | undefined, dec: Wire
   return {
     kind: "held",
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -21235,77 +22657,125 @@ function decRerunWorkflowRunInCallerAnsDeferredCallStorage(raw: WireJson | undef
   }
 }
 
-function decRerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decRerunWorkflowRunInCallerAnsDeferredCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindSignal {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decRerunWorkflowRunInCallerAnsDeferredCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend");
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decRerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun");
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decRerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decRerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decRerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch");
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decRerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun {
-  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun");
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decRerunWorkflowRunInCallerAnsDeferredCallKind(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallKind {
-  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsDeferredCallKind.kind");
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbSignal {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart {
+  dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decRerunWorkflowRunInCallerAnsDeferredCallVerb(raw: WireJson | undefined, dec: WireDecoder): RerunWorkflowRunInCallerAnsDeferredCallVerb {
+  const obj = dec.expectObject(raw, "RerunWorkflowRunInCallerAnsDeferredCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "RerunWorkflowRunInCallerAnsDeferredCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindSignal(obj, dec);
     case "task_send":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch(obj, dec);
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch(obj, dec);
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decRerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun(obj, dec);
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decRerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsDeferredCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for RerunWorkflowRunInCallerAnsDeferredCallVerb`);
   }
 }
 
@@ -21387,12 +22857,12 @@ function decRerunWorkflowRunInCallerAnsDeferredCall(raw: WireJson | undefined, d
   const rawStorage = obj["storage"];
   const fStorage = decRerunWorkflowRunInCallerAnsDeferredCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsDeferredCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsDeferredCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decRerunWorkflowRunInCallerAnsDeferredCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decRerunWorkflowRunInCallerAnsDeferredCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsDeferredCall.command_id");
@@ -21412,7 +22882,7 @@ function decRerunWorkflowRunInCallerAnsDeferredCall(raw: WireJson | undefined, d
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -21428,9 +22898,17 @@ function decRerunWorkflowRunInCallerAnsDeferred(raw: WireJson | undefined, dec: 
   const rawCall = obj["call"];
   const fCall = decRerunWorkflowRunInCallerAnsDeferredCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member RerunWorkflowRunInCallerAnsDeferred.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "RerunWorkflowRunInCallerAnsDeferred.runs").map((item0) => dec.expectUuid(item0, "RerunWorkflowRunInCallerAnsDeferred.runs"));
+
   return {
     kind: "deferred",
     call: fCall,
+    runs: fRuns,
   };
 }
 
@@ -21544,77 +23022,125 @@ function decSignalWorkflowInCallerAnsHeldCallStorage(raw: WireJson | undefined, 
   }
 }
 
-function decSignalWorkflowInCallerAnsHeldCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindWorkflowStart {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSignalWorkflowInCallerAnsHeldCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindSignal {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSignalWorkflowInCallerAnsHeldCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindTaskSend {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindTaskSend");
+function decSignalWorkflowInCallerAnsHeldCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbTaskSend {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSignalWorkflowInCallerAnsHeldCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindTaskRerun {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindTaskRerun");
+function decSignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSignalWorkflowInCallerAnsHeldCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindSignalOrStart {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSignalWorkflowInCallerAnsHeldCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch");
+function decSignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSignalWorkflowInCallerAnsHeldCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun");
+function decSignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbTaskRerun {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSignalWorkflowInCallerAnsHeldCallKind(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallKind {
-  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsHeldCallKind.kind");
+function decSignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbSignal {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSignalWorkflowInCallerAnsHeldCallVerb(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsHeldCallVerb {
+  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsHeldCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsHeldCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSignalWorkflowInCallerAnsHeldCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSignalWorkflowInCallerAnsHeldCallKindSignal(obj, dec);
     case "task_send":
-      return decSignalWorkflowInCallerAnsHeldCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSignalWorkflowInCallerAnsHeldCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSignalWorkflowInCallerAnsHeldCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch(obj, dec);
+      return decSignalWorkflowInCallerAnsHeldCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSignalWorkflowInCallerAnsHeldCallKindTaskSendBatch(obj, dec);
+      return decSignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSignalWorkflowInCallerAnsHeldCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSignalWorkflowInCallerAnsHeldCallKindWorkflowRerun(obj, dec);
+      return decSignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSignalWorkflowInCallerAnsHeldCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSignalWorkflowInCallerAnsHeldCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsHeldCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsHeldCallVerb`);
   }
 }
 
@@ -21696,12 +23222,12 @@ function decSignalWorkflowInCallerAnsHeldCall(raw: WireJson | undefined, dec: Wi
   const rawStorage = obj["storage"];
   const fStorage = decSignalWorkflowInCallerAnsHeldCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SignalWorkflowInCallerAnsHeldCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SignalWorkflowInCallerAnsHeldCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSignalWorkflowInCallerAnsHeldCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSignalWorkflowInCallerAnsHeldCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SignalWorkflowInCallerAnsHeldCall.command_id");
@@ -21721,7 +23247,7 @@ function decSignalWorkflowInCallerAnsHeldCall(raw: WireJson | undefined, dec: Wi
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -21785,77 +23311,125 @@ function decSignalWorkflowInCallerAnsOutboxedCallStorage(raw: WireJson | undefin
   }
 }
 
-function decSignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSignalWorkflowInCallerAnsOutboxedCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindSignal {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSignalWorkflowInCallerAnsOutboxedCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindTaskSend {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindTaskSend");
+function decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSignalWorkflowInCallerAnsOutboxedCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun");
+function decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch");
+function decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun {
-  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun");
+function decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSignalWorkflowInCallerAnsOutboxedCallKind(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallKind {
-  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsOutboxedCallKind.kind");
+function decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbSignal {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart {
+  dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSignalWorkflowInCallerAnsOutboxedCallVerb(raw: WireJson | undefined, dec: WireDecoder): SignalWorkflowInCallerAnsOutboxedCallVerb {
+  const obj = dec.expectObject(raw, "SignalWorkflowInCallerAnsOutboxedCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SignalWorkflowInCallerAnsOutboxedCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindSignal(obj, dec);
     case "task_send":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch(obj, dec);
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch(obj, dec);
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun(obj, dec);
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsOutboxedCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalWorkflowInCallerAnsOutboxedCallVerb`);
   }
 }
 
@@ -21937,12 +23511,12 @@ function decSignalWorkflowInCallerAnsOutboxedCall(raw: WireJson | undefined, dec
   const rawStorage = obj["storage"];
   const fStorage = decSignalWorkflowInCallerAnsOutboxedCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SignalWorkflowInCallerAnsOutboxedCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SignalWorkflowInCallerAnsOutboxedCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSignalWorkflowInCallerAnsOutboxedCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSignalWorkflowInCallerAnsOutboxedCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SignalWorkflowInCallerAnsOutboxedCall.command_id");
@@ -21962,7 +23536,7 @@ function decSignalWorkflowInCallerAnsOutboxedCall(raw: WireJson | undefined, dec
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -22295,77 +23869,125 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage(raw: WireJso
   }
 }
 
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend");
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun");
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch");
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun");
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKind(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind {
-  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind.kind");
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal(obj, dec);
     case "task_send":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(obj, dec);
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(obj, dec);
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(obj, dec);
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb`);
   }
 }
 
@@ -22447,12 +24069,12 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabaseCall(raw: WireJson | und
   const rawStorage = obj["storage"];
   const fStorage = decSignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSignalOrStartWorkflowInCallerAnsSameDatabaseCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.command_id");
@@ -22472,7 +24094,7 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabaseCall(raw: WireJson | und
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -22488,6 +24110,13 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabase(raw: WireJson | undefin
   const rawCall = obj["call"];
   const fCall = decSignalOrStartWorkflowInCallerAnsSameDatabaseCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsSameDatabase.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "SignalOrStartWorkflowInCallerAnsSameDatabase.runs").map((item0) => dec.expectUuid(item0, "SignalOrStartWorkflowInCallerAnsSameDatabase.runs"));
+
   if (!Object.hasOwn(obj, "caller_transaction_xid")) {
     throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsSameDatabase.caller_transaction_xid");
   }
@@ -22498,6 +24127,7 @@ function decSignalOrStartWorkflowInCallerAnsSameDatabase(raw: WireJson | undefin
   return {
     kind: "same_database",
     call: fCall,
+    runs: fRuns,
     callerTransactionXid: fCallerTransactionXid,
   };
 }
@@ -22536,77 +24166,125 @@ function decSignalOrStartWorkflowInCallerAnsAppOutboxCallStorage(raw: WireJson |
   }
 }
 
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart");
-
-  return { kind: "workflow_start" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal");
-
-  return { kind: "signal" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend");
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend");
 
   return { kind: "task_send" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun");
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed");
 
-  return { kind: "task_rerun" };
+  return { kind: "task_send_keyed" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart");
-
-  return { kind: "signal_or_start" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch");
-
-  return { kind: "workflow_start_batch" };
-}
-
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch");
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch");
 
   return { kind: "task_send_batch" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun {
-  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun");
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed");
+
+  return { kind: "task_send_batch_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun");
+
+  return { kind: "task_rerun" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed");
+
+  return { kind: "task_rerun_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart");
+
+  return { kind: "workflow_start" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed");
+
+  return { kind: "workflow_start_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch");
+
+  return { kind: "workflow_start_batch" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed");
+
+  return { kind: "workflow_start_batch_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun");
 
   return { kind: "workflow_rerun" };
 }
 
-function decSignalOrStartWorkflowInCallerAnsAppOutboxCallKind(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallKind {
-  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallKind");
-  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsAppOutboxCallKind.kind");
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed");
+
+  return { kind: "workflow_rerun_keyed" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal");
+
+  return { kind: "signal" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart {
+  dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart");
+
+  return { kind: "signal_or_start" };
+}
+
+function decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerb(raw: WireJson | undefined, dec: WireDecoder): SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb {
+  const obj = dec.expectObject(raw, "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb");
+  const tagVal = dec.expectStr(obj["kind"], "SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb.kind");
 
   switch (tagVal) {
-    case "workflow_start":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(obj, dec);
-    case "signal":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal(obj, dec);
     case "task_send":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend(obj, dec);
-    case "task_rerun":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(obj, dec);
-    case "signal_or_start":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(obj, dec);
-    case "workflow_start_batch":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(obj, dec);
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(obj, dec);
+    case "task_send_keyed":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(obj, dec);
     case "task_send_batch":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(obj, dec);
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(obj, dec);
+    case "task_send_batch_keyed":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(obj, dec);
+    case "task_rerun":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(obj, dec);
+    case "task_rerun_keyed":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(obj, dec);
+    case "workflow_start":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(obj, dec);
+    case "workflow_start_keyed":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(obj, dec);
+    case "workflow_start_batch":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(obj, dec);
+    case "workflow_start_batch_keyed":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(obj, dec);
     case "workflow_rerun":
-      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(obj, dec);
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(obj, dec);
+    case "workflow_rerun_keyed":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(obj, dec);
+    case "signal":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal(obj, dec);
+    case "signal_or_start":
+      return decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(obj, dec);
     default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsAppOutboxCallKind`);
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb`);
   }
 }
 
@@ -22688,12 +24366,12 @@ function decSignalOrStartWorkflowInCallerAnsAppOutboxCall(raw: WireJson | undefi
   const rawStorage = obj["storage"];
   const fStorage = decSignalOrStartWorkflowInCallerAnsAppOutboxCallStorage(rawStorage, dec);
 
-  if (!Object.hasOwn(obj, "kind")) {
-    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.kind");
+  if (!Object.hasOwn(obj, "verb")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.verb");
   }
 
-  const rawKind = obj["kind"];
-  const fKind = decSignalOrStartWorkflowInCallerAnsAppOutboxCallKind(rawKind, dec);
+  const rawVerb = obj["verb"];
+  const fVerb = decSignalOrStartWorkflowInCallerAnsAppOutboxCallVerb(rawVerb, dec);
 
   if (!Object.hasOwn(obj, "command_id")) {
     throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.command_id");
@@ -22713,7 +24391,7 @@ function decSignalOrStartWorkflowInCallerAnsAppOutboxCall(raw: WireJson | undefi
     text: fText,
     appDatabase: fAppDatabase,
     storage: fStorage,
-    kind: fKind,
+    verb: fVerb,
     commandId: fCommandId,
     runs: fRuns,
   };
@@ -22729,9 +24407,17 @@ function decSignalOrStartWorkflowInCallerAnsAppOutbox(raw: WireJson | undefined,
   const rawCall = obj["call"];
   const fCall = decSignalOrStartWorkflowInCallerAnsAppOutboxCall(rawCall, dec);
 
+  if (!Object.hasOwn(obj, "runs")) {
+    throw new WireDecodeError("missing member SignalOrStartWorkflowInCallerAnsAppOutbox.runs");
+  }
+
+  const rawRuns = obj["runs"];
+  const fRuns = dec.expectArray(rawRuns, "SignalOrStartWorkflowInCallerAnsAppOutbox.runs").map((item0) => dec.expectUuid(item0, "SignalOrStartWorkflowInCallerAnsAppOutbox.runs"));
+
   return {
     kind: "app_outbox",
     call: fCall,
+    runs: fRuns,
   };
 }
 
