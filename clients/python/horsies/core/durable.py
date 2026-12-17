@@ -45,6 +45,7 @@ from horsies._outcome_support import (
     FailedOutcomeReturned,
     LookedAtLedger,
     UnhandledFailedOutcome,
+    UnhandledMaybeOutcome,
     begin_ledger,
     end_ledger,
     judge_body_end,
@@ -1766,8 +1767,19 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
 
 def encode_durable_end(result: object, ledger: LookedAtLedger) -> dict[str, object]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
-    left unlooked at (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`)."""
+    left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
+    (`FAILED_OUTCOME_RETURNED`).
+
+    WAITS FOR the core package that gives `UNHANDLED_MAYBE_OUTCOME`: the bridge has no kind for it yet, so the wake-up
+    raises a defect that names the missing fact and the run takes the path of a raised exception.
+    """
     match judge_body_end(result, ledger):
+        case UnhandledMaybeOutcome(call=call, outcome_type=outcome_type):
+            raise HorsiesDefect(
+                'durable body',
+                f'core fact missing: the end UNHANDLED_MAYBE_OUTCOME for the {outcome_type} of {call} that was never '
+                'looked at (the core gives the code)',
+            )
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
         case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):

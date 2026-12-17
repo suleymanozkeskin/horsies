@@ -98,7 +98,12 @@ class LookedAtKind(type):
 
 
 class FailedOutcomeKind(LookedAtKind):
-    """Metaclass of the failed outcome classes (`Not...`, `Maybe...`, `NotCompleted`, `NotRead`)."""
+    """Metaclass of the failed outcome classes that name a certain failure (`Not...`, `NotCompleted`, `NotRead`)."""
+
+
+class MaybeOutcomeKind(FailedOutcomeKind):
+    """Metaclass of the `Maybe...` outcome classes: the write may have happened. A body that never looks at an
+    instance ends with `UNHANDLED_MAYBE_OUTCOME`, not with `UNHANDLED_FAILED_OUTCOME`."""
 
 
 _SUBCLASS_ATTRIBUTE = '_looked_at_subclass'
@@ -207,6 +212,15 @@ class UnhandledFailedOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class UnhandledMaybeOutcome:
+    """The body ended with a Maybe outcome that no code of it looked at. `call` is the call that gave it and
+    `outcome_type` the class of the outcome. When several were never looked at, the first one is named."""
+
+    call: str
+    outcome_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class FailedOutcomeReturned:
     """The body returned a failed outcome (`Not...` or `Maybe...`) of one of its calls: `call` gave it, `outcome_type`
     is its class and `reason_code` the code of its reason (the code of a declared error for a declared error)."""
@@ -221,7 +235,7 @@ class BodyEndClean:
     """The body ended with no failed outcome left unlooked at and returned none."""
 
 
-type BodyEnd = UnhandledFailedOutcome | FailedOutcomeReturned | BodyEndClean
+type BodyEnd = UnhandledMaybeOutcome | UnhandledFailedOutcome | FailedOutcomeReturned | BodyEndClean
 
 
 def reason_code_of_failed_outcome(outcome: object) -> str:
@@ -234,13 +248,25 @@ def reason_code_of_failed_outcome(outcome: object) -> str:
     return str(reason.code.value)
 
 
+def is_maybe_outcome(value: object) -> bool:
+    """True when `value` is an object of a `Maybe...` outcome class; the check does not mark it."""
+    return isinstance(type(value), MaybeOutcomeKind)
+
+
 def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
-    """What the end of a body means for its run: a failed outcome that nobody looked at comes first (the first one),
-    then a returned failed outcome. A returned failed outcome counts as looked at (it is the answer of the body).
-    The core gives the two end codes (`UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`) and their messages."""
-    for entry in ledger.not_looked_at():
-        if entry.outcome is not returned:
-            return UnhandledFailedOutcome(call=entry.call, outcome_type=type(entry.outcome).__name__)
+    """What the end of a body means for its run. A Maybe outcome that nobody looked at comes first (the write may
+    have happened, and no retry takes this end), then a certain failure that nobody looked at, then a returned failed
+    outcome. The first one of each kind is named. A returned failed outcome counts as looked at (it is the answer of
+    the body). The core gives the end codes (`UNHANDLED_MAYBE_OUTCOME`, `UNHANDLED_FAILED_OUTCOME`,
+    `FAILED_OUTCOME_RETURNED`) and their messages."""
+    open_outcomes = [entry for entry in ledger.not_looked_at() if entry.outcome is not returned]
+    open_maybes = [entry for entry in open_outcomes if is_maybe_outcome(entry.outcome)]
+    if open_maybes:
+        first_maybe = open_maybes[0]
+        return UnhandledMaybeOutcome(call=first_maybe.call, outcome_type=type(first_maybe.outcome).__name__)
+    if open_outcomes:
+        first = open_outcomes[0]
+        return UnhandledFailedOutcome(call=first.call, outcome_type=type(first.outcome).__name__)
     if is_failed_outcome(returned):
         return FailedOutcomeReturned(
             call=ledger.call_of(returned) or type(returned).__name__,
