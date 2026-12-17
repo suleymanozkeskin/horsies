@@ -258,6 +258,22 @@ def _value_of_a_parent_the_join_does_not_require(g: horsies.GraphBuilder, data: 
 
 
 @horsies.graph(
+    'gs_value_of_a_parent_the_quorum_does_not_require',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=30),
+    retention=horsies.Retention.days(7),
+    check_inputs=(Num(n=1),),
+)
+def _value_of_a_parent_the_quorum_does_not_require(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+    one = g.task('one', ok_task, data)
+    two = g.task('two', ok_task, data)
+    slow = g.task('slow', ok_task, Num(7))
+    reader = g.task('reader', ok_task, Num(slow.value()), waits_for=horsies.QuorumOf(2, one, two, slow))
+    return g.end(output=reader, completes_when=horsies.AllOf(reader))
+
+
+@horsies.graph(
     'gs_value_of_a_slow_parent_that_the_join_requires',
     version=1,
     execution=horsies.Execution.SHARED,
@@ -617,3 +633,16 @@ async def test_an_any_join_task_that_reads_the_outcome_of_a_member_that_has_not_
         await run_idle(runtime)
         reader = await node_of(runtime, run, 'reader', error_text_task)
     assert is_completed_step(reader.facts), reader.outcome
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_task_that_reads_the_value_of_a_parent_that_its_quorum_does_not_require_is_refused_at_the_definition(
+    db_url: str,
+) -> None:
+    definitions = horsies.Definitions(tasks=FLOW_TASKS, workflows=(_value_of_a_parent_the_quorum_does_not_require,))
+    created = await horsies.TestRuntime.create(definitions, url=db_url)
+    assert isinstance(created, horsies.Err), created
+    assert isinstance(created.error, horsies.InvalidConfig), created
+    codes = {problem.code for problem in created.error.problems}
+    assert codes == {horsies.CheckProblemCode.NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR}, created.error.problems
