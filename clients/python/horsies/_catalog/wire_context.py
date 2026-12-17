@@ -628,6 +628,11 @@ __all__ = [
     'CtxReadOtherRunAnsWorkflowPublished',
     'CtxReadOtherRunAnsTaskPublished',
     'CtxReadOtherRunAnsNotPublished',
+    'CtxReadOtherRunAnsRefusedRefusalRunNotFound',
+    'CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit',
+    'CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention',
+    'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition',
+    'CtxReadOtherRunAnsRefusedRefusal',
     'CtxReadOtherRunAnsRefused',
     'CtxReadOtherRunAns',
     'CtxWaitFirstReqMembersItemStepHandle',
@@ -2382,7 +2387,7 @@ class CtxSignalAnsRefusedRefusalSignalRefusalRunEnded:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    pass
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2705,7 +2710,7 @@ class CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnded:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    pass
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3865,8 +3870,31 @@ class CtxReadOtherRunAnsNotPublished:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunNotFound:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition:
+    found: str
+
+
+type CtxReadOtherRunAnsRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsRefused:
-    refusal: Literal['RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'RUN_OF_ANOTHER_DEFINITION']
+    refusal: CtxReadOtherRunAnsRefusedRefusal
 
 
 type CtxReadOtherRunAns = CtxReadOtherRunAnsWorkflowState | CtxReadOtherRunAnsTaskState | CtxReadOtherRunAnsWorkflowPublished | CtxReadOtherRunAnsTaskPublished | CtxReadOtherRunAnsNotPublished | CtxReadOtherRunAnsRefused
@@ -4532,6 +4560,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState:
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished:
     step_seq: int
     publish_count: int
+    value_name_id: int
     stored_value: bytes
     codec_root: uuid.UUID
 
@@ -4569,6 +4598,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished:
     publish_count: int
+    value_name_id: int
     stored_value: bytes
 
 
@@ -5277,6 +5307,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState:
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished:
     step_seq: int
     publish_count: int
+    value_name_id: int
     stored_value: bytes
     codec_root: uuid.UUID
 
@@ -5314,6 +5345,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished:
     publish_count: int
+    value_name_id: int
     stored_value: bytes
 
 
@@ -8568,8 +8600,14 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(raw: object, dec: WireD
 
 
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    _ = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
-    return CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition()
+    obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    return CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared:
@@ -9268,8 +9306,14 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnded(raw: object, dec
 
 
 def _dec_CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    _ = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
-    return CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition()
+    obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    return CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared:
@@ -12102,12 +12146,52 @@ def _dec_CtxReadOtherRunAnsNotPublished(raw: object, dec: WireDecoder) -> CtxRea
     return CtxReadOtherRunAnsNotPublished()
 
 
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFound(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunNotFound:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunNotFound')
+    return CtxReadOtherRunAnsRefusedRefusalRunNotFound()
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit')
+    return CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit()
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention')
+    return CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention()
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusal:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusal')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxReadOtherRunAnsRefusedRefusal.kind')
+    if tag_val == 'run_not_found':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFound(obj, dec)
+    elif tag_val == 'run_not_found_may_still_commit':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
+    elif tag_val == 'run_dropped_by_retention':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsRefusedRefusal')
+
+
 def _dec_CtxReadOtherRunAnsRefused(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefused:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefused')
     if 'refusal' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsRefused.refusal')
     raw_v = obj['refusal']
-    f_refusal = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_OF_ANOTHER_DEFINITION\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'RUN_OF_ANOTHER_DEFINITION',), 'CtxReadOtherRunAnsRefused.refusal'))
+    f_refusal = _dec_CtxReadOtherRunAnsRefusedRefusal(raw_v, dec)
     return CtxReadOtherRunAnsRefused(
         refusal=f_refusal,
     )
@@ -13727,6 +13811,10 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
@@ -13738,6 +13826,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(
         step_seq=f_step_seq,
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
         codec_root=f_codec_root,
     )
@@ -13822,12 +13911,17 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: object, dec:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
     )
 
@@ -15522,6 +15616,10 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
@@ -15533,6 +15631,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished(
         step_seq=f_step_seq,
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
         codec_root=f_codec_root,
     )
@@ -15617,12 +15716,17 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(r
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value')
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
     )
 

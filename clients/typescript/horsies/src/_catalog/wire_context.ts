@@ -1450,6 +1450,7 @@ export interface CtxSignalAnsRefusedRefusalSignalRefusalRunEnded {
 
 export interface CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition {
   readonly kind: "run_of_another_definition";
+  readonly found: string;
 }
 
 export interface CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared {
@@ -1775,6 +1776,7 @@ export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnded {
 
 export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition {
   readonly kind: "run_of_another_definition";
+  readonly found: string;
 }
 
 export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared {
@@ -2982,9 +2984,32 @@ export interface CtxReadOtherRunAnsNotPublished {
   readonly kind: "not_published";
 }
 
+export interface CtxReadOtherRunAnsRefusedRefusalRunNotFound {
+  readonly kind: "run_not_found";
+}
+
+export interface CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit {
+  readonly kind: "run_not_found_may_still_commit";
+}
+
+export interface CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention {
+  readonly kind: "run_dropped_by_retention";
+}
+
+export interface CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition {
+  readonly kind: "run_of_another_definition";
+  readonly found: string;
+}
+
+export type CtxReadOtherRunAnsRefusedRefusal =
+  | CtxReadOtherRunAnsRefusedRefusalRunNotFound
+  | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit
+  | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention
+  | CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition;
+
 export interface CtxReadOtherRunAnsRefused {
   readonly kind: "refused";
-  readonly refusal: "RUN_NOT_FOUND" | "RUN_NOT_FOUND_MAY_STILL_COMMIT" | "RUN_DROPPED_BY_RETENTION" | "RUN_OF_ANOTHER_DEFINITION";
+  readonly refusal: CtxReadOtherRunAnsRefusedRefusal;
 }
 
 export type CtxReadOtherRunAns =
@@ -3670,6 +3695,7 @@ export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished {
   readonly kind: "workflow_published";
   readonly stepSeq: number;
   readonly publishCount: number;
+  readonly valueNameId: number;
   readonly storedValue: Uint8Array;
   readonly codecRoot: string;
 }
@@ -3706,6 +3732,7 @@ export interface CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded {
 export interface CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished {
   readonly kind: "task_published";
   readonly publishCount: number;
+  readonly valueNameId: number;
   readonly storedValue: Uint8Array;
 }
 
@@ -4442,6 +4469,7 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflo
   readonly kind: "workflow_published";
   readonly stepSeq: number;
   readonly publishCount: number;
+  readonly valueNameId: number;
   readonly storedValue: Uint8Array;
   readonly codecRoot: string;
 }
@@ -4478,6 +4506,7 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnd
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished {
   readonly kind: "task_published";
   readonly publishCount: number;
+  readonly valueNameId: number;
   readonly storedValue: Uint8Array;
 }
 
@@ -8386,9 +8415,19 @@ function decCtxSignalAnsRefusedRefusalSignalRefusalRunEnded(raw: WireJson | unde
 }
 
 function decCtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition {
-  dec.expectObject(raw, "CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition");
+  const obj = dec.expectObject(raw, "CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition");
 
-  return { kind: "run_of_another_definition" };
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
 }
 
 function decCtxSignalAnsRefusedRefusalSignalRefusalNotDeclared(raw: WireJson | undefined, dec: WireDecoder): CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared {
@@ -9278,9 +9317,19 @@ function decCtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnded(raw: WireJson
 }
 
 function decCtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition {
-  dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition");
+  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition");
 
-  return { kind: "run_of_another_definition" };
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
 }
 
 function decCtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared {
@@ -13084,6 +13133,58 @@ function decCtxReadOtherRunAnsNotPublished(raw: WireJson | undefined, dec: WireD
   return { kind: "not_published" };
 }
 
+function decCtxReadOtherRunAnsRefusedRefusalRunNotFound(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusalRunNotFound {
+  dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusalRunNotFound");
+
+  return { kind: "run_not_found" };
+}
+
+function decCtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit {
+  dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit");
+
+  return { kind: "run_not_found_may_still_commit" };
+}
+
+function decCtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention {
+  dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention");
+
+  return { kind: "run_dropped_by_retention" };
+}
+
+function decCtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition {
+  const obj = dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition");
+
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
+}
+
+function decCtxReadOtherRunAnsRefusedRefusal(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefusedRefusal {
+  const obj = dec.expectObject(raw, "CtxReadOtherRunAnsRefusedRefusal");
+  const tagVal = dec.expectStr(obj["kind"], "CtxReadOtherRunAnsRefusedRefusal.kind");
+
+  switch (tagVal) {
+    case "run_not_found":
+      return decCtxReadOtherRunAnsRefusedRefusalRunNotFound(obj, dec);
+    case "run_not_found_may_still_commit":
+      return decCtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec);
+    case "run_dropped_by_retention":
+      return decCtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec);
+    case "run_of_another_definition":
+      return decCtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxReadOtherRunAnsRefusedRefusal`);
+  }
+}
+
 function decCtxReadOtherRunAnsRefused(raw: WireJson | undefined, dec: WireDecoder): CtxReadOtherRunAnsRefused {
   const obj = dec.expectObject(raw, "CtxReadOtherRunAnsRefused");
 
@@ -13092,7 +13193,7 @@ function decCtxReadOtherRunAnsRefused(raw: WireJson | undefined, dec: WireDecode
   }
 
   const rawRefusal = obj["refusal"];
-  const fRefusal = dec.expectChoice(rawRefusal, ["RUN_NOT_FOUND", "RUN_NOT_FOUND_MAY_STILL_COMMIT", "RUN_DROPPED_BY_RETENTION", "RUN_OF_ANOTHER_DEFINITION"] as const, "CtxReadOtherRunAnsRefused.refusal");
+  const fRefusal = decCtxReadOtherRunAnsRefusedRefusal(rawRefusal, dec);
 
   return {
     kind: "refused",
@@ -15146,6 +15247,13 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: WireJ
   const rawPublishCount = obj["publish_count"];
   const fPublishCount = dec.expectInt(rawPublishCount, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count");
 
+  if (!Object.hasOwn(obj, "value_name_id")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id");
+  }
+
+  const rawValueNameId = obj["value_name_id"];
+  const fValueNameId = dec.expectInt(rawValueNameId, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id");
+
   if (!Object.hasOwn(obj, "stored_value")) {
     throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value");
   }
@@ -15164,6 +15272,7 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: WireJ
     kind: "workflow_published",
     stepSeq: fStepSeq,
     publishCount: fPublishCount,
+    valueNameId: fValueNameId,
     storedValue: fStoredValue,
     codecRoot: fCodecRoot,
   };
@@ -15277,6 +15386,13 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: WireJson 
   const rawPublishCount = obj["publish_count"];
   const fPublishCount = dec.expectInt(rawPublishCount, "CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count");
 
+  if (!Object.hasOwn(obj, "value_name_id")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id");
+  }
+
+  const rawValueNameId = obj["value_name_id"];
+  const fValueNameId = dec.expectInt(rawValueNameId, "CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id");
+
   if (!Object.hasOwn(obj, "stored_value")) {
     throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value");
   }
@@ -15287,6 +15403,7 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: WireJson 
   return {
     kind: "task_published",
     publishCount: fPublishCount,
+    valueNameId: fValueNameId,
     storedValue: fStoredValue,
   };
 }
@@ -17406,6 +17523,13 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPubl
   const rawPublishCount = obj["publish_count"];
   const fPublishCount = dec.expectInt(rawPublishCount, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.publish_count");
 
+  if (!Object.hasOwn(obj, "value_name_id")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.value_name_id");
+  }
+
+  const rawValueNameId = obj["value_name_id"];
+  const fValueNameId = dec.expectInt(rawValueNameId, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.value_name_id");
+
   if (!Object.hasOwn(obj, "stored_value")) {
     throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.stored_value");
   }
@@ -17424,6 +17548,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPubl
     kind: "workflow_published",
     stepSeq: fStepSeq,
     publishCount: fPublishCount,
+    valueNameId: fValueNameId,
     storedValue: fStoredValue,
     codecRoot: fCodecRoot,
   };
@@ -17537,6 +17662,13 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishe
   const rawPublishCount = obj["publish_count"];
   const fPublishCount = dec.expectInt(rawPublishCount, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.publish_count");
 
+  if (!Object.hasOwn(obj, "value_name_id")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.value_name_id");
+  }
+
+  const rawValueNameId = obj["value_name_id"];
+  const fValueNameId = dec.expectInt(rawValueNameId, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.value_name_id");
+
   if (!Object.hasOwn(obj, "stored_value")) {
     throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value");
   }
@@ -17547,6 +17679,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishe
   return {
     kind: "task_published",
     publishCount: fPublishCount,
+    valueNameId: fValueNameId,
     storedValue: fStoredValue,
   };
 }

@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from horsies import ChildStepReleased, HorsiesDefect, NotCompleted
+from horsies import ChildStepReleased, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition
 from horsies._catalog import wire_context as wc
 from horsies.core.durable import DurableContextEngine, _ended_failure_of, decode_step_outcome_fields
 
@@ -56,3 +56,14 @@ def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() 
         engine.new_segment(other, {})
     assert 'orders.refund' in str(raised.value)
     assert 'orders.process' in str(raised.value)
+
+
+def test_a_refused_read_of_a_run_of_another_definition_names_the_definition_that_the_run_has() -> None:
+    from horsies import CallName
+    from horsies.core.durable import _decode_read_refusal
+
+    refusal = wc.CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(found='wf.other')
+    decoded = _decode_read_refusal(refusal, NameKind.WORKFLOW, CallName.STATE)
+    assert isinstance(decoded, RunOfAnotherDefinition)
+    assert decoded.found.name == 'wf.other'
+    assert decoded.found.kind == NameKind.WORKFLOW
