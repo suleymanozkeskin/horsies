@@ -524,13 +524,40 @@ fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBu
     })
 }
 
+/// The place that the body of each run saw, by the id of the task run. The
+/// echo tasks write it; a test reads the entry of its own run.
+static SEEN_PLACES: std::sync::Mutex<Vec<(Uuid, crate::core::task::AttemptPlace)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn note_place() {
+    let attempt = crate::worker::executor::child_host::run_task_attempt()
+        .expect("the body runs in the scope of its test run");
+    SEEN_PLACES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((attempt.task_id(), attempt.place()));
+}
+
+/// The place that the body of the task run `run` saw.
+fn place_seen_by(run: Uuid) -> Option<crate::core::task::AttemptPlace> {
+    SEEN_PLACES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(seen, _)| *seen == run)
+        .map(|(_, place)| *place)
+}
+
 /// The echo task: its output is its input.
 struct EchoTask;
 
 impl AsyncTaskFn for EchoTask {
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let input = args.to_vec();
-        Box::pin(async move { RawTaskResult::Ok(ResultBlocks::from_vec(input)) })
+        Box::pin(async move {
+            note_place();
+            RawTaskResult::Ok(ResultBlocks::from_vec(input))
+        })
     }
 }
 
@@ -539,6 +566,7 @@ struct BlockingEchoTask;
 
 impl BlockingTaskFn for BlockingEchoTask {
     fn execute(&self, args: &[u8]) -> RawTaskResult {
+        note_place();
         RawTaskResult::Ok(ResultBlocks::from_vec(args.to_vec()))
     }
 }
@@ -1398,5 +1426,26 @@ async fn a_send_after_the_clock_moved_by_days_finds_its_partition_open() {
     let sent = send_echo(&runtime, b"1").await;
     idle(&runtime).await;
     assert_eq!(end_outcome(&database, sent).await, Some(1));
+    runtime.close().await.expect("close");
+}
+
+/// A body on the test runtime reads the retention class of its run in its
+/// attempt facts, as the body of a claimed run does: an async body and a
+/// blocking body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_attempt_of_a_test_run_carries_the_retention_class_of_its_run() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let class = class_of(&runtime, RetentionFamily::Task).await;
+    let async_run = send_named(&runtime, ECHO, b"1").await;
+    let blocking_run = send_named(&runtime, BLOCKING, b"2").await;
+    idle(&runtime).await;
+    let expected = Some(crate::core::task::AttemptPlace::TestRun(
+        crate::core::task::TestRunPlace::OfRuntimeRun {
+            retention_class_id: class,
+        },
+    ));
+    assert_eq!(place_seen_by(async_run), expected, "the async body");
+    assert_eq!(place_seen_by(blocking_run), expected, "the blocking body");
     runtime.close().await.expect("close");
 }

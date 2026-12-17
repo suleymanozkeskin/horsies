@@ -80,7 +80,16 @@ pub enum AttemptPlace {
     /// The attempt holds a claim that a worker made.
     Claimed(ClaimedPlace),
     /// A test run: no worker claimed it.
-    TestRun,
+    TestRun(TestRunPlace),
+}
+
+/// Where a test run gets its retention class from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TestRunPlace {
+    /// A run of the test runtime: the retention class of its task run row.
+    OfRuntimeRun { retention_class_id: i16 },
+    /// A unit test of a body: no database holds a task run, so no class.
+    NoDatabase,
 }
 
 /// The facts of the claim of an attempt that a worker runs.
@@ -128,7 +137,7 @@ impl TaskAttempt {
             operation_chain_root,
             attempt,
             max_retries,
-            place: AttemptPlace::TestRun,
+            place: AttemptPlace::TestRun(TestRunPlace::NoDatabase),
             lineage: AttemptLineage::of_plain_send(),
         }
     }
@@ -403,7 +412,10 @@ mod tests {
     fn an_attempt_keeps_the_place_of_its_claim_and_a_test_run_has_none() {
         let task_id = Uuid::from_u128(5);
         let bare = TaskAttempt::new(task_id, task_id, attempt(1), MaxRetries::SMALLEST);
-        assert_eq!(bare.place(), AttemptPlace::TestRun);
+        assert_eq!(
+            bare.place(),
+            AttemptPlace::TestRun(TestRunPlace::NoDatabase)
+        );
         let place = ClaimedPlace {
             worker_id: 7,
             retention_class_id: 3,

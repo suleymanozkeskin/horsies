@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, RootOrigin, RunCancelSignal,
+    run_stop_request, AttemptOrigin, AttemptPlace, TestRunPlace, CancelCause, RootOrigin, RunCancelSignal,
     RunStopRequest, TaskAttempt,
 };
 use horsies_core::operations::CallOrigin;
@@ -100,7 +100,10 @@ impl CoreAttempt {
             Some(facts) => {
                 let (worker_id, retention_class_id) = match facts.place() {
                     AttemptPlace::Claimed(p) => (Some(p.worker_id), p.retention_class_id),
-                    AttemptPlace::TestRun => (None, 0),
+                    AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun { retention_class_id }) => {
+                        (None, retention_class_id)
+                    }
+                    AttemptPlace::TestRun(TestRunPlace::NoDatabase) => (None, 0),
                 };
                 let workflow_run_id = match facts.origin() {
                     AttemptOrigin::SentByRun { run, .. } | AttemptOrigin::EndHookOf { run, .. } => {

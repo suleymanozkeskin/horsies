@@ -105,7 +105,7 @@ pub use crate::worker::executor::supervisor::ChildCommand;
 // child workflow that a task error carries.
 pub use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
-    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused,
+    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
 
 // The version of a workflow in the code registry.
