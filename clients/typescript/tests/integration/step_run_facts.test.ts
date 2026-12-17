@@ -6,22 +6,25 @@ import { describe, test } from "node:test";
 
 import {
   AllOf,
+  Deadline,
   Definitions,
   Duration,
   Queue,
   Retention,
   Retry,
+  RunLimit,
   TestRuntime,
   defineDurableFunction,
   defineGraph,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
 } from "horsies";
 import type { StepFacts, StepKind } from "horsies";
 
-import { assertOk } from "../support/outcomes.ts";
+import { assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("sr_work", { priority: 50 });
@@ -111,6 +114,111 @@ const stepGraphBody = implement(stepGraph, {
     return g.end({ output: second, completesWhen: AllOf([second]) });
   },
 });
+
+const TASK_CAP = RunLimit("sr_cap_task", { initialMaxOpen: 1, whenFull: "REFUSE" });
+const CHILD_CAP = RunLimit("sr_cap_child", { initialMaxOpen: 1, whenFull: "REFUSE" });
+
+const limitedTask = defineTask({
+  name: "sr_limited",
+  input: h.object({ n: h.int() }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(5),
+  queue: WORK_QUEUE,
+  timeout: Duration.seconds(30),
+  retry: Retry.none(),
+  retention: Retention.days(7),
+  runLimit: TASK_CAP,
+});
+
+const limitedTaskBody = implement(limitedTask, async (_attempt, input) => ok({ n: input.n }));
+
+const limitedChild = defineGraph({
+  name: "sr_limited_child",
+  version: 1,
+  input: h.object({ n: h.int() }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  queue: WF_QUEUE,
+  deadline: Duration.hours(1),
+  retention: Retention.days(7),
+  runLimit: CHILD_CAP,
+});
+
+const limitedChildBody = implement(limitedChild, {
+  checkInputs: [{ n: 1 }],
+  build(g, input) {
+    const nap = g.sleep("nap", Duration.minutes(30));
+    const work = g.task("work", doubleTask, { n: input.n }, { waitsFor: AllOf([nap]) });
+
+    return g.end({ output: work, completesWhen: AllOf([work]) });
+  },
+});
+
+const refusedParent = defineDurableFunction({
+  name: "sr_refused_parent",
+  version: 1,
+  input: h.object({ mode: h.enumOf(["TASK", "CHILD"]) }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  queue: WF_QUEUE,
+  deadline: Duration.hours(1),
+  retention: Retention.days(7),
+});
+
+const refusedParentBody = implement(refusedParent, async (ctx, input) => {
+  switch (input.mode) {
+    case "TASK":
+      ignore(await ctx.runStep(limitedTask, { n: 1 }));
+      break;
+    case "CHILD":
+      ignore(await ctx.runChild(limitedChild, { n: 1 }));
+      break;
+  }
+
+  return ok({ n: 0 });
+});
+
+const lateGraph = defineGraph({
+  name: "sr_late_graph",
+  version: 1,
+  input: h.object({ lateAt: h.date() }),
+  output: h.object({ n: h.int() }),
+  execution: "SHARED_ASYNC",
+  queue: WF_QUEUE,
+  deadline: Duration.hours(1),
+  retention: Retention.days(7),
+});
+
+const lateGraphBody = implement(lateGraph, {
+  checkInputs: [{ lateAt: new Date("2100-01-01T00:00:00Z") }],
+  build(g, input) {
+    const nap = g.sleep("nap", Duration.minutes(1));
+
+    const late = g.task(
+      "late",
+      doubleTask,
+      { n: 1 },
+      { waitsFor: AllOf([nap]), deadline: Deadline.firstAttempt({ startBy: input.lateAt }) },
+    );
+
+    return g.end({ output: late, completesWhen: AllOf([late]) });
+  },
+});
+
+const REFUSAL_DEFINITIONS = Definitions({
+  tasks: [doubleBody, limitedTaskBody],
+  workflows: [refusedParentBody, limitedChildBody, lateGraphBody],
+});
+
+function assertEndedWithoutRun(step: StepFacts | undefined, kind: StepKind): void {
+  assert.ok(step !== undefined);
+  assert.equal(step.kind, kind);
+  assert.ok(step.state === "ENDED");
+  assert.deepEqual(step.run, { kind: "NO_RUN" });
+  assert.equal(step.end, "FAILED");
+  assert.equal(step.text, "ENDED FAILED FAILED");
+}
 
 function stepOfKind(steps: readonly StepFacts[], kind: StepKind): StepFacts {
   const found = steps.filter((step) => step.kind === kind);
@@ -216,6 +324,72 @@ describe("the run of a step read, on real runs", () => {
           assert.ok(step.state === "ENDED");
           assert.equal(step.run.kind, "RUN");
         }
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("a task step that a full run limit refused is ended without a run", async () => {
+    await withTempDatabase("step_run_task_refused", async (dbUrl) => {
+      const rt = assertOk(await TestRuntime.create(REFUSAL_DEFINITIONS, { url: dbUrl }));
+
+      try {
+        assertDone(await rt.app.queues.pause("sr_work", { reason: "keep the limit full" }));
+        assertDone(await rt.app.send(limitedTask, { n: 0 }));
+        const started = assertOk(await rt.app.start(refusedParent, { mode: "TASK" }));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const refused = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "TASK");
+
+        assertEndedWithoutRun(refused, "TASK");
+        const one = assertOk(await rt.app.step(started.run, refused.number, limitedTask));
+
+        assertEndedWithoutRun(one.facts, "TASK");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("a child step that a full run limit refused (the child is a graph) is ended without a run", async () => {
+    await withTempDatabase("step_run_child_refused", async (dbUrl) => {
+      const rt = assertOk(await TestRuntime.create(REFUSAL_DEFINITIONS, { url: dbUrl }));
+
+      try {
+        assertDone(await rt.app.start(limitedChild, { n: 0 }));
+        const started = assertOk(await rt.app.start(refusedParent, { mode: "CHILD" }));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const refused = stepOfKind(assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items, "CHILD");
+
+        assertEndedWithoutRun(refused, "CHILD");
+        const one = assertOk(await rt.app.step(started.run, refused.number, limitedChild));
+
+        assertEndedWithoutRun(one.facts, "CHILD");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("a graph node whose deadline passed before its dispatch is ended without a run", async () => {
+    await withTempDatabase("step_run_late_node", async (dbUrl) => {
+      const rt = assertOk(await TestRuntime.create(REFUSAL_DEFINITIONS, { url: dbUrl }));
+
+      try {
+        const now = assertOk(await rt.clock.now());
+        const started = assertOk(await rt.app.start(lateGraph, { lateAt: new Date(now.getTime() + 30_000) }));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        assertOk(await rt.clock.advance(Duration.minutes(2)));
+        assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+        const steps = assertOk(await rt.app.steps(started.run, { pageSize: 50 })).items;
+
+        assertEndedWithoutRun(steps.find((step) => step.node === "late"), "TASK");
+        const one = assertOk(await rt.app.step(started.run, "late", doubleTask));
+
+        assertEndedWithoutRun(one.facts, "TASK");
       } finally {
         await rt.close();
       }
