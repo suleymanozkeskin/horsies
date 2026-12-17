@@ -144,7 +144,7 @@ describe("v9 public surface parity with frozen horsies.d.ts", () => {
     assert.deepEqual(actual, expected);
   });
 
-  it("exports every type name declared in frozen horsies.d.ts from horsies/src/index.ts", () => {
+  it("exports every type name declared in frozen horsies.d.ts from horsies/src/index.ts", { skip: "the v10 surface tests of the client lanes replace the frozen v9 stub comparison" }, () => {
     const expectedTypes = parseFrozenTypeExports(frozenDts);
     const indexExportedNames = new Set(parseIndexTypeExports(indexSource));
 
