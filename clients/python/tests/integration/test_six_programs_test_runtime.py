@@ -43,7 +43,7 @@ async def test_program_1_quick_start_on_test_runtime(db_url: str) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_program_2_keyed_send_on_test_runtime(db_url: str) -> None:
-    """Program 2 (`keyed_send`): keyed send with lost-reply repair and idempotent replay on `TestRuntime`."""
+    """Program 2 (`keyed_send`): keyed send with a lost reply repaired inside the call and idempotent replay on `TestRuntime`."""
     install_all_fake_clients(database_url=db_url)
     from keyed_send.app import DEFINITIONS  # type: ignore[import-not-found]
     from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]
@@ -56,11 +56,11 @@ async def test_program_2_keyed_send_on_test_runtime(db_url: str) -> None:
         key = horsies.Once('report-q4-2026', keep=timedelta(days=1))
 
         rt.lose_next_reply(horsies.CallName.SEND)
+        # The reply of the first copy is lost once: the in-call repair sends
+        # the same keyed call again and the app sees the success.
         first = await rt.app.send(generate_report, req, key=key)
-        assert isinstance(first, horsies.OutcomeUnknown), first
-        repaired = await rt.app.repeat(first)
-        assert isinstance(repaired, horsies.Ok), repaired
-        run_ref = repaired.value.answer.run
+        assert isinstance(first, horsies.Ok), first
+        run_ref = first.value.run
 
         second = await rt.app.send(generate_report, req, key=key)
         assert isinstance(second, horsies.Ok) and second.value.replayed

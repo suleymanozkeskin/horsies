@@ -487,15 +487,15 @@ async def test_task_retries_deadlines_and_limits(db_url: str) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_crash_and_lost_reply_repeat(db_url: str) -> None:
-    """`crash_at`, `lose_next_reply` + `repeat`, `lose_worker`, and `with_body` stand-ins work end-to-end."""
+    """`crash_at`, `lose_next_reply` (repaired in the call), `lose_worker`, and `with_body` stand-ins work end-to-end."""
     async with await _open_rt(db_url) as rt:
         rt.crash_at(horsies.CrashPoint.AFTER_CLAIM_COMMIT)
         rt.lose_next_reply(horsies.CallName.SEND)
         s = await rt.app.send(_flaky_retry_task, 1)
-        assert isinstance(s, horsies.OutcomeUnknown)
-        repaired = await rt.app.repeat(s)
-        assert isinstance(repaired, horsies.Ok)
-        run_ref = repaired.value.answer.run
+        # The reply is lost once: the in-call repair repeats the call and the
+        # app sees the success.
+        assert isinstance(s, horsies.Ok), s
+        run_ref = s.value.run
 
         await _idle(rt)
         assert isinstance(await rt.clock.advance(timedelta(seconds=5)), horsies.Ok)
