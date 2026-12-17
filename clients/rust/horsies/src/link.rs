@@ -67,12 +67,9 @@ pub(crate) fn call_name_of_core(call: horsies_core::operations::CallName) -> Cal
     }
 }
 
-/// The built-in code of the client for a core code. A code that API v10 does not list is a defect of the core.
+/// The built-in code of the client for a core code.
 pub(crate) fn built_in_code_of_core(code: horsies_core::catalog::BuiltInCode) -> crate::definitions::BuiltInCode {
-    match crate::mirror::built_in_code_of_core(code) {
-        Some(found) => found,
-        None => defect("core".to_owned(), format!("the core gave the built-in code {code:?}, which API v10 does not list")),
-    }
+    crate::mirror::built_in_code_of_core(code)
 }
 
 /// The `InvalidCall` that a text that does not parse is refused with (the call `parse`).
@@ -235,8 +232,9 @@ impl Link {
         caller: &mut T,
     ) -> Result<O::Answer, CoreRefusal> {
         with_defects(async {
-            let operation = self.core().build_caller::<O>(request, self.form).await?;
-            self.core().run_caller(operation, caller, self.form).await
+            self.core()
+                .run_caller_request::<O, T>(request, caller, self.form)
+                .await
         })
         .await
     }

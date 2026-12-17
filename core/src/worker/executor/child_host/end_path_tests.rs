@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::cancel_tests::{
     async_task, async_work, begun_attempt, context_with, dispatch, returns_one, shared_run_frame,
-    LONG_TIMEOUT_MS,
+    LONG_TIMEOUT_MICROS,
 };
 use super::run::result_end;
 use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
@@ -125,9 +125,9 @@ async fn the_poll_is_timed_again_after_the_end_path() {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Run(run));
             assert!(
-                blocked.blocked_ms < u64::try_from(LONG_END_PATH.as_millis()).unwrap(),
-                "the time of the end path is not counted: {} ms",
-                blocked.blocked_ms
+                blocked.blocked_micros < u64::try_from(LONG_END_PATH.as_micros()).unwrap(),
+                "the time of the end path is not counted: {} microseconds",
+                blocked.blocked_micros
             );
         }
         other => panic!("expected a loop report, got {other:?}"),
@@ -246,7 +246,7 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
     let script = async {
         parent
             .send(ParentFrame::SharedRun {
-                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MS)),
+                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MICROS)),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             })
             .await

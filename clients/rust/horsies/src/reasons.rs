@@ -720,9 +720,15 @@ impl<K> LostReply<K> {
         self.lost_text.as_deref()
     }
 
-    /// The lost reply of a keyed call: the same call again repairs it, so the retry value is `SameCallAgain` and the
-    /// stored text of the core is dropped.
+    /// The lost reply of a keyed call: the same call again repairs it, and the stored text of the core is dropped.
+    /// The core records the keying with the lost call; a lost reply that it recorded as unkeyed is a defect here.
     pub(crate) fn into_same_call(self) -> LostReply<RepairBySameCall> {
+        if self.retry != RetryCondition::SameCallAgain {
+            crate::link::defect(
+                "lost reply".to_owned(),
+                format!("a keyed call got a lost reply that the core recorded as unkeyed (retry {:?})", self.retry),
+            );
+        }
         LostReply {
             subject: self.subject,
             detail: self.detail,

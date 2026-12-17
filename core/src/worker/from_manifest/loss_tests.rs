@@ -75,10 +75,10 @@ use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWa
 
 /// The stored options of a shared async task that times out after one
 /// second and retries a timeout once, one second later.
-const RETRIES_A_TIMEOUT_ON_A_SHARED_SEAT: &str = r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]},"good_until":null,"timeout_ms":1000,"execution":"SHARED_ASYNC","cancel_grace_ms":1000}"#;
+const RETRIES_A_TIMEOUT_ON_A_SHARED_SEAT: &str = r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]},"good_until":null,"timeout_micros":1000000,"execution":"SHARED_ASYNC","cancel_grace_micros":1000000}"#;
 
 /// The pause of a task that outlives its one-second timeout.
-const PAUSE_PAST_THE_TIMEOUT_MS: u64 = 5_000;
+const PAUSE_PAST_THE_TIMEOUT_MICROS: u64 = 5_000_000;
 
 /// The longest that a cut of the database through the proxy lasts: well
 /// under the self-stop bound of the test worker.
@@ -149,7 +149,7 @@ async fn a_shared_task_that_times_out_twice_ends_at_its_last_try_on_a_worker_of_
     };
     let worker = TestWorker::start_with(&children, &tasks, definitions).await;
     let class = registered_class(&worker.database).await;
-    let input = json!({ "ms": PAUSE_PAST_THE_TIMEOUT_MS }).to_string();
+    let input = json!({ "micros": PAUSE_PAST_THE_TIMEOUT_MICROS }).to_string();
     let run = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 2).await;
 
     let record = ended_run(&worker.pool, run).await;
@@ -352,15 +352,15 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
 
 /// The stored options of a blocking task on a shared thread seat whose
 /// timeout is one second.
-const BLOCKING_TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_ms": 1000}"#;
+const BLOCKING_TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
 
 /// The pause of a blocking task that outlives every bound of its test: only
 /// a kill of its child ends it.
-const BLOCKING_PAST_EVERY_BOUND_MS: u64 = 60_000;
+const BLOCKING_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 
 /// The pause of an async task that holds its seat past every bound of its
 /// test: only a kill of its child ends it.
-const HOLD_PAST_EVERY_BOUND_MS: u64 = 25_000;
+const HOLD_PAST_EVERY_BOUND_MICROS: u64 = 25_000_000;
 
 /// Waits until the attempt of `run` began on a child.
 pub(super) async fn until_begun(database: &TestDatabase, run: Uuid) {
@@ -409,7 +409,7 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
     };
     let worker = TestWorker::start(&children, &tasks, Vec::new()).await;
     let class = registered_class(&worker.database).await;
-    let input = json!({ "ms": HOLD_PAST_EVERY_BOUND_MS }).to_string();
+    let input = json!({ "micros": HOLD_PAST_EVERY_BOUND_MICROS }).to_string();
     let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
     let holder = holder.await;
     until_begun(&worker.database, holder).await;
@@ -496,7 +496,7 @@ async fn a_blocking_body_past_its_timeout_ends_only_at_the_kill_of_its_draining_
     };
     let worker = TestWorker::start_with(&children, &tasks, definitions).await;
     let class = registered_class(&worker.database).await;
-    let input = json!({ "ms": BLOCKING_PAST_EVERY_BOUND_MS }).to_string();
+    let input = json!({ "micros": BLOCKING_PAST_EVERY_BOUND_MICROS }).to_string();
     let run = send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, input.as_bytes(), 1);
     let run = run.await;
 
@@ -513,7 +513,7 @@ async fn a_blocking_body_past_its_timeout_ends_only_at_the_kill_of_its_draining_
         .to_std()
         .expect("ended after it began");
     assert!(
-        held < Duration::from_millis(BLOCKING_PAST_EVERY_BOUND_MS / 2),
+        held < Duration::from_micros(BLOCKING_PAST_EVERY_BOUND_MICROS / 2),
         "the kill ended the body, not its return: {held:?}"
     );
     until_child_replaced(&worker).await;
@@ -759,7 +759,7 @@ async fn run_the_confirmation_counted(
 /// The pause of the holder of one seat of the busy shared child in the
 /// doorbell test: past the claim safety poll, so a claim at that poll
 /// would come while it still runs.
-const HOLDER_PAST_THE_SAFETY_POLL_MS: u64 = 8_000;
+const HOLDER_PAST_THE_SAFETY_POLL_MICROS: u64 = 8_000_000;
 
 /// The longest claim latency of a send to a busy shared child with a free
 /// seat, on the database clock: well under the claim safety poll of 5 s.
@@ -793,7 +793,7 @@ async fn a_second_task_on_a_busy_shared_child_is_claimed_at_its_doorbell_well_un
     };
     let worker = TestWorker::start(&children, &tasks, Vec::new()).await;
     let class = registered_class(&worker.database).await;
-    let input = json!({ "ms": HOLDER_PAST_THE_SAFETY_POLL_MS }).to_string();
+    let input = json!({ "micros": HOLDER_PAST_THE_SAFETY_POLL_MICROS }).to_string();
     let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
     let holder = holder.await;
     until_begun(&worker.database, holder).await;
@@ -818,7 +818,7 @@ async fn a_second_task_on_a_busy_shared_child_is_claimed_at_its_doorbell_well_un
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while the
 /// test waits, so the test moves the due time of the retry itself.
-const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#;
 
 /// The boot wait of a child that is not ready while the confirmation test
 /// watches it: past every wait of the test.
@@ -987,7 +987,7 @@ async fn run_the_retry_on_a_later_worker(database: &TestDatabase, pool: &CorePoo
 
 /// The stored options of an isolated task that times out after one second
 /// and retries a timeout once, one second later.
-const RETRIES_A_TIMEOUT_ON_AN_ISOLATED_CHILD: &str = r#"{"timeout_ms":1000,"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]}}"#;
+const RETRIES_A_TIMEOUT_ON_AN_ISOLATED_CHILD: &str = r#"{"timeout_micros":1000000,"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]}}"#;
 
 /// The stored options of an isolated task that retries a crash of its fresh
 /// child once, one second later.
@@ -1075,7 +1075,8 @@ async fn a_durable_queued_step_that_times_out_once_is_retried_by_its_policy_and_
     let flags = TestDir::new();
     let flag = flags.file("timeout-once");
     std::fs::write(&flag, b"").expect("write the timeout flag");
-    let input = json!({ "ms": PAUSE_PAST_THE_TIMEOUT_MS, "timeout_flag": flag }).to_string();
+    let input =
+        json!({ "micros": PAUSE_PAST_THE_TIMEOUT_MICROS, "timeout_flag": flag }).to_string();
     let run = start_when_open(
         &worker.pool,
         TIMEOUT_ONCE_STEP_FLOW,
@@ -1131,7 +1132,7 @@ async fn a_durable_step_whose_child_dies_ends_with_its_loss_code_and_is_retried_
     let flags = TestDir::new();
     let flag = flags.file("abort-once");
     std::fs::write(&flag, b"").expect("write the abort flag");
-    let input = json!({ "ms": 0, "abort_flag": flag }).to_string();
+    let input = json!({ "micros": 0, "abort_flag": flag }).to_string();
     let run = start_when_open(
         &worker.pool,
         ABORT_ONCE_STEP_FLOW,
@@ -1160,10 +1161,11 @@ async fn a_durable_step_whose_child_dies_ends_with_its_loss_code_and_is_retried_
 
 /// The stored options of the inline task: a shared async task whose retry
 /// policy names the crash of a fresh child, once.
-const INLINE_RETRIES_A_CRASH: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000, "retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+const INLINE_RETRIES_A_CRASH: &str = r#"{"timeout_micros": 30000000, "cancel_grace_micros": 1000000, "retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
 
 /// The stored options of the inline task with no retry policy.
-const INLINE_WITHOUT_RETRY: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000}"#;
+const INLINE_WITHOUT_RETRY: &str =
+    r#"{"timeout_micros": 30000000, "cancel_grace_micros": 1000000}"#;
 
 /// The facts of the attempt row of the inline task run of `run` that the
 /// next wake-up recorded lost (`ended_by` 2): seat end, error code, exit
@@ -1428,7 +1430,7 @@ async fn crash_record(
 
 /// The stored options of the blocking neighbour: a timeout of 30 s, which
 /// does not pass before the drain kill.
-const BLOCKING_TIMEOUT_OF_THIRTY_SECONDS: &str = r#"{"timeout_ms": 30000}"#;
+const BLOCKING_TIMEOUT_OF_THIRTY_SECONDS: &str = r#"{"timeout_micros": 30000000}"#;
 
 /// A shared thread child with two blocking bodies drains when one of them
 /// runs past its one-second timeout (a thread cannot be stopped from
@@ -1458,7 +1460,7 @@ async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_tas
     };
     let worker = TestWorker::start_with(&children, &tasks, definitions).await;
     let class = registered_class(&worker.database).await;
-    let input = json!({ "ms": BLOCKING_PAST_EVERY_BOUND_MS }).to_string();
+    let input = json!({ "micros": BLOCKING_PAST_EVERY_BOUND_MICROS }).to_string();
     let neighbour = send_attempts_when_open(
         &worker.pool,
         NEIGHBOUR_BLOCKING_TASK,
@@ -1495,7 +1497,7 @@ async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_tas
             .to_std()
             .expect("ended after it began");
         assert!(
-            held < Duration::from_millis(BLOCKING_PAST_EVERY_BOUND_MS / 2),
+            held < Duration::from_micros(BLOCKING_PAST_EVERY_BOUND_MICROS / 2),
             "{code}: the kill ended the body: {held:?}"
         );
     }
@@ -1507,25 +1509,25 @@ async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_tas
 /// The wake-up time limit of the stuck wake-up test, well below the 60 s
 /// default (test configuration only): the worker's bound of the report of
 /// a wake-up starts with it.
-const STUCK_TEST_WAKE_UP_TIME_LIMIT_MS: u64 = 3_000;
+const STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS: u64 = 3_000_000;
 
 /// The wake-up time slice of the stuck wake-up test: the shortest that the
 /// manifest takes, below the time limit.
-const STUCK_TEST_WAKE_UP_TIME_SLICE_MS: u64 = 1_000;
+const STUCK_TEST_WAKE_UP_TIME_SLICE_MICROS: u64 = 1_000_000;
 
 /// The wake-up linger of the stuck wake-up test: none, so the time limit
 /// passes the time slice and the linger.
-const STUCK_TEST_WAKE_UP_LINGER_MS: u64 = 0;
+const STUCK_TEST_WAKE_UP_LINGER_MICROS: u64 = 0;
 
 /// The stored options of the neighbour of the stuck wake-up: a timeout of
 /// two minutes, past the worker's bound of the report of the stuck wake-up
 /// (its time limit, its cancel grace and the report margin) and the drain
 /// time, so the neighbour still has time left at the kill.
-const NEIGHBOUR_TIMEOUT_OF_TWO_MINUTES: &str = r#"{"timeout_ms": 120000}"#;
+const NEIGHBOUR_TIMEOUT_OF_TWO_MINUTES: &str = r#"{"timeout_micros": 120000000}"#;
 
 /// The pause of the bodies of the stuck wake-up test: past every bound of
 /// the test, so only the kill of their child ends them.
-const PAUSE_PAST_THE_STUCK_TEST_MS: u64 = 300_000;
+const PAUSE_PAST_THE_STUCK_TEST_MICROS: u64 = 300_000_000;
 
 /// The longest wait for the end of the run of the stuck wake-up test: the
 /// worker's bound of the report of the stuck wake-up, the drain time and
@@ -1542,10 +1544,10 @@ const CLOCK_TOLERANCE: Duration = Duration::from_millis(250);
 /// worker's own bound adds the report margin), and the drain begins then.
 /// Less [`CLOCK_TOLERANCE`].
 fn kill_at_max_drain_time_floor() -> Duration {
-    let total_ms = STUCK_TEST_WAKE_UP_TIME_LIMIT_MS
-        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MS
-        + super::wake_up_seat_tests::SHARED_MAX_DRAIN_TIME_MS;
-    Duration::from_millis(total_ms).saturating_sub(CLOCK_TOLERANCE)
+    let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
+        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS
+        + super::wake_up_seat_tests::SHARED_MAX_DRAIN_TIME_MICROS;
+    Duration::from_micros(total_micros).saturating_sub(CLOCK_TOLERANCE)
 }
 
 /// The definitions of the stuck wake-up tests: the blocking tasks `tasks`
@@ -1585,9 +1587,9 @@ fn stuck_wake_up_worker(
         shared_thread: 1,
     };
     let mut document = manifest_document_of(database.url(), &command, &children, tasks);
-    document["recovery"]["wake_up_time_limit_ms"] = json!(STUCK_TEST_WAKE_UP_TIME_LIMIT_MS);
-    document["recovery"]["wake_up_time_slice_ms"] = json!(STUCK_TEST_WAKE_UP_TIME_SLICE_MS);
-    document["recovery"]["wake_up_linger_ms"] = json!(STUCK_TEST_WAKE_UP_LINGER_MS);
+    document["recovery"]["wake_up_time_limit_micros"] = json!(STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS);
+    document["recovery"]["wake_up_time_slice_micros"] = json!(STUCK_TEST_WAKE_UP_TIME_SLICE_MICROS);
+    document["recovery"]["wake_up_linger_micros"] = json!(STUCK_TEST_WAKE_UP_LINGER_MICROS);
     RunningWorker::start(parsed(&document), definitions)
 }
 
@@ -1670,7 +1672,7 @@ async fn a_stuck_wake_up_on_a_shared_seat_is_replaced_at_the_max_drain_time_of_i
     let task_class = registered_class(&database).await;
     let class = workflow_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
-    let pause = json!({ "ms": PAUSE_PAST_THE_STUCK_TEST_MS }).to_string();
+    let pause = json!({ "micros": PAUSE_PAST_THE_STUCK_TEST_MICROS }).to_string();
     let neighbour = send_attempts_when_open(
         &pool,
         NEIGHBOUR_BLOCKING_TASK,
@@ -1683,7 +1685,8 @@ async fn a_stuck_wake_up_on_a_shared_seat_is_replaced_at_the_max_drain_time_of_i
     let flags = TestDir::new();
     let flag = flags.file("stuck-once");
     std::fs::write(&flag, b"").expect("write the stuck flag");
-    let input = json!({ "ms": PAUSE_PAST_THE_STUCK_TEST_MS, "stuck_flag": flag }).to_string();
+    let input =
+        json!({ "micros": PAUSE_PAST_THE_STUCK_TEST_MICROS, "stuck_flag": flag }).to_string();
     let run = start_when_open(&pool, STUCK_ONCE_FLOW, class, input.as_bytes()).await;
     let drained = drain_run(&pool, RunDeadline::EachDrain).await;
     assert!(
@@ -1727,7 +1730,7 @@ async fn assert_replaced_at_the_drain_time(
         "the kill came at the max drain time, not at once: {held:?}"
     );
     assert!(
-        held < Duration::from_millis(PAUSE_PAST_THE_STUCK_TEST_MS / 2),
+        held < Duration::from_micros(PAUSE_PAST_THE_STUCK_TEST_MICROS / 2),
         "the kill ended the body, not its return: {held:?}"
     );
     let (last_generation, ..) =
@@ -1763,7 +1766,7 @@ async fn assert_replaced_at_the_drain_time(
 /// The stored options of an isolated task whose retry policy retries a loss
 /// in a reused child and a worker loss, 600 s apart: no retry comes due while
 /// the test waits, so the test moves the due time of each retry itself.
-const RETRIES_A_REUSED_CHILD_OR_A_WORKER_LOSS: &str = r#"{"retry_policy":{"max_retries":3,"intervals_micros":[600000000,600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED","ATTEMPT_LOST_WITH_WORKER"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+const RETRIES_A_REUSED_CHILD_OR_A_WORKER_LOSS: &str = r#"{"retry_policy":{"max_retries":3,"intervals_micros":[600000000,600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED","ATTEMPT_LOST_WITH_WORKER"]},"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#;
 
 /// The attempts of a run of the walk tests: more than every attempt that a
 /// walk test claims, so the fresh child of a last try plays no part.
@@ -2365,7 +2368,7 @@ async fn a_wake_up_behind_more_worker_losses_than_the_probe_bound_runs_on_a_fres
 /// reported is out of time, so the child drains one second after the
 /// neighbour began, and its kill comes at the max drain time after that,
 /// inside the cancel grace of the wake-up that began before the neighbour.
-const NEIGHBOUR_TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_ms": 1000}"#;
+const NEIGHBOUR_TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
 
 /// Waits until the wake-up of `run` runs on a seat (its run is in wake-up
 /// state 2).
@@ -2390,9 +2393,9 @@ async fn until_the_wake_up_runs(database: &TestDatabase, run: Uuid) {
 /// child when the child reports it stuck: its time limit and its cancel
 /// grace, less [`CLOCK_TOLERANCE`].
 fn own_stuck_report_floor() -> Duration {
-    let total_ms = STUCK_TEST_WAKE_UP_TIME_LIMIT_MS
-        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MS;
-    Duration::from_millis(total_ms).saturating_sub(CLOCK_TOLERANCE)
+    let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
+        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+    Duration::from_micros(total_micros).saturating_sub(CLOCK_TOLERANCE)
 }
 
 /// The longest time from the begin of a stuck wake-up to the kill of its
@@ -2400,9 +2403,9 @@ fn own_stuck_report_floor() -> Duration {
 /// and half of the report margin of the worker, so a kill at the worker's
 /// own bound of the report is past it.
 fn own_stuck_report_bound() -> Duration {
-    let total_ms = STUCK_TEST_WAKE_UP_TIME_LIMIT_MS
-        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MS;
-    Duration::from_millis(total_ms).saturating_add(WAKE_UP_REPORT_MARGIN / 2)
+    let total_micros = STUCK_TEST_WAKE_UP_TIME_LIMIT_MICROS
+        + crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS;
+    Duration::from_micros(total_micros).saturating_add(WAKE_UP_REPORT_MARGIN / 2)
 }
 
 /// Starts the stuck-once function on `pool` with a flag of `flags`, so its
@@ -2410,7 +2413,8 @@ fn own_stuck_report_bound() -> Duration {
 async fn start_stuck_once(pool: &CorePool, class: i16, flags: &TestDir) -> Uuid {
     let flag = flags.file("stuck-once");
     std::fs::write(&flag, b"").expect("write the stuck flag");
-    let input = json!({ "ms": PAUSE_PAST_THE_STUCK_TEST_MS, "stuck_flag": flag }).to_string();
+    let input =
+        json!({ "micros": PAUSE_PAST_THE_STUCK_TEST_MICROS, "stuck_flag": flag }).to_string();
     start_when_open(pool, STUCK_ONCE_FLOW, class, input.as_bytes()).await
 }
 
@@ -2470,7 +2474,7 @@ async fn a_wake_up_past_its_time_limit_at_a_draining_kill_is_recorded_with_seat_
     let flags = TestDir::new();
     let run = start_stuck_once(&pool, class, &flags).await;
     until_the_wake_up_runs(&database, run).await;
-    let pause = json!({ "ms": PAUSE_PAST_THE_STUCK_TEST_MS }).to_string();
+    let pause = json!({ "micros": PAUSE_PAST_THE_STUCK_TEST_MICROS }).to_string();
     let neighbour = send_attempts_when_open(
         &pool,
         NEIGHBOUR_BLOCKING_TASK,

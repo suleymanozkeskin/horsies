@@ -143,7 +143,7 @@ fn database_manifest(
                 pool_pre_ping: config.pool_pre_ping,
                 pool_size,
                 max_overflow,
-                pool_timeout_ms: config.pool_timeout,
+                pool_timeout_micros: config.pool_timeout,
                 pool_recycle: config.pool_recycle,
                 echo: config.echo,
                 tcp_keepalives,
@@ -190,7 +190,7 @@ mod tests {
             },
             pool_size: 7,
             max_overflow: 0,
-            pool_timeout: crate::manifest::WholeMilliseconds::from_millis(0),
+            pool_timeout: crate::manifest::WholeMicroseconds::from_micros(0),
             pool_recycle: PoolRecycle::Never,
             retain_rerun_input_default: true,
             tcp_keepalives: TcpKeepalivesConfig::Off,
@@ -212,7 +212,7 @@ mod tests {
         );
         assert_eq!(database.pool_size.get(), 7);
         assert_eq!(database.max_overflow.get(), 0);
-        assert_eq!(database.pool_timeout_ms.get(), 0);
+        assert_eq!(database.pool_timeout_micros.get(), 0);
         assert_eq!(database.pool_recycle, PoolRecycle::Never);
         assert!(manifest.send.retain_rerun_input_default);
     }
@@ -264,13 +264,13 @@ mod tests {
     #[test]
     fn a_socket_value_outside_its_bound_is_refused_with_the_keepalive_code() {
         let config = PostgresConfig {
-            tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
+            tcp_user_timeout: TcpUserTimeoutConfig::After { microseconds: 0 },
             ..broker("postgresql://db/horsies")
         };
         let refused = producer_manifest(&config, &AppDatabases::none())
-            .expect_err("zero milliseconds are outside the bound");
+            .expect_err("zero microseconds are outside the bound");
         assert_eq!(refused.len(), 1);
-        assert_eq!(refused[0].field(), "tcp_user_timeout.milliseconds");
+        assert_eq!(refused[0].field(), "tcp_user_timeout.microseconds");
         assert_eq!(refused[0].code(), HorsiesErrorCode::ConfigInvalidKeepalive);
     }
 
@@ -279,7 +279,7 @@ mod tests {
         let config = PostgresConfig {
             pool_size: 0,
             max_overflow: 10_001,
-            tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
+            tcp_user_timeout: TcpUserTimeoutConfig::After { microseconds: 0 },
             ..broker("postgresql://db/horsies")
         };
         let refused = producer_manifest(&config, &AppDatabases::none())
@@ -287,7 +287,7 @@ mod tests {
         let fields: Vec<&str> = refused.iter().map(DatabaseSettingRefused::field).collect();
         assert_eq!(
             fields,
-            ["pool_size", "max_overflow", "tcp_user_timeout.milliseconds"]
+            ["pool_size", "max_overflow", "tcp_user_timeout.microseconds"]
         );
     }
 

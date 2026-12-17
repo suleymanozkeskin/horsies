@@ -80,13 +80,19 @@ impl Task for EchoTask {
     }
 
     async fn run(attempt: horsies::Attempt, input: String) -> Result<String, horsies::AttemptStop<SampleErr>> {
-        attempt.publish(STAGE, format!("running:{input}")).await;
-        attempt.output().write(format!("chunk:{input}").as_bytes()).await;
-        if FAIL_ONCE.swap(false, Ordering::SeqCst) {
-            return Err(SampleErr::Boom { detail: input }.into());
-        }
-        Ok(format!("echo:{input}"))
+        echo_body(attempt, input).await
     }
+}
+
+/// The body of `EchoTask`. It writes progress, so the tests run it as a stand-in (`with_body`): the test runtime does
+/// not give a registered body the retention class of its run (see `ProgressRun::ClassNotGiven`).
+async fn echo_body(attempt: horsies::Attempt, input: String) -> Result<String, horsies::AttemptStop<SampleErr>> {
+    attempt.publish(STAGE, format!("running:{input}")).await;
+    attempt.output().write(format!("chunk:{input}").as_bytes()).await;
+    if FAIL_ONCE.swap(false, Ordering::SeqCst) {
+        return Err(SampleErr::Boom { detail: input }.into());
+    }
+    Ok(format!("echo:{input}"))
 }
 
 struct SimpleWf;
@@ -135,6 +141,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
     let database = ScratchDatabase::create("surface_reads");
     let scope: Result<(), TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
             let app = runtime.app();
 
             // 1. Feed register + current position.
@@ -220,6 +227,7 @@ async fn blocking_client_works_off_runtime_and_defects_on_runtime_thread() {
     let url = database.url.clone();
     let scope: Result<(), TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
             // Calling blocking::Client from inside a Tokio async runtime thread must panic with HorsiesDefect.
             let url_for_async = url.clone();
             let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -245,6 +253,49 @@ async fn blocking_client_works_off_runtime_and_defects_on_runtime_thread() {
             Ok(())
         })
         .await;
+    scope.expect("scope");
+}
+
+/// A registered body that writes no progress.
+struct PlainTask;
+
+impl Task for PlainTask {
+    const NAME: &'static str = "e2e_plain";
+    type Input = String;
+    type Output = String;
+    type Error = SampleErr;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(Q).retry(Retry::none()).retention(Retention::days(7))
+    }
+
+    async fn run(attempt: horsies::Attempt, input: String) -> Result<String, horsies::AttemptStop<SampleErr>> {
+        let _ = attempt;
+        Ok(format!("plain:{input}"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_body_runs_in_the_test_runtime_and_its_progress_write_is_a_defect_that_ends_the_attempt() {
+    let database = ScratchDatabase::create("surface_registered");
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        Definitions::new().task::<PlainTask>().task::<EchoTask>(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let plain = runtime.app().send(PlainTask::call("x".to_owned())).await.expect("send PlainTask");
+            let echo = runtime.app().send(EchoTask::call("y".to_owned())).await.expect("send EchoTask");
+            runtime.run_until_idle(100).await.expect("run both");
+            assert_eq!(completed(runtime, &plain.run).await, "plain:x");
+            match runtime.app().wait(&echo.run, Duration::from_secs(5)).await {
+                Err(horsies::WaitError::NotCompleted(not_completed)) => {
+                    assert!(format!("{not_completed:?}").contains("UnhandledException"), "{not_completed:?}");
+                }
+                other => panic!("a registered body that writes progress ends the attempt, got {other:?}"),
+            }
+            Ok(())
+        },
+    )
+    .await;
     scope.expect("scope");
 }
 

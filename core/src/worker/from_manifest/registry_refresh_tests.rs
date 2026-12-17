@@ -29,7 +29,7 @@ use crate::test_support::TestDatabase;
 
 /// The stored options of the task in the registration of the other worker:
 /// they differ from the serving worker's.
-const OTHER_OPTIONS: &[u8] = br#"{"timeout_ms": 60000}"#;
+const OTHER_OPTIONS: &[u8] = br#"{"timeout_micros": 60000000}"#;
 
 /// The batches at once of the other worker's cluster settings: they differ
 /// from the serving worker's.

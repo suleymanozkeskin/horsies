@@ -4,37 +4,36 @@
 import { PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES } from "../_catalog/catalog.ts";
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import type { RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
+import { makeErr, makeOk } from "../api/outcomes.ts";
 import { brand } from "./types.ts";
 import type {
   BuiltInCode,
   CallName,
   DeployCode,
   DeployError,
-  EncodedValue,
   Err,
   FeedPosition,
   InvalidCall,
   InvalidCallCode,
-  KeyConflict,
   NameKind,
   NamedTarget,
   Ok,
-  OutcomeUnknown as OutcomeUnknownType,
-  OutcomeUnknownNamespace,
+  LostReply,
+  ParseLostInvalid,
+  Reason,
+  ReasonSubject,
   QuarantineId,
-  Refusal,
-  RefusalSubject,
+  RunAlreadyEnded,
   RunEndKind,
   SchemaVersions,
   TaskRunId,
   TaskRunStateCode,
   TransientCode,
-  ValueErased,
   WorkflowRunId,
   WorkflowRunStateCode,
 } from "./types.ts";
 
-/** Programmers' defect or catastrophic failure raised immediately. */
+/** A defect of the code or a catastrophic failure. It is thrown at once, never returned. */
 export class HorsiesDefect extends Error {
   readonly subject: string;
   override readonly cause: string;
@@ -47,22 +46,67 @@ export class HorsiesDefect extends Error {
   }
 }
 
-export function ok<T>(value: T): Ok<T> {
-  return { ok: true, kind: "OK", value };
+/** Facts of `RunAlreadyEnded` that the core may not have sent. */
+export interface RunAlreadyEndedFacts {
+  readonly subject: ReasonSubject;
+  readonly detail: string;
+  /** How the run ended; `undefined` when the core did not send it. */
+  readonly end: RunEndKind | undefined;
+  /** When the run ended; `undefined` when the core did not send it. */
+  readonly endedAt: Date | undefined;
 }
 
+/**
+ * Builds a `RunAlreadyEnded`. A fact that the core did not send is not made up: reading `end` or `endedAt` of that
+ * answer throws a `HorsiesDefect` that names the missing fact. The missing member is not enumerable, so a log of the
+ * answer does not throw.
+ */
+export function makeRunAlreadyEnded(facts: RunAlreadyEndedFacts): RunAlreadyEnded {
+  const answer = {
+    kind: "RUN_ALREADY_ENDED",
+    code: "RUN_ALREADY_ENDED",
+    retry: "NEVER",
+    subject: facts.subject,
+    detail: facts.detail,
+  } as const;
+
+  const withEnd =
+    facts.end === undefined
+      ? Object.defineProperty(answer, "end", {
+          enumerable: false,
+          get(): never {
+            throw new HorsiesDefect("RunAlreadyEnded.end", "the core did not send how the run ended");
+          },
+        })
+      : Object.defineProperty(answer, "end", { enumerable: true, value: facts.end });
+
+  const withEndedAt =
+    facts.endedAt === undefined
+      ? Object.defineProperty(withEnd, "endedAt", {
+          enumerable: false,
+          get(): never {
+            throw new HorsiesDefect("RunAlreadyEnded.endedAt", "the core did not send when the run ended");
+          },
+        })
+      : Object.defineProperty(withEnd, "endedAt", { enumerable: true, value: facts.endedAt });
+
+  // SAFETY: both members are defined above, by value or by a getter that throws.
+  return withEndedAt as unknown as RunAlreadyEnded;
+}
+
+/** `ok(value)`: the call worked, or the body ends with `value`. */
+export function ok<T>(value: T): Ok<T> {
+  return makeOk(value);
+}
+
+/** `err(error)`: the call failed, or the body ends with the declared error `error`. */
 export function err<E>(error: E): Err<E> {
-  return { ok: false, error };
+  return makeErr(error, undefined, "err");
 }
 
 export const PROCESS_LOSS_CODES: readonly BuiltInCode[] = CORE_PROCESS_LOSS_CODES;
 
-/** Internal tag attached to `OutcomeUnknown` values that can be formatted via `toText()`. */
-export interface OutcomeUnknownInternal<S = unknown, R = unknown> extends OutcomeUnknownType<S, R> {
-  readonly _lostCallText?: string | undefined;
-}
-
-/** Factory for building an `InvalidCall` refusal directly from TypeScript pure checks. */
+/** Factory for building an `InvalidCall` reason directly from TypeScript pure checks. */
 export function makeInvalidCall(
   code: InvalidCallCode,
   call: CallName,
@@ -70,10 +114,9 @@ export function makeInvalidCall(
   field?: string,
   target?: NamedTarget,
 ): InvalidCall {
-  const subject: RefusalSubject = target !== undefined ? { call, target } : { call };
+  const subject: ReasonSubject = target !== undefined ? { call, target } : { call };
 
   return {
-    ok: false,
     kind: "INVALID_CALL",
     code,
     retry: "AFTER_CALL_CHANGE",
@@ -83,57 +126,134 @@ export function makeInvalidCall(
   };
 }
 
-export function makeOutcomeUnknown<S = unknown, R = unknown>(
-  subject: RefusalSubject,
-  detail: string,
-  lostCallText?: string,
-  newRuns: readonly (TaskRunId | WorkflowRunId)[] = [],
-): OutcomeUnknownType<S, R> {
-  const base: OutcomeUnknownInternal<S, R> = {
-    ok: false,
-    kind: "OUTCOME_UNKNOWN",
-    code: "OUTCOME_UNKNOWN",
-    retry: "ONLY_AS_REPEAT",
-    subject,
-    detail,
-    newRuns,
-    _lostCallText: lostCallText,
-    toText(): string {
-      if (lostCallText === undefined) {
-        throw new HorsiesDefect(
-          "OutcomeUnknown.toText",
-          "this OutcomeUnknown has no serialized call text (use OutcomeUnknown.parse on a serialized lost call)",
-        );
-      }
-
-      return lostCallText;
-    },
-  };
-
-  return base;
+/** What the core said about a write whose reply was lost: the stored call text (what `toText()` gives) and the run
+ * ids that the call pre-assigned. */
+export interface LostCallFacts {
+  /** The text form of the lost call; absent when the reply carried none. */
+  readonly text: string | undefined;
+  readonly runs: readonly (TaskRunId | WorkflowRunId)[];
 }
 
-// Wired lazily to `bridge.lostCallSubtag` via `registerOutcomeUnknownParser` to avoid
-// circular import between results.ts and ids.ts.
-let parseLostCallFn:
-  | ((text: string) => Ok<OutcomeUnknownType<EncodedValue, Refusal>> | InvalidCall)
-  | null = null;
+const LOST_CALL_FACTS: WeakMap<object, LostCallFacts> = new WeakMap();
 
-export function registerOutcomeUnknownParser(
-  fn: (text: string) => Ok<OutcomeUnknownType<EncodedValue, Refusal>> | InvalidCall,
+/**
+ * A `LostReply` reason: the reply of a write was lost after every repeat inside `giveUpAfter`. `retry` follows the
+ * key of the call: `"SAME_CALL_AGAIN"` with a key, `"ONLY_AS_REPEAT"` without one. The lost call text and the
+ * pre-assigned run ids stay out of the reason; `lostCallOf` reads them.
+ */
+export function makeLostReply(
+  subject: ReasonSubject,
+  detail: string,
+  options: { readonly keyed: true; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
+): LostReply<"SAME_CALL_AGAIN">;
+export function makeLostReply(
+  subject: ReasonSubject,
+  detail: string,
+  options: { readonly keyed: false; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
+): LostReply<"ONLY_AS_REPEAT">;
+export function makeLostReply(
+  subject: ReasonSubject,
+  detail: string,
+  options: { readonly keyed: boolean; readonly text?: string | undefined; readonly runs?: readonly (TaskRunId | WorkflowRunId)[] },
+): LostReply {
+  const reason: LostReply = {
+    kind: "LOST_REPLY",
+    code: "LOST_REPLY",
+    retry: options.keyed ? "SAME_CALL_AGAIN" : "ONLY_AS_REPEAT",
+    subject,
+    detail,
+  };
+
+  LOST_CALL_FACTS.set(reason, { text: options.text, runs: options.runs ?? [] });
+
+  return reason;
+}
+
+/** The lost call facts of a `LostReply` that the client made. A reason built elsewhere has none (a defect). */
+export function lostCallOf(reason: LostReply): LostCallFacts {
+  const facts = LOST_CALL_FACTS.get(reason);
+
+  if (facts === undefined) {
+    throw new HorsiesDefect("lostCallOf", "this LostReply was not made by the client, so it holds no lost call facts");
+  }
+
+  return facts;
+}
+
+/** The text form of a lost call, for `toText()` of a `MAYBE_...` outcome. */
+export function lostCallText(reason: LostReply): string {
+  const { text } = lostCallOf(reason);
+
+  if (text === undefined) {
+    throw new HorsiesDefect("toText", "the core gave no text form for this lost call");
+  }
+
+  return text;
+}
+
+/** A wire refusal that names a key conflict: the call site turns it into `KEY_CONFLICT` of its call. */
+export interface WireKeyConflict {
+  readonly kind: "KEY_CONFLICT";
+  /** The run that the key already names. */
+  readonly run: TaskRunId | WorkflowRunId;
+  readonly subject: ReasonSubject;
+  readonly detail: string;
+}
+
+/** A wire refusal that names a schedule name in use: the call site turns it into `SCHEDULE_NAME_TAKEN`. */
+export interface WireScheduleNameTaken {
+  readonly kind: "SCHEDULE_NAME_TAKEN";
+  readonly subject: ReasonSubject;
+  readonly detail: string;
+}
+
+/** A wire refusal of the v9 core that v10 has no reason for (the type system refuses the call, or v10 handles the
+ * event as a defect or a recorded failure): the call site decides. `wireCode` is the code that the core sent. */
+export interface WireDefect {
+  readonly kind: "DEFECT";
+  readonly wireCode: string;
+  readonly subject: ReasonSubject;
+  readonly detail: string;
+}
+
+/** What `refusalFromWireMeta` decodes: a v10 `Reason`, or one of three wire facts that no v10 reason has. */
+export type WireRefusal = Reason | WireKeyConflict | WireScheduleNameTaken | WireDefect;
+
+/** The wire facts that are not a reason of a call: a key conflict, a taken schedule name, a defect of the core. */
+export type WireFact = WireKeyConflict | WireScheduleNameTaken | WireDefect;
+
+/** True when `wire` is a reason (not one of the wire facts). */
+export function isWireReason(wire: WireRefusal): wire is Reason {
+  return wire.kind !== "KEY_CONFLICT" && wire.kind !== "SCHEDULE_NAME_TAKEN" && wire.kind !== "DEFECT";
+}
+
+// Wired lazily to `bridge.lostCallSubtag` via `registerLostCallParser` to avoid a circular import between
+// results.ts and ids.ts.
+/** A stored lost call text, read for its operation: the subtag of the core (`TASK_SEND`, `WORKFLOW_START`, ...). */
+export interface ParsedLostCall {
+  readonly subtag: string;
+  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+}
+
+let parseLostCallFn: ((text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
+
+export function registerLostCallParser(
+  fn: (text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>,
 ): void {
   parseLostCallFn = fn;
 }
 
-export const OutcomeUnknown: OutcomeUnknownNamespace = Object.freeze({
-  parse(text: string): Ok<OutcomeUnknownType<EncodedValue, Refusal>> | InvalidCall {
-    if (parseLostCallFn === null) {
-      throw new HorsiesDefect("OutcomeUnknown.parse", "parser not initialized");
-    }
+/** Reads the text form of a lost call. Registered by `ids.ts`. */
+export function parseLostCallTextForm(
+  text: string,
+  expectedSubtag?: string,
+): Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>> {
+  if (parseLostCallFn === null) {
+    throw new HorsiesDefect("parseLostCall", "parser not initialized");
+  }
 
-    return parseLostCallFn(text);
-  },
-});
+  return parseLostCallFn(text, expectedSubtag);
+}
 
 // Lazily registered ID constructors so `refusalFromWireMeta` returns branded IDs.
 export interface RefusalIdMakers {
@@ -211,6 +331,24 @@ function dateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Date {
   }
 
   return new Date(0);
+}
+
+function optionalDateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Date | undefined {
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null) {
+      return dateFromMicrosValue(obj[key]);
+    }
+  }
+
+  return undefined;
+}
+
+const RUN_END_KINDS: readonly RunEndKind[] = ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"];
+
+function optionalRunEndKind(obj: WireJsonObject, key: string): RunEndKind | undefined {
+  const raw = obj[key];
+
+  return RUN_END_KINDS.find((kind) => kind === raw);
 }
 
 function parseNamedTarget(raw: WireJson | null | undefined): NamedTarget | undefined {
@@ -296,7 +434,7 @@ function parseSubjectTarget(
   return parseNamedTarget(raw);
 }
 
-function decodeSubject(record: RefusalRecord): RefusalSubject {
+function decodeSubject(record: RefusalRecord): ReasonSubject {
   const target = parseSubjectTarget(record.target);
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const call = record.call as CallName;
@@ -304,27 +442,16 @@ function decodeSubject(record: RefusalRecord): RefusalSubject {
   return target !== undefined ? { call, target } : { call };
 }
 
-function parseRunEndKind(raw: string): RunEndKind {
-  switch (raw) {
-    case "COMPLETED":
-    case "FAILED":
-    case "CANCELLED":
-    case "DEADLINE_PASSED":
-      return raw;
-    default:
-      return "FAILED";
-  }
-}
-
-/** Decode wire refusal JSON metadata bytes into a typed v9 `Refusal`. */
-export function refusalFromWireMeta(meta: Uint8Array): Refusal {
+/** Decode wire refusal JSON metadata bytes into a `WireRefusal`. */
+export function refusalFromWireMeta(meta: Uint8Array): WireRefusal {
   const record = decodeRefusalRecord(meta);
 
   return refusalFromRecord(record);
 }
 
-/** Convert a decoded `RefusalRecord` into the exact v9 `Refusal` union member. */
-export function refusalFromRecord(record: RefusalRecord): Refusal {
+/** Convert a decoded `RefusalRecord` into the `WireRefusal` of its code: a v10 `Reason`, or one of the three wire
+ * facts that a call site turns into the outcome of its own call. */
+export function refusalFromRecord(record: RefusalRecord): WireRefusal {
   const subject = decodeSubject(record);
   const detail = record.detail;
   const p = record.payload;
@@ -334,7 +461,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
     case "Transient":
     case "TRANSIENT_ERROR":
       return {
-        ok: false,
         kind: "TRANSIENT_ERROR",
         code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ record.code as TransientCode,
         retry: "LATER",
@@ -344,7 +470,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
     case "Deploy":
     case "DEPLOY_ERROR":
       return {
-        ok: false,
         kind: "DEPLOY_ERROR",
         code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ record.code as DeployCode,
         retry: "AFTER_DEPLOYMENT_CHANGE",
@@ -354,7 +479,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
     case "InvalidCall":
     case "INVALID_CALL":
       return {
-        ok: false,
         kind: "INVALID_CALL",
         code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ record.code as InvalidCallCode,
         retry: "AFTER_CALL_CHANGE",
@@ -369,13 +493,10 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
   switch (record.code) {
     case "KEY_CONFLICT":
       return {
-        ok: false,
         kind: "KEY_CONFLICT",
-        code: "KEY_CONFLICT",
-        retry: "AFTER_CALL_CHANGE",
+        run: parseRunId(p["existing"] ?? p["existing_run"] ?? p["existingRun"]),
         subject,
         detail,
-        existing: parseRunId(p["existing"] ?? p["existing_run"] ?? p["existingRun"]),
       };
     case "RUN_OF_ANOTHER_DEFINITION": {
       const found = parseNamedTarget(p["found"]) ?? {
@@ -384,7 +505,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
 
       return {
-        ok: false,
         kind: "RUN_OF_ANOTHER_DEFINITION",
         code: "RUN_OF_ANOTHER_DEFINITION",
         retry: "AFTER_CALL_CHANGE",
@@ -396,7 +516,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
     case "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN":
       return {
-        ok: false,
         kind: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
         code: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
         retry: "AFTER_CALL_CHANGE",
@@ -407,17 +526,9 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         ),
       };
     case "GRAPH_RUN_REFUSES_END_REQUEST":
-      return {
-        ok: false,
-        kind: "GRAPH_RUN_REFUSES_END_REQUEST",
-        code: "GRAPH_RUN_REFUSES_END_REQUEST",
-        retry: "AFTER_CALL_CHANGE",
-        subject,
-        detail,
-      };
+      return { kind: "DEFECT", wireCode: "GRAPH_RUN_REFUSES_END_REQUEST", subject, detail };
     case "SIGNAL_DEDUP_KEY_CONFLICT":
       return {
-        ok: false,
         kind: "SIGNAL_DEDUP_KEY_CONFLICT",
         code: "SIGNAL_DEDUP_KEY_CONFLICT",
         retry: "AFTER_CALL_CHANGE",
@@ -426,17 +537,9 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         firstSentAt: dateFromMicrosField(p, "first_sent_at", "first_sent_at_us", "firstSentAt"),
       };
     case "SCHEDULE_NAME_TAKEN":
-      return {
-        ok: false,
-        kind: "SCHEDULE_NAME_TAKEN",
-        code: "SCHEDULE_NAME_TAKEN",
-        retry: "AFTER_CALL_CHANGE",
-        subject,
-        detail,
-      };
+      return { kind: "SCHEDULE_NAME_TAKEN", subject, detail };
     case "STEP_LIMIT_REACHED":
       return {
-        ok: false,
         kind: "STEP_LIMIT_REACHED",
         code: "STEP_LIMIT_REACHED",
         retry: "AFTER_CALL_CHANGE",
@@ -446,7 +549,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "RERUN_SOURCE_IS_CHILD":
       return {
-        ok: false,
         kind: "RERUN_SOURCE_IS_CHILD",
         code: "RERUN_SOURCE_IS_CHILD",
         retry: "AFTER_CALL_CHANGE",
@@ -456,7 +558,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "TOKEN_OF_ANOTHER_RUN":
       return {
-        ok: false,
         kind: "TOKEN_OF_ANOTHER_RUN",
         code: "TOKEN_OF_ANOTHER_RUN",
         retry: "AFTER_CALL_CHANGE",
@@ -465,7 +566,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "WAIT_TARGET_RUNS_INSIDE_WAKE_UP":
       return {
-        ok: false,
         kind: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
         code: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
         retry: "AFTER_CALL_CHANGE",
@@ -474,7 +574,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "COMMAND_ON_OWN_RUN":
       return {
-        ok: false,
         kind: "COMMAND_ON_OWN_RUN",
         code: "COMMAND_ON_OWN_RUN",
         retry: "AFTER_CALL_CHANGE",
@@ -483,7 +582,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "NEW_SEGMENT_WITH_OPEN_STEPS":
       return {
-        ok: false,
         kind: "NEW_SEGMENT_WITH_OPEN_STEPS",
         code: "NEW_SEGMENT_WITH_OPEN_STEPS",
         retry: "AFTER_CALL_CHANGE",
@@ -492,17 +590,9 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         openSteps: numField(p, "open_steps") || numField(p, "openSteps"),
       };
     case "VERSION_MOVE_OF_GRAPH_RUN":
-      return {
-        ok: false,
-        kind: "VERSION_MOVE_OF_GRAPH_RUN",
-        code: "VERSION_MOVE_OF_GRAPH_RUN",
-        retry: "AFTER_CALL_CHANGE",
-        subject,
-        detail,
-      };
+      return { kind: "DEFECT", wireCode: "VERSION_MOVE_OF_GRAPH_RUN", subject, detail };
     case "VERSION_MOVE_CHANGES_RUN_LIMIT":
       return {
-        ok: false,
         kind: "VERSION_MOVE_CHANGES_RUN_LIMIT",
         code: "VERSION_MOVE_CHANGES_RUN_LIMIT",
         retry: "AFTER_CALL_CHANGE",
@@ -511,7 +601,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "VERSION_MOVE_DROPS_BUFFERED_SIGNAL":
       return {
-        ok: false,
         kind: "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
         code: "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
         retry: "AFTER_CALL_CHANGE",
@@ -521,7 +610,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "FIRE_TIME_TAKEN_BY_ANOTHER_RUN":
       return {
-        ok: false,
         kind: "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
         code: "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
         retry: "AFTER_CALL_CHANGE",
@@ -531,7 +619,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "FEED_POSITION_AHEAD_OF_READER":
       return {
-        ok: false,
         kind: "FEED_POSITION_AHEAD_OF_READER",
         code: "FEED_POSITION_AHEAD_OF_READER",
         retry: "AFTER_CALL_CHANGE",
@@ -540,7 +627,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "SCHEDULE_OWNED_BY_CODE":
       return {
-        ok: false,
         kind: "SCHEDULE_OWNED_BY_CODE",
         code: "SCHEDULE_OWNED_BY_CODE",
         retry: "AFTER_CALL_CHANGE",
@@ -548,54 +634,42 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         detail,
       };
     case "BATCH_ITEM_REFUSED": {
-      const item =
-        typeof p["item"] === "number" ? p["item"] : numField(p, "index");
-
+      const item = typeof p["item"] === "number" ? p["item"] : numField(p, "index");
       const rawCause = p["cause"];
-      let cause: KeyConflict | InvalidCall;
 
       if (isWireObj(rawCause) && strField(rawCause, "class") === "KeyConflict") {
-        cause = {
-          ok: false,
-          kind: "KEY_CONFLICT",
-          code: "KEY_CONFLICT",
+        return {
+          kind: "BATCH_ITEM_KEY_CONFLICT",
+          code: "BATCH_ITEM_KEY_CONFLICT",
           retry: "AFTER_CALL_CHANGE",
           subject,
           detail,
+          item,
           existing: parseRunId(rawCause["existing"]),
-        };
-      } else if (isWireObj(rawCause)) {
-        cause = {
-          ok: false,
-          kind: "INVALID_CALL",
-          code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
-          retry: "AFTER_CALL_CHANGE",
-          subject,
-          detail,
-          field: strField(rawCause, "field"),
-        };
-      } else {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        const innerCode = (optStrField(p, "inner_code") ??
-          optStrField(p, "innerCode") ??
-          "INPUT_REFUSED") as InvalidCallCode;
-
-        const innerField =
-          optStrField(p, "inner_field") ?? optStrField(p, "innerField") ?? "";
-
-        cause = {
-          ok: false,
-          kind: "INVALID_CALL",
-          code: innerCode,
-          retry: "AFTER_CALL_CHANGE",
-          subject,
-          detail,
-          field: innerField,
         };
       }
 
+      const cause: InvalidCall = isWireObj(rawCause)
+        ? {
+            kind: "INVALID_CALL",
+            // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+            code: (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
+            retry: "AFTER_CALL_CHANGE",
+            subject,
+            detail,
+            field: strField(rawCause, "field"),
+          }
+        : {
+            kind: "INVALID_CALL",
+            // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+            code: (optStrField(p, "inner_code") ?? optStrField(p, "innerCode") ?? "INPUT_REFUSED") as InvalidCallCode,
+            retry: "AFTER_CALL_CHANGE",
+            subject,
+            detail,
+            field: optStrField(p, "inner_field") ?? optStrField(p, "innerField") ?? "",
+          };
+
       return {
-        ok: false,
         kind: "BATCH_ITEM_REFUSED",
         code: "BATCH_ITEM_REFUSED",
         retry: "AFTER_CALL_CHANGE",
@@ -608,7 +682,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
     case "RUN_NOT_FOUND":
       return {
-        ok: false,
         kind: "RUN_NOT_FOUND",
         code: "RUN_NOT_FOUND",
         retry: "NEVER",
@@ -617,112 +690,38 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "RUN_DROPPED_BY_RETENTION":
       return {
-        ok: false,
         kind: "RUN_DROPPED_BY_RETENTION",
         code: "RUN_DROPPED_BY_RETENTION",
         retry: "NEVER",
         subject,
         detail,
       };
-    case "RUN_ALREADY_ENDED": {
-      const endedAt = dateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt");
-      const end = parseRunEndKind(strField(p, "end") || "COMPLETED");
-
-      return {
-        ok: false,
-        kind: "RUN_ALREADY_ENDED",
-        code: "RUN_ALREADY_ENDED",
-        retry: "NEVER",
+    case "RUN_ALREADY_ENDED":
+      return makeRunAlreadyEnded({
         subject,
         detail,
-        end,
-        endedAt,
-      };
-    }
+        end: optionalRunEndKind(p, "end"),
+        endedAt: optionalDateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt"),
+      });
 
     case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING":
       return {
-        ok: false,
         kind: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
         code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
         retry: "NEVER",
         subject,
         detail,
       };
-    case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED": {
-      const rawRunKey = p["run_key"] ?? p["runKey"];
-      let runKey: string | ValueErased | undefined;
-
-      if (typeof rawRunKey === "string") {
-        runKey = rawRunKey;
-      } else if (isWireObj(rawRunKey)) {
-        const rkKind = strField(rawRunKey, "kind");
-
-        if (rkKind === "keyed") {
-          runKey = strField(rawRunKey, "key");
-        } else if (rkKind === "erased") {
-          runKey = {
-            ok: false,
-            kind: "VALUE_ERASED",
-            code: "VALUE_ERASED",
-            retry: "NEVER",
-            subject,
-            detail,
-          };
-        }
-      }
-
-      return {
-        ok: false,
-        kind: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-        code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-        retry: "NEVER",
-        subject,
-        detail,
-        ...(runKey !== undefined ? { runKey } : {}),
-      };
-    }
-
     case "ATTEMPT_LOST_CLAIM":
-      return {
-        ok: false,
-        kind: "ATTEMPT_LOST_CLAIM",
-        code: "ATTEMPT_LOST_CLAIM",
-        retry: "NEVER",
-        subject,
-        detail,
-      };
+      return { kind: "DEFECT", wireCode: "ATTEMPT_LOST_CLAIM", subject, detail };
     case "OUTPUT_AFTER_LIMIT":
-      return {
-        ok: false,
-        kind: "OUTPUT_AFTER_LIMIT",
-        code: "OUTPUT_AFTER_LIMIT",
-        retry: "NEVER",
-        subject,
-        detail,
-      };
+      return { kind: "DEFECT", wireCode: "OUTPUT_AFTER_LIMIT", subject, detail };
     case "INLINE_STEP_HAS_NO_OUTPUT":
-      return {
-        ok: false,
-        kind: "INLINE_STEP_HAS_NO_OUTPUT",
-        code: "INLINE_STEP_HAS_NO_OUTPUT",
-        retry: "NEVER",
-        subject,
-        detail,
-      };
+      return { kind: "DEFECT", wireCode: "INLINE_STEP_HAS_NO_OUTPUT", subject, detail };
     case "SIGNAL_ALREADY_REPLIED":
-      return {
-        ok: false,
-        kind: "SIGNAL_ALREADY_REPLIED",
-        code: "SIGNAL_ALREADY_REPLIED",
-        retry: "NEVER",
-        subject,
-        detail,
-        repliedAt: dateFromMicrosField(p, "replied_at", "replied_at_us", "repliedAt"),
-      };
+      return { kind: "DEFECT", wireCode: "SIGNAL_ALREADY_REPLIED", subject, detail };
     case "SCHEDULE_WAS_REMOVED":
       return {
-        ok: false,
         kind: "SCHEDULE_WAS_REMOVED",
         code: "SCHEDULE_WAS_REMOVED",
         retry: "NEVER",
@@ -731,7 +730,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED":
       return {
-        ok: false,
         kind: "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED",
         code: "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED",
         retry: "NEVER",
@@ -740,7 +738,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "NOT_QUARANTINED":
       return {
-        ok: false,
         kind: "NOT_QUARANTINED",
         code: "NOT_QUARANTINED",
         retry: "NEVER",
@@ -762,7 +759,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       }
 
       return {
-        ok: false,
         kind: "QUARANTINE_NOT_CURRENT",
         code: "QUARANTINE_NOT_CURRENT",
         retry: "NEVER",
@@ -774,7 +770,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
     case "RERUN_REFUSED_SOURCE_COMPLETED":
       return {
-        ok: false,
         kind: "RERUN_REFUSED_SOURCE_COMPLETED",
         code: "RERUN_REFUSED_SOURCE_COMPLETED",
         retry: "NEVER",
@@ -783,7 +778,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "STEP_NOT_IN_GRAPH":
       return {
-        ok: false,
         kind: "STEP_NOT_IN_GRAPH",
         code: "STEP_NOT_IN_GRAPH",
         retry: "NEVER",
@@ -805,7 +799,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       }
 
       return {
-        ok: false,
         kind: "FEED_GAP",
         code: "FEED_GAP",
         retry: "NEVER",
@@ -817,7 +810,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
     case "ID_RANGE_CLOSED":
       return {
-        ok: false,
         kind: "ID_RANGE_CLOSED",
         code: "ID_RANGE_CLOSED",
         retry: "NEVER",
@@ -826,7 +818,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "WORKER_NOT_FOUND":
       return {
-        ok: false,
         kind: "WORKER_NOT_FOUND",
         code: "WORKER_NOT_FOUND",
         retry: "NEVER",
@@ -835,7 +826,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "WORKER_ALREADY_DECLARED_DEAD":
       return {
-        ok: false,
         kind: "WORKER_ALREADY_DECLARED_DEAD",
         code: "WORKER_ALREADY_DECLARED_DEAD",
         retry: "NEVER",
@@ -845,7 +835,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "VALUE_ERASED":
       return {
-        ok: false,
         kind: "VALUE_ERASED",
         code: "VALUE_ERASED",
         retry: "NEVER",
@@ -854,7 +843,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "RUN_LIMIT_FULL":
       return {
-        ok: false,
         kind: "RUN_LIMIT_FULL",
         code: "RUN_LIMIT_FULL",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -865,7 +853,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "BATCH_ITEM_RUN_LIMIT_FULL":
       return {
-        ok: false,
         kind: "BATCH_ITEM_RUN_LIMIT_FULL",
         code: "BATCH_ITEM_RUN_LIMIT_FULL",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -876,7 +863,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
       return {
-        ok: false,
         kind: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
         code: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -893,7 +879,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
           : "ENDED";
 
       return {
-        ok: false,
         kind: "COMMAND_NOT_ALLOWED_IN_STATE",
         code: "COMMAND_NOT_ALLOWED_IN_STATE",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -905,7 +890,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
     case "CANCEL_REFUSED_TASK_RUNNING":
       return {
-        ok: false,
         kind: "CANCEL_REFUSED_TASK_RUNNING",
         code: "CANCEL_REFUSED_TASK_RUNNING",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -914,7 +898,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "SIGNAL_BUFFER_FULL":
       return {
-        ok: false,
         kind: "SIGNAL_BUFFER_FULL",
         code: "SIGNAL_BUFFER_FULL",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -924,7 +907,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "RERUN_REFUSED_SOURCE_NOT_ENDED":
       return {
-        ok: false,
         kind: "RERUN_REFUSED_SOURCE_NOT_ENDED",
         code: "RERUN_REFUSED_SOURCE_NOT_ENDED",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -933,7 +915,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "KEY_RUN_ENDING":
       return {
-        ok: false,
         kind: "KEY_RUN_ENDING",
         code: "KEY_RUN_ENDING",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -943,7 +924,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "KEY_RUN_ENDED_INSIDE_WINDOW":
       return {
-        ok: false,
         kind: "KEY_RUN_ENDED_INSIDE_WINDOW",
         code: "KEY_RUN_ENDED_INSIDE_WINDOW",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -959,7 +939,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "KEY_RUN_ENDED_KEY_KEPT_FOREVER":
       return {
-        ok: false,
         kind: "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
         code: "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
         retry: "AFTER_CALL_CHANGE",
@@ -969,7 +948,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "STEP_NOT_RECORDED_YET":
       return {
-        ok: false,
         kind: "STEP_NOT_RECORDED_YET",
         code: "STEP_NOT_RECORDED_YET",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -978,7 +956,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "GRAPH_NOT_BUILT_YET":
       return {
-        ok: false,
         kind: "GRAPH_NOT_BUILT_YET",
         code: "GRAPH_NOT_BUILT_YET",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -987,7 +964,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "FEED_READER_NOT_REGISTERED":
       return {
-        ok: false,
         kind: "FEED_READER_NOT_REGISTERED",
         code: "FEED_READER_NOT_REGISTERED",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1000,7 +976,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
       if (isWireObj(rawCause) && strField(rawCause, "class") === "Deploy") {
         cause = {
-          ok: false,
           kind: "DEPLOY_ERROR",
           code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (optStrField(rawCause, "code") ?? "TASK_NOT_REGISTERED") as DeployCode,
           retry: "AFTER_DEPLOYMENT_CHANGE",
@@ -1009,7 +984,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         };
       } else if (isWireObj(rawCause)) {
         cause = {
-          ok: false,
           kind: "INVALID_CALL",
           code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
           retry: "AFTER_CALL_CHANGE",
@@ -1022,7 +996,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       }
 
       return {
-        ok: false,
         kind: "APPLY_REFUSED",
         code: "APPLY_REFUSED",
         retry: "AFTER_DEPLOYMENT_CHANGE",
@@ -1045,18 +1018,11 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         newRuns = parseRunIdList(p["new_runs"] ?? p["newRuns"]);
       }
 
-      return makeOutcomeUnknown(subject, detail, lostCallText, newRuns);
+      return makeLostReply(subject, detail, { keyed: false, text: lostCallText, runs: newRuns });
     }
 
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
-      return {
-        ok: false,
-        kind: "OUTCOME_UNKNOWN_CALL_AGAIN",
-        code: "OUTCOME_UNKNOWN_CALL_AGAIN",
-        retry: "SAME_CALL_AGAIN",
-        subject,
-        detail,
-      };
+      return makeLostReply(subject, detail, { keyed: true });
     case "OUTCOME_UNKNOWABLE": {
       const rawRunIds = p["run_ids"] ?? p["runIds"];
       let runIds: readonly (TaskRunId | WorkflowRunId)[] = [];
@@ -1068,7 +1034,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       }
 
       return {
-        ok: false,
         kind: "OUTCOME_UNKNOWABLE",
         code: "OUTCOME_UNKNOWABLE",
         retry: "RECONCILE_BY_IDS",
@@ -1093,7 +1058,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       }
 
       return {
-        ok: false,
         kind: "CALLER_TRANSACTION_FAILED",
         code: "CALLER_TRANSACTION_FAILED",
         retry: "AFTER_CALLER_TRANSACTION_RESTART",
@@ -1111,4 +1075,3 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
   }
 }
 
-export type OutcomeUnknown<S, R> = OutcomeUnknownType<S, R>;

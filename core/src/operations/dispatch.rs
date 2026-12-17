@@ -14,7 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::TransientCode;
+use crate::catalog::{CodeEnum, DeployCode, TransientCode};
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
 use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair};
 use crate::refusal::{
@@ -24,6 +24,7 @@ use crate::refusal::{
 use crate::test_runtime::CrashPoint;
 
 /// How the apply of an operation ended, before the shared steps judge it.
+#[derive(Debug)]
 pub(crate) enum Applied<A> {
     Answered(A),
     Crashed(CrashPoint),
@@ -34,7 +35,7 @@ pub(crate) enum Applied<A> {
 const LOST_REPLY_DETAIL: &str = "the reply of the call was lost";
 
 /// The class that a lost reply of an operation answers.
-fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
+pub(crate) fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
     match repair {
         LostReplyRepair::ReadOnly => RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
         LostReplyRepair::CallAgain => RefusalKind::OutcomeUnknownCallAgain,
@@ -63,7 +64,7 @@ fn dispatch_defect(cause: DefectCause) -> ! {
 
 /// Runs `op` once, under the fault seam. A crash is caught by the seam and
 /// reported as [`Applied::Crashed`].
-async fn apply_under_seam<O: CoreOperation>(
+pub(crate) async fn apply_under_seam<O: CoreOperation>(
     on: &Connected,
     op: O,
     mode: CallMode,
@@ -93,9 +94,39 @@ async fn apply_under_seam<O: CoreOperation>(
     }
 }
 
+/// The log target of the record of a failed progress write.
+const PROGRESS_WRITE_FAILED: &str = "horsies.progress_write";
+
+/// Records the failure `cause` of the progress write at `subject`: a log
+/// record with the call, the target and the cause. It changes nothing else:
+/// the call answers success.
+fn record_progress_write_failure(subject: &RefusalSubject, cause: &RefusalKind, detail: &str) {
+    tracing::warn!(
+        target: PROGRESS_WRITE_FAILED,
+        call = subject.call.wire_value(),
+        target_run = ?subject.target,
+        cause = cause.code().wire_value(),
+        "a progress write failed and was not kept: {detail}",
+    );
+}
+
+/// Whether the refusal `kind` is a defect of the code that a progress write
+/// still raises: an argument the call refuses (`InvalidCall`), or a value over
+/// its registered size limit.
+fn is_size_limit_defect(kind: &RefusalKind) -> bool {
+    matches!(
+        kind,
+        RefusalKind::InvalidCall { .. } | RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit)
+    )
+}
+
 /// The judgement of an applied operation: the success, the lost reply form,
 /// or the refusal of the call. A defect is raised; a refusal outside
 /// `allowed` is the defect [`DefectCause::RefusalOutsideCallContract`].
+///
+/// A progress write (`progress` is `Some`) answers success after a lost
+/// reply and after a failure that is a refusal other than `InvalidCall`: the
+/// failure is recorded ([`record_progress_write_failure`]).
 pub(crate) async fn settle<A>(
     applied: Applied<A>,
     call: CallName,
@@ -103,18 +134,27 @@ pub(crate) async fn settle<A>(
     lost_kind: RefusalKind,
     allowed: &[RefusalCode],
     faults: &FaultSeam,
+    progress: Option<fn() -> A>,
 ) -> Result<A, Refusal> {
-    let lost = |subject: RefusalSubject| {
-        Err(Refusal::new(
+    let lost = |subject: RefusalSubject, answer: Option<A>| match (progress, answer) {
+        (Some(_), Some(answer)) => {
+            record_progress_write_failure(&subject, &lost_kind, LOST_REPLY_DETAIL);
+            Ok(answer)
+        }
+        (Some(answered), None) => {
+            record_progress_write_failure(&subject, &lost_kind, LOST_REPLY_DETAIL);
+            Ok(answered())
+        }
+        (None, _) => Err(Refusal::new(
             lost_kind.clone(),
             subject,
             RefusalDetail::new(LOST_REPLY_DETAIL),
-        ))
+        )),
     };
     match applied {
         Applied::Answered(answer) => match faults.take_lost_reply(call) {
             LostReplyArm::NotArmed => Ok(answer),
-            LostReplyArm::Armed => lost(subject),
+            LostReplyArm::Armed => lost(subject, Some(answer)),
         },
         Applied::Crashed(point) => {
             if let FaultSeam::TestRuntime(hooks) = faults {
@@ -122,9 +162,17 @@ pub(crate) async fn settle<A>(
                     dispatch_defect(DefectCause::TestRuntimeRecoveryFailed);
                 }
             }
-            lost(subject)
+            lost(subject, None)
         }
-        Applied::Failed(failure) => Err(refusal_of_failure(failure, subject, allowed)),
+        Applied::Failed(failure) => match (progress, failure) {
+            (Some(answered), Failure::Refused { kind, detail, .. })
+                if !is_size_limit_defect(&kind) =>
+            {
+                record_progress_write_failure(&subject, &kind, detail.as_str());
+                Ok(answered())
+            }
+            (_, failure) => Err(refusal_of_failure(failure, subject, allowed)),
+        },
     }
 }
 
@@ -175,5 +223,14 @@ pub(crate) async fn dispatch<O: CoreOperation>(
     };
     let lost_kind = lost_reply_kind(&op.lost_reply());
     let applied = apply_under_seam(on, op, mode, faults).await;
-    settle(applied, O::CALL, subject, lost_kind, O::REFUSALS, faults).await
+    settle(
+        applied,
+        O::CALL,
+        subject,
+        lost_kind,
+        O::REFUSALS,
+        faults,
+        O::PROGRESS_WRITE_ANSWER,
+    )
+    .await
 }

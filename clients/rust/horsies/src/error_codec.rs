@@ -1144,15 +1144,9 @@ mod tests {
         }
     }
 
-    /// The codes that the core's catalog lists. `UnhandledFailedOutcome` and `FailedOutcomeReturned` are in the client's
-    /// catalog and not yet in the core's: they are written, and a reader refuses them until the core lists them.
-    fn known_to_the_core(code: impl Into<ReasonCode>) -> bool {
-        failure_cause_from_str(code.into().text()).is_some()
-    }
-
     #[test]
     fn every_system_failure_code_of_a_run_end_round_trips() {
-        for code in WorkflowRunEndFailure::ALL.iter().filter(|code| known_to_the_core(**code)) {
+        for code in WorkflowRunEndFailure::ALL.iter() {
             let reason = DurableRunEndReason::SystemFailure(SystemFailure {
                 code: *code,
                 ended_at: at(),
@@ -1166,26 +1160,6 @@ mod tests {
                 }
                 other => panic!("{code:?} came back as {other:?}"),
             }
-        }
-    }
-
-    #[test]
-    fn a_system_failure_code_that_the_core_does_not_list_is_written_and_refused_on_read_with_its_text() {
-        let unknown: Vec<_> = WorkflowRunEndFailure::ALL.iter().filter(|code| !known_to_the_core(**code)).collect();
-        for code in unknown {
-            let text = ReasonCode::from(*code).text();
-            assert!(crate::definitions::BuiltInCode::from_text(text).is_some(), "{text} is a built-in code of the client");
-            let reason = DurableRunEndReason::SystemFailure(SystemFailure {
-                code: *code,
-                ended_at: at(),
-                subject: wire_subject(),
-                detail: "boom".into(),
-            });
-            register_error::<Declined>();
-            let written = serde_json::to_value(run_hook(not_completed(reason))).expect("writes");
-            assert_eq!(written["outcome"]["code"], text);
-            let refused = serde_json::from_value::<RunHook>(written).expect_err("the core does not list it");
-            assert!(refused.to_string().contains(text), "{refused}");
         }
     }
 
@@ -1297,7 +1271,7 @@ mod tests {
             StepEnd::Ended(Err(StepError::Failed(found))) => assert_eq!(found, error),
             other => panic!("another end: {other:?}"),
         }
-        for code in StepEndFailure::ALL.iter().filter(|code| known_to_the_core(**code)) {
+        for code in StepEndFailure::ALL.iter() {
             let reason = failure(*code);
             match step_round_trip(&step_hook(StepEnd::Ended(not_completed(reason)))).end {
                 StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::SystemFailure(found) }))) => {

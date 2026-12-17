@@ -14,12 +14,13 @@ use std::time::Duration;
 
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, DurableBodyScan,
-    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
+    BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
+    ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
-    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds,
+    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds,
     DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
@@ -161,25 +162,52 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
     Ok(out)
 }
 
-/// Parse host-produced `CheckProblem` list.
-pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<CheckProblem>> {
+/// Parse the host-produced `ClientCheckProblem` list. A code that is not a
+/// client check code is refused.
+pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<ClientCheckProblem>> {
     let mut out = Vec::with_capacity(list.len());
     for item in list.iter() {
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("host_problem entry must be dict"))?;
-        let code_text = req_str(d, "code")?;
-        let code = parse_check_problem_code(&code_text)?;
-        let severity = match req_str(d, "severity")?.as_str() {
-            "PROBLEM" => CheckSeverity::Problem,
-            "FINDING" => CheckSeverity::Finding,
-            other => return Err(PyValueError::new_err(format!("unknown severity {other:?}"))),
-        };
-        let subject = req_str(d, "subject")?;
+        let code = ClientCheckCode::from_wire_text(&req_str(d, "code")?)
+            .map_err(|refused| PyValueError::new_err(format!("host problem: {refused}")))?;
+        let subject = parse_check_subject(&req_dict(d, "subject")?)?;
         let detail = req_str(d, "detail")?;
-        out.push(CheckProblem::new(code, severity, &subject, &detail));
+        out.push(ClientCheckProblem::new(code, subject, &detail));
     }
     Ok(out)
+}
+
+/// Parse the typed subject of a host problem: a dict with `kind` and the
+/// fields of that kind.
+fn parse_check_subject(dict: &Bound<'_, PyDict>) -> PyResult<CheckSubject> {
+    let kind = req_str(dict, "kind")?;
+    match kind.as_str() {
+        "TASK" => Ok(CheckSubject::Task {
+            name: req_str(dict, "name")?,
+        }),
+        "WORKFLOW_VERSION" => Ok(CheckSubject::WorkflowVersion {
+            name: req_str(dict, "name")?,
+            version: req_i16(dict, "version")?,
+        }),
+        "CHECK_INPUT" => Ok(CheckSubject::CheckInput {
+            name: req_str(dict, "name")?,
+            version: req_i16(dict, "version")?,
+            index: u16::try_from(req_u32(dict, "index")?)
+                .map_err(|_| PyValueError::new_err("subject index is above 65535"))?,
+        }),
+        "SCHEDULE" => Ok(CheckSubject::Schedule {
+            name: req_str(dict, "name")?,
+        }),
+        "APP_MODULE" => Ok(CheckSubject::AppModule {
+            name: req_str(dict, "name")?,
+        }),
+        "PROGRAM" => Ok(CheckSubject::Program),
+        other => Err(PyValueError::new_err(format!(
+            "unknown subject kind {other:?}"
+        ))),
+    }
 }
 
 /// Serialize a slice of `CheckProblem` to Python dicts.
@@ -201,14 +229,6 @@ pub fn check_problems_to_py<'py>(
         list.append(d)?;
     }
     Ok(list)
-}
-
-fn parse_check_problem_code(text: &str) -> PyResult<CheckProblemCode> {
-    <CheckProblemCode as CodeEnum>::VARIANTS
-        .iter()
-        .copied()
-        .find(|code| code.wire_value() == text)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown CheckProblemCode {text:?}")))
 }
 
 fn parse_retry_code_decl(dict: &Bound<'_, PyDict>) -> PyResult<RetryCodeDeclaration> {
@@ -348,20 +368,20 @@ fn parse_single_task(d: &Bound<'_, PyDict>) -> PyResult<TaskDeclaration> {
             let queue_name = req_str(d, "queue_name")?;
             let execution_mode = parse_execution_mode(&req_str(d, "execution_mode")?)?;
             let run_limit = parse_run_limit_binding(opt_dict(d, "run_limit")?.as_ref())?;
-            let timeout_ms = match opt_u64(d, "timeout_ms")? {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let timeout_micros = match opt_u64(d, "timeout_micros")? {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
-            let cancel_grace_ms = match opt_u64(d, "cancel_grace_ms")? {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let cancel_grace_micros = match opt_u64(d, "cancel_grace_micros")? {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
             let options = build_queued_options(DeclaredTaskOptions {
                 task_name: name.clone(),
                 queue: queue_name.clone(),
                 execution: execution_mode,
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
                 retry,
                 retry_codes,
             })?;
@@ -377,10 +397,10 @@ fn parse_single_task(d: &Bound<'_, PyDict>) -> PyResult<TaskDeclaration> {
             })
         }
         "DATABASE_STEP" => {
-            let timeout_ms = req_u32(d, "timeout_ms")?;
+            let timeout_micros = req_u64(d, "timeout_micros")?;
             let options = build_db_step_options(DeclaredDatabaseStepOptions {
                 task_name: name.clone(),
-                timeout_ms,
+                timeout_micros,
                 retry,
                 retry_codes,
             })?;

@@ -20,6 +20,7 @@ from horsies import (
     Database,
     Definitions,
     Execution,
+    Err,
     InvalidConfig,
     IsolatedProcesses,
     LogFormat,
@@ -44,9 +45,7 @@ _SESSION_URL = 'postgresql://postgres:secret@127.0.0.1:55433/session_db'
 _LEDGER_URL = 'postgresql://postgres:secret@127.0.0.1:55433/ledger_db'
 
 
-@horsies.error('TEMP_FAIL')
-@dataclass(frozen=True)
-class _TempFail:
+class _TempFail(horsies.Error, code='TEMP_FAIL'):
     msg: str
 
 
@@ -55,7 +54,9 @@ def _sample_defs() -> Definitions:
 
     @horsies.task(
         'charge',
-        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=2)),
+        execution=Execution.SHARED,
+        queue=q,
+        cancel_grace=timedelta(seconds=2),
         timeout=timedelta(seconds=30),
         retry=Retry.none(),
         retention=Retention.days(7),
@@ -142,7 +143,7 @@ def _compile_cfg(
     [
         pytest.param(RelayWake.listen_on_database_url(), {'kind': 'LISTEN_ON_DATABASE_URL'}, id='relay_wake_listen_db'),
         pytest.param(RelayWake.listen_on_session_url(_SESSION_URL), {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': _SESSION_URL}, id='relay_wake_listen_session'),
-        pytest.param(RelayWake.poll(timedelta(milliseconds=500)), {'kind': 'POLL', 'every_ms': 500}, id='relay_wake_poll'),
+        pytest.param(RelayWake.poll(timedelta(milliseconds=500)), {'kind': 'POLL', 'every_micros': 500_000}, id='relay_wake_poll'),
     ],
 )
 def test_compile_app_database_relay_wake_modes(wake: RelayWake, expected: dict[str, object]) -> None:
@@ -279,7 +280,9 @@ def test_compile_app_definitions_microsecond_retry() -> None:
 
     @horsies.task(
         'fixed_retry',
-        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        execution=Execution.SHARED,
+        queue=q,
+        cancel_grace=timedelta(seconds=1),
         timeout=timedelta(seconds=10),
         retry=Retry.fixed(
             max_attempts=4,
@@ -295,7 +298,9 @@ def test_compile_app_definitions_microsecond_retry() -> None:
 
     @horsies.task(
         'exp_retry',
-        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        execution=Execution.SHARED,
+        queue=q,
+        cancel_grace=timedelta(seconds=1),
         timeout=timedelta(seconds=10),
         retry=Retry.exponential(
             max_attempts=5,
@@ -378,9 +383,10 @@ def test_compile_app_definitions_microsecond_retry() -> None:
 def test_client_create_refuses_invalid_config(kwargs: dict[str, Any], expected_code: CheckProblemCode) -> None:
     """`AsyncHorsies.create` validates config through core and reports the exact `CheckProblemCode`."""
     res = AsyncHorsies.create(_sample_defs(), **kwargs)
-    assert isinstance(res, InvalidConfig), f'expected InvalidConfig({expected_code}), got {res!r}'
-    codes = {p.code for p in res.problems}
-    assert expected_code in codes, f'expected {expected_code} in {codes}: {res.problems}'
+    assert isinstance(res, Err), f'expected Err(InvalidConfig({expected_code})), got {res!r}'
+    assert isinstance(res.error, InvalidConfig)
+    codes = {p.code for p in res.error.problems}
+    assert expected_code in codes, f'expected {expected_code} in {codes}: {res.error.problems}'
 
 
 def test_compile_app_code_registers_child_start_hook_and_value_codec() -> None:

@@ -243,8 +243,8 @@ async fn run_wake_up(
 /// of its frame: its time limit, its cancel grace and
 /// [`WAKE_UP_REPORT_MARGIN`]. Pure.
 fn report_bound(frame: &WakeUpFrame) -> Duration {
-    Duration::from_millis(frame.wake_up_time_limit_ms)
-        .saturating_add(Duration::from_millis(frame.cancel_grace_ms))
+    Duration::from_micros(frame.wake_up_time_limit_micros)
+        .saturating_add(Duration::from_micros(frame.cancel_grace_micros))
         .saturating_add(WAKE_UP_REPORT_MARGIN)
 }
 

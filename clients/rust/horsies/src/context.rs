@@ -35,27 +35,55 @@ use crate::sealed::Sealed;
 // Task attempts
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The task run that the progress writes of an attempt (`output.write`, `publish`, `read_published`) name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ProgressRun {
+    /// A task run, with the retention class of its claim.
+    Claimed(horsies_core::operations::attempts::AttemptRun),
+    /// An inline step: it has no live output and no published values, so a write is a recorded refusal.
+    InlineStep,
+    /// A registered body that the test runtime runs: its fence holds the run, the attempt number and the worker, and no
+    /// retention class (`core/src/operations/site.rs`, `QueuedAttempt`). The runtime has the class in
+    /// `view.retention_class_id` (`core/src/test_runtime/stepping.rs`, `view_of`) and does not pass it to a registered
+    /// body (`run_registered_task`). A progress write of this body is a defect that names the missing fact; a stand-in
+    /// (`with_body`) gets the class with its view.
+    ClassNotGiven,
+}
+
+/// A progress write of a registered body in the test runtime: the retention class of its run is not given to it.
+fn retention_class_not_given(call: &str) -> ! {
+    crate::link::defect(
+        call.to_owned(),
+        "the test runtime runs this registered body with the fence of its attempt, which holds no retention class; \
+         the class is in `AttemptView::retention_class_id`, which `run_registered_task` \
+         (core/src/test_runtime/stepping.rs) does not pass to a registered body. Use a stand-in (`with_body`) for a body \
+         that writes progress"
+            .to_owned(),
+    )
+}
+
 /// The live output of one attempt: an ordered history of byte chunks (at most 65,536 bytes per chunk). Chunk
 /// numbers start again at 1 in every attempt. A write gives no outcome: horsies records a failed write (a lost claim,
 /// the output bound, an inline step), and the attempt goes on.
 #[derive(Debug, Clone)]
 pub struct OutputWriter {
     handle: crate::link::HeldAttempt,
-    attempt_run: Option<horsies_core::operations::attempts::AttemptRun>,
+    progress_run: ProgressRun,
     next_seq: std::sync::Arc<std::sync::atomic::AtomicI32>,
 }
 
 impl OutputWriter {
-    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A refused write gives
-    /// no outcome and the attempt goes on (decision of 2026-12-16). WAITS FOR A CORE PACKAGE: the core has no call
-    /// that records a refused progress write, so the refusal is discarded here.
+    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
+    /// another cause gives no outcome and the attempt goes on: the core records the failure and answers success.
     pub async fn write(&self, chunk: &[u8]) {
         use horsies_core::operations::attempts::{OutputChunk, OutputSeq, WriteOutput};
         use std::sync::atomic::Ordering;
 
-        let Some(run) = self.attempt_run else {
+        let run = match self.progress_run {
+            ProgressRun::Claimed(run) => run,
             // An inline step has no live output stream: the write is a recorded refusal (`InlineStepHasNoOutput`).
-            return;
+            ProgressRun::InlineStep => return,
+            ProgressRun::ClassNotGiven => retention_class_not_given("OutputWriter::write"),
         };
         let chunk = match OutputChunk::new(chunk.to_vec()) {
             Ok(chunk) => chunk,
@@ -68,7 +96,10 @@ impl OutputWriter {
         };
         match self.handle.run_own(WriteOutput { run, seq, chunk }).await {
             Ok(()) => self.next_seq.store(seq_number.saturating_add(1), Ordering::Release),
-            Err(_refused_and_recorded_by_the_core) => {}
+            Err(refused) => crate::link::defect(
+                "OutputWriter::write".to_owned(),
+                format!("the core refused the write as an invalid call: {refused:?}"),
+            ),
         }
     }
 }
@@ -251,7 +282,7 @@ struct AttemptFacts {
     worker: WorkerId,
     origin: Origin,
     root_origin: Origin,
-    attempt_run: Option<horsies_core::operations::attempts::AttemptRun>,
+    progress_run: ProgressRun,
 }
 
 /// One attempt of a task run, as its `async fn` body sees it.
@@ -354,14 +385,16 @@ impl Attempt {
             }
         }
     }
-    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
-    /// goes on. A value that does not encode, or a name the core refuses, is a defect of the body. WAITS FOR A CORE
-    /// PACKAGE: the core has no call that records a refused progress write, so the refusal is discarded here.
+    /// Publishes the latest value of a declared name. No outcome: the core records a publish that fails, and the
+    /// attempt goes on. A value that does not encode, a value over the stored value limit, or a name the core refuses
+    /// is a defect of the body (the core refuses it as an invalid call).
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         use horsies_core::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
-        let Some(run) = self.facts.attempt_run else {
+        let run = match self.facts.progress_run {
+            ProgressRun::Claimed(run) => run,
             // An inline step has no published values: the publish is a recorded refusal.
-            return;
+            ProgressRun::InlineStep => return,
+            ProgressRun::ClassNotGiven => retention_class_not_given("Attempt::publish"),
         };
         let name = match PublishedValueName::new(value.name().to_owned()) {
             Ok(name) => name,
@@ -371,13 +404,19 @@ impl Attempt {
             Ok(encoded) => encoded,
             Err(cause) => crate::link::defect("Attempt::publish".to_owned(), format!("the value does not encode: {cause}")),
         };
-        let Ok(bytes) = PublishedBytes::new(encoded) else {
-            // Over the protocol maximum: a recorded refusal.
-            return;
+        let bytes = match PublishedBytes::new(encoded) {
+            Ok(bytes) => bytes,
+            Err(refused) => crate::link::defect(
+                "Attempt::publish".to_owned(),
+                format!("the value is over the protocol maximum: {refused}"),
+            ),
         };
         match self.handle.run_own(PublishFromAttempt { run, name, value: bytes }).await {
             Ok(()) => {}
-            Err(_refused_and_recorded_by_the_core) => {}
+            Err(refused) => crate::link::defect(
+                "Attempt::publish".to_owned(),
+                format!("the core refused the publish: {refused:?}"),
+            ),
         }
     }
     /// The latest value that this task run published under this name (an earlier attempt, or this one).
@@ -386,8 +425,10 @@ impl Attempt {
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, AttemptReadReason> {
         use horsies_core::operations::attempts::{PublishedRead, PublishedValueName, ReadPublishedFromAttempt};
-        let Some(run) = self.facts.attempt_run else {
-            return Ok(PublishedAnswer::NotPublishedYet);
+        let run = match self.facts.progress_run {
+            ProgressRun::Claimed(run) => run,
+            ProgressRun::InlineStep => return Ok(PublishedAnswer::NotPublishedYet),
+            ProgressRun::ClassNotGiven => retention_class_not_given("Attempt::read_published"),
         };
         let name = match PublishedValueName::new(value.name().to_owned()) {
             Ok(name) => name,
@@ -416,7 +457,7 @@ impl Attempt {
         Attempt {
             output: OutputWriter {
                 handle: handle.clone(),
-                attempt_run: facts.attempt_run,
+                progress_run: facts.progress_run,
                 next_seq: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1)),
             },
             app: NoWaitApp { runner: crate::link::CallRunner::attempt(handle.clone()), specs },
@@ -431,13 +472,15 @@ impl Attempt {
         use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
 
         let core_run = horsies_core::refusal::TaskRunId::new(attempt.task_id());
-        let (worker, retention_class) = match attempt.place() {
-            AttemptPlace::Claimed(claimed) => (claimed.worker_id, claimed.retention_class_id),
-            AttemptPlace::TestRun => (0, 1),
-        };
-        let attempt_run = match RetentionClassId::new(retention_class) {
-            Ok(retention_class) => Some(AttemptRun { run: core_run, retention_class }),
-            Err(refused) => crate::link::defect("Attempt".to_owned(), format!("the retention class {retention_class} is refused: {refused}")),
+        let (worker, progress_run) = match attempt.place() {
+            AttemptPlace::Claimed(claimed) => match RetentionClassId::new(claimed.retention_class_id) {
+                Ok(retention_class) => (claimed.worker_id, ProgressRun::Claimed(AttemptRun { run: core_run, retention_class })),
+                Err(refused) => crate::link::defect(
+                    "Attempt".to_owned(),
+                    format!("the retention class {} is refused: {refused}", claimed.retention_class_id),
+                ),
+            },
+            AttemptPlace::TestRun => (0, ProgressRun::ClassNotGiven),
         };
         AttemptFacts {
             run: TaskRunId::of_core(core_run),
@@ -447,7 +490,7 @@ impl Attempt {
             worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker)),
             origin: attempt_origin_of(attempt.origin()),
             root_origin: root_origin_of(attempt.root_origin(), attempt.origin()),
-            attempt_run,
+            progress_run,
         }
     }
 
@@ -462,7 +505,26 @@ impl Attempt {
             worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
             origin: Origin::SentByRun { run: RunId::Workflow(WorkflowRunId::of_core(inline.workflow_run)), step: None },
             root_origin: Origin::SentByCaller,
-            attempt_run: None,
+            progress_run: ProgressRun::InlineStep,
+        }
+    }
+
+    /// The facts of a registered body that the test runtime runs, from the fence of its attempt: the run, the attempt
+    /// number, the worker, the claim generation as the fencing token, and the tree root as the operation key. The
+    /// fence holds no origin and no retention class: the origin is `SentByCaller` and the progress writes are a
+    /// defect (`ProgressRun::ClassNotGiven`).
+    fn facts_of_fence_attempt(queued: &horsies_core::operations::QueuedAttempt) -> AttemptFacts {
+        let core_run = horsies_core::refusal::TaskRunId::new(queued.fence.task_run_id);
+        let number = crate::link::narrowed::<_, u32>("Attempt", queued.fence.attempt);
+        AttemptFacts {
+            run: TaskRunId::of_core(core_run),
+            number,
+            fencing_token: crate::link::narrowed::<_, u64>("Attempt", queued.fence.claim_generation),
+            operation_key: queued.tree_root.to_string(),
+            worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(queued.fence.worker_id)),
+            origin: Origin::SentByCaller,
+            root_origin: Origin::SentByCaller,
+            progress_run: ProgressRun::ClassNotGiven,
         }
     }
 
@@ -477,6 +539,9 @@ impl Attempt {
             Err(_) => match handle.fence() {
                 horsies_core::client::HeldFence::Here(horsies_core::operations::CallOrigin::InlineStep(inline)) => {
                     Attempt::facts_of_inline_step(&inline)
+                }
+                horsies_core::client::HeldFence::Here(horsies_core::operations::CallOrigin::Attempt(queued)) => {
+                    Attempt::facts_of_fence_attempt(&queued)
                 }
                 other => crate::link::defect(
                     "Attempt".to_owned(),
@@ -507,9 +572,12 @@ impl Attempt {
                     )
                 };
                 let core_run = horsies_core::refusal::TaskRunId::new(view.task_run_id);
-                let retention_class = match RetentionClassId::new(1) {
+                let retention_class = match RetentionClassId::new(view.retention_class_id) {
                     Ok(retention_class) => retention_class,
-                    Err(refused) => crate::link::defect("Attempt".to_owned(), format!("the retention class 1 is refused: {refused}")),
+                    Err(refused) => crate::link::defect(
+                        "Attempt".to_owned(),
+                        format!("the test runtime gave the retention class {}: {refused}", view.retention_class_id),
+                    ),
                 };
                 let origin = match view.workflow_run_id {
                     Some(workflow_run) => Origin::SentByRun {
@@ -526,7 +594,7 @@ impl Attempt {
                     worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
                     origin,
                     root_origin: Origin::SentByCaller,
-                    attempt_run: Some(AttemptRun { run: core_run, retention_class }),
+                    progress_run: ProgressRun::Claimed(AttemptRun { run: core_run, retention_class }),
                 }
             }
         };
@@ -1190,6 +1258,12 @@ macro_rules! call_failure {
             fn retry(&self) -> RetryCondition { match self { $(Self::$variant(reason) => reason.retry(),)* } }
             fn subject(&self) -> &ReasonSubject { match self { $(Self::$variant(reason) => reason.subject(),)* } }
             fn detail(&self) -> &str { match self { $(Self::$variant(reason) => reason.detail(),)* } }
+        }
+        impl CallFailure {
+            /// The name of the call family that gave the failed outcome.
+            pub(crate) fn kind_name(&self) -> &'static str {
+                match self { $(Self::$variant(_) => stringify!($variant),)* }
+            }
         }
         impl fmt::Display for CallFailure {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

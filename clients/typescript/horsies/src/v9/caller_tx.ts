@@ -45,6 +45,7 @@ import type {
 } from "./bridge.ts";
 import type {
   DeadlineInternal,
+  DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
   OnceInternal,
@@ -60,60 +61,49 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
-import { HorsiesDefect, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
+import type { DeferredVerb, TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
+import { makeOutcome } from "../api/outcomes.ts";
+import type { LedgerSlot } from "../api/outcomes.ts";
+import { HorsiesDefect, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import { encodeSchemaBytes, SchemaValidationError } from "./schema.ts";
 import type {
-  BatchItem,
-  BatchItemRefused,
-  BatchItemRunLimitFull,
-  BatchSent,
+  AnyRunRef,
+  AnyTaskDefinition,
+  AnyWorkflowDefinition,
+  AnyWorkflowRunRef,
+  CallName,
   CallerConnection,
   CallerTransaction,
-  CallerTransactionFailed,
+  CommandOptions,
   Deadline,
-  DeferredCall,
-  DeployError,
+  Definitions,
+  DurableRunRef,
   Duration,
-  IdRangeClosed,
-  InvalidCall,
-  KeyConflict,
-  KeyRunEndedInsideWindow,
-  KeyRunEndedKeyKeptForever,
-  KeyRunEnding,
-  Ok,
+  GraphRunRef,
+  MaybeCommitted,
+  NotCommitted,
   Once,
   OutboxTransaction,
-  Queue,
-  Refusal,
-  RerunRefusedSourceCompleted,
-  RerunRefusedSourceNotEnded,
-  RerunSourceIsChild,
+  OutcomeUnknowable,
+  Reason,
   Retention,
-  RunDroppedByRetention,
-  RunLimitFull,
-  RunNotFound,
-  RunNotFoundMayStillCommit,
-  RunOfAnotherDefinition,
-  Sent,
-  SignalAwaitingReply,
-  SignalBufferFull,
-  SignalDedupKeyConflict,
+  SendOptions,
   SignalDefinition,
-  SignalRefusedWorkflowRunEnded,
-  SignalRefusedWorkflowRunEnding,
-  SignalSent,
-  SignaledOrStarted,
-  Started,
+  SignalOptions,
+  SignalOrStartOptions,
+  StartOptions,
   TaskDefinition,
+  TaskRunId,
   TaskRunRef,
+  TransactionOutcome,
   TransientError,
+  TxBeginCommitTransient,
   ValueCodec,
-  ValueErased,
   WorkflowDefinition,
+  WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
-import { durationToMicros } from "./units.ts";
+import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros } from "./wire_convert.ts";
 
 type AnyWorkflowDefInternal =
@@ -126,63 +116,8 @@ type CallerDatabaseTarget =
 
 type CallerWireDispatcher = (call: WireCall) => Promise<NativeWireReply>;
 
-type CallerTransactionRefusal = CallerTransactionFailed | InvalidCall | DeployError | TransientError;
-
-type TxBatchRefusal = BatchItemRefused | CallerTransactionRefusal;
-
-type RecordedRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunNotFoundMayStillCommit
-  | RunOfAnotherDefinition
-  | InvalidCall;
-
-type UnkeyedSendApplyRefusal = RunLimitFull | IdRangeClosed;
-
-type KeyedSendApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
-
-type UnkeyedStartApplyRefusal = RunLimitFull | IdRangeClosed;
-
-type KeyedStartApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
-
-type SignalApplyRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunNotFoundMayStillCommit
-  | RunOfAnotherDefinition
-  | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
-  | SignalBufferFull
-  | SignalDedupKeyConflict
-  | ValueErased;
-
-type SignalOrStartApplyRefusal =
-  | KeyConflict
-  | KeyRunEnding
-  | KeyRunEndedInsideWindow
-  | KeyRunEndedKeyKeptForever
-  | RunLimitFull
-  | SignalBufferFull
-  | SignalDedupKeyConflict
-  | IdRangeClosed
-  | ValueErased;
-
-type TaskRerunApplyRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunOfAnotherDefinition
-  | RerunRefusedSourceCompleted
-  | RerunRefusedSourceNotEnded
-  | RunLimitFull
-  | IdRangeClosed;
-
-type KeyedTaskRerunApplyRefusal = TaskRerunApplyRefusal | KeyConflict;
-
-type WorkflowRerunApplyRefusal = TaskRerunApplyRefusal | RerunSourceIsChild;
-
-type KeyedWorkflowRerunApplyRefusal = WorkflowRerunApplyRefusal | KeyConflict;
-
-type BatchApplyRefusal = BatchItemRefused | BatchItemRunLimitFull | IdRangeClosed;
+/** The retention of a definition that names none, when the app names no default either (`Retention.days(7)`). */
+const DEFAULT_RETENTION_DAYS = 7;
 
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -203,13 +138,14 @@ const CONNECTION_ERROR_CODES: ReadonlySet<string> = new Set([
 
 // ---- DeferredCall helper ----
 
-function createDeferredCall<S, R extends Refusal>(
+function createDeferredCall<K extends DeferredVerb>(
+  kind: K,
   text: string,
   targetDef?: unknown,
   signalDef?: unknown,
-): DeferredCall<S, R> {
+): { readonly kind: K; toText(): string } {
   const deferred = {
-    kind: "DEFERRED_CALL" as const,
+    kind,
     _text: text,
     _targetDef: targetDef,
     _signalDef: signalDef,
@@ -218,28 +154,17 @@ function createDeferredCall<S, R extends Refusal>(
     },
   };
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(deferred) as DeferredCall<S, R>;
+  // SAFETY: the object has the `kind` and `toText` of the per-verb deferred call; the other fields are internal.
+  return Object.freeze(deferred);
 }
 
 // ---- Ref & definition encoding helpers ----
 
-function isWorkflowRunRef(
-  run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-): run is WorkflowRunRef<unknown, unknown, unknown> {
-  if ("workflowName" in run && typeof run.workflowName === "string") {
-    return true;
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const raw = run as unknown as { readonly kind?: string | undefined; readonly id: { readonly kind?: string; toText(): string } };
-
-  return (
-    raw.kind === "WORKFLOW_RUN" ||
-    raw.id.kind === "WORKFLOW_RUN_ID" ||
-    raw.id.toText().startsWith("wf_")
-  );
+function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
+  return "form" in run;
 }
+
+type AnySignalDefinition = SignalDefinition<string, unknown, unknown>;
 
 function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string {
   if (typeof run.workflowName === "string" && run.workflowName.length > 0) {
@@ -292,6 +217,7 @@ function makeRerunWorkflowRef<I, O, E>(
 
   const refObj = {
     id: newId,
+    form: source.form,
     workflowName: source.workflowName,
     workflowVersion: source.workflowVersion,
     _definition: internal._definition,
@@ -304,7 +230,7 @@ function makeRerunWorkflowRef<I, O, E>(
 
 function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention {
   if (ret === undefined) {
-    return { kind: "days", days: 30 };
+    return { kind: "days", days: DEFAULT_RETENTION_DAYS };
   }
 
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -326,7 +252,7 @@ function encodeDue(delay: Date | Duration | undefined): SendTaskInCallerReqCallI
     return { kind: "at", at: dateToMicros(delay) };
   }
 
-  return { kind: "after", delay: durationToMicros(delay) };
+  return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
 function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReqCallItemDeadline | null {
@@ -345,7 +271,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
   }
 
   if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._duration), scope };
+    return { kind: "after_due", after: durationToMicros(d._duration, "deadline"), scope };
   }
 
   if (d._startBy instanceof Date) {
@@ -353,7 +279,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
   }
 
   if (d._startBy !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._startBy), scope };
+    return { kind: "after_due", after: durationToMicros(d._startBy, "deadline"), scope };
   }
 
   return null;
@@ -368,7 +294,7 @@ function encodeWorkflowDeadline(deadline: Duration | Date | undefined): StartWor
     return { kind: "at", at: dateToMicros(deadline) };
   }
 
-  return { kind: "after_due", after: durationToMicros(deadline) };
+  return { kind: "after_due", after: durationToMicros(deadline, "deadline") };
 }
 
 function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | null {
@@ -389,7 +315,7 @@ function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | nul
     key: k._key,
     keep: {
       kind: "window",
-      keep: dur !== undefined && dur !== null ? durationToMicros(dur) : 0,
+      keep: dur !== undefined && dur !== null ? durationToMicros(dur, "key.window") : 0,
     },
   };
 }
@@ -930,41 +856,96 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
 
 // ---- Shared CallerTransaction / OutboxTransaction runtime ----
 
-class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerTransaction<Conn> {
+/** What every transaction call shares: the outcome ledger of the body (absent outside a body), the default retention
+ * of the app, and the value codec. */
+interface TransactionEnvironment {
+  readonly ledger: LedgerSlot;
+  readonly defaultRetention: Retention | undefined;
+  readonly valueCodec: ValueCodec | undefined;
+}
+
+/** The state of one open transaction. `failed`: a call of the transaction gave a failed outcome, so the transaction
+ * can only roll back. `runIds`: the runs that the calls wrote or held, for `OUTCOME_UNKNOWABLE` of a lost `COMMIT`. */
+interface TransactionState {
+  failed: boolean;
+  readonly runIds: (TaskRunId | WorkflowRunId)[];
+}
+
+function newTransactionState(): TransactionState {
+  return { failed: false, runIds: [] };
+}
+
+/** The part of a wire call record that every answer holds: its text and the runs that it pre-assigned. */
+interface WireCallFacts {
+  readonly text: string;
+  readonly runs: ReadonlyArray<{ readonly kind: string; readonly run?: string | undefined }>;
+}
+
+/** The pre-assigned run ids of a held call, in call order. A run that the core did not pre-assign is a defect. */
+function preAssignedRuns(call: WireCallFacts, subject: string): readonly string[] {
+  return call.runs.map((item) => {
+    if (item.kind !== "in_class" || item.run === undefined) {
+      throw new HorsiesDefect(subject, "the core pre-assigned no run to this call");
+    }
+
+    return item.run;
+  });
+}
+
+function onlyRun(runs: readonly string[], subject: string): string {
+  const first = runs[0];
+
+  if (first === undefined || runs.length !== 1) {
+    throw new HorsiesDefect(subject, `expected one pre-assigned run, got ${runs.length}`);
+  }
+
+  return first;
+}
+
+type SendOptionsOf = Omit<SendOptions, "key"> & { readonly key?: Once | undefined };
+
+type StartOptionsOf = Omit<StartOptions, "key"> & { readonly key?: Once | undefined };
+
+class HorsiesCallerTransaction<Conn extends CallerConnection> {
   readonly connection: Conn;
   readonly #dispatch: CallerWireDispatcher;
   readonly #database: CallerDatabaseTarget;
-  readonly #valueCodec: ValueCodec | undefined;
+  readonly #env: TransactionEnvironment;
+  readonly #state: TransactionState;
 
   constructor(
     connection: Conn,
     dispatch: CallerWireDispatcher,
     database: CallerDatabaseTarget,
-    valueCodec: ValueCodec | undefined,
+    env: TransactionEnvironment,
+    state: TransactionState,
   ) {
     this.connection = connection;
     this.#dispatch = dispatch;
     this.#database = database;
-    this.#valueCodec = valueCodec;
+    this.#env = env;
+    this.#state = state;
+  }
+
+  /** True for the transaction of an app database: every call is written to the outbox and held. */
+  get #isOutbox(): boolean {
+    return this.#database.kind === "app";
+  }
+
+  #retentionOf(own: Retention | undefined, definition: RetentionInternal | undefined): Retention | undefined {
+    return own ?? definition ?? this.#env.defaultRetention;
   }
 
   #buildSendItem<I, O, E>(
     def: TaskDefinitionInternal<I, O, E>,
     input: I,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
+    options: SendOptionsOf | undefined,
   ): SendTaskInCallerReqCallItem {
     return {
       input: encodeSchemaBytes(def._signature.input, input),
       priority: options?.priority ?? null,
       queue: options?.queue?.name ?? null,
-      retention: encodeRetention(options?.retention ?? def._retention),
+      retention: encodeRetention(this.#retentionOf(options?.retention, def._retention)),
       due: encodeDue(options?.delay),
       deadline: encodeTaskDeadline(options?.deadline),
       key: encodeOnce(options?.key),
@@ -977,18 +958,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
   #buildStartItem(
     def: AnyWorkflowDefInternal,
     input: unknown,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
+    options: StartOptionsOf | undefined,
   ): StartWorkflowInCallerReqCallItem {
     return {
       input: encodeSchemaBytes(def._signature.input, input),
       priority: options?.priority ?? null,
-      retention: encodeRetention(options?.retention ?? def._retention),
+      retention: encodeRetention(this.#retentionOf(options?.retention, def._retention)),
       due: encodeDue(options?.delay),
       deadline: encodeWorkflowDeadline(options?.deadline),
       key: encodeOnce(options?.key),
@@ -998,45 +973,54 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     };
   }
 
-  send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<Sent<TaskRunRef<I, O, E>>> | CallerTransactionRefusal>;
-  send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>> | CallerTransactionRefusal>;
+  /** A failed call: the transaction can only roll back from now on. */
+  #notDone<K extends string>(kind: K, subject: string, reason: Reason): { readonly kind: K; readonly reason: Reason } {
+    this.#state.failed = true;
+
+    return makeOutcome(kind, { reason }, this.#env.ledger, subject);
+  }
+
+  /** The reason of a refused call. A wire fact that no caller-transaction call can give is a defect. */
+  #reasonOf(meta: Uint8Array, subject: string): Reason {
+    const refusal = refusalFromWireMeta(meta);
+
+    if (!("retry" in refusal)) {
+      throw new HorsiesDefect(subject, `the core sent ${refusal.kind} to a caller transaction call`);
+    }
+
+    return refusal;
+  }
+
+  #remember(...runs: readonly (TaskRunId | WorkflowRunId)[]): void {
+    this.#state.runIds.push(...runs);
+  }
+
+  #taskRun<I, O, E>(task: TaskDefinition<I, O, E>, uuid: string): TaskRunRef<I, O, E> {
+    const id = makeTaskRunIdFromUuid(uuid);
+
+    this.#remember(id);
+
+    return task.ref(id);
+  }
+
+  #workflowRun<I, O, E>(
+    workflow: WorkflowDefinition<I, O, E>,
+    uuid: string,
+  ): DurableRunRef<I, O, E> | GraphRunRef<I, O> {
+    const id = makeWorkflowRunIdFromUuid(uuid);
+
+    this.#remember(id);
+
+    return workflow.ref(id);
+  }
+
   async send<I, O, E>(
     task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<
-    | Ok<Sent<TaskRunRef<I, O, E>>>
-    | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
+    input: I,
+    options: SendOptionsOf | undefined,
+    keyed: boolean,
+  ): Promise<unknown> {
+    const subject = keyed ? "tx.sendKeyed" : "tx.send";
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let item: SendTaskInCallerReqCallItem;
@@ -1044,88 +1028,52 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     try {
       item = this.#buildSendItem(def, input, options);
     } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message, err.field));
+      }
+
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input");
+        return this.#notDone("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input"));
       }
 
       throw err;
     }
 
-    const call = encodeSendTaskInCaller({
-      database: this.#database,
-      call: {
-        task: { name: def.name },
-        trace: null,
-        item,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
+    const reply = await this.#dispatch(
+      encodeSendTaskInCaller({
+        database: this.#database,
+        call: { task: { name: def.name }, trace: null, item },
+      }),
+    );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
+      return this.#notDone("NOT_SENT", subject, this.#reasonOf(reply.meta, subject));
     }
 
     const ans = decodeSendTaskInCallerAnswer(reply.meta, reply.values);
+    const outcome = ans.kind === "queued" ? undefined : ans.outcome;
+    const call = ans.kind === "queued" ? ans.call : outcome?.call;
 
-    if (ans.kind === "queued") {
-      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.call.text, task));
+    if (call === undefined) {
+      throw new HorsiesDefect(subject, "the core answered with no call");
     }
 
-    if (ans.outcome.kind === "deferred") {
-      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.outcome.call.text, task));
+    if (!keyed && !this.#isOutbox && outcome?.kind === "written") {
+      return makeOutcome("SENT_ON_COMMIT", { run: this.#taskRun(task, outcome.outcome.run) }, this.#env.ledger, subject);
     }
 
-    // Written inline on horsies database.
-    if (options?.key !== undefined || this.#database.kind === "app") {
-      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.outcome.call.text, task));
-    }
+    const run = this.#taskRun(task, onlyRun(preAssignedRuns(call, subject), subject));
 
-    const written = ans.outcome.outcome;
-
-    return ok({
-      run: task.ref(makeTaskRunIdFromUuid(written.run)),
-      replayed: written.kind === "replayed",
-    });
+    return makeOutcome("SEND_HELD", { run, call: createDeferredCall(keyed ? "SEND_KEYED" : "SEND", call.text, task) }, this.#env.ledger, subject);
   }
 
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, UnkeyedStartApplyRefusal>> | CallerTransactionRefusal>;
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>> | CallerTransactionRefusal>;
   async start<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, UnkeyedStartApplyRefusal>>
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
+    input: I,
+    options: StartOptionsOf | undefined,
+    keyed: boolean,
+  ): Promise<unknown> {
+    const subject = keyed ? "tx.startKeyed" : "tx.start";
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     let item: StartWorkflowInCallerReqCallItem;
@@ -1133,42 +1081,41 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     try {
       item = this.#buildStartItem(def, input, options);
     } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message, err.field));
+      }
+
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "START", err.message, "input");
+        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", err.message, "input"));
       }
 
       throw err;
     }
 
-    const call = encodeStartWorkflowInCaller({
-      database: this.#database,
-      call: {
-        workflow: { name: def.name, version: def.version },
-        trace: null,
-        item,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
+    const reply = await this.#dispatch(
+      encodeStartWorkflowInCaller({
+        database: this.#database,
+        call: { workflow: { name: def.name, version: def.version }, trace: null, item },
+      }),
+    );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
+      return this.#notDone("NOT_STARTED", subject, this.#reasonOf(reply.meta, subject));
     }
 
     const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
+    const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    return ok(createDeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>(ans.call.text, workflow));
+    return makeOutcome("START_HELD", { run, call: createDeferredCall(keyed ? "START_KEYED" : "START", ans.call.text, workflow) }, this.#env.ledger, subject);
   }
 
   async signal<N extends string, P, R>(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
+    run: AnyWorkflowRunRef,
     signal: SignalDefinition<N, P, R>,
-    payload: NoInfer<P>,
-    options?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
-  ): Promise<
-    Ok<DeferredCall<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>, SignalApplyRefusal>> | CallerTransactionRefusal
-  > {
+    payload: P,
+    options: SignalOptions | undefined,
+  ): Promise<unknown> {
+    const subject = "tx.signal";
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
     let payloadBytes: Uint8Array;
@@ -1177,68 +1124,51 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
       payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload");
+        return this.#notDone("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload"));
       }
 
       throw err;
     }
 
-    const call = encodeSignalWorkflowInCaller({
-      database: this.#database,
-      call: {
-        run: workflowRunIdToUuid(run.id),
-        workflow: expectedWorkflowNameOfRef(run),
-        signal: {
-          name: sigDef.name,
-          payload: payloadBytes,
-          matchKey: options?.matchKey ?? null,
-          dedupKey: options?.dedupKey ?? null,
+    const reply = await this.#dispatch(
+      encodeSignalWorkflowInCaller({
+        database: this.#database,
+        call: {
+          run: workflowRunIdToUuid(run.id),
+          workflow: expectedWorkflowNameOfRef(run),
+          signal: {
+            name: sigDef.name,
+            payload: payloadBytes,
+            matchKey: options?.matchKey ?? null,
+            dedupKey: options?.dedupKey ?? null,
+          },
+          request: null,
         },
-        request: null,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
+      }),
+    );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
+      return this.#notDone("NOT_SIGNALED", subject, this.#reasonOf(reply.meta, subject));
     }
 
     const ans = decodeSignalWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    return ok(
-      createDeferredCall<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>, SignalApplyRefusal>(
-        ans.call.text,
-        undefined,
-        signal,
-      ),
+    return makeOutcome(
+      "SIGNAL_HELD",
+      { call: createDeferredCall("SIGNAL", ans.call.text, undefined, signal) },
+      this.#env.ledger,
+      subject,
     );
   }
 
   async signalOrStart<I, O, E, N extends string, P, R>(
     workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
+    input: I,
     signal: SignalDefinition<N, P, R>,
-    payload: NoInfer<P>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly matchKey?: string | undefined;
-      readonly dedupKey?: string | undefined;
-    },
-  ): Promise<
-    | Ok<
-        DeferredCall<
-          SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>,
-          SignalOrStartApplyRefusal
-        >
-      >
-    | CallerTransactionRefusal
-  > {
+    payload: P,
+    options: SignalOrStartOptions,
+  ): Promise<unknown> {
+    const subject = "tx.signalOrStart";
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -1248,236 +1178,178 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
 
     try {
       item = this.#buildStartItem(def, input, options);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input");
-      }
-
-      throw err;
-    }
-
-    try {
       payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
     } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message, err.field));
+      }
+
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", err.message, "payload");
+        return this.#notDone(
+          "NOT_SIGNALED_OR_STARTED",
+          subject,
+          makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input"),
+        );
       }
 
       throw err;
     }
 
-    const call = encodeSignalOrStartWorkflowInCaller({
-      database: this.#database,
-      call: {
-        workflow: { name: def.name, version: def.version },
-        trace: null,
-        item,
-        signal: {
-          name: sigDef.name,
-          payload: payloadBytes,
-          matchKey: options.matchKey ?? null,
-          dedupKey: options.dedupKey ?? null,
+    const reply = await this.#dispatch(
+      encodeSignalOrStartWorkflowInCaller({
+        database: this.#database,
+        call: {
+          workflow: { name: def.name, version: def.version },
+          trace: null,
+          item,
+          signal: {
+            name: sigDef.name,
+            payload: payloadBytes,
+            matchKey: options.matchKey ?? null,
+            dedupKey: options.dedupKey ?? null,
+          },
         },
-      },
-    });
-
-    const reply = await this.#dispatch(call);
+      }),
+    );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
+      return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, this.#reasonOf(reply.meta, subject));
     }
 
     const ans = decodeSignalOrStartWorkflowInCallerAnswer(reply.meta, reply.values);
+    const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    return ok(
-      createDeferredCall<
-        SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>,
-        SignalOrStartApplyRefusal
-      >(ans.call.text, workflow, signal),
+    return makeOutcome(
+      "SIGNAL_OR_START_HELD",
+      { run, call: createDeferredCall("SIGNAL_OR_START", ans.call.text, workflow, signal) },
+      this.#env.ledger,
+      subject,
     );
   }
 
-  rerun<I, O, E>(
-    source: TaskRunRef<I, O, E>,
-    options: { readonly reason: string },
-  ): Promise<
-    | Ok<Sent<TaskRunRef<I, O, E>>>
-    | RerunRefusedSourceCompleted
-    | RerunRefusedSourceNotEnded
-    | RecordedRefusal
-    | CallerTransactionRefusal
-  >;
-  rerun<I, O, E>(
-    source: WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string },
-  ): Promise<
-    | Ok<Started<WorkflowRunRef<I, O, E>>>
-    | RerunRefusedSourceCompleted
-    | RerunRefusedSourceNotEnded
-    | RerunSourceIsChild
-    | RecordedRefusal
-    | CallerTransactionRefusal
-  >;
-  async rerun<I, O, E>(
-    source: TaskRunRef<I, O, E> | WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string },
-  ): Promise<
-    | Ok<Sent<TaskRunRef<I, O, E>>>
-    | Ok<Started<WorkflowRunRef<I, O, E>>>
-    | RerunRefusedSourceCompleted
-    | RerunRefusedSourceNotEnded
-    | RerunSourceIsChild
-    | RecordedRefusal
-    | CallerTransactionRefusal
-  > {
-    if (isWorkflowRunRef(source)) {
-      const call = encodeRerunWorkflowRunInCaller({
-        database: this.#database,
-        call: {
-          source: workflowRunIdToUuid(source.id),
-          reason: options.reason,
-          key: null,
-          trace: null,
-          run: null,
-        },
-      });
+  async rerun(
+    source: AnyRunRef,
+    options: CommandOptions,
+    key: Once | undefined,
+  ): Promise<unknown> {
+    const keyed = key !== undefined;
+    const subject = keyed ? "tx.rerunKeyed" : "tx.rerun";
+    let encodedKey: SendTaskInCallerReqCallItemKey | null;
 
-      const reply = await this.#dispatch(call);
+    try {
+      encodedKey = encodeOnce(key);
+    } catch (err) {
+      if (err instanceof DurationNotWholeMicroseconds) {
+        return this.#notDone("NOT_RERUN", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", err.message, err.field));
+      }
+
+      throw err;
+    }
+
+    const inline = !keyed && !this.#isOutbox;
+
+    if (isWorkflowRunRef(source)) {
+      const reply = await this.#dispatch(
+        encodeRerunWorkflowRunInCaller({
+          database: this.#database,
+          call: { source: workflowRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+        }),
+      );
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as
-          | RerunRefusedSourceCompleted
-          | RerunRefusedSourceNotEnded
-          | RerunSourceIsChild
-          | RecordedRefusal
-          | CallerTransactionRefusal;
+        return this.#notDone("NOT_RERUN", subject, this.#reasonOf(reply.meta, subject));
       }
 
       const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
 
-      if (ans.kind === "written") {
-        return ok({ run: makeRerunWorkflowRef(source, ans.run), replayed: false });
+      if (inline) {
+        if (ans.kind !== "written") {
+          throw new HorsiesDefect(subject, `expected an inline written workflow rerun, got ${ans.kind}`);
+        }
+
+        const run = makeRerunWorkflowRef(source, ans.run);
+
+        this.#remember(run.id);
+
+        return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
       }
 
-      throw new HorsiesDefect("tx.rerun", `expected inline written workflow rerun, got ${ans.kind}`);
-    }
+      const run = makeRerunWorkflowRef(source, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    const call = encodeRerunTaskRunInCaller({
-      database: this.#database,
-      call: {
-        source: taskRunIdToUuid(source.id),
-        reason: options.reason,
-        key: null,
-        trace: null,
-        run: null,
-      },
-    });
+      this.#remember(run.id);
 
-    const reply = await this.#dispatch(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as
-        | RerunRefusedSourceCompleted
-        | RerunRefusedSourceNotEnded
-        | RecordedRefusal
-        | CallerTransactionRefusal;
-    }
-
-    const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
-
-    if (ans.kind === "horsies" && ans.outcome.kind === "written") {
-      const out = ans.outcome.outcome;
-
-      return ok({
-        run: makeRerunTaskRef(source, out.run),
-        replayed: out.kind === "replayed",
-      });
-    }
-
-    throw new HorsiesDefect("tx.rerun", `expected inline written task rerun, got ${ans.kind}`);
-  }
-
-  rerunKeyed<I, O, E>(
-    source: TaskRunRef<I, O, E>,
-    options: { readonly reason: string; readonly key: Once },
-  ): Promise<Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>> | CallerTransactionRefusal>;
-  rerunKeyed<I, O, E>(
-    source: WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string; readonly key: Once },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>> | CallerTransactionRefusal>;
-  async rerunKeyed<I, O, E>(
-    source: TaskRunRef<I, O, E> | WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string; readonly key: Once },
-  ): Promise<
-    | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>>
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
-    if (isWorkflowRunRef(source)) {
-      const call = encodeRerunWorkflowRunInCaller({
-        database: this.#database,
-        call: {
-          source: workflowRunIdToUuid(source.id),
-          reason: options.reason,
-          key: encodeOnce(options.key),
-          trace: null,
-          run: null,
+      return makeOutcome(
+        "RERUN_HELD",
+        {
+          run,
+          call: createDeferredCall(
+            keyed ? "RERUN_KEYED" : "RERUN",
+            ans.call.text,
+            (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition,
+          ),
         },
-      });
-
-      const reply = await this.#dispatch(call);
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
-      }
-
-      const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
-
-      return ok(
-        createDeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>(
-          ans.call.text,
-          (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<I, O, E>)._definition,
-        ),
+        this.#env.ledger,
+        subject,
       );
     }
 
-    const call = encodeRerunTaskRunInCaller({
-      database: this.#database,
-      call: {
-        source: taskRunIdToUuid(source.id),
-        reason: options.reason,
-        key: encodeOnce(options.key),
-        trace: null,
-        run: null,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
+    const reply = await this.#dispatch(
+      encodeRerunTaskRunInCaller({
+        database: this.#database,
+        call: { source: taskRunIdToUuid(source.id), reason: options.reason, key: encodedKey, trace: null, run: null },
+      }),
+    );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
+      return this.#notDone("NOT_RERUN", subject, this.#reasonOf(reply.meta, subject));
     }
 
     const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
-    const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
+    const outcome = ans.kind === "queued" ? undefined : ans.outcome;
 
-    return ok(
-      createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>(
-        callText,
-        (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<I, O, E>)._definition,
-      ),
+    if (inline) {
+      if (outcome?.kind !== "written") {
+        throw new HorsiesDefect(subject, "expected an inline written task rerun");
+      }
+
+      const run = makeRerunTaskRef(source, outcome.outcome.run);
+
+      this.#remember(run.id);
+
+      return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
+    }
+
+    const call = ans.kind === "queued" ? ans.call : outcome?.call;
+
+    if (call === undefined) {
+      throw new HorsiesDefect(subject, "the core answered with no call");
+    }
+
+    const run = makeRerunTaskRef(source, onlyRun(preAssignedRuns(call, subject), subject));
+
+    this.#remember(run.id);
+
+    return makeOutcome(
+      "RERUN_HELD",
+      {
+        run,
+        call: createDeferredCall(
+          keyed ? "RERUN_KEYED" : "RERUN",
+          call.text,
+          (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<unknown, unknown, unknown>)._definition,
+        ),
+      },
+      this.#env.ledger,
+      subject,
     );
   }
 
   async sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
-    items: readonly (Omit<BatchItem<NoInfer<I>, Deadline>, "key"> & { readonly key?: never })[],
-  ): Promise<Ok<BatchSent<Sent<TaskRunRef<I, O, E>>>> | TxBatchRefusal> {
+    items: readonly (SendOptionsOf & { readonly input: I })[],
+    keyed: boolean,
+  ): Promise<unknown> {
+    const subject = keyed ? "tx.sendBatchKeyed" : "tx.sendBatch";
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const encodedItems: SendTaskInCallerReqCallItem[] = [];
@@ -1489,113 +1361,64 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         continue;
       }
 
+      if (keyed && it.key === undefined) {
+        throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
+      }
+
       try {
         encodedItems.push(this.#buildSendItem(def, it.input, it));
       } catch (err) {
+        if (err instanceof DurationNotWholeMicroseconds) {
+          return this.#notDone(
+            "NOT_SENT",
+            subject,
+            makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND_BATCH", `item ${i}: ${err.message}`, "items"),
+          );
+        }
+
         if (err instanceof SchemaValidationError) {
-          return makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", `item ${i}: ${err.message}`, "items");
+          return this.#notDone(
+            "NOT_SENT",
+            subject,
+            makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", `item ${i}: ${err.message}`, "items"),
+          );
         }
 
         throw err;
       }
     }
 
-    const call = encodeSendTaskBatchInCaller({
-      database: this.#database,
-      call: {
-        task: { name: def.name },
-        trace: null,
-        items: encodedItems,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as TxBatchRefusal;
-    }
-
-    const ans = decodeSendTaskBatchInCallerAnswer(reply.meta, reply.values);
-
-    if (ans.kind === "horsies" && ans.outcome.kind === "written") {
-      const answers: Sent<TaskRunRef<I, O, E>>[] = ans.outcome.answer.items.map((item) => ({
-        run: task.ref(makeTaskRunIdFromUuid(item.run)),
-        replayed: item.kind === "replayed",
-      }));
-
-      return ok({ kind: "BATCH_SENT", answers });
-    }
-
-    throw new HorsiesDefect("tx.sendBatch", `expected inline written task batch, got ${ans.kind}`);
-  }
-
-  async sendBatchKeyed<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    items: readonly BatchItem<NoInfer<I>, Deadline>[],
-  ): Promise<Ok<DeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal> {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    const encodedItems: SendTaskInCallerReqCallItem[] = [];
-
-    if (this.#database.kind === "horsies") {
-      const unkeyedAt = items.findIndex((item) => item.key === undefined);
-
-      // The core writes a batch without a keyed item inline and answers no deferred call. Refuse before any write.
-      if (unkeyedAt !== -1) {
-        throw new HorsiesDefect(
-          "tx.sendBatchKeyed",
-          `item ${unkeyedAt} has no key; every item of a keyed batch on the horsies database needs a key (use sendBatch for unkeyed items)`,
-        );
-      }
-    }
-
-    for (let i = 0; i < items.length; i += 1) {
-      const it = items[i];
-
-      if (it === undefined) {
-        continue;
-      }
-
-      try {
-        encodedItems.push(this.#buildSendItem(def, it.input, it));
-      } catch (err) {
-        if (err instanceof SchemaValidationError) {
-          return makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", `item ${i}: ${err.message}`, "items");
-        }
-
-        throw err;
-      }
-    }
-
-    const call = encodeSendTaskBatchInCaller({
-      database: this.#database,
-      call: {
-        task: { name: def.name },
-        trace: null,
-        items: encodedItems,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as TxBatchRefusal;
-    }
-
-    const ans = decodeSendTaskBatchInCallerAnswer(reply.meta, reply.values);
-    const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
-
-    return ok(
-      createDeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>(callText, task),
+    const reply = await this.#dispatch(
+      encodeSendTaskBatchInCaller({
+        database: this.#database,
+        call: { task: { name: def.name }, trace: null, items: encodedItems },
+      }),
     );
+
+    if (!reply.answered) {
+      return this.#notDone("NOT_SENT", subject, this.#reasonOf(reply.meta, subject));
+    }
+
+    const ans = decodeSendTaskBatchInCallerAnswer(reply.meta, reply.values);
+
+    if (!keyed && !this.#isOutbox && ans.kind === "horsies" && ans.outcome.kind === "written") {
+      const runs = ans.outcome.answer.items.map((item) => this.#taskRun(task, item.run));
+
+      return makeOutcome("BATCH_SENT_ON_COMMIT", { runs }, this.#env.ledger, subject);
+    }
+
+    const call = ans.kind === "queued" ? ans.call : ans.outcome.call;
+    const runs = preAssignedRuns(call, subject).map((uuid) => this.#taskRun(task, uuid));
+
+    return makeOutcome("SEND_BATCH_HELD", { runs, call: createDeferredCall(keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", call.text, task) }, this.#env.ledger, subject);
   }
 
   async startBatch<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
-    items: readonly BatchItem<NoInfer<I>, Duration>[],
-  ): Promise<Ok<DeferredCall<BatchSent<Started<WorkflowRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal> {
+    items: readonly (StartOptionsOf & { readonly input: I })[],
+    keyed: boolean,
+  ): Promise<unknown> {
+    const subject = keyed ? "tx.startBatchKeyed" : "tx.startBatch";
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const encodedItems: StartWorkflowInCallerReqCallItem[] = [];
@@ -1607,392 +1430,334 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         continue;
       }
 
+      if (keyed && it.key === undefined) {
+        throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
+      }
+
       try {
         encodedItems.push(this.#buildStartItem(def, it.input, it));
       } catch (err) {
+        if (err instanceof DurationNotWholeMicroseconds) {
+          return this.#notDone(
+            "NOT_STARTED",
+            subject,
+            makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START_BATCH", `item ${i}: ${err.message}`, "items"),
+          );
+        }
+
         if (err instanceof SchemaValidationError) {
-          return makeInvalidCall("INPUT_REFUSED", "START_BATCH", `item ${i}: ${err.message}`, "items");
+          return this.#notDone(
+            "NOT_STARTED",
+            subject,
+            makeInvalidCall("INPUT_REFUSED", "START_BATCH", `item ${i}: ${err.message}`, "items"),
+          );
         }
 
         throw err;
       }
     }
 
-    const call = encodeStartWorkflowBatchInCaller({
-      database: this.#database,
-      call: {
-        workflow: { name: def.name, version: def.version },
-        trace: null,
-        items: encodedItems,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
+    const reply = await this.#dispatch(
+      encodeStartWorkflowBatchInCaller({
+        database: this.#database,
+        call: { workflow: { name: def.name, version: def.version }, trace: null, items: encodedItems },
+      }),
+    );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as TxBatchRefusal;
+      return this.#notDone("NOT_STARTED", subject, this.#reasonOf(reply.meta, subject));
     }
 
     const ans = decodeStartWorkflowBatchInCallerAnswer(reply.meta, reply.values);
+    const runs = preAssignedRuns(ans.call, subject).map((uuid) => this.#workflowRun(workflow, uuid));
 
-    return ok(
-      createDeferredCall<BatchSent<Started<WorkflowRunRef<I, O, E>>>, BatchApplyRefusal>(ans.call.text, workflow),
+    return makeOutcome(
+      "START_BATCH_HELD",
+      { runs, call: createDeferredCall(keyed ? "START_BATCH_KEYED" : "START_BATCH", ans.call.text, workflow) },
+      this.#env.ledger,
+      subject,
     );
-  }
-
-  // Expose codec field read for future outbox decode extensions without unused private warning.
-  get _codec(): ValueCodec | undefined {
-    return this.#valueCodec;
   }
 }
 
-class HorsiesOutboxTransaction<Conn extends CallerConnection> implements OutboxTransaction<Conn> {
-  readonly connection: Conn;
-  readonly #inner: HorsiesCallerTransaction<Conn>;
-  readonly #dispatch: CallerWireDispatcher;
-  readonly #database: { readonly kind: "app"; readonly name: string };
+/**
+ * The public tx object of v10. The class above holds the calls; this adapter gives each public name its form (a
+ * keyed name sets `keyed`). It has no state of its own.
+ */
+function publicTransaction<Conn extends CallerConnection>(
+  connection: Conn,
+  inner: HorsiesCallerTransaction<Conn>,
+): CallerTransaction<Conn> & OutboxTransaction<Conn> {
+  const surface = {
+    connection,
+    send: (task: AnyTaskDefinition, input: unknown, options?: SendOptionsOf) => inner.send(task, input, options, false),
+    sendKeyed: (task: AnyTaskDefinition, input: unknown, options: SendOptionsOf) => inner.send(task, input, options, true),
+    sendBatch: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
+      inner.sendBatch(task, items, false),
+    sendBatchKeyed: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
+      inner.sendBatch(task, items, true),
+    start: (workflow: AnyWorkflowDefinition, input: unknown, options?: StartOptionsOf) =>
+      inner.start(workflow, input, options, false),
+    startKeyed: (workflow: AnyWorkflowDefinition, input: unknown, options: StartOptionsOf) =>
+      inner.start(workflow, input, options, true),
+    startBatch: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
+      inner.startBatch(workflow, items, false),
+    startBatchKeyed: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
+      inner.startBatch(workflow, items, true),
+    signal: (run: AnyWorkflowRunRef, signal: AnySignalDefinition, payload: unknown, options?: SignalOptions) =>
+      inner.signal(run, signal, payload, options),
+    signalOrStart: (
+      workflow: AnyWorkflowDefinition,
+      input: unknown,
+      signal: AnySignalDefinition,
+      payload: unknown,
+      options: SignalOrStartOptions,
+    ) => inner.signalOrStart(workflow, input, signal, payload, options),
+    rerun: (source: AnyRunRef, options: CommandOptions) => inner.rerun(source, options, undefined),
+    rerunKeyed: (source: AnyRunRef, options: CommandOptions & { readonly key: Once }) =>
+      inner.rerun(source, options, options.key),
+  };
 
-  constructor(
-    connection: Conn,
-    dispatch: CallerWireDispatcher,
-    databaseName: string,
-    valueCodec: ValueCodec | undefined,
-  ) {
-    this.connection = connection;
-    this.#database = { kind: "app", name: databaseName };
-    this.#dispatch = dispatch;
-    this.#inner = new HorsiesCallerTransaction<Conn>(connection, dispatch, this.#database, valueCodec);
-  }
-
-  send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, UnkeyedSendApplyRefusal>> | CallerTransactionRefusal>;
-  send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>> | CallerTransactionRefusal>;
-  async send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<
-    | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, UnkeyedSendApplyRefusal>>
-    | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    let encodedInput: Uint8Array;
-
-    try {
-      encodedInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input");
-      }
-
-      throw err;
-    }
-
-    const call = encodeSendTaskInCaller({
-      database: this.#database,
-      call: {
-        task: { name: def.name },
-        trace: null,
-        item: {
-          input: encodedInput,
-          priority: options?.priority ?? null,
-          queue: options?.queue?.name ?? null,
-          retention: encodeRetention(options?.retention ?? def._retention),
-          due: encodeDue(options?.delay),
-          deadline: encodeTaskDeadline(options?.deadline),
-          key: encodeOnce(options?.key),
-          runLimit: encodeRunLimit(def._runLimit, input),
-          sentAt: null,
-          run: null,
-        },
-      },
-    });
-
-    const reply = await this.#dispatch(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
-    }
-
-    const ans = decodeSendTaskInCallerAnswer(reply.meta, reply.values);
-    const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
-
-    return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(callText, task));
-  }
-
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, UnkeyedStartApplyRefusal>> | CallerTransactionRefusal>;
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>> | CallerTransactionRefusal>;
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, UnkeyedStartApplyRefusal>>
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
-    if (options?.key !== undefined) {
-      return this.#inner.start(workflow, input, { ...options, key: options.key });
-    }
-
-    return this.#inner.start(workflow, input, options);
-  }
-
-  signal<N extends string, P, R>(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    signal: SignalDefinition<N, P, R>,
-    payload: NoInfer<P>,
-    options?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
-  ): Promise<
-    Ok<DeferredCall<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>, SignalApplyRefusal>> | CallerTransactionRefusal
-  > {
-    return this.#inner.signal(run, signal, payload, options);
-  }
-
-  signalOrStart<I, O, E, N extends string, P, R>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
-    payload: NoInfer<P>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly matchKey?: string | undefined;
-      readonly dedupKey?: string | undefined;
-    },
-  ): Promise<
-    | Ok<
-        DeferredCall<
-          SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>,
-          SignalOrStartApplyRefusal
-        >
-      >
-    | CallerTransactionRefusal
-  > {
-    return this.#inner.signalOrStart(workflow, input, signal, payload, options);
-  }
-
-  rerun<I, O, E>(
-    source: TaskRunRef<I, O, E>,
-    options: { readonly reason: string },
-  ): Promise<Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, TaskRerunApplyRefusal>> | CallerTransactionRefusal>;
-  rerun<I, O, E>(
-    source: WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, WorkflowRerunApplyRefusal>> | CallerTransactionRefusal>;
-  async rerun<I, O, E>(
-    source: TaskRunRef<I, O, E> | WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string },
-  ): Promise<
-    | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, TaskRerunApplyRefusal>>
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, WorkflowRerunApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
-    if (isWorkflowRunRef(source)) {
-      const call = encodeRerunWorkflowRunInCaller({
-        database: this.#database,
-        call: {
-          source: workflowRunIdToUuid(source.id),
-          reason: options.reason,
-          key: null,
-          trace: null,
-          run: null,
-        },
-      });
-
-      const reply = await this.#dispatch(call);
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
-      }
-
-      const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
-
-      return ok(
-        createDeferredCall<Started<WorkflowRunRef<I, O, E>>, WorkflowRerunApplyRefusal>(
-          ans.call.text,
-          (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<I, O, E>)._definition,
-        ),
-      );
-    }
-
-    const call = encodeRerunTaskRunInCaller({
-      database: this.#database,
-      call: {
-        source: taskRunIdToUuid(source.id),
-        reason: options.reason,
-        key: null,
-        trace: null,
-        run: null,
-      },
-    });
-
-    const reply = await this.#dispatch(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
-    }
-
-    const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
-    const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
-
-    return ok(
-      createDeferredCall<Sent<TaskRunRef<I, O, E>>, TaskRerunApplyRefusal>(
-        callText,
-        (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<I, O, E>)._definition,
-      ),
-    );
-  }
-
-  rerunKeyed<I, O, E>(
-    source: TaskRunRef<I, O, E>,
-    options: { readonly reason: string; readonly key: Once },
-  ): Promise<Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>> | CallerTransactionRefusal>;
-  rerunKeyed<I, O, E>(
-    source: WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string; readonly key: Once },
-  ): Promise<Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>> | CallerTransactionRefusal>;
-  rerunKeyed<I, O, E>(
-    source: TaskRunRef<I, O, E> | WorkflowRunRef<I, O, E>,
-    options: { readonly reason: string; readonly key: Once },
-  ): Promise<
-    | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>>
-    | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>>
-    | CallerTransactionRefusal
-  > {
-    if (isWorkflowRunRef(source)) {
-      return this.#inner.rerunKeyed(source, options);
-    }
-
-    return this.#inner.rerunKeyed(source, options);
-  }
-
-  sendBatch<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    items: readonly BatchItem<NoInfer<I>, Deadline>[],
-  ): Promise<Ok<DeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal> {
-    return this.#inner.sendBatchKeyed(task, items);
-  }
-
-  startBatch<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    items: readonly BatchItem<NoInfer<I>, Duration>[],
-  ): Promise<Ok<DeferredCall<BatchSent<Started<WorkflowRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal> {
-    return this.#inner.startBatch(workflow, items);
-  }
+  // SAFETY: each member is the call of the interface with its overloads erased to one implementation signature; the
+  // outcome of each call is built by `HorsiesCallerTransaction` as the interface lists.
+  return surface as unknown as CallerTransaction<Conn> & OutboxTransaction<Conn>;
 }
 
 // ---- Public factories ----
 
-/** Wrap an open horsies-database caller connection as a `CallerTransaction<Conn>`. */
-export function createCallerTransaction<Conn extends CallerConnection>(
-  client: NativeCoreClient,
-  connection: Conn,
-  options: { readonly valueCodec?: ValueCodec | undefined },
-): CallerTransaction<Conn> {
-  const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
+function wireDispatcher(client: NativeCoreClient, connection: CallerConnection): CallerWireDispatcher {
+  return (call: WireCall): Promise<NativeWireReply> =>
     unwrapAsync("CoreClient.runCallerWire", () =>
       client.runCallerWire(call.meta, call.values, makeCallerStatementCallback(connection)),
     );
-
-  return new HorsiesCallerTransaction<Conn>(
-    connection,
-    dispatch,
-    { kind: "horsies" },
-    options.valueCodec,
-  );
 }
 
-/** Wrap an open app-database caller connection as an `OutboxTransaction<Conn>`. */
-export function createOutboxTransaction<Conn extends CallerConnection>(
-  client: NativeCoreClient,
+/** The one place that makes a transaction object. */
+function makeTransaction<Conn extends CallerConnection>(
   connection: Conn,
-  databaseName: string,
-  options: { readonly valueCodec?: ValueCodec | undefined },
-): OutboxTransaction<Conn> {
-  const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
-    unwrapAsync("CoreClient.runCallerWire", () =>
-      client.runCallerWire(call.meta, call.values, makeCallerStatementCallback(connection)),
-    );
-
-  return new HorsiesOutboxTransaction<Conn>(connection, dispatch, databaseName, options.valueCodec);
+  dispatch: CallerWireDispatcher,
+  database: CallerDatabaseTarget,
+  env: TransactionEnvironment,
+  state: TransactionState,
+): CallerTransaction<Conn> & OutboxTransaction<Conn> {
+  return publicTransaction(connection, new HorsiesCallerTransaction<Conn>(connection, dispatch, database, env, state));
 }
 
 /** Build a `CallerTransaction` backed by a database step's active `NativeCoreStepTx`. */
 export function createDatabaseStepCallerTransaction(
   stepTx: NativeCoreStepTx,
-  options: { readonly valueCodec?: ValueCodec | undefined },
+  options: {
+    readonly valueCodec?: ValueCodec | undefined;
+    readonly defaultRetention?: Retention | undefined;
+    readonly ledger?: LedgerSlot;
+  },
 ): CallerTransaction {
   const connection = createStepConnection(stepTx);
 
   const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
     unwrapAsync("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
 
-  return new HorsiesCallerTransaction<CallerConnection>(
+  return makeTransaction<CallerConnection>(
     connection,
     dispatch,
     { kind: "horsies" },
-    options.valueCodec,
+    { ledger: options.ledger, defaultRetention: options.defaultRetention, valueCodec: options.valueCodec },
+    newTransactionState(),
   );
+}
+
+// ---- app.inTransaction ----
+
+/** What the driver told about a failed statement, as a transient cause of v10, or `undefined` when the failure is not
+ * a passing fault of the database. */
+function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | undefined {
+  const info = extractPgDriverError(err);
+
+  if (info.lostConnection) {
+    return "DATABASE_CONNECTION_LOST";
+  }
+
+  switch (info.sqlstate) {
+    case null:
+      return undefined;
+    case "40001":
+    case "40P01":
+      return "DATABASE_TRANSACTION_CONFLICT";
+    case "57014":
+      return "DATABASE_STATEMENT_TIMED_OUT";
+    case "55P03":
+      return "DATABASE_LOCK_WAIT_TIMED_OUT";
+    case "53300":
+      return "DATABASE_CONNECTION_LIMIT_REACHED";
+    case "53200":
+      return "DATABASE_SERVER_OUT_OF_MEMORY";
+    case "57P01":
+    case "57P02":
+    case "57P03":
+      return "DATABASE_SERVER_UNAVAILABLE";
+    default:
+      return info.sqlstate?.startsWith("53") === true ? "DATABASE_SERVER_RESOURCES_EXHAUSTED" : undefined;
+  }
+}
+
+const TRANSACTION_CALL: CallName = "SEND";
+
+function notCommitted(code: TxBeginCommitTransient, detail: string, ledger: LedgerSlot): NotCommitted {
+  const reason: TransientError<TxBeginCommitTransient> = {
+    kind: "TRANSIENT_ERROR",
+    code,
+    retry: "LATER",
+    subject: { call: TRANSACTION_CALL },
+    detail,
+  };
+
+  return makeOutcome("NOT_COMMITTED", { reason }, ledger, "app.inTransaction");
+}
+
+function maybeCommitted<T>(value: T, runIds: readonly (TaskRunId | WorkflowRunId)[], detail: string, ledger: LedgerSlot): MaybeCommitted<T> {
+  const reason: OutcomeUnknowable = {
+    kind: "OUTCOME_UNKNOWABLE",
+    code: "OUTCOME_UNKNOWABLE",
+    retry: "RECONCILE_BY_IDS",
+    subject: { call: TRANSACTION_CALL },
+    detail,
+    runIds: [...runIds],
+  };
+
+  return makeOutcome("MAYBE_COMMITTED", { reason, value }, ledger, "app.inTransaction");
+}
+
+/** The command tag of a driver result of `COMMIT`: `"ROLLBACK"` when PostgreSQL turned the commit into a rollback. */
+function commandTagOf(result: unknown): string | undefined {
+  if (result !== null && typeof result === "object" && "command" in result && typeof result.command === "string") {
+    return result.command;
+  }
+
+  return undefined;
+}
+
+/**
+ * Runs `body` in a transaction on `connection`: sends `BEGIN`, runs the body, then `COMMIT`, or `ROLLBACK` when a call
+ * of the body failed.
+ *
+ * Outcomes:
+ * - `COMMITTED`: the commit worked; everything the body wrote or held is stored.
+ * - `ROLLED_BACK`: a call or a statement of the body failed, so nothing is stored. `value` is what the body returned.
+ * - `NOT_COMMITTED`: `BEGIN` or `COMMIT` failed with a passing fault of the database; nothing is stored.
+ * - `MAYBE_COMMITTED`: the connection was lost during `COMMIT`; `reason.runIds` are the runs that the body wrote or held.
+ *
+ * An exception of the body rolls the transaction back and is thrown again. A driver failure that is no passing fault
+ * of the database (a permission or syntax failure of `BEGIN`) is thrown as it is: it is not a horsies failure.
+ * It does not close the connection.
+ */
+export async function runInTransaction<Conn extends CallerConnection, T>(
+  client: NativeCoreClient,
+  connection: Conn,
+  target: CallerDatabaseTarget,
+  env: TransactionEnvironment,
+  body: (tx: CallerTransaction<Conn> & OutboxTransaction<Conn>) => Promise<T>,
+): Promise<TransactionOutcome<T>> {
+  try {
+    await connection.query("BEGIN");
+  } catch (err) {
+    const code = transientCodeOfDriverError(err);
+
+    if (code === undefined) {
+      throw err;
+    }
+
+    return notCommitted(code, `BEGIN failed: ${extractPgDriverError(err).message}`, undefined);
+  }
+
+  const state = newTransactionState();
+  const tx = makeTransaction<Conn>(connection, wireDispatcher(client, connection), target, env, state);
+  let value: T;
+
+  try {
+    value = await body(tx);
+  } catch (err) {
+    await rollbackQuietly(connection);
+
+    throw err;
+  }
+
+  if (state.failed) {
+    await rollbackQuietly(connection);
+
+    return makeOutcome("ROLLED_BACK", { value }, undefined, "app.inTransaction");
+  }
+
+  try {
+    const result: unknown = await connection.query("COMMIT");
+
+    if (commandTagOf(result) === "ROLLBACK") {
+      return makeOutcome("ROLLED_BACK", { value }, undefined, "app.inTransaction");
+    }
+  } catch (err) {
+    const info = extractPgDriverError(err);
+
+    if (info.lostConnection) {
+      return maybeCommitted(value, state.runIds, `the reply of COMMIT was lost: ${info.message}`, undefined);
+    }
+
+    const code = transientCodeOfDriverError(err);
+
+    if (code === undefined) {
+      await rollbackQuietly(connection);
+
+      throw err;
+    }
+
+    return notCommitted(code, `COMMIT failed: ${info.message}`, undefined);
+  }
+
+  return makeOutcome("COMMITTED", { value }, undefined, "app.inTransaction");
+}
+
+/** `ROLLBACK` after a failure. A failed rollback leaves the connection to the caller: nothing is stored either way. */
+async function rollbackQuietly(connection: CallerConnection): Promise<void> {
+  try {
+    await connection.query("ROLLBACK");
+  } catch {
+    // The connection is lost or aborted; PostgreSQL drops the open transaction with it.
+  }
+}
+
+/** The type of `app.inTransaction`: with no `database` the body gets a `CallerTransaction`; with `{ database }` it gets an
+ * `OutboxTransaction` of that app database. */
+export type InTransaction = <Conn extends CallerConnection, T>(
+  connection: Conn,
+  bodyOrOptions: ((tx: CallerTransaction<Conn>) => Promise<T>) | { readonly database: string },
+  body?: (tx: OutboxTransaction<Conn>) => Promise<T>,
+) => Promise<TransactionOutcome<T>>;
+
+/**
+ * Makes `app.inTransaction` for an app: `inTransaction(connection, body)` runs `body` in a transaction on the horsies
+ * database, `inTransaction(connection, { database }, body)` in a transaction on the app database `database`.
+ * A call with arguments of another shape is a defect (the types refuse it).
+ */
+export function createInTransaction(
+  client: NativeCoreClient,
+  definitions: Definitions,
+  options: { readonly valueCodec?: ValueCodec | undefined; readonly ledger?: LedgerSlot },
+): InTransaction {
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const defaultRetention = (definitions as DefinitionsInternal)._defaultRetention;
+  const env: TransactionEnvironment = { ledger: options.ledger, defaultRetention, valueCodec: options.valueCodec };
+
+  return async <Conn extends CallerConnection, T>(
+    connection: Conn,
+    bodyOrOptions: ((tx: CallerTransaction<Conn>) => Promise<T>) | { readonly database: string },
+    body?: (tx: OutboxTransaction<Conn>) => Promise<T>,
+  ): Promise<TransactionOutcome<T>> => {
+    if (typeof bodyOrOptions === "function") {
+      return runInTransaction(client, connection, { kind: "horsies" }, env, bodyOrOptions);
+    }
+
+    if (body === undefined) {
+      throw new HorsiesDefect("app.inTransaction", "a call with { database } needs a body as its third argument");
+    }
+
+    return runInTransaction(client, connection, { kind: "app", name: bodyOrOptions.database }, env, body);
+  };
 }

@@ -67,11 +67,9 @@ pub(crate) fn same_call_reply(reply: LostReply<RepairByRepeat>) -> LostReply<Rep
 }
 
 fn lost_run_missing(call: &str) -> ! {
-    // WAITS FOR CORE (the lost reply's retry by key): a lost reply of a keyed write names no run yet.
     crate::link::defect(
         call.to_owned(),
-        "the core gave a lost reply of a keyed write with no run id (waits for the core package of the lost reply's retry by key)"
-            .to_owned(),
+        "the core gave a lost reply with no run for a write that makes runs".to_owned(),
     )
 }
 
@@ -1037,7 +1035,7 @@ mod tests {
 
     #[test]
     fn the_lost_reply_of_a_keyed_send_is_repaired_by_the_same_call_with_the_run_that_it_named() {
-        let split = Split::Lost { reply: lost_reply(RetryCondition::OnlyAsRepeat), run_ids: vec![run_id(9)] };
+        let split = Split::Lost { reply: lost_reply(RetryCondition::SameCallAgain), run_ids: vec![run_id(9)] };
         match send_keyed_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(split)) {
             Err(SendError::MaybeSent(maybe)) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);

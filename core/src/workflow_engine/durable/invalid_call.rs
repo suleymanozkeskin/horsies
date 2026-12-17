@@ -78,6 +78,9 @@ pub enum InvalidDurableCall {
     /// The deadline of a step is not after the due time of the step.
     #[error("the step deadline is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
+    /// The value of a publish is above the stored value limit.
+    #[error("the published value of {actual} bytes is above the limit of {limit} bytes")]
+    PublishedValueTooLarge { actual: usize, limit: usize },
     /// A publish of a value name that the workflow does not register.
     #[error("published value name {name:?} is not registered for workflow {workflow:?}")]
     PublishedValueNotDeclared { name: String, workflow: String },
@@ -175,6 +178,9 @@ impl InvalidDurableCall {
                 coded(InvalidCallCode::InputRefused, CallField::Input)
             }
             Self::ReplyValueTooLarge { .. } => {
+                coded(InvalidCallCode::ValueTooLarge, CallField::Value)
+            }
+            Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
             Self::ReplyValueRefusedByCodec { .. } => {

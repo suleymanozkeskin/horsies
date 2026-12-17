@@ -6,51 +6,105 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast, final
+from typing import TYPE_CHECKING, Final, Literal, cast, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
-    PROCESS_LOSS_CODES as PROCESS_LOSS_CODES,
-    BuiltInCode as BuiltInCode,
-    CancelCause as CancelCause,
     ChildProcessExitKind as ChildProcessExitKind,
-    DeadlineCause as DeadlineCause,
     ExecutionKind as ExecutionKind,
     LimitPlace as LimitPlace,
-    QuarantineReason as QuarantineReason,
-    RefusalCode as RefusalCode,
     RunEndKind as RunEndKind,
     TaskRunStateCode as TaskRunStateCode,
     WakeUpEndCode as WakeUpEndCode,
     WhenFull as WhenFull,
     WorkflowCommand as WorkflowCommand,
-    WorkflowFailureCause as WorkflowFailureCause,
     WorkflowRunStateCode as WorkflowRunStateCode,
+)
+from horsies._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
+from horsies._reasons import (
+    BuiltInCode as BuiltInCode,
+    CallName,
+    CancelCause as CancelCause,
+    DeadlineCause as DeadlineCause,
+    HorsiesDefect,
+    InvalidCall,
+    InvalidCallCode,
+    Cancelled,
+    ChildStepReleased,
+    DeadlinePassed,
+    EndJoinNotMet,
+    NodeSkipped,
+    SystemFailure,
+    QuarantineReason as QuarantineReason,
+    ReasonSubject,
+    ReasonCode,
+    DeployCode,
+    WorkflowFailureCause as WorkflowFailureCause,
 )
 
 if TYPE_CHECKING:
     from horsies._definitions import Retention
-    from horsies._results import InvalidCall, Ok, ValueErased
+    from horsies._codes import (
+        ChildEndCancel,
+        ChildEndDeadline,
+        ChildEndFailure,
+        NodeEndCancel,
+        NodeEndDeadline,
+        NodeEndFailure,
+        ParseInvalid,
+    )
+    from horsies._reasons import ValueErased
 
 
-def _make_parse_refusal(err: ValueError, field: str = 'text') -> InvalidCall:
-    from horsies._results import CallName, InvalidCall, RefusalSubject
-
+def _parse_refusal(err: ValueError, field: str = 'text') -> Err[InvalidCall[ParseInvalid]]:
     msg = str(err)
     code_text, _, detail = msg.partition('|')
     if not detail:
-        code_text = RefusalCode.TEXT_FORM_MALFORMED.value
+        code_text = InvalidCallCode.TEXT_FORM_MALFORMED.value
         detail = msg
     try:
-        code = RefusalCode(code_text)
+        code = InvalidCallCode(code_text)
     except ValueError:
-        code = RefusalCode.TEXT_FORM_MALFORMED
-    return InvalidCall(
-        code=cast(Any, code),
-        field=field,
-        subject=RefusalSubject(call=CallName.PARSE, target=None),
-        detail=detail,
+        code = InvalidCallCode.TEXT_FORM_MALFORMED
+    return Err(
+        InvalidCall(
+            code=cast('ParseInvalid', code),
+            field=field,
+            subject=ReasonSubject(call=CallName.PARSE, target=None),
+            detail=detail,
+        )
     )
+
+
+PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
+    BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+    BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+    BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+    BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+    BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+    BuiltInCode.NEIGHBOUR_STUCK,
+)
+
+
+class RunForm(Enum):
+    """The kind of a run: a task run, a durable-function run or a graph run."""
+
+    TASK = 'TASK'
+    DURABLE_FUNCTION = 'DURABLE_FUNCTION'
+    GRAPH = 'GRAPH'
+
+
+class StepEndKind(Enum):
+    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run
+    ended and released the child run of the step, which keeps running)."""
+
+    COMPLETED = 'COMPLETED'
+    FAILED = 'FAILED'
+    CANCELLED = 'CANCELLED'
+    DEADLINE_PASSED = 'DEADLINE_PASSED'
+    CHILD_RELEASED = 'CHILD_RELEASED'
 
 
 @final
@@ -71,14 +125,12 @@ class TaskRunId:
         return _core.format_task_run_id(self._uuid)
 
     @staticmethod
-    def parse(text: str) -> Ok[TaskRunId] | InvalidCall:
+    def parse(text: str) -> Ok[TaskRunId] | Err[InvalidCall[ParseInvalid]]:
         """Parses a task run id; refuses `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND`, or `TEXT_FROM_NEWER_FORMAT`."""
-        from horsies._results import Ok
-
         try:
             parsed = _core.parse_task_run_id(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(TaskRunId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -109,14 +161,12 @@ class WorkflowRunId:
         return _core.format_workflow_run_id(self._uuid)
 
     @staticmethod
-    def parse(text: str) -> Ok[WorkflowRunId] | InvalidCall:
+    def parse(text: str) -> Ok[WorkflowRunId] | Err[InvalidCall[ParseInvalid]]:
         """Parses a workflow run id; refuses `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND`, or `TEXT_FROM_NEWER_FORMAT`."""
-        from horsies._results import Ok
-
         try:
             parsed = _core.parse_workflow_run_id(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(WorkflowRunId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -165,8 +215,6 @@ class TaskRunRef[In, T, E]:
         return TaskRunRef(id, '', None)
 
     def _types(self) -> tuple[In, T, E]:
-        from horsies._results import HorsiesDefect
-
         raise HorsiesDefect('TaskRunRef._types', 'type-check marker only')
 
     def __eq__(self, other: object) -> bool:
@@ -179,9 +227,8 @@ class TaskRunRef[In, T, E]:
         return f'TaskRunRef(id={self._id!r}, task_name={self._task_name!r})'
 
 
-@final
-class WorkflowRunRef[In, T, E]:
-    """Typed reference to a workflow run (graph or durable function; a graph has `E = Never`)."""
+class _WorkflowRunRefBase:
+    """The data that a durable-function ref and a graph ref share: the id, the name, the version and the definition."""
 
     __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition', '_retention')
     _id: WorkflowRunId
@@ -216,87 +263,81 @@ class WorkflowRunRef[In, T, E]:
     def workflow_version(self) -> int:
         return self._workflow_version
 
-    @staticmethod
-    def of_id(id: WorkflowRunId) -> WorkflowRunRef[EncodedValue, EncodedValue, EncodedError]:
-        """Reference from an id alone: skips definition check and leaves stored values encoded."""
-        return WorkflowRunRef(id, '', 0, None)
-
-    def _types(self) -> tuple[In, T, E]:
-        from horsies._results import HorsiesDefect
-
-        raise HorsiesDefect('WorkflowRunRef._types', 'type-check marker only')
-
     def __eq__(self, other: object) -> bool:
         return (
-            isinstance(other, WorkflowRunRef)
-            and self._id == other._id
-            and self._workflow_name == other._workflow_name
-            and self._workflow_version == other._workflow_version
+            type(other) is type(self)
+            and self._id == cast('_WorkflowRunRefBase', other)._id
+            and self._workflow_name == cast('_WorkflowRunRefBase', other)._workflow_name
+            and self._workflow_version == cast('_WorkflowRunRefBase', other)._workflow_version
         )
 
     def __hash__(self) -> int:
-        return hash(('WorkflowRunRef', self._id, self._workflow_name, self._workflow_version))
+        return hash((type(self).__name__, self._id, self._workflow_name, self._workflow_version))
 
     def __repr__(self) -> str:
         return (
-            f'WorkflowRunRef(id={self._id!r}, workflow_name={self._workflow_name!r}, '
+            f'{type(self).__name__}(id={self._id!r}, workflow_name={self._workflow_name!r}, '
             f'workflow_version={self._workflow_version!r})'
         )
 
 
 @final
-@dataclass(frozen=True)
-class SystemFailure:
-    """The run failed with a horsies cause (a `BuiltInCode` of a task run or step, or a `WorkflowFailureCause`)."""
+class DurableRunRef[In, T, E](_WorkflowRunRefBase):
+    """Typed reference to a durable-function run (`In`, `T`, `E`). Only this ref takes `request_end` and
+    `move_to_version`. Made by `durable_function.ref(id)` or returned by a start."""
 
-    code: BuiltInCode | WorkflowFailureCause
-    detail: str
-    ended_at: datetime
+    __slots__ = ()
 
+    @staticmethod
+    def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
+        """A ref from an id alone: no definition check, stored values left encoded. A run of a graph answers
+        `RunOfAnotherDefinition` at its first read."""
+        return DurableRunRef(id, '', 0, None)
 
-@final
-@dataclass(frozen=True)
-class Cancelled:
-    """The run ended cancelled. Work done before cancellation stays done; horsies undoes nothing."""
-
-    cause: CancelCause
-    ended_at: datetime
+    def _types(self) -> tuple[In, T, E]:
+        raise HorsiesDefect('DurableRunRef._types', 'a marker for the type checker; it has no value to give')
 
 
 @final
-@dataclass(frozen=True)
-class DeadlinePassed:
-    """The run's deadline passed before it ended."""
+class GraphRunRef[In, T](_WorkflowRunRefBase):
+    """Typed reference to a graph run (`In`, `T`). A graph declares no errors."""
 
-    cause: DeadlineCause
-    ended_at: datetime
+    __slots__ = ()
 
+    @staticmethod
+    def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
+        """A ref from an id alone: no definition check, stored values left encoded."""
+        return GraphRunRef(id, '', 0, None)
 
-@final
-@dataclass(frozen=True)
-class EndJoinNotMet:
-    """(graph run) Every node ended and `completes_when` did not hold. `not_completed` lists up to 100 needed node ids; `total` counts all."""
-
-    not_completed: tuple[str, ...]
-    total: int
-    ended_at: datetime
+    def _types(self) -> tuple[In, T]:
+        raise HorsiesDefect('GraphRunRef._types', 'a marker for the type checker; it has no value to give')
 
 
-@final
-@dataclass(frozen=True)
-class NodeSkipped:
-    """(graph node) The node never ran because its `waits_for` join could no longer hold."""
+type AnyTaskRunRef = TaskRunRef[object, object, object]
+"""Any task run ref (every ref type is covariant in its parameters)."""
+type AnyDurableRunRef = DurableRunRef[object, object, object]
+type AnyGraphRunRef = GraphRunRef[object, object]
+type AnyWorkflowRunRef = AnyDurableRunRef | AnyGraphRunRef
+"""Any workflow run ref: a durable-function run or a graph run."""
+type AnyRunRef = AnyTaskRunRef | AnyWorkflowRunRef
+type EncodedTaskRunRef = TaskRunRef[EncodedValue, EncodedValue, EncodedError]
+"""A task run ref with its values left encoded (`TaskRunRef.of_id`, `parse_lost_call`)."""
+type EncodedWorkflowRunRef = (
+    DurableRunRef[EncodedValue, EncodedValue, EncodedError] | GraphRunRef[EncodedValue, EncodedValue]
+)
+"""A workflow run ref of the form that the run has, with its values left encoded (`app.workflow_run`, run lists)."""
 
-    node: str
 
 
-@final
-@dataclass(frozen=True)
-class ChildStepReleased:
-    """(child workflow step) The parent run ended and released this child run (`ChildAtParentEnd.KEEP_RUNNING`)."""
 
-    child: WorkflowRunId
-    released_at: datetime
+
+
+
+
+
+
+
+
 
 
 class CreatedByNoRun(Enum):
@@ -349,14 +390,80 @@ class EndHookOf:
 type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHookOf
 
 
+class PauseReason(Enum):
+    """Who paused a workflow run."""
+
+    OPERATOR = 'OPERATOR'
+    RUN = 'RUN'
+    PARENT = 'PARENT'
+
+
+@final
+@dataclass(frozen=True)
+class TaskRunOpen:
+    """A task run that has not ended."""
+
+    code: Literal[
+        TaskRunStateCode.WAITING,
+        TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+        TaskRunStateCode.CLAIMED,
+        TaskRunStateCode.RUNNING,
+        TaskRunStateCode.CANCELLING,
+    ]
+
+    def __str__(self) -> str:
+        """The text form: `OPEN` and the code (`OPEN RUNNING`)."""
+        return f'OPEN {self.code.value}'
+
+
+@final
+@dataclass(frozen=True)
+class RunEnded:
+    """A run that ended, and how."""
+
+    end: RunEndKind
+
+    def __str__(self) -> str:
+        """The text form: `ENDED` and the end (`ENDED COMPLETED`)."""
+        return f'ENDED {self.end.value}'
+
+
+type TaskRunStatus = TaskRunOpen | RunEnded
+"""The state of a task run: open (with its state code), or ended (with its end)."""
+
+
+@final
+@dataclass(frozen=True)
+class OnQueue:
+    """The task run waits on the queue `name`."""
+
+    name: str
+
+
+@final
+@dataclass(frozen=True)
+class InlineStepRun:
+    """The task run is an inline step of a workflow run: it runs in that run's wake-up and has no queue."""
+
+
+@final
+@dataclass(frozen=True)
+class DatabaseStepRun:
+    """The task run is a database step of a workflow run: it runs in that run's wake-up and has no queue."""
+
+
+type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun
+"""Where a task run waits for a worker."""
+
+
 @final
 @dataclass(frozen=True)
 class TaskRunState:
-    """Current state and facts of a task run (`end` is `None` while open; `trace_id` is captured from OTLP context when sent; `queue` is `None` for an inline or database step task run, which has no queue)."""
+    """Current state and facts of a task run (`trace_id` is captured from OTLP context when sent)."""
 
-    state: TaskRunStateCode
+    state: TaskRunStatus
     task_name: str
-    queue: str | None
+    queue: TaskRunQueue
     origin: Origin
     sent_at: datetime
     due_at: datetime
@@ -366,7 +473,6 @@ class TaskRunState:
     priority: int
     limit_place: LimitPlace
     trace_id: str | None
-    end: RunEndKind | None
 
 
 @final
@@ -389,13 +495,11 @@ class QuarantineId:
         return _core.format_quarantine_id(self._event_seq, self._workflow_run_id)
 
     @staticmethod
-    def parse(text: str) -> Ok[QuarantineId] | InvalidCall:
-        from horsies._results import Ok
-
+    def parse(text: str) -> Ok[QuarantineId] | Err[InvalidCall[ParseInvalid]]:
         try:
             event_seq, wf_id = _core.parse_quarantine_id(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(QuarantineId(event_seq, wf_id))
 
     def __eq__(self, other: object) -> bool:
@@ -425,35 +529,82 @@ class Quarantine:
 
 @final
 @dataclass(frozen=True)
+class WorkflowRunOpen:
+    """A workflow run that runs (`ACTIVE`) or is ending (`ENDING`: running steps or children finish or cancel before
+    the end record commits)."""
+
+    code: Literal[WorkflowRunStateCode.ACTIVE, WorkflowRunStateCode.ENDING]
+
+    def __str__(self) -> str:
+        """The text form: `OPEN` and the code (`OPEN ACTIVE`)."""
+        return f'OPEN {self.code.value}'
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunPaused:
+    """A paused workflow run: nothing new starts; running work finishes."""
+
+    pause_reason: PauseReason
+
+    def __str__(self) -> str:
+        """The text form: `PAUSED` and the reason (`PAUSED OPERATOR`)."""
+        return f'PAUSED {self.pause_reason.value}'
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunQuarantined:
+    """A quarantined workflow run that was running (`QUARANTINED`) or ending (`QUARANTINED_WHILE_ENDING`); unblock
+    returns it there."""
+
+    code: Literal[WorkflowRunStateCode.QUARANTINED, WorkflowRunStateCode.QUARANTINED_WHILE_ENDING]
+    quarantine: Quarantine
+
+    def __str__(self) -> str:
+        """The text form: the code and the quarantine reason (`QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`)."""
+        return f'{self.code.value} {self.quarantine.reason.value}'
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunQuarantinedWhilePaused:
+    """A quarantined workflow run that was paused; unblock returns it to paused with `pause_reason`."""
+
+    quarantine: Quarantine
+    pause_reason: PauseReason
+
+    def __str__(self) -> str:
+        """The text form: `QUARANTINED_WHILE_PAUSED`, the quarantine reason and the pause reason."""
+        return f'QUARANTINED_WHILE_PAUSED {self.quarantine.reason.value} {self.pause_reason.value}'
+
+
+type WorkflowRunStatus = (
+    WorkflowRunOpen | WorkflowRunPaused | WorkflowRunQuarantined | WorkflowRunQuarantinedWhilePaused | RunEnded
+)
+"""The state of a workflow run, with the data that only that state has."""
+
+
+@final
+@dataclass(frozen=True)
 class WorkflowRunState:
     """Current state, allowed commands, and facts of a workflow run (`trace_id` is captured from OTLP context when started)."""
 
-    state: WorkflowRunStateCode
+    state: WorkflowRunStatus
     allowed_commands: frozenset[WorkflowCommand]
     workflow_name: str
     workflow_version: int
-    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+    form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
     origin: Origin
     started_at: datetime
     due_at: datetime
     deadline: datetime | None
     idempotency_key: str | ValueErased | None
     limit_place: LimitPlace
-    pause_reason: Literal['OPERATOR', 'RUN', 'PARENT'] | None
-    quarantine: Quarantine | None
     end_requested_at: datetime | None
     end_window_ends_at: datetime | None
     pending_version_move: int | None
     trace_id: str | None
-    end: RunEndKind | None
-
-
-@final
-@dataclass(frozen=True)
-class WaitTimedOut[S: TaskRunStateCode | WorkflowRunStateCode = TaskRunStateCode | WorkflowRunStateCode]:
-    """`max_wait` expired before the awaited event occurred (run end, state change, published value, signal reply, or output chunk). `state` is the run's state when `max_wait` expired."""
-
-    state: S
 
 
 class CancelScope(Enum):
@@ -470,66 +621,8 @@ class RunningSteps(Enum):
     LET_RUNNING_STEPS_FINISH = 'LET_RUNNING_STEPS_FINISH'
 
 
-@final
-class Sent[R]:
-    """A send committed. `run` names the task run; `replayed` is true when an idempotency key returned an earlier run."""
-
-    __match_args__ = ('run', 'replayed')
-    __slots__ = ('_run', '_replayed')
-    _run: R
-    _replayed: bool
-
-    def __init__(self, run: R, replayed: bool) -> None:
-        self._run = run
-        self._replayed = replayed
-
-    @property
-    def run(self) -> R:
-        return self._run
-
-    @property
-    def replayed(self) -> bool:
-        return self._replayed
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Sent):
-            return False
-        other_sent = cast('Sent[object]', other)
-        return bool(self._run == other_sent._run and self._replayed == other_sent._replayed)
-
-    def __repr__(self) -> str:
-        return f'Sent(run={self._run!r}, replayed={self._replayed!r})'
 
 
-@final
-class Started[R]:
-    """A start committed. `run` names the workflow run; `replayed` is true when an idempotency key returned an earlier run."""
-
-    __match_args__ = ('run', 'replayed')
-    __slots__ = ('_run', '_replayed')
-    _run: R
-    _replayed: bool
-
-    def __init__(self, run: R, replayed: bool) -> None:
-        self._run = run
-        self._replayed = replayed
-
-    @property
-    def run(self) -> R:
-        return self._run
-
-    @property
-    def replayed(self) -> bool:
-        return self._replayed
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, Started):
-            return False
-        other_started = cast('Started[object]', other)
-        return bool(self._run == other_started._run and self._replayed == other_started._replayed)
-
-    def __repr__(self) -> str:
-        return f'Started(run={self._run!r}, replayed={self._replayed!r})'
 
 
 class SignalDelivery(Enum):
@@ -609,79 +702,22 @@ class SignalAwaitingReply[R](SignalSent):
         return reply
 
 
-@final
-class Repaired[S]:
-    """`app.repeat` repaired a lost reply. `first_call_committed` is true if the original call committed, else the repeat applied it."""
-
-    __match_args__ = ('answer', 'first_call_committed')
-    __slots__ = ('_answer', '_first_call_committed')
-    _answer: S
-    _first_call_committed: bool
-
-    def __init__(self, answer: S, first_call_committed: bool) -> None:
-        self._answer = answer
-        self._first_call_committed = first_call_committed
-
-    @property
-    def answer(self) -> S:
-        return self._answer
-
-    @property
-    def first_call_committed(self) -> bool:
-        return self._first_call_committed
-
-    def __repr__(self) -> str:
-        return f'Repaired(answer={self._answer!r}, first_call_committed={self._first_call_committed!r})'
 
 
-@final
-@dataclass(frozen=True)
-class CommandCommitted:
-    """(`CommandApplied`) The command changed state and committed at `applied_at`."""
-
-    applied_at: datetime
 
 
-@final
-@dataclass(frozen=True)
-class CommandAlreadyInTargetState:
-    """(`CommandApplied`) The target was already in the state that the command asks for; nothing was written, so there is no commit time."""
 
 
-type CommandApplied = CommandCommitted | CommandAlreadyInTargetState
 
 
-@final
-@dataclass(frozen=True)
-class EndRequestRecorded:
-    """`request_end` delivered the built-in `EndRequest` (once per run). If still open at `window_ends_at`, the run ends cancelled (`END_WINDOW_PASSED`). `earlier_request_kept` is true when a prior request's window remains in effect."""
-
-    window_ends_at: datetime
-    earlier_request_kept: bool
 
 
-@final
-@dataclass(frozen=True)
-class NotPublishedYet:
-    """The run has not published a value under this name yet. An answer, not a refusal."""
 
 
-@final
-@dataclass(frozen=True)
-class CallNotCommittedYet:
-    """(`call_answer`) No record yet and the id window is still open: the caller's transaction may still be open."""
 
 
-@final
-@dataclass(frozen=True)
-class CallNotYetApplied:
-    """(`call_answer`) The caller's transaction committed; horsies has not applied the deferred call yet."""
 
 
-@final
-@dataclass(frozen=True)
-class CallNotCommitted:
-    """(`call_answer`) The caller's transaction rolled back; the deferred call will never apply."""
 
 
 class ReplyNotComingCause(Enum):
@@ -689,13 +725,6 @@ class ReplyNotComingCause(Enum):
     CONSUMED_WITH_NO_REPLY = 'CONSUMED_WITH_NO_REPLY'
 
 
-@final
-@dataclass(frozen=True)
-class ReplyNotComing:
-    """(`wait_reply` / `ChangeOf.reply`) No reply can arrive. An answer, not a refusal."""
-
-    cause: ReplyNotComingCause
-    receiver_end: RunEndKind
 
 
 @final
@@ -716,13 +745,11 @@ class WorkerId:
         return _core.format_worker_id(self._value)
 
     @staticmethod
-    def parse(text: str) -> Ok[WorkerId] | InvalidCall:
-        from horsies._results import Ok
-
+    def parse(text: str) -> Ok[WorkerId] | Err[InvalidCall[ParseInvalid]]:
         try:
             parsed = _core.parse_worker_id(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(WorkerId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -757,13 +784,11 @@ class FeedPosition:
         return _core.format_feed_position(self._kind, self._group, self._index)
 
     @staticmethod
-    def parse(text: str) -> Ok[FeedPosition] | InvalidCall:
-        from horsies._results import Ok
-
+    def parse(text: str) -> Ok[FeedPosition] | Err[InvalidCall[ParseInvalid]]:
         try:
             kind, group, index = _core.parse_feed_position(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(FeedPosition(kind, group, index))
 
     def __eq__(self, other: object) -> bool:
@@ -799,13 +824,11 @@ class ChangeToken:
         return self._text
 
     @staticmethod
-    def parse(text: str) -> Ok[ChangeToken] | InvalidCall:
-        from horsies._results import Ok
-
+    def parse(text: str) -> Ok[ChangeToken] | Err[InvalidCall[ParseInvalid]]:
         try:
             canonical = _core.parse_change_token(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(ChangeToken(canonical))
 
     def __eq__(self, other: object) -> bool:
@@ -818,34 +841,6 @@ class ChangeToken:
         return f'ChangeToken({self._text!r})'
 
 
-@final
-class Seen[V]:
-    """A change wait observed `value` at `token`; `skipped` counts intermediate changes since `after`."""
-
-    __slots__ = ('_value', '_token', '_skipped')
-    _value: V
-    _token: ChangeToken
-    _skipped: int
-
-    def __init__(self, value: V, token: ChangeToken, skipped: int) -> None:
-        self._value = value
-        self._token = token
-        self._skipped = skipped
-
-    @property
-    def value(self) -> V:
-        return self._value
-
-    @property
-    def token(self) -> ChangeToken:
-        return self._token
-
-    @property
-    def skipped(self) -> int:
-        return self._skipped
-
-    def __repr__(self) -> str:
-        return f'Seen(value={self._value!r}, token={self._token!r}, skipped={self._skipped!r})'
 
 
 @final
@@ -866,13 +861,11 @@ class PageCursor:
         return self._text
 
     @staticmethod
-    def parse(text: str) -> Ok[PageCursor] | InvalidCall:
-        from horsies._results import Ok
-
+    def parse(text: str) -> Ok[PageCursor] | Err[InvalidCall[ParseInvalid]]:
         try:
             canonical = _core.parse_page_cursor(text)
         except ValueError as err:
-            return _make_parse_refusal(err)
+            return _parse_refusal(err)
         return Ok(PageCursor(canonical))
 
     def __eq__(self, other: object) -> bool:
@@ -966,20 +959,55 @@ class AttemptCancelled:
     ended_at: datetime
 
 
+# An attempt, a step and a keyed run are closed unions by state: an open one has no end, an ended one has its end.
+
+
 @final
 @dataclass(frozen=True)
-class AttemptFacts:
-    """Facts of one task attempt (`number` is 1-based, 1 to 32,767; `end` is `None` while running)."""
+class AttemptOpen:
+    """An attempt that has not ended (`number` is 1-based, 1 to 32,767; `began_at` is `None` until the body starts)."""
 
     number: int
     worker: WorkerId
     claimed_at: datetime
     began_at: datetime | None
     claims: int
-    end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | None
+
+    def __str__(self) -> str:
+        """The text form: `OPEN`."""
+        return 'OPEN'
+
+
+@final
+@dataclass(frozen=True)
+class AttemptEnded:
+    """An attempt that ended, how it ended, and the exit facts that the end gave (`None` where it has none)."""
+
+    number: int
+    worker: WorkerId
+    claimed_at: datetime
+    began_at: datetime | None
+    claims: int
+    end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled
     ended_how: BuiltInCode | None
     exit_kind: ChildProcessExitKind | None
     exit_value: int | None
+
+    def __str__(self) -> str:
+        """The text form: `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`."""
+        match self.end:
+            case AttemptCompleted():
+                return 'ENDED COMPLETED'
+            case AttemptFailed():
+                return 'ENDED FAILED'
+            case AttemptEndedByHorsies(code=code):
+                return f'ENDED BY_HORSIES {code.value}'
+            case AttemptCancelled(cause=cause):
+                return f'ENDED CANCELLED {cause.value}'
+
+
+type AttemptFacts = AttemptOpen | AttemptEnded
+"""Facts of one task attempt: open, or ended."""
 
 
 class StepKind(Enum):
@@ -1019,31 +1047,100 @@ class StepStateCode(Enum):
 
 @final
 @dataclass(frozen=True)
-class StepFacts:
-    """One step of a workflow run (`number` is 1-based; `node` is set for graph steps; `run` is the step/child run id)."""
+class StepOpen:
+    """A step that has not ended (`number` is 1-based; `node` is set for graph steps; `run` is the step/child run id)."""
 
     number: int
     node: str | None
     kind: StepKind
-    state: StepStateCode
+    state: Literal[StepStateCode.PENDING, StepStateCode.READY, StepStateCode.STARTED]
     run: TaskRunId | WorkflowRunId | None
     recorded_at: datetime
-    end: RunEndKind | None
+
+    def __str__(self) -> str:
+        """The text form: `OPEN` and the state (`OPEN STARTED`)."""
+        return f'OPEN {self.state.value}'
 
 
 @final
-class StepState[T, E, Extra = Never]:
-    """One step read with its definition: its facts and typed outcome (`None` while open)."""
+@dataclass(frozen=True)
+class StepEnded:
+    """A step whose run ended, with its end (`run` is `None` for a step with no run of its own, such as a sleep)."""
+
+    number: int
+    node: str | None
+    kind: StepKind
+    state: Literal[StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.CANCELLED]
+    run: TaskRunId | WorkflowRunId | None
+    recorded_at: datetime
+    end: RunEndKind
+
+    def __str__(self) -> str:
+        """The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`)."""
+        return f'ENDED {self.state.value} {self.end.value}'
+
+
+@final
+@dataclass(frozen=True)
+class StepSkipped:
+    """A step that never ran: it has no run and no end."""
+
+    number: int
+    node: str | None
+    kind: StepKind
+    state: Literal[StepStateCode.SKIPPED]
+    recorded_at: datetime
+
+    def __str__(self) -> str:
+        """The text form: `SKIPPED`."""
+        return self.state.value
+
+
+@final
+@dataclass(frozen=True)
+class StepReleased:
+    """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
+
+    number: int
+    node: str | None
+    kind: StepKind
+    state: Literal[StepStateCode.RELEASED]
+    child: WorkflowRunId
+    recorded_at: datetime
+    released_at: datetime
+
+    def __str__(self) -> str:
+        """The text form: `RELEASED`."""
+        return self.state.value
+
+
+type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
+"""One step of a workflow run: open, ended, skipped or released."""
+
+type TaskStepReadEnd = (
+    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]]
+    | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped]
+)
+"""The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
+type DurableFunctionStepReadEnd = (
+    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[Cancelled[ChildEndCancel]]
+    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
+)
+"""The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
+type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
+"""The ends of a child graph that `app.step` reads (the codes of the profile `child_end`)."""
+
+
+@final
+class StepState[T, E, End = TaskStepReadEnd]:
+    """One step read with its definition: its facts and its outcome (`SubjectNotEnded` while the step is open). `End`
+    holds the `NotCompleted` ends of the definition's kind."""
 
     __slots__ = ('_facts', '_outcome')
     _facts: StepFacts
-    _outcome: Ok[T] | E | SystemFailure | Cancelled | DeadlinePassed | NodeSkipped | Extra | None
+    _outcome: Completed[T] | E | End | SubjectNotEnded
 
-    def __init__(
-        self,
-        facts: StepFacts,
-        outcome: Ok[T] | E | SystemFailure | Cancelled | DeadlinePassed | NodeSkipped | Extra | None,
-    ) -> None:
+    def __init__(self, facts: StepFacts, outcome: Completed[T] | E | End | SubjectNotEnded) -> None:
         self._facts = facts
         self._outcome = outcome
 
@@ -1052,7 +1149,7 @@ class StepState[T, E, Extra = Never]:
         return self._facts
 
     @property
-    def outcome(self) -> Ok[T] | E | SystemFailure | Cancelled | DeadlinePassed | NodeSkipped | Extra | None:
+    def outcome(self) -> Completed[T] | E | End | SubjectNotEnded:
         return self._outcome
 
     def __repr__(self) -> str:
@@ -1067,10 +1164,6 @@ class EndHooksStarted:
     runs: tuple[TaskRunId | WorkflowRunId, ...]
 
 
-@final
-@dataclass(frozen=True)
-class SubjectNotEnded:
-    """The run or step has not ended yet, so its end hooks have not started. An answer."""
 
 
 @final
@@ -1120,80 +1213,69 @@ class RunPage:
 
 @final
 @dataclass(frozen=True)
-class RunSummary:
-    """One row of a run list (`workflow_version` is `None` for task runs)."""
+class TaskRunSummary:
+    """One task run of a run list (`sent_at`: when it was sent). `TaskRunRef.of_id(run)` makes its ref."""
 
-    run: TaskRunId | WorkflowRunId
+    run: TaskRunId
+    form: Literal[RunForm.TASK]
     name: str
-    workflow_version: int | None
-    state: TaskRunStateCode | WorkflowRunStateCode
+    state: TaskRunStatus
     sent_at: datetime
-    end: RunEndKind | None
-    quarantine: Quarantine | None
-
-
-@final
-class KeyedRun[R]:
-    """The run named by an idempotency key and its end kind (`None` while open)."""
-
-    __slots__ = ('_run', '_end')
-    _run: R
-    _end: RunEndKind | None
-
-    def __init__(self, run: R, end: RunEndKind | None) -> None:
-        self._run = run
-        self._end = end
-
-    @property
-    def run(self) -> R:
-        return self._run
-
-    @property
-    def end(self) -> RunEndKind | None:
-        return self._end
-
-    def __repr__(self) -> str:
-        return f'KeyedRun(run={self._run!r}, end={self._end!r})'
 
 
 @final
 @dataclass(frozen=True)
-class NoKeyRow:
-    """No idempotency key row exists for this key (never used or past its `keep` window). An answer."""
+class WorkflowRunSummary:
+    """One workflow run of a run list (`sent_at`: when it was started). `form` names the kind of the run, so a tool
+    makes the ref of that form with `of_id`."""
+
+    run: WorkflowRunId
+    form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
+    name: str
+    workflow_version: int
+    state: WorkflowRunStatus
+    sent_at: datetime
 
 
-@final
-class BatchSent[S]:
-    """Every item of a batch committed in one transaction, with one answer per item in input order."""
-
-    __slots__ = ('_answers',)
-    _answers: tuple[S, ...]
-
-    def __init__(self, answers: tuple[S, ...]) -> None:
-        self._answers = answers
-
-    @property
-    def answers(self) -> tuple[S, ...]:
-        return self._answers
-
-    def __repr__(self) -> str:
-        return f'BatchSent(answers={self._answers!r})'
+type RunSummary = TaskRunSummary | WorkflowRunSummary
+"""One row of a run list: a task run or a workflow run, each with the state of its kind."""
 
 
 @final
 @dataclass(frozen=True)
-class VersionMoveRecorded:
-    """The version move is recorded; the run's next wake-up replays on `version` (a refused replay leaves it unchanged)."""
+class KeyedRunOpen[R]:
+    """The run that an idempotency key names, not ended."""
 
-    version: int
+    run: R
+
+    def __str__(self) -> str:
+        """The text form: `OPEN`."""
+        return 'OPEN'
 
 
 @final
 @dataclass(frozen=True)
-class RunEndedValueTooLarge:
-    """(`ChangeOf.end`) The run ended with a value over the recorded-value limit; read the outcome outside with `app.wait`."""
+class KeyedRunEnded[R]:
+    """The run that an idempotency key names, ended with `end`."""
 
+    run: R
     end: RunEndKind
+
+    def __str__(self) -> str:
+        """The text form: `ENDED` and the end (`ENDED COMPLETED`)."""
+        return f'ENDED {self.end.value}'
+
+
+type KeyedRun[R] = KeyedRunOpen[R] | KeyedRunEnded[R]
+"""The run that an idempotency key names now: open, or ended."""
+
+
+
+
+
+
+
+
 
 
 @final
@@ -1214,22 +1296,8 @@ class OutputPosition:
     number: int
 
 
-@final
-@dataclass(frozen=True)
-class OutputRead:
-    """Chunks of live output of attempt `attempt` after the requested position."""
-
-    attempt: int
-    chunks: tuple[OutputChunk, ...]
-    end_marker: int | None
 
 
-@final
-@dataclass(frozen=True)
-class OutputDone:
-    """The task run ended and every output chunk after the requested position was read. An answer."""
-
-    end: RunEndKind
 
 
 class StopCause(Enum):
@@ -1245,13 +1313,6 @@ class StopCause(Enum):
     CLAIM_LOST = 'CLAIM_LOST'
 
 
-@final
-@dataclass(frozen=True)
-class StopRequested:
-    """(`attempt.stop_request()`) A stop request reached this attempt."""
-
-    cause: StopCause
-    requested_at: datetime
 
 
 class ScheduleStateCode(Enum):
@@ -1281,7 +1342,6 @@ class FiredRun:
     fire_time: datetime
     run: TaskRunId | WorkflowRunId
     skipped_before: int
-    already_fired: bool
 
 
 @final
@@ -1291,11 +1351,11 @@ class FireRefused:
 
     fire_time: datetime
     code: Literal[
-        RefusalCode.ID_RANGE_CLOSED,
-        RefusalCode.RUN_LIMIT_FULL,
-        RefusalCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
-        RefusalCode.VALUE_OVER_REGISTERED_LIMIT,
-        RefusalCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
+        ReasonCode.ID_RANGE_CLOSED,
+        ReasonCode.RUN_LIMIT_FULL,
+        DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
+        DeployCode.VALUE_OVER_REGISTERED_LIMIT,
+        ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
     ]
     skipped_before: int
 
@@ -1326,26 +1386,10 @@ class RunLimitState:
     when_full: WhenFull
 
 
-@final
-@dataclass(frozen=True)
-class MaxOpenChanged:
-    """`holders_above` counts runs currently holding places above the new `max_open`; they keep them until they end."""
-
-    max_open: int
-    holders_above: int
 
 
-@final
-@dataclass(frozen=True)
-class FeedReaderRegistered:
-    position: FeedPosition
-    already_registered: bool
 
 
-@final
-@dataclass(frozen=True)
-class FeedReaderRemoved:
-    already_absent: bool
 
 
 class FeedStart(Enum):
@@ -1804,18 +1848,5 @@ class EventAtPosition[E]:
         return f'EventAtPosition(event={self._event!r}, position={self._position!r}, at={self._at!r})'
 
 
-@final
-@dataclass(frozen=True)
-class FeedWindow:
-    """Events after the reader's position, in feed order (at most 1,000 events per window)."""
-
-    events: tuple[EventAtPosition[FeedEvent], ...]
-    last_position: FeedPosition
 
 
-@final
-@dataclass(frozen=True)
-class FeedEmpty:
-    """No event arrived within `max_wait`. An answer."""
-
-    position: FeedPosition

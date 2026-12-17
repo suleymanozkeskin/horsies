@@ -4,14 +4,14 @@
 
 use std::time::Duration;
 
-use horsies_core::catalog::{BuiltInCode, CodeEnum};
+use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, DurableBodyScan,
+    BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckProblem, DurableBodyScan,
     RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
-    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds,
+    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds,
     DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
     QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
@@ -46,7 +46,7 @@ pub struct ParsedDefinitionsBundle {
     pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,
     pub blueprints: Vec<BuiltBlueprint>,
-    pub host_problems: Vec<CheckProblem>,
+    pub host_problems: Vec<ClientCheckProblem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,8 +116,8 @@ pub struct TaskDto {
     pub queue_name: Option<String>,
     pub execution_mode: Option<String>,
     pub run_limit: Option<RunLimitBindingDto>,
-    pub timeout_ms: Option<u64>,
-    pub cancel_grace_ms: Option<u64>,
+    pub timeout_micros: Option<u64>,
+    pub cancel_grace_micros: Option<u64>,
     pub retry: Option<RetryDto>,
     #[serde(default)]
     pub published_value_names: Vec<String>,
@@ -263,11 +263,36 @@ pub struct BlueprintDto {
     pub blueprint_json: String,
 }
 
+/// The typed subject of a host problem, as the wire carries it.
 #[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum CheckSubjectDto {
+    Task {
+        name: String,
+    },
+    WorkflowVersion {
+        name: String,
+        version: i16,
+    },
+    CheckInput {
+        name: String,
+        version: i16,
+        index: u16,
+    },
+    Schedule {
+        name: String,
+    },
+    AppModule {
+        name: String,
+    },
+    Program,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostProblemDto {
     pub code: String,
-    pub severity: String,
-    pub subject: String,
+    pub subject: CheckSubjectDto,
     pub detail: String,
 }
 
@@ -440,20 +465,20 @@ fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
                     format!("QUEUED task {:?} missing execution_mode", dto.name)
                 })?)?;
             let run_limit = convert_run_limit_binding(dto.run_limit)?;
-            let timeout_ms = match dto.timeout_ms {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let timeout_micros = match dto.timeout_micros {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
-            let cancel_grace_ms = match dto.cancel_grace_ms {
-                Some(ms) => DeclaredMilliseconds::Set(ms),
-                None => DeclaredMilliseconds::NotSet,
+            let cancel_grace_micros = match dto.cancel_grace_micros {
+                Some(micros) => DeclaredMicroseconds::Set(micros),
+                None => DeclaredMicroseconds::NotSet,
             };
             let options = match TaskOptionsSpec::of_declared(DeclaredTaskOptions {
                 task_name: dto.name.clone(),
                 queue: queue_name.clone(),
                 execution: execution_mode,
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
                 retry,
                 retry_codes,
             }) {
@@ -472,15 +497,13 @@ fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
             })
         }
         "DATABASE_STEP" => {
-            let timeout_ms =
-                u32::try_from(dto.timeout_ms.ok_or_else(|| {
-                    format!("DATABASE_STEP task {:?} missing timeout_ms", dto.name)
-                })?)
-                .unwrap_or(u32::MAX);
+            let timeout_micros = dto.timeout_micros.ok_or_else(|| {
+                format!("DATABASE_STEP task {:?} missing timeout_micros", dto.name)
+            })?;
             let options =
                 match TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
                     task_name: dto.name.clone(),
-                    timeout_ms,
+                    timeout_micros,
                     retry,
                     retry_codes,
                 }) {
@@ -762,18 +785,28 @@ fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
     })
 }
 
-fn convert_host_problem(dto: HostProblemDto) -> Result<CheckProblem, String> {
-    let code = <CheckProblemCode as CodeEnum>::VARIANTS
-        .iter()
-        .copied()
-        .find(|c| c.wire_value() == dto.code)
-        .ok_or_else(|| format!("unknown CheckProblemCode {:?}", dto.code))?;
-    let severity = match dto.severity.as_str() {
-        "PROBLEM" => CheckSeverity::Problem,
-        "FINDING" => CheckSeverity::Finding,
-        other => return Err(format!("unknown severity {other:?}")),
+fn convert_host_problem(dto: HostProblemDto) -> Result<ClientCheckProblem, String> {
+    let code = ClientCheckCode::from_wire_text(&dto.code)
+        .map_err(|refused| format!("host problem: {refused}"))?;
+    let subject = match dto.subject {
+        CheckSubjectDto::Task { name } => CheckSubject::Task { name },
+        CheckSubjectDto::WorkflowVersion { name, version } => {
+            CheckSubject::WorkflowVersion { name, version }
+        }
+        CheckSubjectDto::CheckInput {
+            name,
+            version,
+            index,
+        } => CheckSubject::CheckInput {
+            name,
+            version,
+            index,
+        },
+        CheckSubjectDto::Schedule { name } => CheckSubject::Schedule { name },
+        CheckSubjectDto::AppModule { name } => CheckSubject::AppModule { name },
+        CheckSubjectDto::Program => CheckSubject::Program,
     };
-    Ok(CheckProblem::new(code, severity, &dto.subject, &dto.detail))
+    Ok(ClientCheckProblem::new(code, subject, &dto.detail))
 }
 
 #[cfg(test)]

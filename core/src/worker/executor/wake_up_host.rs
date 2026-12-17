@@ -794,8 +794,9 @@ mod tests {
     use crate::worker::executor::protocol::{
         decode_child_frame, decode_parent_frame, encode_child_frame, encode_parent_frame,
         ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail, LeftoverName, ParentFrame,
-        RssReading, RunLease, RunLeaseMs, StuckWork, WakeUpCancelCause, WakeUpEndNotWrittenFrame,
-        WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame, HEADER_BYTES,
+        RssReading, RunLease, RunLeaseMicros, StuckWork, WakeUpCancelCause,
+        WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
+        HEADER_BYTES,
     };
     use crate::workflow_engine::wake_up::{
         begin_wake_up, claim_wake_ups, BeginWakeUpOutcome, BeginWakeUpRequest, ClaimWakeUpsRequest,
@@ -905,15 +906,15 @@ mod tests {
             worker_id: 5,
             claim_generation: 99,
             began_at: Utc::now(),
-            wake_up_time_limit_ms: 60_000,
-            wake_up_time_slice_ms: 10_000,
-            wake_up_linger_ms: 2_000,
-            cancel_grace_ms: 5_000,
+            wake_up_time_limit_micros: 60_000_000,
+            wake_up_time_slice_micros: 10_000_000,
+            wake_up_linger_micros: 2_000_000,
+            cancel_grace_micros: 5_000_000,
             wake_up_crash_limit: 3,
             trace: RunTrace::NoCarrier,
         };
         let lease = RunLease::Until {
-            remaining_ms: RunLeaseMs::new(30_000).unwrap(),
+            remaining_micros: RunLeaseMicros::new(30_000_000).unwrap(),
         };
 
         let parent_frames = vec![

@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 use crate::host::{ContextCall, DurableContextHandle};
 use crate::operations::wire::context::answers::{
-    PublishOutcomeWire, RecordBegunWire, RecordedReplyWire, RecordedSendWire,
-    RecordedSignalOrStartWire, RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
+    RecordBegunWire, RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
+    RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
 };
 use crate::operations::wire::context::members::{HandleWire, StepOutcomeWire};
 use crate::operations::wire::context::requests::{
@@ -188,7 +188,7 @@ context_calls! {
         |_, _| Ok(WireContextCall::Direct(ContextCall::Now));
     "new_id" => EmptyCall, answer Uuid,
         |_, _| Ok(WireContextCall::Direct(ContextCall::NewId));
-    "publish" => PublishCall, answer PublishOutcomeWire,
+    "publish" => PublishCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Publish { name: call.name.0, plain_value: call.plain_value.0 }));
     "send" => SendCall, answer RecordedSendWire,
         |call, _| Ok(WireContextCall::Send(call));

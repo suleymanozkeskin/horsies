@@ -17,6 +17,7 @@
 pub mod call_error;
 pub mod database;
 pub mod failure;
+pub mod rollback_only;
 pub mod runner;
 pub mod signals;
 pub mod task_send;
@@ -114,6 +115,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
         lost_caller_reply_kind(),
         O::REFUSALS,
         faults,
+        None,
     )
     .await
 }

@@ -437,7 +437,7 @@ pub struct SharedAsyncChildren {
     pub executor: ExecutorThreadsSetting,
     /// The most time in milliseconds that a draining shared async child
     /// runs before the worker kills it (required, `> 0`, no built-in value).
-    pub max_drain_time_ms: NonZeroU64,
+    pub max_drain_time_micros: NonZeroU64,
     /// Per-child connection count reserved for database steps (`0` disables;
     /// must not exceed `database.pool_size`).
     #[serde(default = "default_database_step_connections")]
@@ -446,11 +446,11 @@ pub struct SharedAsyncChildren {
 
 impl SharedAsyncChildren {
     /// `count` children of `seats` seats that drain for at most
-    /// `max_drain_time_ms`, with the default recycle, pools and executor.
+    /// `max_drain_time_micros`, with the default recycle, pools and executor.
     pub fn new(
         count: SharedAsyncChildCount,
         seats: SharedAsyncSeats,
-        max_drain_time_ms: NonZeroU64,
+        max_drain_time_micros: NonZeroU64,
     ) -> Self {
         Self {
             count,
@@ -458,7 +458,7 @@ impl SharedAsyncChildren {
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
             executor: executor_threads_from_seats(),
-            max_drain_time_ms,
+            max_drain_time_micros,
             database_step_connections: default_database_step_connections(),
         }
     }
@@ -500,7 +500,7 @@ pub struct SharedThreadChildren {
     pub pool: SharedPool,
     /// The most time in milliseconds that a draining shared thread child
     /// runs before the worker kills it (required, `> 0`, no built-in value).
-    pub max_drain_time_ms: NonZeroU64,
+    pub max_drain_time_micros: NonZeroU64,
     /// Per-child connection count reserved for database steps (`0` disables;
     /// must not exceed `database.pool_size`).
     #[serde(default = "default_database_step_connections")]
@@ -509,18 +509,18 @@ pub struct SharedThreadChildren {
 
 impl SharedThreadChildren {
     /// `count` children of `seats` seats that drain for at most
-    /// `max_drain_time_ms`, with the default recycle and pools.
+    /// `max_drain_time_micros`, with the default recycle and pools.
     pub fn new(
         count: SharedThreadChildCount,
         seats: SharedThreadSeats,
-        max_drain_time_ms: NonZeroU64,
+        max_drain_time_micros: NonZeroU64,
     ) -> Self {
         Self {
             count,
             seats,
             recycle: SharedRecycle::default(),
             pool: SharedPool::default(),
-            max_drain_time_ms,
+            max_drain_time_micros,
             database_step_connections: default_database_step_connections(),
         }
     }
@@ -1644,7 +1644,7 @@ mod tests {
         SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren::new(
             bounded(count),
             bounded(seats),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         ))
     }
 
@@ -1652,7 +1652,7 @@ mod tests {
         SharedThreadSetting::SharedThreadChildren(SharedThreadChildren::new(
             bounded(count),
             bounded(seats),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         ))
     }
 
@@ -1706,25 +1706,25 @@ mod tests {
                 "shared async count",
                 1,
                 1024,
-                |value| json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": value, "seats": 1}}),
+                |value| json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": value, "seats": 1}}),
             ),
             (
                 "shared async seats",
                 1,
                 1000,
-                |value| json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": value}}),
+                |value| json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": value}}),
             ),
             (
                 "shared thread count",
                 1,
                 1024,
-                |value| json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": value, "seats": 1}}),
+                |value| json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": value, "seats": 1}}),
             ),
             (
                 "shared thread seats",
                 1,
                 256,
-                |value| json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": value}}),
+                |value| json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": value}}),
             ),
             (
                 "task limit",
@@ -1745,7 +1745,7 @@ mod tests {
                     "pool": {"min_size": value}}})
             }),
             ("executor threads", 1, 256, |value| {
-                json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1,
+                json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 1,
                     "executor": {"kind": "executor_threads", "threads": value}}})
             }),
             (
@@ -1854,7 +1854,7 @@ mod tests {
         let async_children = SharedAsyncChildren::new(
             bounded(1),
             bounded(40),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         assert_eq!(async_children.recycle.after, task_limit(100));
         assert_eq!(
@@ -1874,7 +1874,7 @@ mod tests {
         let thread_children = SharedThreadChildren::new(
             bounded(1),
             bounded(40),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         assert_eq!(thread_children.recycle, SharedRecycle::default());
         assert_eq!(thread_children.pool, SharedPool::default());
@@ -1889,7 +1889,7 @@ mod tests {
             "isolated": {"kind": "isolated_children", "count": 2,
                 "recycle": {"after": {"kind": "no_task_limit"},
                             "above": {"kind": "memory_limit", "bytes": 536870912}}},
-            "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
+            "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 4,
                 "pool": {"max_size": {"kind": "pool_size", "connections": 3}},
                 "executor": {"kind": "executor_threads", "threads": 8}},
             "shared_thread": {"kind": "no_shared_thread_children"},
@@ -1956,9 +1956,9 @@ mod tests {
             json!({"pool": {"max_overflow": 2}}),
             json!({"isolated": {"kind": "isolated_children", "count": 1,
                 "pool": {"max_size": {"kind": "pool_size_from_seats"}}}}),
-            json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
+            json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 4,
                 "executor": {"kind": "executor_threads", "threads": 8}}}),
-            json!({"isolated": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 1}}),
+            json!({"isolated": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 1}}),
             json!({"preload": "everything"}),
             json!({"parent_cpu": "shared"}),
         ];
@@ -1976,8 +1976,8 @@ mod tests {
     fn counts_and_seats_are_required() {
         for document in [
             json!({"isolated": {"kind": "isolated_children"}}),
-            json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1}}),
-            json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1}}),
+            json!({"shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1}}),
+            json!({"shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1}}),
         ] {
             let text = refusal_text(document);
             assert!(text.contains("missing field"), "{text}");
@@ -2013,7 +2013,7 @@ mod tests {
             let children = SharedAsyncChildren::new(
                 bounded(1),
                 bounded(seats),
-                NonZeroU64::new(15_000).expect("15 s"),
+                NonZeroU64::new(15_000_000).expect("15 s"),
             );
             let derived = crate::core::config::child_sizing::shared_async_pool_connections(
                 NonZeroU32::new(seats).expect("seats are at least 1"),
@@ -2027,7 +2027,7 @@ mod tests {
             let children = SharedThreadChildren::new(
                 bounded(1),
                 bounded(seats),
-                NonZeroU64::new(15_000).expect("15 s"),
+                NonZeroU64::new(15_000_000).expect("15 s"),
             );
             let derived = crate::core::config::child_sizing::shared_thread_pool_connections(
                 NonZeroU32::new(seats).expect("seats are at least 1"),
@@ -2044,14 +2044,14 @@ mod tests {
         let mut few_seats = SharedAsyncChildren::new(
             bounded(1),
             bounded(1),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         few_seats.pool = set_pool;
         assert_eq!(few_seats.resolved_max_pool_size().get(), 17);
         let mut many_seats = SharedThreadChildren::new(
             bounded(1),
             bounded(200),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         many_seats.pool = set_pool;
         assert_eq!(many_seats.resolved_max_pool_size().get(), 17);
@@ -2060,7 +2060,7 @@ mod tests {
             SharedAsyncChildren::new(
                 bounded(1),
                 bounded(33),
-                NonZeroU64::new(15_000).expect("15 s")
+                NonZeroU64::new(15_000_000).expect("15 s")
             )
             .resolved_executor_threads()
             .get(),
@@ -2069,7 +2069,7 @@ mod tests {
         let mut set_executor = SharedAsyncChildren::new(
             bounded(1),
             bounded(500),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         set_executor.executor = ExecutorThreadsSetting::ExecutorThreads {
             threads: bounded(3),
@@ -2252,7 +2252,7 @@ mod tests {
             let mut children = SharedAsyncChildren::new(
                 bounded(1),
                 bounded(1),
-                NonZeroU64::new(15_000).expect("15 s"),
+                NonZeroU64::new(15_000_000).expect("15 s"),
             );
             children.pool.min_size = bounded(min_size);
             WorkerProfile {
@@ -2274,7 +2274,7 @@ mod tests {
         let mut threads = SharedThreadChildren::new(
             bounded(1),
             bounded(4),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         threads.pool = SharedPool {
             min_size: bounded(5),
@@ -2310,13 +2310,13 @@ mod tests {
         let mut async_children = SharedAsyncChildren::new(
             bounded(1),
             bounded(4),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         async_children.pool = set_pool;
         let mut thread_children = SharedThreadChildren::new(
             bounded(1),
             bounded(4),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         thread_children.pool = set_pool;
         let profile = WorkerProfile {
@@ -2543,7 +2543,7 @@ mod tests {
         let mut async_children = SharedAsyncChildren::new(
             bounded(3),
             bounded(25),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         async_children.recycle = SharedRecycle {
             after: task_limit(40),
@@ -2568,7 +2568,7 @@ mod tests {
         let mut thread_children = SharedThreadChildren::new(
             bounded(2),
             bounded(8),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         thread_children.recycle = SharedRecycle {
             after: TaskLimitSetting::NoTaskLimit {},
@@ -2616,7 +2616,7 @@ mod tests {
         let mut async_children = SharedAsyncChildren::new(
             bounded(1),
             bounded(50),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         async_children.pool = SharedPool {
             min_size: bounded(2),
@@ -2631,7 +2631,7 @@ mod tests {
         let mut thread_children = SharedThreadChildren::new(
             bounded(1),
             bounded(6),
-            NonZeroU64::new(15_000).expect("15 s"),
+            NonZeroU64::new(15_000_000).expect("15 s"),
         );
         thread_children.pool.max_size = PoolSizeSetting::PoolSize {
             connections: bounded(3),
@@ -2787,13 +2787,13 @@ mod tests {
 
     #[test]
     fn shared_pool_max_drain_time_and_database_step_connections() {
-        let drain = NonZeroU64::new(15_000).expect("15 s");
+        let drain = NonZeroU64::new(15_000_000).expect("15 s");
         let async_children = SharedAsyncChildren::new(bounded(1), bounded(4), drain);
-        assert_eq!(async_children.max_drain_time_ms, drain);
+        assert_eq!(async_children.max_drain_time_micros, drain);
         assert_eq!(async_children.database_step_connections.get(), 0);
 
         let thread_children = SharedThreadChildren::new(bounded(1), bounded(4), drain);
-        assert_eq!(thread_children.max_drain_time_ms, drain);
+        assert_eq!(thread_children.max_drain_time_micros, drain);
         assert_eq!(thread_children.database_step_connections.get(), 0);
 
         let valid = parsed(json!({
@@ -2801,36 +2801,36 @@ mod tests {
                 "kind": "shared_async_children",
                 "count": 1,
                 "seats": 4,
-                "max_drain_time_ms": 15_000,
+                "max_drain_time_micros": 15_000_000,
                 "database_step_connections": 2,
             },
             "shared_thread": {
                 "kind": "shared_thread_children",
                 "count": 1,
                 "seats": 4,
-                "max_drain_time_ms": 20_000,
+                "max_drain_time_micros": 20_000_000,
                 "database_step_connections": 3,
             },
         }));
         let SharedAsyncSetting::SharedAsyncChildren(sa) = valid.shared_async else {
             panic!("shared_async expected");
         };
-        assert_eq!(sa.max_drain_time_ms.get(), 15_000);
+        assert_eq!(sa.max_drain_time_micros.get(), 15_000_000);
         assert_eq!(sa.database_step_connections.get(), 2);
 
         let SharedThreadSetting::SharedThreadChildren(st) = valid.shared_thread else {
             panic!("shared_thread expected");
         };
-        assert_eq!(st.max_drain_time_ms.get(), 20_000);
+        assert_eq!(st.max_drain_time_micros.get(), 20_000_000);
         assert_eq!(st.database_step_connections.get(), 3);
 
-        // Zero max_drain_time_ms is refused on the checked form.
+        // Zero max_drain_time_micros is refused on the checked form.
         assert!(serde_json::from_value::<WorkerProfile>(json!({
             "shared_async": {
                 "kind": "shared_async_children",
                 "count": 1,
                 "seats": 4,
-                "max_drain_time_ms": 0,
+                "max_drain_time_micros": 0,
             }
         }))
         .is_err());
@@ -2839,12 +2839,12 @@ mod tests {
                 "kind": "shared_thread_children",
                 "count": 1,
                 "seats": 4,
-                "max_drain_time_ms": 0,
+                "max_drain_time_micros": 0,
             }
         }))
         .is_err());
 
-        // A missing max_drain_time_ms is refused: it has no built-in value.
+        // A missing max_drain_time_micros is refused: it has no built-in value.
         assert!(serde_json::from_value::<WorkerProfile>(json!({
             "shared_async": {
                 "kind": "shared_async_children",
@@ -2860,7 +2860,7 @@ mod tests {
                 "kind": "shared_async_children",
                 "count": 1,
                 "seats": 4,
-                "max_drain_time_ms": 15_000,
+                "max_drain_time_micros": 15_000_000,
                 "database_step_connections": MAX_CHILD_POOL_CONNECTIONS + 1,
             }
         }))

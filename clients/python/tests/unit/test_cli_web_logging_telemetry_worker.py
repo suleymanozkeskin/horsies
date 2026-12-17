@@ -29,11 +29,23 @@ from horsies import (
     Horsies,
     InvalidCall,
     KeyConflict,
-    LiveCheckProblems,
+    LiveCheckFoundProblems,
+    LiveCheckPassed,
+    CheckSubject,
+    NotChecked,
+    Started,
+    DurableRunRef,
+    WorkflowRunId,
+    TaskRunRef,
+    NotSent,
+    Sent,
+    DeployCode,
+    InvalidCallCode,
+    TransientCode,
+    ReasonSubject,
+    Err,
     Ok,
     Queue,
-    RefusalCode,
-    RefusalSubject,
     Retention,
     Retry,
     RunLimitFull,
@@ -57,7 +69,9 @@ def _sample_defs() -> Definitions:
 
     @horsies.task(
         'cli_ping',
-        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        execution=Execution.SHARED,
+        queue=q,
+        cancel_grace=timedelta(seconds=1),
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=Retention.days(1),
@@ -74,7 +88,9 @@ def _sample_invalid_defs() -> Definitions:
 
     @horsies.task(
         'bad_t',
-        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        execution=Execution.SHARED,
+        queue=q,
+        cancel_grace=timedelta(seconds=1),
         timeout=timedelta(seconds=5),
         retry=Retry.none(),
         retention=Retention.days(1),
@@ -131,24 +147,24 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
 @pytest.mark.parametrize(
     ('live_outcome', 'expected_rc'),
     [
-        pytest.param(Ok(CheckPassed(definitions=1, builders_run=0)), cli_mod.EXIT_OK, id='live_ok'),
+        pytest.param(LiveCheckPassed(), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='WARNING', subject='db', detail='warn'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),)),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
-            LiveCheckProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject='db', detail='missing'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),)),
             cli_mod.EXIT_REFUSED,
             id='live_problem_refused',
         ),
         pytest.param(
-            TransientError(code=RefusalCode.DATABASE_UNREACHABLE, subject=RefusalSubject(call=CallName.CHECK_LIVE, target=None), detail='down'),
+            NotChecked(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.CHECK_LIVE, target=None), detail='down')),
             cli_mod.EXIT_TRANSIENT,
             id='live_transient',
         ),
         pytest.param(
-            DeployError(code=RefusalCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=RefusalSubject(call=CallName.CHECK_LIVE, target=None), detail='missing'),
+            NotChecked(DeployError(code=DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=ReasonSubject(call=CallName.CHECK_LIVE, target=None), detail='missing')),
             cli_mod.EXIT_REFUSED,
             id='live_deploy_error',
         ),
@@ -171,12 +187,12 @@ def test_cli_check_live_exit_codes(
     [
         pytest.param(Ok(WorkerStopped(cause=WorkerStopCause.STOP_SIGNAL, stopped_at=datetime(2026, 6, 1, tzinfo=timezone.utc))), cli_mod.EXIT_OK, id='worker_stopped_ok'),
         pytest.param(
-            TransientError(code=RefusalCode.DATABASE_UNREACHABLE, subject=RefusalSubject(call=CallName.SERVE, target=None), detail='down'),
+            Err(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='down')),
             cli_mod.EXIT_TRANSIENT,
             id='worker_transient',
         ),
         pytest.param(
-            InvalidCall(code=RefusalCode.WORKER_CONFIG_MISSING, field='worker', subject=RefusalSubject(call=CallName.SERVE, target=None), detail='missing'),
+            Err(InvalidCall(code=InvalidCallCode.WORKER_CONFIG_MISSING, field='worker', subject=ReasonSubject(call=CallName.SERVE, target=None), detail='missing')),
             cli_mod.EXIT_REFUSED,
             id='worker_refused',
         ),
@@ -363,12 +379,12 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
 @pytest.mark.parametrize(
     ('outcome', 'expected_label'),
     [
-        pytest.param(Ok('x'), cat_pm.SEND_OK_RESULT, id='label_ok'),
-        pytest.param(KeyConflict(existing=TaskRunId(uuid.uuid4()), subject=RefusalSubject(call=CallName.SEND, target=None), detail='k'), 'KEY_CONFLICT', id='label_key_conflict'),
-        pytest.param(RunLimitFull(limit='l', max_open=1, subject=RefusalSubject(call=CallName.SEND, target=None), detail='f'), 'RUN_LIMIT_FULL', id='label_run_limit_full'),
-        pytest.param(InvalidCall(code=RefusalCode.INPUT_REFUSED, field='input', subject=RefusalSubject(call=CallName.SEND, target=None), detail='i'), 'INVALID_CALL', id='label_invalid_call'),
-        pytest.param(DeployError(code=RefusalCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=RefusalSubject(call=CallName.SEND, target=None), detail='d'), 'DEPLOY_ERROR', id='label_deploy_error'),
-        pytest.param(TransientError(code=RefusalCode.DATABASE_UNREACHABLE, subject=RefusalSubject(call=CallName.SEND, target=None), detail='t'), 'TRANSIENT_ERROR', id='label_transient_error'),
+        pytest.param(Sent(run=TaskRunRef(TaskRunId(uuid.uuid4()), task_name='t'), already_sent=False), cat_pm.SEND_OK_RESULT, id='label_ok'),
+        pytest.param(KeyConflict(TaskRunRef(TaskRunId(uuid.uuid4()), task_name='t')), 'KEY_CONFLICT', id='label_key_conflict'),
+        pytest.param(NotSent(RunLimitFull(limit='l', max_open=1, subject=ReasonSubject(call=CallName.SEND, target=None), detail='f')), 'RUN_LIMIT_FULL', id='label_run_limit_full'),
+        pytest.param(NotSent(InvalidCall(code=InvalidCallCode.INPUT_REFUSED, field='input', subject=ReasonSubject(call=CallName.SEND, target=None), detail='i')), 'INVALID_CALL', id='label_invalid_call'),
+        pytest.param(NotSent(DeployError(code=DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=ReasonSubject(call=CallName.SEND, target=None), detail='d')), 'DEPLOY_ERROR', id='label_deploy_error'),
+        pytest.param(NotSent(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SEND, target=None), detail='t')), 'TRANSIENT_ERROR', id='label_transient_error'),
         pytest.param(object(), 'INVALID_CALL', id='label_unknown_fallback'),
     ],
 )
@@ -410,8 +426,8 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
     pm = tel_mod.ProducerMetrics()
     assert pm._enabled is True  # pyright: ignore[reportPrivateUsage]
     t0 = pm.start_timer()
-    pm.record_task_send('charge', 'payments', Ok('s'), t0)
-    pm.record_workflow_start('order', Ok('w'), t0)
+    pm.record_task_send('charge', 'payments', Sent(run=TaskRunRef(TaskRunId(uuid.uuid4()), task_name='charge'), already_sent=False), t0)
+    pm.record_workflow_start('order', Started(run=DurableRunRef(WorkflowRunId(uuid.uuid4()), 'order', 1), already_started=False), t0)
 
     assert len(recorded_counters) == 2
     assert recorded_counters[0] == (

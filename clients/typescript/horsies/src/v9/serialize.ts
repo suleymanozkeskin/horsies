@@ -3,10 +3,16 @@
 // `parse_definitions.rs`, `app_code.rs`).
 
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
-import { buildGraphBlueprintJson } from "./graph.ts";
-import { encodeSchemaBytes } from "./schema.ts";
+import { walkChildNesting } from "../check/child_nesting.ts";
+import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake, staticInputJsonOf } from "./graph.ts";
+import { scanBody } from "../check/body_scan.ts";
+import type { ParseProgram } from "../check/body_scan.ts";
+import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
+import type { BodyCheckProblem } from "../check/host_problems.ts";
+import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
-import { durationToMicros, durationToMs } from "./units.ts";
+import { durationToMicros } from "./units.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -26,15 +32,11 @@ import type {
 } from "./definitions.ts";
 import type {
   AnyErrorDefinition,
-  AppDatabase,
   Cluster,
   Database,
   Definitions,
   Duration,
-  Scheduler,
-  Telemetry,
   ValueCodec,
-  Worker,
 } from "./types.ts";
 
 const US_PER_SECOND = 1_000_000;
@@ -49,12 +51,12 @@ export interface SerializedDefinitions {
   readonly registeredGraphKeys: readonly string[];
 }
 
-function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number): number {
-  return value !== undefined ? durationToMicros(value) : defaultSeconds * US_PER_SECOND;
+function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number, field: string): number {
+  return value !== undefined ? durationToMicros(value, field) : defaultSeconds * US_PER_SECOND;
 }
 
-function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number): number {
-  const secs = value !== undefined ? Math.trunc(durationToMs(value) / 1_000) : defaultSeconds;
+function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number, field: string): number {
+  const secs = value !== undefined ? Math.trunc(durationToMicros(value, field) / US_PER_SECOND) : defaultSeconds;
 
   return Math.max(1, Math.trunc(secs / SECONDS_PER_DAY));
 }
@@ -108,7 +110,7 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
       max_retries: retry._maxRetries,
       jitter_pct: retry._jitterPct,
       retry_for: strings,
-      intervals_us: (retry._intervals ?? []).map(durationToMicros),
+      intervals_us: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
       base_us: null,
       max_delay_us: null,
     };
@@ -120,8 +122,8 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
     jitter_pct: retry._jitterPct,
     retry_for: strings,
     intervals_us: null,
-    base_us: retry._base !== undefined ? durationToMicros(retry._base) : 1_000_000,
-    max_delay_us: retry._maxDelay !== undefined ? durationToMicros(retry._maxDelay) : null,
+    base_us: retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : 1_000_000,
+    max_delay_us: retry._maxDelay !== undefined ? durationToMicros(retry._maxDelay, "retry.maxDelay") : null,
   };
 }
 
@@ -130,7 +132,7 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
     return {
       kind: "TASK",
       task_name: hook._taskName ?? "",
-      deadline_us: hook._deadline !== undefined ? durationToMicros(hook._deadline) : null,
+      deadline_us: hook._deadline !== undefined ? durationToMicros(hook._deadline, "endHooks.deadline") : null,
     };
   }
 
@@ -159,17 +161,11 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
       cap !== undefined && cap._limit !== null
         ? { limit: cap._limit, stripes: cap._stripes ?? null }
         : null,
-    worker_snapshot_days: durationDaysOrDefault(
-      cluster?.workerSnapshots,
-      CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds,
+    worker_snapshot_days: durationDaysOrDefault(cluster?.workerSnapshots, CLIENT_DEFAULTS.cluster.workerSnapshotsSeconds, "cluster.workerSnapshots",
     ),
-    incident_record_days: durationDaysOrDefault(
-      cluster?.incidentRecords,
-      CLIENT_DEFAULTS.cluster.incidentRecordsSeconds,
+    incident_record_days: durationDaysOrDefault(cluster?.incidentRecords, CLIENT_DEFAULTS.cluster.incidentRecordsSeconds, "cluster.incidentRecords",
     ),
-    request_record_days: durationDaysOrDefault(
-      cluster?.repeatRecords,
-      CLIENT_DEFAULTS.cluster.repeatRecordsSeconds,
+    request_record_days: durationDaysOrDefault(cluster?.repeatRecords, CLIENT_DEFAULTS.cluster.repeatRecordsSeconds, "cluster.repeatRecords",
     ),
     batches_at_once: cluster?.batchesAtOnce ?? CLIENT_DEFAULTS.cluster.batchesAtOnce,
     lock_entries_for_other_apps:
@@ -183,6 +179,8 @@ export function serializeDefinitions(
   options?: {
     readonly cluster?: Cluster | undefined;
     readonly valueCodec?: ValueCodec | undefined;
+    /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
+    readonly parseProgram?: ParseProgram | undefined;
   },
 ): SerializedDefinitions {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -242,7 +240,7 @@ export function serializeDefinitions(
       name: limit.name,
       initial_max_open: limit._initialMaxOpen,
       place_reuse_after_us:
-        limit._placeReuseAfter !== undefined ? durationToMicros(limit._placeReuseAfter) : null,
+        limit._placeReuseAfter !== undefined ? durationToMicros(limit._placeReuseAfter, "runLimit.placeReuseAfter") : null,
       when_full: limit._whenFull,
       key_field: limit._keyField ?? null,
       scope: limit._scope,
@@ -300,6 +298,8 @@ export function serializeDefinitions(
     processWorkflowImpl(impl);
   }
 
+  hostProblemsDto.push(...toHostProblemDtos(childNestingProblems(defs._workflows)));
+
   for (const sched of defs._schedules) {
     processSchedule(sched);
   }
@@ -311,7 +311,7 @@ export function serializeDefinitions(
 
       registeredTaskNames.push(def.name);
       addQueue(def._execution._queue);
-      addRetention("TASK", def._retention);
+      addRetention("TASK", def._retention ?? defs._defaultRetention);
       addRunLimit(def._runLimit);
 
       const declaredErrors = (def._signature.errors ?? []).map((e) => e.code);
@@ -320,14 +320,14 @@ export function serializeDefinitions(
         errorCodes.add(code);
       }
 
-      const cancelGraceMs =
+      const cancelGraceMicros =
         def._execution._mode === "ISOLATED"
           ? def._execution._onStopRequest === "KILL_AFTER_GRACE" &&
             def._execution._grace !== undefined
-            ? durationToMs(def._execution._grace)
+            ? durationToMicros(def._execution._grace, "execution.grace")
             : null
           : def._execution._mode === "SHARED_ASYNC" && def._execution._grace !== undefined
-            ? durationToMs(def._execution._grace)
+            ? durationToMicros(def._execution._grace, "execution.grace")
             : null;
 
       tasksDto.push({
@@ -336,8 +336,8 @@ export function serializeDefinitions(
         queue_name: def._execution._queue.name,
         execution_mode: def._execution._mode,
         run_limit: serializeRunLimitBinding(def._runLimit),
-        timeout_ms: durationToMs(def._timeout),
-        cancel_grace_ms: cancelGraceMs,
+        timeout_micros: durationToMicros(def._timeout, "timeout"),
+        cancel_grace_micros: cancelGraceMicros,
         retry: serializeRetry(def._retry),
         published_value_names: def._published.map((p) => p.name),
       });
@@ -346,7 +346,7 @@ export function serializeDefinitions(
 
       taskChecksDto.push({
         task_name: def.name,
-        timeout_us: durationToMicros(def._timeout),
+        timeout_us: durationToMicros(def._timeout, "timeout"),
         declared_error_codes: declaredErrors,
         retry_codes: retryCheck,
       });
@@ -376,8 +376,8 @@ export function serializeDefinitions(
       queue_name: null,
       execution_mode: null,
       run_limit: null,
-      timeout_ms: durationToMs(def._timeout),
-      cancel_grace_ms: null,
+      timeout_micros: durationToMicros(def._timeout, "timeout"),
+      cancel_grace_micros: null,
       retry: serializeRetry(def._retry),
       published_value_names: [],
     });
@@ -389,7 +389,7 @@ export function serializeDefinitions(
 
     taskChecksDto.push({
       task_name: def.name,
-      timeout_us: durationToMicros(def._timeout),
+      timeout_us: durationToMicros(def._timeout, "timeout"),
       declared_error_codes: declaredErrors,
       retry_codes: retryCheck,
     });
@@ -453,7 +453,7 @@ export function serializeDefinitions(
     const def = impl._definition;
 
     addQueue(def._execution._queue);
-    addRetention("WORKFLOW", def._retention);
+    addRetention("WORKFLOW", def._retention ?? defs._defaultRetention);
     addRunLimit(def._runLimit);
 
     let wfAgg = workflowsMap.get(def.name);
@@ -495,6 +495,18 @@ export function serializeDefinitions(
       });
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
+
+      if (options?.parseProgram !== undefined && impl._durableBody !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            problemsOfScan(
+              scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, options.parseProgram),
+              { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+            ),
+          ),
+        );
+      }
+
       const bodyIds = extractNormalizedIdentifiers(bodySource);
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
       const scannedStepTargets: WaitTargetDto[] = [];
@@ -541,7 +553,7 @@ export function serializeDefinitions(
         wake_up_priority: durDef._execution._queue._priority,
         execution_mode: durDef._execution._mode,
         run_limit: serializeRunLimitBinding(durDef._runLimit),
-        run_deadline_us: durDef._deadline !== null ? durationToMicros(durDef._deadline) : null,
+        run_deadline_us: durDef._deadline !== null ? durationToMicros(durDef._deadline, "deadline") : null,
         max_steps_per_segment: durDef._maxStepsPerSegment,
         observed_definitions: stepDefs,
         sent_definitions: stepDefs,
@@ -571,11 +583,44 @@ export function serializeDefinitions(
 
       const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
 
-      if (impl._graphBody !== undefined) {
-        for (const checkInput of impl._graphBody.checkInputs) {
-          try {
-            const checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
+      if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            problemsOfScan(
+              scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram),
+              { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version },
+            ),
+          ),
+        );
+      }
 
+      if (impl._graphBody !== undefined) {
+        for (const [checkInputIndex, checkInput] of impl._graphBody.checkInputs.entries()) {
+          const checkInputSubject = {
+            kind: "CHECK_INPUT",
+            name: graphDef.name,
+            version: graphDef.version,
+            index: checkInputIndex,
+          } as const;
+
+          let checkInputBytes: Uint8Array;
+
+          try {
+            checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
+          } catch (err) {
+            hostProblemsDto.push(
+              ...toHostProblemDtos([
+                {
+                  code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
+                  subject: checkInputSubject,
+                  detail: err instanceof Error ? err.message : String(err),
+                },
+              ]),
+            );
+            continue;
+          }
+
+          try {
             const blueprintJson = buildGraphBlueprintJson(
               impl._graphBody,
               checkInput,
@@ -614,12 +659,15 @@ export function serializeDefinitions(
               blueprint_json: blueprintJson,
             });
           } catch (err) {
-            hostProblemsDto.push({
-              code: "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
-              severity: "PROBLEM",
-              subject: `${graphDef.name}@${graphDef.version}`,
-              detail: err instanceof Error ? err.message : String(err),
-            });
+            hostProblemsDto.push(
+              ...toHostProblemDtos([
+                {
+                  code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
+                  subject: checkInputSubject,
+                  detail: err instanceof Error ? err.message : String(err),
+                },
+              ]),
+            );
           }
         }
       }
@@ -632,7 +680,7 @@ export function serializeDefinitions(
         wake_up_priority: graphDef._execution._queue._priority,
         execution_mode: graphDef._execution._mode,
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
-        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline) : null,
+        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline, "deadline") : null,
         max_steps_per_segment: null,
         observed_definitions: [],
         sent_definitions: [],
@@ -662,7 +710,7 @@ export function serializeDefinitions(
     const target = sched._target;
     const inputBytes = encodeSchemaBytes(target._signature.input, sched._input);
     const inputUtf8 = UTF8_DECODER.decode(inputBytes);
-    const retention = sched._retention ?? target._retention;
+    const retention = sched._retention ?? target._retention ?? defs._defaultRetention;
 
     addRetention(target.kind === "TASK" ? "TASK" : "WORKFLOW", retention);
 
@@ -673,7 +721,7 @@ export function serializeDefinitions(
             task_name: target.name,
             priority: sched._priority ?? null,
             deadline_after_us:
-              sched._deadlineAfter !== undefined ? durationToMicros(sched._deadlineAfter) : null,
+              sched._deadlineAfter !== undefined ? durationToMicros(sched._deadlineAfter, "deadlineAfter") : null,
             retention: serializeRetentionKind(retention),
           }
         : {
@@ -751,187 +799,96 @@ export function serializeDatabaseConfig(database: Database): Record<string, unkn
     url: database.url,
     pooler_session_url: database.poolerSessionUrl ?? null,
     pool_size: database.poolSize ?? CLIENT_DEFAULTS.database.poolSize,
-    acquire_timeout_us: durationOrDefaultUs(
-      database.acquireTimeout,
-      CLIENT_DEFAULTS.database.acquireTimeoutSeconds,
+    acquire_timeout_us: durationOrDefaultUs(database.acquireTimeout, CLIENT_DEFAULTS.database.acquireTimeoutSeconds, "database.acquireTimeout",
     ),
-    recycle_after_us: durationOrDefaultUs(
-      database.recycleAfter,
-      CLIENT_DEFAULTS.database.recycleAfterSeconds,
+    recycle_after_us: durationOrDefaultUs(database.recycleAfter, CLIENT_DEFAULTS.database.recycleAfterSeconds, "database.recycleAfter",
     ),
-    tcp_user_timeout_us: durationOrDefaultUs(
-      database.tcpUserTimeout,
-      CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds,
+    tcp_user_timeout_us: durationOrDefaultUs(database.tcpUserTimeout, CLIENT_DEFAULTS.database.tcpUserTimeoutSeconds, "database.tcpUserTimeout",
     ),
   };
 }
 
-/** Serialize `Horsies.create` configuration into `ClientConfigDto` JSON. */
-export function serializeClientConfig(
-  config: {
-    readonly database: Database;
-    readonly worker?: Worker | undefined;
-    readonly scheduler?: Scheduler | undefined;
-    readonly appDatabases?: readonly AppDatabase[] | undefined;
-    readonly telemetry?: Telemetry | undefined;
-    readonly refuseSendsAndStarts?: boolean | undefined;
-  },
-  definitions: Definitions,
-): string {
-  const appDatabases: Record<string, unknown> = {};
+/** The graph version that an implementation is, or `undefined` for a durable function. */
+function graphOf(impl: WorkflowImplementationInternal): GraphDefinitionInternal<unknown, unknown> | undefined {
+  // SAFETY: `_graphBody` is set only by the implementation of a graph; its definition is the graph definition.
+  return impl._graphBody === undefined ? undefined : (impl._definition as GraphDefinitionInternal<unknown, unknown>);
+}
 
-  if (config.appDatabases !== undefined) {
-    for (const entry of config.appDatabases) {
-      const wake =
-        entry.relayWake.kind === "LISTEN_ON_DATABASE_URL"
-          ? { kind: "LISTEN_ON_DATABASE_URL" }
-          : entry.relayWake.kind === "LISTEN_ON_SESSION_URL"
-            ? { kind: "LISTEN_ON_SESSION_URL", session_url: entry.relayWake.url }
-            : { kind: "POLL", every_ms: durationToMs(entry.relayWake.every) };
+/** The child graphs that the builder of `run` starts with no wait and no bound input. Effects: runs the builder. */
+function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplementationInternal[]): ChildStarts {
+  const impl = impls.find((candidate) => candidate._definition.name === run.workflowName && candidate._definition.version === run.version);
+  const graph = impl === undefined ? undefined : graphOf(impl);
 
-      appDatabases[entry.name] = {
-        kind: "SEPARATE",
-        url: entry.url,
-        schema: entry.schema ?? "public",
-        relay_wake: wake,
-      };
-    }
+  if (impl === undefined || graph === undefined || impl._graphBody === undefined) {
+    return "NOT_FOLLOWED";
   }
 
-  let workerDto: unknown = null;
+  try {
+    const blueprint = buildGraphBlueprintJson(
+      impl._graphBody,
+      fromWireJsonValue(graph._signature.input, JSON.parse(run.inputJson)),
+      { kind: "SENT_BY_CALLER" },
+      { kind: "SENT_BY_CALLER" },
+    );
 
-  if (config.worker !== undefined) {
-    const w = config.worker;
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const defs = definitions as unknown as DefinitionsInternal;
-    const queueSet = new Map<string, QueueInternal>();
+    // SAFETY: the blueprint is the JSON text that `buildGraphBlueprintJson` wrote.
+    const parsed = JSON.parse(blueprint) as {
+      readonly nodes: readonly {
+        readonly waits_for: unknown;
+        readonly body: {
+          readonly CHILD_WORKFLOW?: {
+            readonly workflow_name: string;
+            readonly version: number;
+            readonly static_input_json: string | null;
+            readonly input_bindings: readonly unknown[];
+          };
+        };
+      }[];
+    };
 
-    for (const t of defs._tasks) {
-      if (t._kind === "TASK") {
-        const qi = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
-          ._queue;
+    const starts: NestedGraphRun[] = [];
 
-        queueSet.set(qi.name, qi);
+    for (const node of parsed.nodes) {
+      const child = node.body.CHILD_WORKFLOW;
+
+      if (child !== undefined && node.waits_for === null && child.input_bindings.length === 0 && child.static_input_json !== null) {
+        starts.push({ workflowName: child.workflow_name, version: child.version, inputJson: child.static_input_json });
       }
     }
 
-    for (const wf of defs._workflows) {
-      const qi = wf._definition._execution._queue;
+    return starts;
+  } catch {
+    // The builder run of the check input reports its own failure.
+    return "NOT_FOLLOWED";
+  }
+}
 
-      queueSet.set(qi.name, qi);
+/** `CHILD_NESTING_CANNOT_END` for each check input of each graph whose child starts never reach an end. */
+function childNestingProblems(impls: readonly WorkflowImplementationInternal[]): readonly BodyCheckProblem[] {
+  const problems: BodyCheckProblem[] = [];
+
+  for (const impl of impls) {
+    const graph = graphOf(impl);
+
+    if (graph === undefined || impl._graphBody === undefined) {
+      continue;
     }
 
-    const serializeShared = (
-      s: Worker["sharedAsync"] | Worker["sharedThread"],
-    ): Record<string, unknown> | null => {
-      if (s === undefined) {
-        return null;
+    for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
+      const walked = walkChildNesting(
+        { workflowName: graph.name, version: graph.version, inputJson: staticInputJsonOf(checkInput) },
+        (run) => childStartsOfRun(run, impls),
+      );
+
+      if (walked.kind === "CANNOT_END") {
+        problems.push({
+          code: "CHILD_NESTING_CANNOT_END",
+          subject: { kind: "CHECK_INPUT", name: graph.name, version: graph.version, index },
+          detail: `unbounded child graph nesting at ${walked.at.workflowName} version ${walked.at.version}`,
+        });
       }
-
-      return {
-        count: s.count,
-        seats_per_process: s.seatsPerProcess,
-        max_drain_time_us: durationToMicros(s.maxDrainTime),
-        database_step_connections: s.databaseStepConnections ?? null,
-        recycle_after_count: s.recycleAfterCount ?? null,
-        recycle_above_memory_bytes: s.recycleAboveMemoryBytes ?? null,
-      };
-    };
-
-    const childStartTimeoutUs =
-      w.childProcessStart !== undefined ? durationToMicros(w.childProcessStart.maxDuration) : null;
-
-    workerDto = {
-      name: w.name,
-      queues: [...queueSet.values()].map((q) => ({
-        name: q.name,
-        priority: q._priority,
-        cap: q._cap._limit,
-      })),
-      launch: {
-        command: {
-          program: process.execPath,
-          args: process.argv.slice(1),
-        },
-        preload: null,
-        log_level: "INFO",
-      },
-      isolated:
-        w.isolated !== undefined
-          ? {
-              count: w.isolated.count,
-              recycle_after_count: w.isolated.recycleAfterCount ?? null,
-              recycle_above_memory_bytes: w.isolated.recycleAboveMemoryBytes ?? null,
-            }
-          : null,
-      shared_async: serializeShared(w.sharedAsync),
-      shared_thread: serializeShared(w.sharedThread),
-      workflows:
-        w.workflows !== undefined
-          ? {
-              wake_up_crash_limit: w.workflows.wakeUpCrashLimit,
-              wake_up_time_limit_us: durationOrDefaultUs(
-                w.workflows.wakeUpTimeLimit,
-                CLIENT_DEFAULTS.workflowPolicy.wakeUpTimeLimitSeconds,
-              ),
-              wake_up_time_slice_us: durationOrDefaultUs(
-                w.workflows.wakeUpTimeSlice,
-                CLIENT_DEFAULTS.workflowPolicy.wakeUpTimeSliceSeconds,
-              ),
-              linger_us: durationOrDefaultUs(
-                w.workflows.linger,
-                CLIENT_DEFAULTS.workflowPolicy.lingerSeconds,
-              ),
-            }
-          : null,
-      prefetch_buffer: w.prefetchBuffer ?? 0,
-      child_process_start_timeout_us: childStartTimeoutUs,
-      claim_lease_us: durationOrDefaultUs(
-        w.claimLease,
-        CLIENT_DEFAULTS.worker.claimLeaseSeconds,
-      ),
-      beat_interval_us: durationOrDefaultUs(
-        w.beatInterval,
-        CLIENT_DEFAULTS.worker.beatIntervalSeconds,
-      ),
-      self_stop_after_us: durationOrDefaultUs(
-        w.selfStopAfter,
-        CLIENT_DEFAULTS.worker.selfStopAfterSeconds,
-      ),
-      liveness_margin_us: durationOrDefaultUs(
-        w.livenessMargin,
-        CLIENT_DEFAULTS.worker.livenessMarginSeconds,
-      ),
-      shutdown_wait_limit_us: durationOrDefaultUs(
-        w.shutdownWaitLimit,
-        CLIENT_DEFAULTS.worker.shutdownWaitLimitSeconds,
-      ),
-      parent_cpu: w.parentCpu ?? "SHARED",
-    };
+    }
   }
 
-  const schedulerDto =
-    config.scheduler !== undefined
-      ? {
-          check_interval_us: durationOrDefaultUs(
-            config.scheduler.checkInterval,
-            CLIENT_DEFAULTS.scheduler.checkIntervalSeconds,
-          ),
-        }
-      : null;
-
-  const telemetryDto = {
-    logs: config.telemetry?.logs ?? "TEXT",
-    metrics_port: config.telemetry?.metricsPort ?? null,
-    otlp_trace: config.telemetry?.otlpTraceEndpoint ?? null,
-  };
-
-  return JSON.stringify({
-    database: serializeDatabaseConfig(config.database),
-    app_databases: appDatabases,
-    worker: workerDto,
-    scheduler: schedulerDto,
-    telemetry: telemetryDto,
-    sends_and_starts_allowed: !(config.refuseSendsAndStarts ?? false),
-  });
+  return problems;
 }

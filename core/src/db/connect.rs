@@ -35,6 +35,7 @@ use super::url::{
     HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
     UserName,
 };
+use crate::core::length::duration_millis_rounded_up;
 
 /// Idle time before the first TCP keepalive probe (Python's default).
 pub const DEFAULT_KEEPALIVES_IDLE: Duration = Duration::from_secs(30);
@@ -536,7 +537,10 @@ fn apply_socket_settings(config: &mut Config, socket: &SocketSettings) {
     match socket.tcp_user_timeout {
         TcpUserTimeout::SystemDefault => {}
         TcpUserTimeout::After(timeout) => {
-            config.tcp_user_timeout(timeout);
+            // The socket option takes whole milliseconds: the length rounds
+            // UP, so a part below one millisecond never becomes 0 (the
+            // system default).
+            config.tcp_user_timeout(Duration::from_millis(duration_millis_rounded_up(timeout)));
         }
     }
 }
@@ -775,6 +779,35 @@ mod tests {
         ));
         let single = single.expect("one host loads");
         assert_eq!(single_config(&single).get_password(), Some(&b"two"[..]));
+    }
+
+    /// The socket option takes whole milliseconds: a TCP user timeout with a
+    /// part below one millisecond reaches the driver rounded UP, and never as
+    /// 0, which the kernel reads as the system default.
+    #[test]
+    fn a_tcp_user_timeout_with_a_part_below_one_millisecond_is_rounded_up() {
+        for (timeout, expected) in [
+            (Duration::from_micros(1), Duration::from_millis(1)),
+            (Duration::from_micros(1_500), Duration::from_millis(2)),
+            (Duration::from_millis(30), Duration::from_millis(30)),
+        ] {
+            let socket = SocketSettings {
+                keepalives: Keepalives::Off,
+                tcp_user_timeout: TcpUserTimeout::After(timeout),
+            };
+            let plan = ConnectPlan::load(
+                &settings("postgresql://u@h/d"),
+                &ConnectionEnvironment::isolated(),
+                &socket,
+                ConnectPurpose::Writes,
+            )
+            .expect("plan loads");
+            assert_eq!(
+                single_config(&plan).get_tcp_user_timeout(),
+                Some(&expected),
+                "{timeout:?}"
+            );
+        }
     }
 
     #[test]

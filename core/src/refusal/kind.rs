@@ -36,15 +36,6 @@ pub enum RunStateCode {
     Workflow(WorkflowRunStateCode),
 }
 
-/// The idempotency key of a run.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RunKey {
-    Keyed(KeyText),
-    Unkeyed,
-    /// The run has a key, and the key of its run tree is erased.
-    Erased,
-}
-
 /// The quarantine that a run holds now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CurrentQuarantine {
@@ -77,8 +68,27 @@ pub enum ApplyRefusedCause {
 /// The code of the statement that failed on the caller connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallerStatementCause {
+    /// A statement of the call failed on the caller connection with a
+    /// transient fault. The same call cannot succeed in the aborted
+    /// transaction, so this is not a `Transient` refusal.
     Transient(TransientCode),
+    /// A statement of the call failed on the caller connection with a
+    /// deploy fault.
     Deploy(DeployCode),
+    /// The caller's transaction was aborted before this call: by an earlier
+    /// failed call, or by a failed statement of the caller (SQLSTATE `25P02`).
+    TransactionAlreadyAborted,
+}
+
+impl CallerStatementCause {
+    /// The code of the cause in the flat catalog. Pure.
+    pub fn code(self) -> RefusalCode {
+        match self {
+            Self::Transient(code) => RefusalCode::from(code),
+            Self::Deploy(code) => RefusalCode::from(code),
+            Self::TransactionAlreadyAborted => RefusalCode::TransactionAlreadyAborted,
+        }
+    }
 }
 
 /// The class of a refusal, with the data of the class.
@@ -116,8 +126,6 @@ pub enum RefusalKind {
     },
     /// The workflow run is ending and reads no signal.
     SignalRefusedWorkflowRunEnding,
-    /// The workflow run ended; `run_key` is its idempotency key.
-    SignalRefusedWorkflowRunEnded { run_key: RunKey },
     /// The attempt no longer holds its task run.
     AttemptLostClaim,
     /// The output of the attempt is past its limit.
@@ -243,9 +251,6 @@ impl RefusalKind {
             Self::RunDroppedByRetention => RefusalCode::RunDroppedByRetention,
             Self::RunAlreadyEnded { .. } => RefusalCode::RunAlreadyEnded,
             Self::SignalRefusedWorkflowRunEnding => RefusalCode::SignalRefusedWorkflowRunEnding,
-            Self::SignalRefusedWorkflowRunEnded { .. } => {
-                RefusalCode::SignalRefusedWorkflowRunEnded
-            }
             Self::AttemptLostClaim => RefusalCode::AttemptLostClaim,
             Self::OutputAfterLimit => RefusalCode::OutputAfterLimit,
             Self::InlineStepHasNoOutput => RefusalCode::InlineStepHasNoOutput,
@@ -330,7 +335,6 @@ impl RefusalKind {
             | Self::RunDroppedByRetention
             | Self::RunAlreadyEnded { .. }
             | Self::SignalRefusedWorkflowRunEnding
-            | Self::SignalRefusedWorkflowRunEnded { .. }
             | Self::AttemptLostClaim
             | Self::OutputAfterLimit
             | Self::InlineStepHasNoOutput
@@ -359,7 +363,7 @@ impl RefusalKind {
             | Self::GraphNotBuiltYet
             | Self::FeedReaderNotRegistered => RetryCondition::AfterTargetStateChange,
             Self::ApplyRefused { .. } => RetryCondition::AfterDeploymentChange,
-            Self::OutcomeUnknown { .. } => RetryCondition::OnlyAsRepeat,
+            Self::OutcomeUnknown { lost_call } => lost_call.keying().retry(),
             Self::OutcomeUnknownCallAgain => RetryCondition::SameCallAgain,
             Self::OutcomeUnknowable { .. } => RetryCondition::ReconcileByIds,
             Self::CallerTransactionFailed { .. } => RetryCondition::AfterCallerTransactionRestart,

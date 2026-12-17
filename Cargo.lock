@@ -903,9 +903,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "horsies-check-rules"
+version = "0.9.0"
+
+[[package]]
 name = "horsies-codegen"
 version = "0.1.0"
 dependencies = [
+ "horsies-check-rules",
  "horsies-core",
 ]
 
@@ -925,6 +930,7 @@ dependencies = [
  "futures",
  "futures-core",
  "gethostname",
+ "horsies-check-rules",
  "horsies-core-derive",
  "http",
  "http-body-util",
@@ -1036,6 +1042,7 @@ dependencies = [
 name = "horsies-typescript-codegen"
 version = "0.1.0"
 dependencies = [
+ "horsies-check-rules",
  "horsies-core",
 ]
 

@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use super::attempt_frames::{decode_attempt_reply, AttemptReplyFrame, ReplyKind};
 use super::bounds::{
-    AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
-    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskTimeoutMs,
-    ThreadSeats,
+    AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
+    PoolMaxSize, PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes,
+    TaskTimeoutMicros, ThreadSeats,
 };
 use super::child_frames::RunRef;
 use super::event_batch::{decode_event_batch, EventBatch};
@@ -155,7 +155,7 @@ pub struct SharedAsyncChild {
     pub executor_threads: ExecutorThreads,
     /// The most time that the child runs once it drains (a seat occupant
     /// is stuck) before the worker kills it.
-    pub max_drain_time: MaxDrainTimeMs,
+    pub max_drain_time: MaxDrainTimeMicros,
     /// The connections of the child's pool for the bodies of its database
     /// steps.
     pub database_step_connections: DatabaseStepConnections,
@@ -172,7 +172,7 @@ pub struct SharedThreadChild {
     pub pool: ChildPool,
     pub recycle_above: MemoryLimit,
     /// As [`SharedAsyncChild::max_drain_time`].
-    pub max_drain_time: MaxDrainTimeMs,
+    pub max_drain_time: MaxDrainTimeMicros,
     /// As [`SharedAsyncChild::database_step_connections`].
     pub database_step_connections: DatabaseStepConnections,
 }
@@ -279,7 +279,7 @@ pub struct InitFrame {
 pub enum StartHookLimit {
     /// The child runs the app's start hook, for at most this long; a hook
     /// that runs longer ends the child with exit code 173.
-    Within(StartHookMs),
+    Within(StartHookMicros),
     /// The child runs no start hook.
     NoStartHook,
 }
@@ -293,11 +293,11 @@ pub enum StoredOptionsRefusal {
     /// or its `retry_policy` does not validate (the reason starts with
     /// `stored retry_policy does not validate: `, as Python's).
     OptionsUnreadable(RefusalReason),
-    /// The stored `timeout_ms` is not a whole number inside its bounds, or a
+    /// The stored `timeout_micros` is not a whole number inside its bounds, or a
     /// shared class has none.
     TimeoutValueInvalid(RefusalReason),
-    /// The stored `cancel_grace_ms` of a `SHARED_ASYNC` row is missing, or
-    /// the stored `cancel_grace_ms` of a `SHARED_ASYNC` or `ISOLATED` row is
+    /// The stored `cancel_grace_micros` of a `SHARED_ASYNC` row is missing, or
+    /// the stored `cancel_grace_micros` of a `SHARED_ASYNC` or `ISOLATED` row is
     /// outside its bounds.
     CancelGraceInvalid(RefusalReason),
 }
@@ -315,16 +315,16 @@ pub enum IsolatedWork {
 /// `ThreadTask` or `Refusal`; any other work is a bad parent frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SharedWork {
-    /// The child cancels the task `timeout_ms` after it starts it; the task
-    /// then gets `cancel_grace_ms` to stop.
+    /// The child cancels the task `timeout_micros` after it starts it; the task
+    /// then gets `cancel_grace_micros` to stop.
     AsyncTask {
-        timeout_ms: TaskTimeoutMs,
-        cancel_grace_ms: CancelGraceMs,
+        timeout_micros: TaskTimeoutMicros,
+        cancel_grace_micros: CancelGraceMicros,
     },
-    /// The child reports the deadline `timeout_ms` after it takes the run;
+    /// The child reports the deadline `timeout_micros` after it takes the run;
     /// a thread cannot be cancelled.
     ThreadTask {
-        timeout_ms: TaskTimeoutMs,
+        timeout_micros: TaskTimeoutMicros,
     },
     Refusal(StoredOptionsRefusal),
 }
@@ -530,10 +530,10 @@ fn workflow_form_text(form: WorkflowForm) -> &'static str {
 /// [`super::RUN_LEASE_ENDED_EXIT_CODE`]; a child with no run ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunLease {
-    /// The lease ends `remaining_ms` after the receipt of the frame: the
+    /// The lease ends `remaining_micros` after the receipt of the frame: the
     /// parent's fail-closed window less the time since the coverage start
     /// of its newest covered beat pass.
-    Until { remaining_ms: RunLeaseMs },
+    Until { remaining_micros: RunLeaseMicros },
     /// No lease: no reaper of this worker fails RUNNING rows
     /// (`fail_stale_running` off), so nothing needs the guard.
     NotEnforced,
@@ -544,7 +544,7 @@ impl RunLease {
     /// for [`RunLease::NotEnforced`]. Pure.
     pub fn remaining(self) -> Option<Duration> {
         match self {
-            Self::Until { remaining_ms } => Some(Duration::from_millis(remaining_ms.get())),
+            Self::Until { remaining_micros } => Some(Duration::from_micros(remaining_micros.get())),
             Self::NotEnforced => None,
         }
     }
@@ -575,10 +575,10 @@ pub struct WakeUpFrame {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub began_at: DateTime<Utc>,
-    pub wake_up_time_limit_ms: u64,
-    pub wake_up_time_slice_ms: u64,
-    pub wake_up_linger_ms: u64,
-    pub cancel_grace_ms: u64,
+    pub wake_up_time_limit_micros: u64,
+    pub wake_up_time_slice_micros: u64,
+    pub wake_up_linger_micros: u64,
+    pub cancel_grace_micros: u64,
     pub wake_up_crash_limit: i16,
     pub trace: RunTrace,
 }
@@ -750,10 +750,10 @@ enum ParentWire<'a> {
         worker_id: i32,
         claim_generation: i64,
         begun_at: String,
-        wake_up_time_limit_ms: u64,
-        wake_up_time_slice_ms: u64,
-        wake_up_linger_ms: u64,
-        cancel_grace_ms: u64,
+        wake_up_time_limit_micros: u64,
+        wake_up_time_slice_micros: u64,
+        wake_up_linger_micros: u64,
+        cancel_grace_micros: u64,
         wake_up_crash_limit: i16,
         trace: TraceWire<'a>,
         run_lease: RunLeaseWire,
@@ -777,10 +777,10 @@ enum ParentWire<'a> {
         worker_id: i32,
         claim_generation: i64,
         begun_at: String,
-        wake_up_time_limit_ms: u64,
-        wake_up_time_slice_ms: u64,
-        wake_up_linger_ms: u64,
-        cancel_grace_ms: u64,
+        wake_up_time_limit_micros: u64,
+        wake_up_time_slice_micros: u64,
+        wake_up_linger_micros: u64,
+        cancel_grace_micros: u64,
         wake_up_crash_limit: i16,
         trace: TraceWire<'a>,
         run_lease: RunLeaseWire,
@@ -844,7 +844,7 @@ fn attempt_reply_wire(reply: &AttemptReplyFrame) -> AttemptReplyWire {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum RunLeaseWire {
-    Until { remaining_ms: u64 },
+    Until { remaining_micros: u64 },
     NotEnforced,
 }
 
@@ -890,7 +890,7 @@ enum KeepalivesWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum UserTimeoutWire {
     SystemDefault,
-    After { milliseconds: u32 },
+    After { microseconds: u64 },
 }
 
 #[derive(Serialize)]
@@ -927,14 +927,14 @@ enum ChildKindWire {
         seats: u64,
         pool: PoolWire,
         executor_threads: u64,
-        max_drain_time_ms: u64,
+        max_drain_time_micros: u64,
         database_step_connections: u64,
     },
     SharedThread {
         seats: u64,
         pool: PoolWire,
         recycle_above: MemoryLimitWire,
-        max_drain_time_ms: u64,
+        max_drain_time_micros: u64,
         database_step_connections: u64,
     },
     Handler,
@@ -943,7 +943,7 @@ enum ChildKindWire {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StartHookWire {
-    Within { max_ms: u64 },
+    Within { max_micros: u64 },
     NoStartHook,
 }
 
@@ -973,11 +973,11 @@ enum IsolatedWorkWire<'a> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum SharedWorkWire<'a> {
     Task {
-        timeout_ms: u64,
-        cancel_grace_ms: u64,
+        timeout_micros: u64,
+        cancel_grace_micros: u64,
     },
     ThreadTask {
-        timeout_ms: u64,
+        timeout_micros: u64,
     },
     Refusal {
         refusal: RefusalWire<'a>,
@@ -1013,8 +1013,8 @@ fn connection_wire(connection: &ChildConnection) -> ConnectionWire<'_> {
         },
         tcp_user_timeout: match connection.tcp_user_timeout {
             TcpUserTimeoutConfig::SystemDefault => UserTimeoutWire::SystemDefault,
-            TcpUserTimeoutConfig::After { milliseconds } => UserTimeoutWire::After {
-                milliseconds: milliseconds.get(),
+            TcpUserTimeoutConfig::After { microseconds } => UserTimeoutWire::After {
+                microseconds: microseconds.get(),
             },
         },
         server_sessions: match &connection.server_sessions {
@@ -1052,14 +1052,14 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
             executor_threads: child.executor_threads.get(),
-            max_drain_time_ms: child.max_drain_time.get(),
+            max_drain_time_micros: child.max_drain_time.get(),
             database_step_connections: child.database_step_connections.get(),
         },
         ChildKind::SharedThread(child) => ChildKindWire::SharedThread {
             seats: child.seats.get(),
             pool: pool_wire(child.pool),
             recycle_above: memory_limit_wire(child.recycle_above),
-            max_drain_time_ms: child.max_drain_time.get(),
+            max_drain_time_micros: child.max_drain_time.get(),
             database_step_connections: child.database_step_connections.get(),
         },
         ChildKind::Handler => ChildKindWire::Handler,
@@ -1068,7 +1068,9 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
 
 fn start_hook_wire(limit: StartHookLimit) -> StartHookWire {
     match limit {
-        StartHookLimit::Within(max) => StartHookWire::Within { max_ms: max.get() },
+        StartHookLimit::Within(max) => StartHookWire::Within {
+            max_micros: max.get(),
+        },
         StartHookLimit::NoStartHook => StartHookWire::NoStartHook,
     }
 }
@@ -1107,8 +1109,8 @@ fn isolated_work_wire(work: &IsolatedWork) -> IsolatedWorkWire<'_> {
 
 fn run_lease_wire(lease: RunLease) -> RunLeaseWire {
     match lease {
-        RunLease::Until { remaining_ms } => RunLeaseWire::Until {
-            remaining_ms: remaining_ms.get(),
+        RunLease::Until { remaining_micros } => RunLeaseWire::Until {
+            remaining_micros: remaining_micros.get(),
         },
         RunLease::NotEnforced => RunLeaseWire::NotEnforced,
     }
@@ -1127,14 +1129,14 @@ fn cancel_target_wire(target: CancelTarget) -> CancelTargetWire {
 fn shared_work_wire(work: &SharedWork) -> SharedWorkWire<'_> {
     match work {
         SharedWork::AsyncTask {
-            timeout_ms,
-            cancel_grace_ms,
+            timeout_micros,
+            cancel_grace_micros,
         } => SharedWorkWire::Task {
-            timeout_ms: timeout_ms.get(),
-            cancel_grace_ms: cancel_grace_ms.get(),
+            timeout_micros: timeout_micros.get(),
+            cancel_grace_micros: cancel_grace_micros.get(),
         },
-        SharedWork::ThreadTask { timeout_ms } => SharedWorkWire::ThreadTask {
-            timeout_ms: timeout_ms.get(),
+        SharedWork::ThreadTask { timeout_micros } => SharedWorkWire::ThreadTask {
+            timeout_micros: timeout_micros.get(),
         },
         SharedWork::Refusal(refusal) => SharedWorkWire::Refusal {
             refusal: refusal_wire(refusal),
@@ -1225,10 +1227,10 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 worker_id: wake_up.worker_id,
                 claim_generation: wake_up.claim_generation,
                 begun_at: time_text(&wake_up.began_at),
-                wake_up_time_limit_ms: wake_up.wake_up_time_limit_ms,
-                wake_up_time_slice_ms: wake_up.wake_up_time_slice_ms,
-                wake_up_linger_ms: wake_up.wake_up_linger_ms,
-                cancel_grace_ms: wake_up.cancel_grace_ms,
+                wake_up_time_limit_micros: wake_up.wake_up_time_limit_micros,
+                wake_up_time_slice_micros: wake_up.wake_up_time_slice_micros,
+                wake_up_linger_micros: wake_up.wake_up_linger_micros,
+                cancel_grace_micros: wake_up.cancel_grace_micros,
                 wake_up_crash_limit: wake_up.wake_up_crash_limit,
                 trace: trace_wire(&wake_up.trace),
                 run_lease: run_lease_wire(*run_lease),
@@ -1259,10 +1261,10 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 worker_id: wake_up.worker_id,
                 claim_generation: wake_up.claim_generation,
                 begun_at: time_text(&wake_up.began_at),
-                wake_up_time_limit_ms: wake_up.wake_up_time_limit_ms,
-                wake_up_time_slice_ms: wake_up.wake_up_time_slice_ms,
-                wake_up_linger_ms: wake_up.wake_up_linger_ms,
-                cancel_grace_ms: wake_up.cancel_grace_ms,
+                wake_up_time_limit_micros: wake_up.wake_up_time_limit_micros,
+                wake_up_time_slice_micros: wake_up.wake_up_time_slice_micros,
+                wake_up_linger_micros: wake_up.wake_up_linger_micros,
+                cancel_grace_micros: wake_up.cancel_grace_micros,
                 wake_up_crash_limit: wake_up.wake_up_crash_limit,
                 trace: trace_wire(&wake_up.trace),
                 run_lease: run_lease_wire(*run_lease),
@@ -1453,13 +1455,13 @@ fn decode_cancel_target(target: &Fields<'_>) -> Result<CancelTarget, MalformedFr
     }
 }
 
-/// A run lease: `until` with `remaining_ms`, or `not_enforced`.
+/// A run lease: `until` with `remaining_micros`, or `not_enforced`.
 fn decode_run_lease(lease: &Fields<'_>) -> Result<RunLease, MalformedFrame> {
     match lease.kind()? {
         "until" => {
-            lease.only(&["kind", "remaining_ms"])?;
+            lease.only(&["kind", "remaining_micros"])?;
             Ok(RunLease::Until {
-                remaining_ms: lease.bounded_count("remaining_ms")?,
+                remaining_micros: lease.bounded_count("remaining_micros")?,
             })
         }
         "not_enforced" => {
@@ -1629,8 +1631,8 @@ fn decode_worker_ended_span(fields: &Fields<'_>) -> Result<WorkerEndedSpanFrame,
 fn decode_start_hook(hook: &Fields<'_>) -> Result<StartHookLimit, MalformedFrame> {
     match hook.kind()? {
         "within" => {
-            hook.only(&["kind", "max_ms"])?;
-            Ok(StartHookLimit::Within(hook.bounded_count("max_ms")?))
+            hook.only(&["kind", "max_micros"])?;
+            Ok(StartHookLimit::Within(hook.bounded_count("max_micros")?))
         }
         "no_start_hook" => {
             hook.only(&["kind"])?;
@@ -1685,6 +1687,13 @@ fn config_count<T: TryFrom<u32>>(fields: &Fields<'_>, key: &str) -> Result<T, Ma
         .ok_or_else(|| fields.out_of_bounds(key))
 }
 
+/// The 64-bit member `key` as the bounded type `T`.
+fn bounded_count_of<T: TryFrom<u64>>(fields: &Fields<'_>, key: &str) -> Result<T, MalformedFrame> {
+    T::try_from(fields.whole(key)?)
+        .ok()
+        .ok_or_else(|| fields.out_of_bounds(key))
+}
+
 fn decode_connection(connection: &Fields<'_>) -> Result<ChildConnection, MalformedFrame> {
     connection.only(&["tcp_keepalives", "tcp_user_timeout", "server_sessions"])?;
     Ok(ChildConnection {
@@ -1719,9 +1728,9 @@ fn decode_user_timeout(timeout: &Fields<'_>) -> Result<TcpUserTimeoutConfig, Mal
             Ok(TcpUserTimeoutConfig::SystemDefault)
         }
         "after" => {
-            timeout.only(&["kind", "milliseconds"])?;
+            timeout.only(&["kind", "microseconds"])?;
             Ok(TcpUserTimeoutConfig::After {
-                milliseconds: config_count(timeout, "milliseconds")?,
+                microseconds: bounded_count_of(timeout, "microseconds")?,
             })
         }
         other => Err(timeout.unknown_kind(other)),
@@ -1786,14 +1795,14 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 "seats",
                 "pool",
                 "executor_threads",
-                "max_drain_time_ms",
+                "max_drain_time_micros",
                 "database_step_connections",
             ])?;
             Ok(ChildKind::SharedAsync(SharedAsyncChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
                 executor_threads: kind.bounded_count("executor_threads")?,
-                max_drain_time: kind.bounded_count("max_drain_time_ms")?,
+                max_drain_time: kind.bounded_count("max_drain_time_micros")?,
                 database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
@@ -1803,14 +1812,14 @@ fn decode_child_kind(kind: &Fields<'_>) -> Result<ChildKind, MalformedFrame> {
                 "seats",
                 "pool",
                 "recycle_above",
-                "max_drain_time_ms",
+                "max_drain_time_micros",
                 "database_step_connections",
             ])?;
             Ok(ChildKind::SharedThread(SharedThreadChild {
                 seats: kind.bounded_count("seats")?,
                 pool: decode_pool(&kind.object("pool")?)?,
                 recycle_above: decode_memory_limit(&kind.object("recycle_above")?)?,
-                max_drain_time: kind.bounded_count("max_drain_time_ms")?,
+                max_drain_time: kind.bounded_count("max_drain_time_micros")?,
                 database_step_connections: kind.bounded_count("database_step_connections")?,
             }))
         }
@@ -1858,16 +1867,16 @@ fn decode_isolated_work(work: &Fields<'_>) -> Result<IsolatedWork, MalformedFram
 fn decode_shared_work(work: &Fields<'_>) -> Result<SharedWork, MalformedFrame> {
     match work.kind()? {
         "task" => {
-            work.only(&["kind", "timeout_ms", "cancel_grace_ms"])?;
+            work.only(&["kind", "timeout_micros", "cancel_grace_micros"])?;
             Ok(SharedWork::AsyncTask {
-                timeout_ms: work.bounded_count("timeout_ms")?,
-                cancel_grace_ms: work.bounded_count("cancel_grace_ms")?,
+                timeout_micros: work.bounded_count("timeout_micros")?,
+                cancel_grace_micros: work.bounded_count("cancel_grace_micros")?,
             })
         }
         "thread_task" => {
-            work.only(&["kind", "timeout_ms"])?;
+            work.only(&["kind", "timeout_micros"])?;
             Ok(SharedWork::ThreadTask {
-                timeout_ms: work.bounded_count("timeout_ms")?,
+                timeout_micros: work.bounded_count("timeout_micros")?,
             })
         }
         "refusal" => {
@@ -2018,10 +2027,10 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "worker_id",
             "claim_generation",
             "begun_at",
-            "wake_up_time_limit_ms",
-            "wake_up_time_slice_ms",
-            "wake_up_linger_ms",
-            "cancel_grace_ms",
+            "wake_up_time_limit_micros",
+            "wake_up_time_slice_micros",
+            "wake_up_linger_micros",
+            "cancel_grace_micros",
             "wake_up_crash_limit",
             "trace",
             "run_lease",
@@ -2046,29 +2055,30 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
             "worker_id",
             "claim_generation",
             "begun_at",
-            "wake_up_time_limit_ms",
-            "wake_up_time_slice_ms",
-            "wake_up_linger_ms",
-            "cancel_grace_ms",
+            "wake_up_time_limit_micros",
+            "wake_up_time_slice_micros",
+            "wake_up_linger_micros",
+            "cancel_grace_micros",
             "wake_up_crash_limit",
             "trace",
             "run_lease",
         ])?;
     }
-    let wake_up_time_limit_ms = fields.whole("wake_up_time_limit_ms")?;
-    let wake_up_time_slice_ms = fields.whole("wake_up_time_slice_ms")?;
-    let wake_up_linger_ms = fields.whole("wake_up_linger_ms")?;
-    let cancel_grace_ms = fields.whole("cancel_grace_ms")?;
-    if wake_up_time_slice_ms == 0 {
-        return Err(fields.out_of_bounds("wake_up_time_slice_ms"));
+    let wake_up_time_limit_micros = fields.whole("wake_up_time_limit_micros")?;
+    let wake_up_time_slice_micros = fields.whole("wake_up_time_slice_micros")?;
+    let wake_up_linger_micros = fields.whole("wake_up_linger_micros")?;
+    let cancel_grace_micros = fields.whole("cancel_grace_micros")?;
+    if wake_up_time_slice_micros == 0 {
+        return Err(fields.out_of_bounds("wake_up_time_slice_micros"));
     }
-    if cancel_grace_ms == 0 {
-        return Err(fields.out_of_bounds("cancel_grace_ms"));
+    if cancel_grace_micros == 0 {
+        return Err(fields.out_of_bounds("cancel_grace_micros"));
     }
-    if wake_up_time_limit_ms <= wake_up_time_slice_ms.saturating_add(wake_up_linger_ms) {
+    if wake_up_time_limit_micros <= wake_up_time_slice_micros.saturating_add(wake_up_linger_micros)
+    {
         return Err(fields.broken_rule(
-            "wake_up_time_limit_ms",
-            "must exceed wake_up_time_slice_ms + wake_up_linger_ms",
+            "wake_up_time_limit_micros",
+            "must exceed wake_up_time_slice_micros + wake_up_linger_micros",
         ));
     }
     Ok(WakeUpFrame {
@@ -2089,10 +2099,10 @@ fn decode_wake_up(fields: &Fields<'_>, with_dispatch: bool) -> Result<WakeUpFram
         worker_id: fields.positive_i32("worker_id")?,
         claim_generation: fields.positive_i64("claim_generation")?,
         began_at: fields.time("begun_at")?,
-        wake_up_time_limit_ms,
-        wake_up_time_slice_ms,
-        wake_up_linger_ms,
-        cancel_grace_ms,
+        wake_up_time_limit_micros,
+        wake_up_time_slice_micros,
+        wake_up_linger_micros,
+        cancel_grace_micros,
         wake_up_crash_limit: fields.positive_i16("wake_up_crash_limit")?,
         trace: decode_trace(&fields.object("trace")?)?,
     })

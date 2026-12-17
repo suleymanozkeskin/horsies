@@ -49,7 +49,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::InvalidCallCode;
+use crate::catalog::{InvalidCallCode, RunEndKind};
 use crate::core::defaults::{DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::value_codec::{digest_plain_bytes, ValueCodec, ValueCodecError};
@@ -137,6 +137,13 @@ pub enum SignalMatchKey {
 pub enum SignalDedup {
     ByRequestId,
     ByKey(String),
+}
+
+/// What made the dedup digest of a prepared signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalDedupOrigin {
+    RequestId,
+    CallerKey,
 }
 
 /// Who sent a signal: a caller, a durable function run by a recorded call, or
@@ -244,6 +251,16 @@ impl PreparedSignal {
 
     pub fn dedup_digest(&self) -> Uuid {
         self.dedup_digest
+    }
+
+    /// What made the dedup digest: the request id (a call made again mints a
+    /// new one) or the caller's dedup key (a call made again finds the first
+    /// signal). Pure.
+    pub fn dedup_origin(&self) -> SignalDedupOrigin {
+        match self.dedup_digest == request_id_digest(self.request_id) {
+            true => SignalDedupOrigin::RequestId,
+            false => SignalDedupOrigin::CallerKey,
+        }
     }
 
     /// The signal as a reply wait names it.
@@ -467,8 +484,11 @@ impl SignalSendAnswer {
 pub enum SignalRefusal {
     /// The run is ending: no wait can take a new signal.
     RunEnding,
-    /// The run has ended.
-    RunEnded,
+    /// The run ended with `end` at `ended_at`.
+    RunEnded {
+        end: RunEndKind,
+        ended_at: DateTime<Utc>,
+    },
     /// The run is a run of another workflow than the caller's ref names.
     RunOfAnotherDefinition,
     /// The run's workflow declares no signal of this name.

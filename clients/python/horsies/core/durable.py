@@ -12,76 +12,99 @@ from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import CLUSTER_STORED_VALUE_LIMIT_BYTES
-from horsies._results import (
+from horsies._outcomes import (
+    Applied,
+    AlreadyInTargetState,
+    Completed,
+    EarlierEndRequestKept,
+    EndRequestRecorded,
+    Err,
+    Found,
+    KeyConflict,
+    NotApplied,
+    NotPublishedYet,
+    NotRead,
+    NotSent,
+    NotSignaled,
+    NotSignaledOrStarted,
+    NotStarted,
+    Ok,
+    Published,
+    Replied,
+    ReplyNotComing,
+    Seen,
+    Sent,
+    Signaled,
+    SignaledOpenRun,
+    Started,
+    StartedWithSignal,
+    VersionMoveRecorded,
+)
+from horsies._outcome_support import (
+    BodyEndClean,
+    FailedOutcomeReturned,
+    LookedAtLedger,
+    UnhandledFailedOutcome,
+    begin_ledger,
+    end_ledger,
+    judge_body_end,
+    track_if_failed,
+)
+from horsies._reasons import (
     CallName,
     CancelRefusedTaskRunning,
+    ChildStepReleased,
     CommandNotAllowedInState,
     CommandOnOwnRun,
-    Err,
-    GraphRunRefusesEndRequest,
     HorsiesDefect,
     InvalidCall,
-    KeyConflict,
+    InvalidCallCode,
     KeyRunEndedInsideWindow,
     KeyRunEndedKeyKeptForever,
     KeyRunEnding,
-    NamedTarget,
     NameKind,
+    NamedTarget,
     NewSegmentWithOpenSteps,
     NotQuarantined,
-    Ok,
     QuarantineNotCurrent,
-    RefusalCode,
-    RefusalSubject,
+    ReasonSubject,
     RunAlreadyEnded,
     RunDroppedByRetention,
-    RunEndKind,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     SignalBufferFull,
     SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     TaskRunIsStepOfWorkflowRun,
     ValueErased,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
-    VersionMoveOfGraphRun,
     WaitTargetRunsInsideWakeUp,
 )
 from horsies._runs import (
+    AnyWorkflowRunRef,
     ChangeToken,
-    ChildStepReleased,
-    CommandAlreadyInTargetState,
-    CommandCommitted,
     DeadlineCause,
-    DeadlinePassed,
-    EndRequestRecorded,
-    NotPublishedYet,
     Origin,
     QuarantineId,
-    ReplyNotComing,
     ReplyNotComingCause,
-    Seen,
-    Sent,
+    RunEndKind,
     SignalAwaitingReply,
     SignalDelivery,
     SignalSent,
-    Started,
     TaskRunId,
     TaskRunRef,
-    VersionMoveRecorded,
     WorkflowRunId,
-    WorkflowRunRef,
     WorkflowRunStateCode,
 )
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
+    cancelled_ordeadline_passed_end,
     decode_bytes,
-    cancelled_or_deadline_passed,
     decode_error_outcome,
+    deadline_passed_end,
     encode_value,
     extract_declared_error_payload,
     extract_signal_reply_type,
@@ -96,8 +119,8 @@ if TYPE_CHECKING:
     from horsies._context import (
         ChildAtParentEnd,
         NewSegment,
+        SignalArrival,
         WaitMember,
-        _SignalArrival,
     )
     from horsies._definitions import (
         DatabaseStepTask,
@@ -112,7 +135,7 @@ if TYPE_CHECKING:
         RunLimit,
         Signal,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 def encode_ctx_retention[D, F](ret: Retention | None, days_cls: type[D], forever_cls: type[F]) -> D | F:
@@ -134,7 +157,7 @@ def decode_ctx_retention(wire: Any) -> Retention:
     return Retention.days(int(days))
 
 
-def retention_of_ref(ref: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> Retention | None:
+def retention_of_ref(ref: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> Retention | None:
     """Return the declared or explicit `Retention` for a typed run ref, or `None` for `of_id` refs."""
     if ref._retention is not None:
         return ref._retention
@@ -165,16 +188,17 @@ def _limit_key_digest(text: bytes) -> uuid.UUID:
     return uuid.UUID(bytes=digest)
 
 
-def _subject(call: CallName, target: TaskRunId | WorkflowRunId | NamedTarget | None = None) -> RefusalSubject:
-    return RefusalSubject(call=call, target=target)
+def _subject(call: CallName, target: TaskRunId | WorkflowRunId | NamedTarget | None = None) -> ReasonSubject:
+    return ReasonSubject(call=call, target=target)
 
 
 def _make_invalid(call: CallName, code: str, field: str, detail: str) -> InvalidCall:
+    """An `InvalidCall`. A code that the catalog does not name is a defect of the core contract."""
     try:
-        enum_code = RefusalCode(code)
-    except ValueError:
-        enum_code = RefusalCode.INPUT_REFUSED
-    return InvalidCall(code=cast('Any', enum_code), field=field, subject=_subject(call), detail=detail)
+        enum_code = InvalidCallCode(code)
+    except ValueError as err:
+        raise HorsiesDefect(f'ctx.{call.value}', f'the core named the invalid-call code {code!r}, which is not in the catalog') from err
+    return InvalidCall(code=enum_code, field=field, subject=_subject(call), detail=detail)
 
 
 def _handle_unanswered(
@@ -258,6 +282,7 @@ def decode_step_outcome_fields(
     ok_type: object,
     error_map: Mapping[str, type],
 ) -> Any:
+    """The `StepOutcome` or `ChildOutcome` of an ended step or child: `Completed`, a declared error, or `NotCompleted`."""
     if isinstance(
         ans,
         (
@@ -268,7 +293,7 @@ def decode_step_outcome_fields(
             wc.CtxRunChildAnsSucceeded,
         ),
     ):
-        return Ok(decode_bytes(ans.output, ok_type, error_map=error_map))
+        return Completed(decode_bytes(ans.output, ok_type, error_map=error_map))
     if isinstance(
         ans,
         (
@@ -292,13 +317,26 @@ def decode_step_outcome_fields(
             wc.CtxRunChildAnsCancelled,
         ),
     ):
-        return cancelled_or_deadline_passed(
+        return cancelled_ordeadline_passed_end(
             'ctx.step_outcome',
             ended_at=ans.ended_at,
             cancel_cause=ans.cancel_cause,
             deadline_cause=ans.deadline_cause,
         )
-    return ChildStepReleased(child=WorkflowRunId._from_uuid(ans.child_run), released_at=ans.released_at)
+    return _child_step_released(WorkflowRunId._from_uuid(ans.child_run), ans.released_at)
+
+
+def _child_step_released(child: WorkflowRunId, released_at: datetime) -> Any:
+    from horsies._outcomes import NotCompleted
+
+    return NotCompleted(
+        ChildStepReleased(
+            child=child,
+            released_at=released_at,
+            subject=_subject(CallName.STEP),
+            detail='the parent run ended and released the child run of this step',
+        )
+    )
 
 
 def _decode_failed_step_outcome(
@@ -310,8 +348,8 @@ def _decode_failed_step_outcome(
     error_map: Mapping[str, type],
 ) -> Any:
     if deadline_cause is not None:
-        return DeadlinePassed(
-            cause=DeadlineCause(deadline_cause), ended_at=require_ended_at(ended_at, 'ctx.step_outcome', error_code)
+        return deadline_passed_end(
+            DeadlineCause(deadline_cause), require_ended_at(ended_at, 'ctx.step_outcome', error_code)
         )
     return decode_error_outcome(error_code, error_message, error_data, error_map, ended_at=ended_at)
 
@@ -323,7 +361,7 @@ def _decode_wait_step_outcome(
     error_map: Mapping[str, type],
 ) -> Any:
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded)):
-        return Ok(decode_bytes(outcome.output, ok_type, error_map=error_map))
+        return Completed(decode_bytes(outcome.output, ok_type, error_map=error_map))
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeFailed, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed)):
         return _decode_failed_step_outcome(
             outcome.error_code,
@@ -334,13 +372,13 @@ def _decode_wait_step_outcome(
             error_map,
         )
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeCancelled, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled)):
-        return cancelled_or_deadline_passed(
+        return cancelled_ordeadline_passed_end(
             'ctx.wait_step_outcome',
             ended_at=outcome.ended_at,
             cancel_cause=outcome.cancel_cause,
             deadline_cause=outcome.deadline_cause,
         )
-    return ChildStepReleased(child=WorkflowRunId._from_uuid(outcome.child_run), released_at=outcome.released_at)
+    return _child_step_released(WorkflowRunId._from_uuid(outcome.child_run), outcome.released_at)
 
 
 _FAILURE_MESSAGE_GIVEN = (
@@ -424,16 +462,17 @@ def _decode_change_answer(
     *,
     value_codec: ValueCodec | None = None,
 ) -> Any:
+    """The answer of a `ChangeOf` member: the member's change type (`TaskEndChange`, `StateChange`, ...)."""
     from horsies._app import CodecRole
     from horsies._context import _ChangeMember
 
     cm = cast('_ChangeMember[Any]', member)
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerRefused, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused)):
         if answer.refusal == 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP':
-            return WaitTargetRunsInsideWakeUp(subject=_subject(CallName.WAIT), detail=answer.refusal)
-        return _decode_absent_reason(answer.refusal, CallName.WAIT)
+            return NotRead(WaitTargetRunsInsideWakeUp(subject=_subject(CallName.WAIT), detail=answer.refusal))
+        return NotRead(_decode_read_other_refusal(answer.refusal, CallName.WAIT))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplySignalNotFound, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound)):
-        return RunDroppedByRetention(subject=_subject(CallName.WAIT_REPLY), detail='signal not found')
+        return NotRead(RunDroppedByRetention(subject=_subject(CallName.WAIT_REPLY), detail='signal not found'))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplyNotComing, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing)):
         return ReplyNotComing(
             cause=ReplyNotComingCause(answer.cause),
@@ -448,13 +487,13 @@ def _decode_change_answer(
             call=CallName.WAIT_REPLY,
         )
         if isinstance(plain, ValueErased):
-            return plain
-        return Ok(decode_bytes(plain, cm._value_type))
+            return NotRead(plain)
+        return Replied(decode_bytes(plain, cm._value_type))
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = decode_wf_state_record(fact.state, CallName.WAIT)
         tok = ChangeToken._from_raw(str(fact.state_change_seq))
-        return Ok(Seen(st, tok, 0))
+        return Seen(st, tok, 0)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
         plain = _unwrap_stored_bytes(
             fact.stored_value,
@@ -464,10 +503,10 @@ def _decode_change_answer(
             call=CallName.WAIT,
         )
         if isinstance(plain, ValueErased):
-            return plain
+            return NotRead(plain)
         val = decode_bytes(plain, cm._value_type)
         tok = ChangeToken._from_raw(str(fact.publish_count))
-        return Ok(Seen(val, tok, 0))
+        return Seen(val, tok, 0)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished)):
         plain = _unwrap_stored_bytes(
             fact.stored_value,
@@ -477,88 +516,77 @@ def _decode_change_answer(
             call=CallName.WAIT,
         )
         if isinstance(plain, ValueErased):
-            return plain
+            return NotRead(plain)
         val = decode_bytes(plain, cm._value_type)
         tok = ChangeToken._from_raw(str(fact.publish_count))
-        return Ok(Seen(val, tok, 0))
+        return Seen(val, tok, 0)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded)):
-        if fact.state == 'COMPLETED':
-            if fact.stored_result is None:
-                plain = b'null'
-            else:
-                unwrapped = _unwrap_stored_bytes(
-                    fact.stored_result,
-                    role=CodecRole.OUTPUT,
-                    root=WorkflowRunId._from_uuid(fact.codec_root),
-                    value_codec=value_codec,
-                    call=CallName.WAIT,
-                )
-                if isinstance(unwrapped, ValueErased):
-                    return unwrapped
-                plain = unwrapped
-            return Ok(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
-        if fact.state in ('CANCELLED', 'EXPIRED'):
-            return cancelled_or_deadline_passed(
-                'ctx.wait',
-                ended_at=fact.ended_at,
-                cancel_cause=fact.cancel_cause,
-                deadline_cause=fact.deadline_cause,
-            )
-        err_plain: bytes | None = None
-        if fact.stored_result is not None:
-            unwrapped = _unwrap_stored_bytes(
-                fact.stored_result,
-                role=CodecRole.ERROR_DATA,
-                root=WorkflowRunId._from_uuid(fact.codec_root),
-                value_codec=value_codec,
-                call=CallName.WAIT,
-            )
-            if isinstance(unwrapped, ValueErased):
-                return unwrapped
-            err_plain = unwrapped
-        failure_code, failure_message = _ended_failure_of(fact.failure)
-        return decode_error_outcome(
-            failure_code,
-            failure_message,
-            err_plain,
-            cm._error_map,
-            ended_at=fact.ended_at,
-            return_encoded=cm._return_encoded,
+        return _decode_workflow_ended_fact(fact, cm, value_codec)
+    return _decode_task_ended_fact(fact, cm, value_codec)
+
+
+def _stored_or_erased(
+    raw: bytes, *, role: CodecRole, root: CodecRoot, value_codec: ValueCodec | None
+) -> bytes | ValueErased:
+    return _unwrap_stored_bytes(raw, role=role, root=root, value_codec=value_codec, call=CallName.WAIT)
+
+
+def _decode_workflow_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) -> Any:
+    from horsies._app import CodecRole
+
+    root = WorkflowRunId._from_uuid(fact.codec_root)
+    if fact.state == 'COMPLETED':
+        if fact.stored_result is None:
+            plain: bytes | ValueErased = b'null'
+        else:
+            plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
+        if isinstance(plain, ValueErased):
+            return NotRead(plain)
+        return Completed(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
+    if fact.state in ('CANCELLED', 'EXPIRED'):
+        return cancelled_ordeadline_passed_end(
+            'ctx.wait', ended_at=fact.ended_at, cancel_cause=fact.cancel_cause, deadline_cause=fact.deadline_cause
         )
-    # TaskEnded
+    err_plain: bytes | None = None
+    if fact.failure.stored_error_data is not None:
+        unwrapped = _stored_or_erased(fact.failure.stored_error_data, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
+        if isinstance(unwrapped, ValueErased):
+            return NotRead(unwrapped)
+        err_plain = unwrapped
+    failure_code, failure_message = _ended_failure_of(fact.failure)
+    return decode_error_outcome(
+        failure_code,
+        failure_message,
+        err_plain,
+        cm._error_map,
+        ended_at=fact.ended_at,
+        return_encoded=cm._return_encoded,
+    )
+
+
+def _decode_task_ended_fact(fact: Any, cm: Any, value_codec: ValueCodec | None) -> Any:
+    from horsies._app import CodecRole
+
+    root = TaskRunId._from_uuid(cm._run_uuid)
     if fact.outcome == 'COMPLETED':
         if fact.stored_result is None:
-            plain = b'null'
+            plain: bytes | ValueErased = b'null'
         else:
-            unwrapped = _unwrap_stored_bytes(
-                fact.stored_result,
-                role=CodecRole.OUTPUT,
-                root=TaskRunId._from_uuid(cm._run_uuid),
-                value_codec=value_codec,
-                call=CallName.WAIT,
-            )
-            if isinstance(unwrapped, ValueErased):
-                return unwrapped
-            plain = unwrapped
-        return Ok(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
+            plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
+        if isinstance(plain, ValueErased):
+            return NotRead(plain)
+        return Completed(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
     if fact.outcome in ('CANCELLED', 'EXPIRED'):
-        return cancelled_or_deadline_passed(
-            'ctx.wait',
-            ended_at=fact.ended_at,
-            cancel_cause=fact.cancel_cause,
-            deadline_cause=fact.deadline_cause,
+        return cancelled_ordeadline_passed_end(
+            'ctx.wait', ended_at=fact.ended_at, cancel_cause=fact.cancel_cause, deadline_cause=fact.deadline_cause
         )
+    if fact.failure is None:
+        raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a failed run carries no failure')
     t_err_plain: bytes | None = None
-    if fact.stored_result is not None:
-        unwrapped = _unwrap_stored_bytes(
-            fact.stored_result,
-            role=CodecRole.ERROR_DATA,
-            root=TaskRunId._from_uuid(cm._run_uuid),
-            value_codec=value_codec,
-            call=CallName.WAIT,
-        )
+    if fact.failure.stored_error_data is not None:
+        unwrapped = _stored_or_erased(fact.failure.stored_error_data, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
         if isinstance(unwrapped, ValueErased):
-            return unwrapped
+            return NotRead(unwrapped)
         t_err_plain = unwrapped
     task_failure_code, task_failure_message = _ended_failure_of(fact.failure)
     return decode_error_outcome(
@@ -572,7 +600,7 @@ def _decode_change_answer(
 
 
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
-    from horsies._context import Pending, _ChangeMember, _SignalArrival
+    from horsies._context import Pending, _ChangeMember, SignalArrival
 
     if isinstance(member, Pending):
         return wc.CtxWaitFirstReqMembersItemStep(
@@ -583,7 +611,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
                 child_workflow_run_id=member._child_workflow_run_id,
             )
         )
-    if isinstance(member, _SignalArrival):
+    if isinstance(member, SignalArrival):
         if member._is_end_request:
             return wc.CtxWaitFirstReqMembersItemSignal(arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalEndRequest())
         sig_name = getattr(member._signal_cls, SIGNAL_NAME_ATTR, '')
@@ -767,7 +795,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
     return wc.CtxWaitAllReqMembersItemChangeMemberObserve(watched=watched, after=after)
 
 
-def encode_wait_all_early(arr: _SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
+def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     if arr._is_end_request:
         return wc.CtxWaitAllReqEarlyItemEndRequest()
     sig_name = getattr(arr._signal_cls, SIGNAL_NAME_ATTR, '')
@@ -805,12 +833,12 @@ class DurableContextEngine:
         decode_fn: Callable[[bytes, bytes], Any],
         *,
         call: CallName,
-        allow_invalid_call: bool = False,
+        invalid_as: Callable[[InvalidCall], Any] | None = None,
     ) -> Any:
+        """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
+        a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
-        if not answered:
-            return _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=allow_invalid_call)
-        return decode_fn(ans_meta, ans_values)
+        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as)
 
     def _call_blocking(
         self,
@@ -819,12 +847,26 @@ class DurableContextEngine:
         decode_fn: Callable[[bytes, bytes], Any],
         *,
         call: CallName,
-        allow_invalid_call: bool = False,
+        invalid_as: Callable[[InvalidCall], Any] | None = None,
     ) -> Any:
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
-        if not answered:
-            return _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=allow_invalid_call)
-        return decode_fn(ans_meta, ans_values)
+        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as)
+
+    def _finish(
+        self,
+        answered: bool,
+        ans_meta: bytes,
+        ans_values: bytes,
+        decode_fn: Callable[[bytes, bytes], Any],
+        call: CallName,
+        invalid_as: Callable[[InvalidCall], Any] | None,
+    ) -> Any:
+        if answered:
+            return track_if_failed(decode_fn(ans_meta, ans_values), call.value)
+        refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
+        if invalid_as is None or not isinstance(refused, InvalidCall):
+            return track_if_failed(refused, call.value)
+        return track_if_failed(invalid_as(refused), call.value)
 
     def encode_run_step(
         self,
@@ -928,7 +970,7 @@ class DurableContextEngine:
 
     def encode_run_child(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         deadline: timedelta | None,
         end_hooks: Sequence[EndHook],
@@ -958,7 +1000,7 @@ class DurableContextEngine:
 
     def encode_start_child(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
@@ -1047,27 +1089,26 @@ class DurableContextEngine:
     def decode_send_answer(
         self, ans: wc.CtxSendAns, task: Task[Any, Any, Any], *, retention: Retention | None = None
     ) -> Any:
+        """`Sent`, `KeyConflict` or `NotSent` of `ctx.send` and `ctx.send_keyed`."""
+
+        def ref_of(uid: uuid.UUID) -> TaskRunRef[Any, Any, Any]:
+            return TaskRunRef(TaskRunId._from_uuid(uid), task.name, task, retention=retention)
+
         match ans:
             case wc.CtxSendAnsSent(task_run_id=uid):
-                run_ref: TaskRunRef[Any, Any, Any] = TaskRunRef(
-                    TaskRunId._from_uuid(uid), task.name, task, retention=retention
-                )
-                return Ok(Sent(run_ref, False))
+                return Sent(ref_of(uid), False)
             case wc.CtxSendAnsKeyReplayed(task_run_id=uid):
-                run_ref = TaskRunRef(TaskRunId._from_uuid(uid), task.name, task, retention=retention)
-                return Ok(Sent(run_ref, True))
+                return Sent(ref_of(uid), True)
             case wc.CtxSendAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxSendAnsRefusedRefusalKeyConflict(existing_run_id=eid):
-                        return KeyConflict(
-                            existing=TaskRunId._from_uuid(eid),
-                            subject=_subject(CallName.SEND),
-                            detail='key conflict',
-                        )
+                        return KeyConflict(ref_of(eid))
                     case wc.CtxSendAnsRefusedRefusalRunLimitFull():
-                        return RunLimitFull(limit='', max_open=0, subject=_subject(CallName.SEND), detail='run limit full')
+                        return NotSent(
+                            RunLimitFull(limit='', max_open=0, subject=_subject(CallName.SEND), detail='run limit full')
+                        )
                     case wc.CtxSendAnsRefusedRefusalInputRefused(cause=c):
-                        return _make_invalid(CallName.SEND, RefusalCode.INPUT_REFUSED.value, 'input', c)
+                        return NotSent(_make_invalid(CallName.SEND, InvalidCallCode.INPUT_REFUSED.value, 'input', c))
                     case _:
                         assert_never(ref)
             case _:
@@ -1075,7 +1116,7 @@ class DurableContextEngine:
 
     def encode_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         key: Once | None,
         deadline: timedelta | None,
@@ -1124,31 +1165,31 @@ class DurableContextEngine:
         return wc.encode_ctx_start(req)
 
     def decode_start_answer(
-        self, ans: wc.CtxStartAns, workflow: Workflow[Any, Any, Any], *, retention: Retention | None = None
+        self, ans: wc.CtxStartAns, workflow: WorkflowDefinition, *, retention: Retention | None = None
     ) -> Any:
+        """`Started`, `KeyConflict` or `NotStarted` of `ctx.start` and `ctx.start_keyed`."""
+
+        def ref_of(uid: uuid.UUID) -> Any:
+            ref = workflow.ref(WorkflowRunId._from_uuid(uid))
+            if retention is not None:
+                ref._retention = retention
+            return ref
+
         match ans:
             case wc.CtxStartAnsStarted(workflow_run_id=uid):
-                wf_ref: WorkflowRunRef[Any, Any, Any] = WorkflowRunRef(
-                    WorkflowRunId._from_uuid(uid), workflow.name, workflow.version, workflow, retention=retention
-                )
-                return Ok(Started(wf_ref, False))
+                return Started(ref_of(uid), False)
             case wc.CtxStartAnsKeyReplayed(workflow_run_id=uid):
-                wf_ref = WorkflowRunRef(
-                    WorkflowRunId._from_uuid(uid), workflow.name, workflow.version, workflow, retention=retention
-                )
-                return Ok(Started(wf_ref, True))
+                return Started(ref_of(uid), True)
             case wc.CtxStartAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxStartAnsRefusedRefusalKeyConflict(existing_run_id=eid):
-                        return KeyConflict(
-                            existing=WorkflowRunId._from_uuid(eid),
-                            subject=_subject(CallName.START),
-                            detail='key conflict',
-                        )
+                        return KeyConflict(ref_of(eid))
                     case wc.CtxStartAnsRefusedRefusalRunLimitFull():
-                        return RunLimitFull(limit='', max_open=0, subject=_subject(CallName.START), detail='run limit full')
+                        return NotStarted(
+                            RunLimitFull(limit='', max_open=0, subject=_subject(CallName.START), detail='run limit full')
+                        )
                     case wc.CtxStartAnsRefusedRefusalInputRefused(cause=c):
-                        return _make_invalid(CallName.START, RefusalCode.INPUT_REFUSED.value, 'input', c)
+                        return NotStarted(_make_invalid(CallName.START, InvalidCallCode.INPUT_REFUSED.value, 'input', c))
                     case _:
                         assert_never(ref)
             case _:
@@ -1156,7 +1197,7 @@ class DurableContextEngine:
 
     def encode_signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         match_key: str | None,
         dedup_key: str | None,
@@ -1189,41 +1230,30 @@ class DurableContextEngine:
     def decode_signal_answer(
         self,
         ans: wc.CtxSignalAns,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
     ) -> Any:
+        """`Signaled` or `NotSignaled` of `ctx.signal`."""
         reply_tp = extract_signal_reply_type(type(payload))
-        has_reply = not is_never_type(reply_tp)
         match ans:
             case wc.CtxSignalAnsAccepted(answer=inner, sent=sent_meta):
-                if isinstance(inner, wc.CtxSignalAnsAcceptedAnswerAccepted):
+                if isinstance(inner, wc.CtxSignalAnsAcceptedAnswerAccepted | wc.CtxSignalAnsAcceptedAnswerAlreadyApplied):
                     delivery = SignalDelivery(inner.delivery)
                     buffered: int | None = inner.buffered
-                    sig_seq = inner.signal_seq
-                elif isinstance(inner, wc.CtxSignalAnsAcceptedAnswerAlreadyApplied):
-                    delivery = SignalDelivery(inner.delivery)
-                    buffered = inner.buffered
-                    sig_seq = inner.signal_seq
                 else:
                     delivery = SignalDelivery.DUPLICATE
                     buffered = None
-                    sig_seq = inner.signal_seq
-                ret = decode_ctx_retention(sent_meta.receiver.retention)
-                dd = sent_meta.dedup_digest
-                if has_reply:
-                    awaiting: SignalAwaitingReply[Any] = SignalAwaitingReply(
-                        run.id, delivery, buffered, sig_seq, reply_tp, 1, dd, retention=ret
-                    )
-                    return Ok(awaiting)
-                return Ok(SignalSent(run.id, delivery, buffered, sig_seq, 1, dd, retention=ret))
+                return Signaled(
+                    _signal_sent_of(run.id, delivery, buffered, inner.signal_seq, reply_tp, sent_meta)
+                )
             case wc.CtxSignalAnsRefused(refusal=ref):
-                return _decode_ctx_signal_refusal(ref, CallName.SIGNAL)
+                return NotSignaled(_decode_ctx_signal_refusal(ref, CallName.SIGNAL))
             case _:
                 assert_never(ans)
 
     def encode_signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         payload: Signal[Any],
         key: Once,
@@ -1278,65 +1308,47 @@ class DurableContextEngine:
     def decode_signal_or_start_answer(
         self,
         ans: wc.CtxSignalOrStartAns,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         payload: Signal[Any],
     ) -> Any:
-        from horsies._context import SignaledOrStarted
-
+        """`StartedWithSignal`, `SignaledOpenRun`, `KeyConflict` or `NotSignaledOrStarted` of `ctx.signal_or_start`."""
         reply_tp = extract_signal_reply_type(type(payload))
-        has_reply = not is_never_type(reply_tp)
         match ans:
             case wc.CtxSignalOrStartAnsStartedWithSignal(
                 workflow_run_id=uid, signal_seq=seq, delivery=deliv, buffered=buf, sent=sent_meta
             ):
                 wf_id = WorkflowRunId._from_uuid(uid)
-                ret = decode_ctx_retention(sent_meta.receiver.retention)
-                dd = sent_meta.dedup_digest
-                sig_obj: SignalSent | SignalAwaitingReply[Any]
-                if has_reply:
-                    sig_obj = SignalAwaitingReply[Any](
-                        wf_id, SignalDelivery(deliv), buf, seq, reply_tp, 1, dd, retention=ret
-                    )
-                else:
-                    sig_obj = SignalSent(wf_id, SignalDelivery(deliv), buf, seq, 1, dd, retention=ret)
-                return Ok(SignaledOrStarted(workflow.ref(wf_id), True, sig_obj))
+                sent = _signal_sent_of(wf_id, SignalDelivery(deliv), buf, seq, reply_tp, sent_meta)
+                return StartedWithSignal(workflow.ref(wf_id), sent)
             case wc.CtxSignalOrStartAnsSignaledOpenRun(workflow_run_id=uid, answer=inner, sent=sent_meta):
                 wf_id = WorkflowRunId._from_uuid(uid)
-                if isinstance(inner, wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAccepted):
+                if isinstance(
+                    inner,
+                    wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAccepted
+                    | wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied,
+                ):
                     deliv_enum = SignalDelivery(inner.delivery)
                     buf_val: int | None = inner.buffered
-                    seq_val = inner.signal_seq
-                elif isinstance(inner, wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied):
-                    deliv_enum = SignalDelivery(inner.delivery)
-                    buf_val = inner.buffered
-                    seq_val = inner.signal_seq
                 else:
                     deliv_enum = SignalDelivery.DUPLICATE
                     buf_val = None
-                    seq_val = inner.signal_seq
-                ret = decode_ctx_retention(sent_meta.receiver.retention)
-                dd = sent_meta.dedup_digest
-                sig_obj = (
-                    SignalAwaitingReply[Any](wf_id, deliv_enum, buf_val, seq_val, reply_tp, 1, dd, retention=ret)
-                    if has_reply
-                    else SignalSent(wf_id, deliv_enum, buf_val, seq_val, 1, dd, retention=ret)
-                )
-                return Ok(SignaledOrStarted(workflow.ref(wf_id), False, sig_obj))
+                sent = _signal_sent_of(wf_id, deliv_enum, buf_val, inner.signal_seq, reply_tp, sent_meta)
+                return SignaledOpenRun(workflow.ref(wf_id), sent)
             case wc.CtxSignalOrStartAnsRefused(refusal=ref):
-                return _decode_ctx_sos_refusal(ref)
+                return _decode_ctx_sos_refusal(ref, workflow)
             case _:
                 assert_never(ans)
 
     def decode_read_state_answer(
-        self, ans: wc.CtxReadOtherRunAns, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]
+        self, ans: wc.CtxReadOtherRunAns, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef
     ) -> Any:
         match ans:
             case wc.CtxReadOtherRunAnsWorkflowState(state=st):
-                return Ok(decode_wf_state_record(st, CallName.STATE))
+                return Found(decode_wf_state_record(st, CallName.STATE))
             case wc.CtxReadOtherRunAnsTaskState(state=st):
-                return Ok(decode_task_state_record(st, CallName.STATE))
+                return Found(decode_task_state_record(st, CallName.STATE))
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
-                return _decode_read_other_refusal(r, CallName.STATE)
+                return NotRead(_decode_read_other_refusal(r, CallName.STATE))
             case _:
                 raise HorsiesDefect('ctx.state', f'unexpected state read answer {type(ans).__name__}')
 
@@ -1344,77 +1356,72 @@ class DurableContextEngine:
         self,
         ans: wc.CtxReadOtherRunAns,
         published: PublishedValue[Any],
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
     ) -> Any:
         from horsies._app import CodecRole
 
         match ans:
             case wc.CtxReadOtherRunAnsWorkflowPublished(stored_value=raw, codec_root=root_uid):
-                plain = _unwrap_stored_bytes(
-                    raw,
-                    role=CodecRole.PUBLISHED_VALUE,
-                    root=WorkflowRunId._from_uuid(root_uid),
-                    value_codec=self._value_codec,
-                    call=CallName.PUBLISHED,
-                )
-                if isinstance(plain, ValueErased):
-                    return plain
-                return Ok(decode_bytes(plain, published._value_type))
+                root: CodecRoot = WorkflowRunId._from_uuid(root_uid)
             case wc.CtxReadOtherRunAnsTaskPublished(stored_value=raw):
-                plain = _unwrap_stored_bytes(
-                    raw,
-                    role=CodecRole.PUBLISHED_VALUE,
-                    root=TaskRunId._from_uuid(run.id._uuid),
-                    value_codec=self._value_codec,
-                    call=CallName.PUBLISHED,
-                )
-                if isinstance(plain, ValueErased):
-                    return plain
-                return Ok(decode_bytes(plain, published._value_type))
+                root = TaskRunId._from_uuid(run.id._uuid)
             case wc.CtxReadOtherRunAnsNotPublished():
                 return NotPublishedYet()
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
-                return _decode_read_other_refusal(r, CallName.PUBLISHED)
+                return NotRead(_decode_read_other_refusal(r, CallName.PUBLISHED))
             case _:
                 raise HorsiesDefect('ctx.published', f'unexpected published read answer {type(ans).__name__}')
+        plain = _unwrap_stored_bytes(
+            raw, role=CodecRole.PUBLISHED_VALUE, root=root, value_codec=self._value_codec, call=CallName.PUBLISHED
+        )
+        if isinstance(plain, ValueErased):
+            return NotRead(plain)
+        return Published(decode_bytes(plain, published._value_type))
 
     def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> Any:
-        from horsies._context import EndRequested, Pending, SignalReceived, TimeReached
+        """`First(answer)` to `Eighth(answer)` for the member that came first, or `TimeReached`."""
+        from horsies._context import (
+            EndRequested,
+            Pending,
+            SignalReceived,
+            TimeReached,
+            numbered_answer,
+        )
 
         match ans:
             case wc.CtxWaitFirstAnsTimeReached(reached_at=at):
                 return TimeReached(reached_at=at)
             case wc.CtxWaitFirstAnsStepEnded(member=idx, outcome=out):
                 pending = cast('Pending[Any]', members[idx])
-                return _decode_wait_step_outcome(out, ok_type=pending._ok_type, error_map=pending._error_map)
+                answer = _decode_wait_step_outcome(out, ok_type=pending._ok_type, error_map=pending._error_map)
             case wc.CtxWaitFirstAnsSignalReceived(member=idx, signal=sig):
-                arr = cast('_SignalArrival[Any]', members[idx])
-                payload = decode_bytes(sig.payload, arr._signal_cls)
-                return SignalReceived(
-                    payload=payload,
+                arr = cast('SignalArrival[Any]', members[idx])
+                answer = SignalReceived(
+                    payload=decode_bytes(sig.payload, arr._signal_cls),
                     match_key=sig.match_key,
                     sent_at=sig.sent_at,
                     signal_seq=sig.signal_seq,
                     raw_payload=sig.payload,
                     dedup_digest=sig.dedup_digest,
                 )
-            case wc.CtxWaitFirstAnsEndRequested(requested=req):
-                return EndRequested._create(
+            case wc.CtxWaitFirstAnsEndRequested(member=idx, requested=req):
+                answer = EndRequested._create(
                     requested_at=req.requested_at,
                     window_ends_at=req.window_ends_at,
                     reason=req.reason,
                     command_id=req.command_id,
                 )
             case wc.CtxWaitFirstAnsChanged(member=idx, answer=ch_ans):
-                return _decode_change_answer(ch_ans, members[idx], value_codec=self._value_codec)
+                answer = _decode_change_answer(ch_ans, members[idx], value_codec=self._value_codec)
             case _:
                 assert_never(ans)
+        return numbered_answer(idx, answer)
 
     def decode_wait_all_answer(
         self,
         ans: wc.CtxWaitAllAns,
         members: Sequence[WaitMember[Any]],
-        early: Sequence[_SignalArrival[Any]],
+        early: Sequence[SignalArrival[Any]],
     ) -> Any:
         from horsies._context import EndRequested, Pending, SignalReceived, TimeReached
 
@@ -1423,9 +1430,8 @@ class DurableContextEngine:
                 return TimeReached(reached_at=at)
             case wc.CtxWaitAllAnsEarlySignal(member=idx, signal=sig):
                 arr = early[idx]
-                payload = decode_bytes(sig.payload, arr._signal_cls)
                 return SignalReceived(
-                    payload=payload,
+                    payload=decode_bytes(sig.payload, arr._signal_cls),
                     match_key=sig.match_key,
                     sent_at=sig.sent_at,
                     signal_seq=sig.signal_seq,
@@ -1456,60 +1462,80 @@ class DurableContextEngine:
                 assert_never(ans)
 
     def decode_command_wf_answer(self, ans: wc.CtxCommandWorkflowRunAns, call: CallName) -> Any:
+        """`Applied`, `AlreadyInTargetState`, `VersionMoveRecorded` or `NotApplied` of a workflow command."""
         subj = _subject(call)
         match ans:
             case wc.CtxCommandWorkflowRunAnsAnswered(answer=inner):
                 if isinstance(inner, (wc.CtxCommandWorkflowRunAnsAnsweredAnswerApplied, wc.CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied)):
-                    return Ok(CommandCommitted(applied_at=inner.applied_at))
+                    return Applied(applied_at=inner.applied_at)
                 if isinstance(inner, wc.CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded):
-                    return Ok(VersionMoveRecorded(version=inner.version))
-                return Ok(CommandAlreadyInTargetState())
+                    return VersionMoveRecorded(version=inner.version)
+                return AlreadyInTargetState()
             case wc.CtxCommandWorkflowRunAnsAbsent(reason=r):
-                return _decode_absent_reason(r, call)
+                return NotApplied(_decode_absent_reason(r, call))
             case wc.CtxCommandWorkflowRunAnsRefused(refusal=ref):
-                return _decode_ctx_cmd_wf_refusal(ref, subj)
+                return NotApplied(_decode_ctx_cmd_wf_refusal(ref, subj))
             case _:
                 assert_never(ans)
 
     def decode_cancel_task_answer(self, ans: wc.CtxCancelTaskRunAns) -> Any:
+        """`Applied`, `AlreadyInTargetState` or `NotApplied` of `ctx.cancel` of a task run."""
         subj = _subject(CallName.CANCEL_RUN)
         match ans:
             case wc.CtxCancelTaskRunAnsApplied(applied_at=at):
-                return Ok(CommandCommitted(applied_at=at))
+                return Applied(applied_at=at)
             case wc.CtxCancelTaskRunAnsAlreadyCancelling():
-                return Ok(CommandAlreadyInTargetState())
+                return AlreadyInTargetState()
             case wc.CtxCancelTaskRunAnsAlreadyEnded(outcome=out, ended_at=at):
-                return RunAlreadyEnded(end=RunEndKind(out), ended_at=at, subject=subj, detail='task run already ended')
+                return NotApplied(
+                    RunAlreadyEnded(end=RunEndKind(out), ended_at=at, subject=subj, detail='task run already ended')
+                )
             case wc.CtxCancelTaskRunAnsRefusedTaskRunning():
-                return CancelRefusedTaskRunning(subject=subj, detail='task is running')
+                return NotApplied(CancelRefusedTaskRunning(subject=subj, detail='task is running'))
             case wc.CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(workflow_run_id=wid):
-                return TaskRunIsStepOfWorkflowRun(workflow_run=WorkflowRunId._from_uuid(wid), subject=subj, detail='task is step of workflow')
+                return NotApplied(
+                    TaskRunIsStepOfWorkflowRun(
+                        workflow_run=WorkflowRunId._from_uuid(wid), subject=subj, detail='task is step of workflow'
+                    )
+                )
             case wc.CtxCancelTaskRunAnsAbsent():
-                return RunNotFound(subject=subj, detail='task run not found')
+                return NotApplied(RunNotFound(subject=subj, detail='task run not found'))
             case _:
                 assert_never(ans)
 
     def decode_request_end_answer(self, ans: wc.CtxRequestEndAns) -> Any:
+        """`EndRequestRecorded`, `EarlierEndRequestKept` or `NotApplied` of `ctx.request_end`."""
         subj = _subject(CallName.REQUEST_WORKFLOW_END)
         match ans:
             case wc.CtxRequestEndAnsAnswered(answer=inner):
                 if isinstance(inner, wc.CtxRequestEndAnsAnsweredAnswerRecorded):
-                    return Ok(EndRequestRecorded(window_ends_at=inner.window_ends_at, earlier_request_kept=False))
-                return Ok(EndRequestRecorded(window_ends_at=inner.window_ends_at, earlier_request_kept=True))
+                    return EndRequestRecorded(window_ends_at=inner.window_ends_at)
+                return EarlierEndRequestKept(window_ends_at=inner.window_ends_at)
             case wc.CtxRequestEndAnsAbsent(reason=r):
-                return _decode_absent_reason(r, CallName.REQUEST_WORKFLOW_END)
+                return NotApplied(_decode_absent_reason(r, CallName.REQUEST_WORKFLOW_END))
             case wc.CtxRequestEndAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest():
-                        return GraphRunRefusesEndRequest(subject=subj, detail='graph run refuses end request')
+                        raise HorsiesDefect(
+                            'ctx.request_end',
+                            'a graph run refused an end request: the typed ref of a graph has no `request_end`',
+                        )
                     case wc.CtxRequestEndAnsRefusedRefusalNotAllowedInState(state=st):
-                        return CommandNotAllowedInState(state=_workflow_state_enum(st), subject=subj, detail=f'not allowed in {st}')
+                        return NotApplied(
+                            CommandNotAllowedInState(
+                                state=_workflow_state_enum(st), subject=subj, detail=f'not allowed in {st}'
+                            )
+                        )
                     case wc.CtxRequestEndAnsRefusedRefusalRunAlreadyEnded(state=st, ended_at=at):
-                        return RunAlreadyEnded(end=_end_kind_from_wf_state(st), ended_at=at, subject=subj, detail='already ended')
+                        return NotApplied(
+                            RunAlreadyEnded(
+                                end=_end_kind_from_wf_state(st), ended_at=at, subject=subj, detail='already ended'
+                            )
+                        )
                     case wc.CtxRequestEndAnsRefusedRefusalCommandOnOwnRun():
-                        return CommandOnOwnRun(subject=subj, detail='command on own run')
+                        return NotApplied(CommandOnOwnRun(subject=subj, detail='command on own run'))
                     case wc.CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention():
-                        return RunDroppedByRetention(subject=subj, detail='request record lost to retention')
+                        return NotApplied(RunDroppedByRetention(subject=subj, detail='request record lost to retention'))
                     case _:
                         assert_never(ref)
             case _:
@@ -1521,7 +1547,9 @@ class DurableContextEngine:
             _handle_unanswered(ans_meta, ans_values, call=CallName.START)
         return wc.decode_ctx_segment_steps_left_answer(ans_meta, ans_values)
 
-    def new_segment(self, workflow: DurableFunction[Any, Any, Any], input_val: object) -> Ok[NewSegment] | NewSegmentWithOpenSteps:
+    def new_segment(
+        self, workflow: DurableFunction[Any, Any, Any], input_val: object
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
         from horsies._context import NewSegment
 
         if workflow.name != self._wf_name:
@@ -1535,16 +1563,15 @@ class DurableContextEngine:
         )
         answered, ans_meta, ans_values = self._core.new_segment(meta, values)
         if not answered:
-            res = _handle_unanswered(
-                ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True
-            )
-            return cast('NewSegmentWithOpenSteps', res)
+            res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
+            if isinstance(res, NewSegmentWithOpenSteps):
+                return Err(res)
+            raise HorsiesDefect('ctx.new_segment', 'the core refused new_segment with a reason that is not a catalog entry')
         ans = wc.decode_ctx_new_segment_answer(ans_meta, ans_values)
         if isinstance(ans, wc.CtxNewSegmentAnsNewSegment):
             tv = ans.target_version if ans.target_version is not None else workflow.version
             return Ok(NewSegment(_carry=ans.carry, _target_version=tv))
         return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
-
 
 def _encode_ctx_declared_limit_send(
     run_limit: RunLimit | KeyedRunLimit | None, input_val: object
@@ -1603,6 +1630,22 @@ def _encode_ctx_declared_limit_sos(
     )
 
 
+def _signal_sent_of(
+    run: WorkflowRunId,
+    delivery: SignalDelivery,
+    buffered: int | None,
+    signal_seq: int,
+    reply_tp: object,
+    sent_meta: Any,
+) -> SignalSent | SignalAwaitingReply[Any]:
+    """The `SignalSent` of a signal, or its `SignalAwaitingReply` when the signal declares a reply type."""
+    retention = decode_ctx_retention(sent_meta.receiver.retention)
+    dedup = sent_meta.dedup_digest
+    if is_never_type(reply_tp):
+        return SignalSent(run, delivery, buffered, signal_seq, 1, dedup, retention=retention)
+    return SignalAwaitingReply[Any](run, delivery, buffered, signal_seq, reply_tp, 1, dedup, retention=retention)
+
+
 def _decode_read_other_refusal(r: str, call: CallName) -> Any:
     subj = _subject(call)
     if r == 'RUN_OF_ANOTHER_DEFINITION':
@@ -1611,6 +1654,7 @@ def _decode_read_other_refusal(r: str, call: CallName) -> Any:
 
 
 def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallName) -> Any:
+    """The reason of a signal that the core refused in a durable body."""
     subj = _subject(call)
     if isinstance(ref, wc.CtxSignalAnsRefusedRefusalAbsent):
         return _decode_absent_reason(ref.reason, call)
@@ -1618,50 +1662,67 @@ def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallNam
     match sig:
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnding():
             return SignalRefusedWorkflowRunEnding(subject=subj, detail='workflow run ending')
-        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded():
-            return SignalRefusedWorkflowRunEnded(run_key=None, subject=subj, detail='workflow run ended')
+        case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(end=end, ended_at=ended_at):
+            return RunAlreadyEnded(end=RunEndKind(end), ended_at=ended_at, subject=subj, detail='workflow run ended')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition():
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=''), subject=subj, detail='another definition')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared():
-            return _make_invalid(call, RefusalCode.SIGNAL_NOT_DECLARED.value, 'payload', 'signal not declared')
+            return _make_invalid(call, InvalidCallCode.INPUT_REFUSED.value, 'payload', 'signal not declared')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalBufferFull(buffer_limit=bl):
             return SignalBufferFull(buffer_limit=bl, subject=subj, detail='signal buffer full')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict(first_sent_at=at):
             return SignalDedupKeyConflict(first_sent_at=at, subject=subj, detail='signal dedup key conflict')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit():
-            return _make_invalid(call, RefusalCode.VALUE_TOO_LARGE.value, 'payload', 'signal payload over limit')
+            return _make_invalid(call, InvalidCallCode.VALUE_TOO_LARGE.value, 'payload', 'signal payload over limit')
         case _:
             assert_never(sig)
 
 
-def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal) -> Any:
+def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow: WorkflowDefinition) -> Any:
+    """`KeyConflict` or `NotSignaledOrStarted` of a `ctx.signal_or_start` that the core refused."""
     subj = _subject(CallName.SIGNAL_OR_START)
     match ref:
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(workflow_run_id=wid):
-            return KeyRunEnding(run=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending')
+            return NotSignaledOrStarted(KeyRunEnding(run=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(workflow_run_id=wid, window_ends_at=at):
+            ended = WorkflowRunId._from_uuid(wid)
             if at is None:
-                return KeyRunEndedKeyKeptForever(ended_run=WorkflowRunId._from_uuid(wid), subject=subj, detail='key kept forever')
-            return KeyRunEndedInsideWindow(ended_run=WorkflowRunId._from_uuid(wid), window_ends_at=at, subject=subj, detail='key ended inside window')
+                return NotSignaledOrStarted(
+                    KeyRunEndedKeyKeptForever(ended_run=ended, subject=subj, detail='key kept forever')
+                )
+            return NotSignaledOrStarted(
+                KeyRunEndedInsideWindow(ended_run=ended, window_ends_at=at, subject=subj, detail='key ended inside window')
+            )
         case wc.CtxSignalOrStartAnsRefusedRefusalSignal(refusal=sig):
             if isinstance(sig, wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusalBufferFull):
-                return SignalBufferFull(buffer_limit=sig.buffer_limit, subject=subj, detail='buffer full')
+                return NotSignaledOrStarted(
+                    SignalBufferFull(buffer_limit=sig.buffer_limit, subject=subj, detail='buffer full')
+                )
             if isinstance(sig, wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusalDedupKeyConflict):
-                return SignalDedupKeyConflict(first_sent_at=sig.first_sent_at, subject=subj, detail='dedup conflict')
+                return NotSignaledOrStarted(
+                    SignalDedupKeyConflict(first_sent_at=sig.first_sent_at, subject=subj, detail='dedup conflict')
+                )
             if isinstance(sig, wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared):
-                return _make_invalid(CallName.SIGNAL_OR_START, RefusalCode.SIGNAL_NOT_DECLARED.value, 'payload', 'signal not declared')
-            return _make_invalid(CallName.SIGNAL_OR_START, RefusalCode.VALUE_TOO_LARGE.value, 'payload', 'signal refused')
+                return NotSignaledOrStarted(
+                    _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'payload', 'signal not declared')
+                )
+            return NotSignaledOrStarted(
+                _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.VALUE_TOO_LARGE.value, 'payload', 'signal refused')
+            )
         case wc.CtxSignalOrStartAnsRefusedRefusalStart(refusal=st):
             if isinstance(st, wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict):
-                return KeyConflict(existing=WorkflowRunId._from_uuid(st.existing_run_id), subject=subj, detail='key conflict')
+                return KeyConflict(workflow.ref(WorkflowRunId._from_uuid(st.existing_run_id)))
             if isinstance(st, wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull):
-                return RunLimitFull(limit='', max_open=0, subject=subj, detail='run limit full')
-            return _make_invalid(CallName.SIGNAL_OR_START, RefusalCode.INPUT_REFUSED.value, 'input', st.cause)
+                return NotSignaledOrStarted(RunLimitFull(limit='', max_open=0, subject=subj, detail='run limit full'))
+            return NotSignaledOrStarted(
+                _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'input', st.cause)
+            )
         case _:
             assert_never(ref)
 
 
-def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, subj: RefusalSubject) -> Any:
+def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, subj: ReasonSubject) -> Any:
+    """The reason of a workflow command that the core refused in a durable body."""
     match ref:
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
             return CommandNotAllowedInState(state=_workflow_state_enum(st), subject=subj, detail=f'not allowed in {st}')
@@ -1676,9 +1737,12 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention():
             return RunDroppedByRetention(subject=subj, detail='request record lost')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun():
-            return VersionMoveOfGraphRun(subject=subj, detail='graph run cannot move version')
+            raise HorsiesDefect(
+                'ctx.move_to_version',
+                'a graph run refused a version move: the typed ref of a graph has no `move_to_version`',
+            )
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(version=v):
-            return _make_invalid(subj.call, RefusalCode.COUNT_OUT_OF_RANGE.value, 'version', f'version {v} not registered')
+            return _make_invalid(subj.call, InvalidCallCode.COUNT_OUT_OF_RANGE.value, 'version', f'version {v} not registered')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit():
             return VersionMoveChangesRunLimit(subject=subj, detail='version move changes run limit')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal(signal=sig):
@@ -1687,8 +1751,40 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
             assert_never(ref)
 
 
+def decode_publish_answer(meta: bytes, values: bytes) -> None:
+    """`ctx.publish` gives no outcome: the core answers nothing (a value over the limit quarantines the run, which the
+    core records)."""
+    _ = wc.decode_ctx_publish_answer(meta, values)
+
+
+def decode_reply_answer(meta: bytes, values: bytes) -> None:
+    """`ctx.reply` gives no outcome. A second reply to one signal is a defect."""
+    ans = wc.decode_ctx_reply_answer(meta, values)
+    if isinstance(ans, wc.CtxReplyAnsAlreadyReplied):
+        raise HorsiesDefect('ctx.reply', 'a second reply to one signal')
+
+
+def encode_durable_end(result: object, ledger: LookedAtLedger) -> dict[str, object]:
+    """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
+    left unlooked at (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`)."""
+    match judge_body_end(result, ledger):
+        case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
+            return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
+        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
+            return {
+                'kind': 'FAILED_OUTCOME_RETURNED',
+                'call': call,
+                'outcome': outcome_type,
+                'reason_code': reason_code,
+            }
+        case BodyEndClean():
+            return encode_durable_return_dict(result)
+
+
 def encode_durable_return_dict(result: object) -> dict[str, object]:
-    """Convert a Python durable body return value (`Ok|Err|EndRunCancelled|NewSegment`) to bridge dict."""
+    """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict.
+
+    """
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
@@ -1702,7 +1798,9 @@ def encode_durable_return_dict(result: object) -> dict[str, object]:
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
     if isinstance(result, EndRunCancelled):
         return {'kind': 'CANCELLED_BY_END_REQUEST', 'command_id': str(result._command_id)}
-    raise TypeError(f'durable body must return Ok, Err, EndRunCancelled, or NewSegment; got {type(result).__name__}')
+    raise HorsiesDefect(
+        'durable body', f'a durable body returns Ok, Err, EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}'
+    )
 
 
 def wrap_async_durable_body(
@@ -1713,14 +1811,17 @@ def wrap_async_durable_body(
 
     async def _runner(core_ctx: _core.CoreDurableContext) -> dict[str, object]:
         ctx = AsyncWorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
             res = await wf._body(ctx, decoded_in)
-            return encode_durable_return_dict(res)
+            return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except Exception as exc:
             return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+        finally:
+            end_ledger(token)
 
     return _runner
 
@@ -1729,17 +1830,20 @@ def wrap_blocking_durable_body(
     wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], dict[str, object]]:
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
-    from horsies._context import WorkflowContext
+    from horsies._blocking import WorkflowContext
 
     def _runner(core_ctx: _core.CoreDurableContext) -> dict[str, object]:
         ctx = WorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
             res = wf._body(ctx, decoded_in)
-            return encode_durable_return_dict(res)
+            return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except Exception as exc:
             return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+        finally:
+            end_ledger(token)
 
     return _runner

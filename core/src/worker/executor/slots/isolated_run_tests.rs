@@ -10,8 +10,8 @@ use super::isolated::ISOLATED_LEFTOVER_BACKSTOP;
 use super::scripted::{
     answer_of, answer_runs, boot, ended, idle_child, isolated_config, isolated_init, ok_envelope,
     queued, read_frame, reported, result_frame, send, serving, shell, start_isolated, started_at,
-    submit_isolated, take, task, ticket, tickets, timeout_ms, until, Shown, TestDir, ANSWER_WAIT,
-    SPAWNER_STOP_WAIT, STATE_WAIT,
+    submit_isolated, take, task, ticket, tickets, timeout_micros, until, Shown, TestDir,
+    ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 use crate::worker::executor::protocol::{
@@ -548,7 +548,7 @@ async fn the_deadline_does_not_apply_after_the_body_returned() {
     let answer = answer_of(submit_isolated(
         &pool,
         &first,
-        IsolatedDeadline::After(timeout_ms(1_000)),
+        IsolatedDeadline::After(timeout_micros(1_000_000)),
     ))
     .await;
 

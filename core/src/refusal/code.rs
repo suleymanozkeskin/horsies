@@ -298,8 +298,6 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     SignalRefusedWorkflowRunEnding,
     /// The code of a domain or recovery class of refusal.
-    SignalRefusedWorkflowRunEnded,
-    /// The code of a domain or recovery class of refusal.
     AttemptLostClaim,
     /// The code of a domain or recovery class of refusal.
     OutputAfterLimit,
@@ -389,6 +387,10 @@ pub enum RefusalCode {
     OutcomeUnknowable,
     /// The code of a domain or recovery class of refusal.
     CallerTransactionFailed,
+    /// The cause of a `CallerTransactionFailed` refusal: the caller's
+    /// transaction was aborted before this call, by an earlier failed call or
+    /// by a failed statement of the caller.
+    TransactionAlreadyAborted,
 }
 
 impl From<TransientCode> for RefusalCode {

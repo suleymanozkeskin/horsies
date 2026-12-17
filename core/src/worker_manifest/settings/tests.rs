@@ -143,7 +143,7 @@ fn the_worker_settings_give_the_profile_of_their_values() {
     let SharedAsync::Children {
         seats,
         recycle,
-        max_drain_time_ms,
+        max_drain_time_micros,
         ..
     } = profile.shared_async
     else {
@@ -157,16 +157,19 @@ fn the_worker_settings_give_the_profile_of_their_values() {
             tasks: LimitTasks(bounded_count(30))
         }
     );
-    assert_eq!(max_drain_time_ms.get(), 15_000);
-    assert_eq!(profile.drain_timeout_ms.get(), 300_000);
+    assert_eq!(max_drain_time_micros.get(), 15_000_000);
+    assert_eq!(profile.drain_timeout_micros.get(), 300_000_000);
     assert!(manifest.selected_profile().is_ok());
 }
 
 #[test]
 fn the_worker_settings_give_the_sections_of_their_values() {
     let manifest = built(&settings()).expect("the settings have a manifest");
-    assert_eq!(manifest.recovery.beat_interval_ms.0.get(), 20_000);
-    assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 300_000);
+    assert_eq!(manifest.recovery.beat_interval_micros.0.get(), 20_000_000);
+    assert_eq!(
+        manifest.recovery.shutdown_wait_limit_micros.0.get(),
+        300_000_000
+    );
     assert_eq!(
         manifest.recovery.wake_up_crash_limit,
         WakeUpCrashLimitChoice::Limit {
@@ -175,8 +178,8 @@ fn the_worker_settings_give_the_sections_of_their_values() {
     );
     assert_eq!(
         manifest.claim.claim_lease,
-        ClaimLease::Milliseconds {
-            ms: Milliseconds(bounded_count(60_000))
+        ClaimLease::Microseconds {
+            micros: Microseconds(bounded_u64(60_000_000))
         }
     );
     assert_eq!(
@@ -205,7 +208,8 @@ fn the_worker_settings_give_the_sections_of_their_values() {
     assert_eq!(
         manifest.child_launch.start_hook,
         ChildStartHookManifest::StartHook {
-            max_duration_ms: ChildStartHookMs::try_from(2_000).expect("a limit above 0")
+            max_duration_micros: ChildStartHookMicros::try_from(2_000_000)
+                .expect("a limit above 0")
         }
     );
 }
@@ -245,16 +249,26 @@ fn a_worker_setting_outside_its_bound_is_refused_with_its_v9_path() {
 }
 
 #[test]
-fn a_length_with_a_part_below_a_millisecond_is_refused() {
+fn a_length_with_a_part_below_a_microsecond_is_refused() {
     let mut worker = settings();
-    worker.beat_interval = Duration::from_micros(20_000_500);
+    worker.beat_interval = Duration::from_nanos(20_000_000_500);
     assert_eq!(
-        built(&worker).expect_err("no part below a millisecond"),
+        built(&worker).expect_err("no part below a microsecond"),
         WorkerSettingRefused {
             field: WorkerSettingField::BeatInterval,
-            cause: WorkerSettingCause::NotWholeMilliseconds,
+            cause: WorkerSettingCause::NotWholeMicroseconds,
         }
     );
+}
+
+/// A length with a part below one millisecond is a valid length: the
+/// manifest keeps every microsecond.
+#[test]
+fn a_length_with_a_part_below_a_millisecond_keeps_its_microseconds() {
+    let mut worker = settings();
+    worker.beat_interval = Duration::from_micros(20_000_500);
+    let manifest = built(&worker).expect("a part below a millisecond is valid");
+    assert_eq!(manifest.recovery.beat_interval_micros.0.get(), 20_000_500);
 }
 
 #[test]
@@ -350,8 +364,14 @@ fn the_shutdown_wait_limit_is_the_drain_time_that_a_stop_waits() {
         ..settings()
     };
     let manifest = built(&worker).expect("the settings have a manifest");
-    assert_eq!(manifest.profiles["batch"].drain_timeout_ms.get(), 45_000);
-    assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 45_000);
+    assert_eq!(
+        manifest.profiles["batch"].drain_timeout_micros.get(),
+        45_000_000
+    );
+    assert_eq!(
+        manifest.recovery.shutdown_wait_limit_micros.0.get(),
+        45_000_000
+    );
 }
 
 #[test]
@@ -377,10 +397,10 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
         cluster: &cluster(),
     })
     .expect("sub-second database durations build a worker manifest");
-    assert_eq!(manifest.database.pool_timeout_ms.get(), 500);
+    assert_eq!(manifest.database.pool_timeout_micros.get(), 500_000);
     assert_eq!(
         manifest.database.pool_recycle,
-        crate::manifest::PoolRecycle::after_millis(1_500)
+        crate::manifest::PoolRecycle::after_micros(1_500_000)
     );
     let selected = manifest.selected_profile().expect("profile selects");
     let broker_config = manifest.app_broker_config(&selected);
@@ -390,6 +410,6 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
     );
     assert_eq!(
         broker_config.pool_recycle,
-        crate::manifest::PoolRecycle::after_millis(1_500)
+        crate::manifest::PoolRecycle::after_micros(1_500_000)
     );
 }

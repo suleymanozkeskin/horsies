@@ -1045,6 +1045,42 @@ fn graph_static_checks_catch_duplicate_node_quorum_sink_and_panic() {
     );
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct Unencodable;
+
+impl Serialize for Unencodable {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("this value cannot encode"))
+    }
+}
+
+struct UnencodableGraph;
+impl Graph for UnencodableGraph {
+    const NAME: &'static str = "unencodable_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = Unencodable;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, Unencodable).queue(Q_DEFAULT).retention(Retention::days(7))
+    }
+    fn build(_g: &mut GraphBuilder, _input: Unencodable) -> GraphEnd<()> {
+        unreachable!("not run in a check")
+    }
+}
+
+#[test]
+fn check_reports_a_check_input_that_does_not_encode_with_its_own_code_and_subject() {
+    let err = horsies::check(&Definitions::new().task::<HighQueueTask>().graph::<UnencodableGraph>())
+        .expect_err("a check input that does not encode must fail check");
+    let listed: Vec<(CheckProblemCode, &str)> = err.problems.iter().map(|p| (p.code, p.subject.text.as_str())).collect();
+    assert!(
+        listed.iter().any(|(code, subject)| *code == CheckProblemCode::GraphCheckInputDoesNotEncode
+            && *subject == "workflow unencodable_graph version 1 check input 0"),
+        "{listed:?}"
+    );
+}
+
 #[test]
 fn run_limit_per_key_drops_closure_without_leaking() {
     let drops = Arc::new(AtomicUsize::new(0));

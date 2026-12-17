@@ -51,7 +51,7 @@ use crate::worker::executor::placement::{
 };
 use crate::worker::executor::protocol::{
     AsyncSeats, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram,
-    DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMs,
+    DatabaseStepConnections, ExecutorThreads, InitFrame, IsolatedChild, MaxDrainTimeMicros,
     NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
     StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
 };
@@ -357,7 +357,7 @@ fn shared_async_kind(profile: &WorkerProfile) -> Option<ChildKind> {
             ExecutorThreads::new,
             "shared async executor threads",
         ),
-        max_drain_time: drain_time_of(children.max_drain_time_ms),
+        max_drain_time: drain_time_of(children.max_drain_time_micros),
         database_step_connections: protocol_count(
             children.database_step_connections.get(),
             DatabaseStepConnections::new,
@@ -380,7 +380,7 @@ fn shared_thread_kind(profile: &WorkerProfile) -> Option<ChildKind> {
         ),
         pool: child_pool(children.resolved_pool()),
         recycle_above: memory_limit(children.recycle.above),
-        max_drain_time: drain_time_of(children.max_drain_time_ms),
+        max_drain_time: drain_time_of(children.max_drain_time_micros),
         database_step_connections: protocol_count(
             children.database_step_connections.get(),
             DatabaseStepConnections::new,
@@ -391,11 +391,11 @@ fn shared_thread_kind(profile: &WorkerProfile) -> Option<ChildKind> {
 
 /// The drain time of a shared group of the profile, in the frame's type:
 /// both hold every value from 1 ms up. Pure.
-fn drain_time_of(max_drain_time_ms: NonZeroU64) -> MaxDrainTimeMs {
-    match MaxDrainTimeMs::new(max_drain_time_ms.get()) {
+fn drain_time_of(max_drain_time_micros: NonZeroU64) -> MaxDrainTimeMicros {
+    match MaxDrainTimeMicros::new(max_drain_time_micros.get()) {
         Some(drain) => drain,
         None => panic!(
-            "the profile's max_drain_time_ms {max_drain_time_ms} is outside the frame's bounds"
+            "the profile's max_drain_time_micros {max_drain_time_micros} is outside the frame's bounds"
         ),
     }
 }

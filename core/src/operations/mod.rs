@@ -28,6 +28,7 @@ pub mod ops;
 pub(crate) mod prepare;
 pub mod reads;
 pub mod refusal_sets;
+pub(crate) mod repair;
 pub mod repeat;
 pub mod sends;
 pub mod site;
@@ -46,8 +47,8 @@ pub use operation::{
 pub use crate::core::lifecycle::attempt::{AttemptFence, AttemptFenceError};
 pub use crate::workflow_engine::quarantine::WakeUpFence;
 pub use site::{
-    CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallRecord, LostCallText,
-    LostCallTextRefused, LostReplyRepair, QueuedAttempt, StatementAccess,
+    CallCopy, CallMode, CallOrigin, CallSite, InlineStepFence, LostCallKeying, LostCallRecord,
+    LostCallText, LostCallTextRefused, LostReplyRepair, QueuedAttempt, StatementAccess,
 };
 
 #[cfg(test)]

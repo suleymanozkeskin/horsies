@@ -373,7 +373,7 @@ pub fn run_cancel_signal() -> Result<RunCancelSignal, RunSignalRefused> {
 /// Why the cancel of a run was requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CancelCause {
-    /// The deadline of the run (`timeout_ms`): a `SHARED_ASYNC` run, whose
+    /// The deadline of the run (`timeout_micros`): a `SHARED_ASYNC` run, whose
     /// end is then `TASK_TIMEOUT`, or a `SHARED_THREAD` run, whose thread
     /// runs on.
     Deadline,
@@ -383,7 +383,7 @@ pub enum CancelCause {
     /// The claim of the run is lost: recovery or another claim took the
     /// task while the run held it. What the body returns is dropped, and
     /// the writes of the run are refused. An `ISOLATED` run is killed after
-    /// its `cancel_grace_ms` when it declares one, else at once.
+    /// its `cancel_grace_micros` when it declares one, else at once.
     ClaimLost,
     /// The wake-up reached its `wake_up_time_limit`.
     WakeUpTimeLimit,

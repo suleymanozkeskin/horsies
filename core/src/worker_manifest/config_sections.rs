@@ -6,15 +6,15 @@
 //! metrics endpoint and the child launch stay with each client.
 //!
 //! A few config values have a tighter bound in the manifest (a count that
-//! the claim function takes as a Postgres `integer`, a duration that the
-//! core holds in a `u32`). Such a value is refused with its field
+//! the claim function takes as a Postgres `integer`, a length with a shorter
+//! range than the config holds). Such a value is refused with its field
 //! ([`ConfigField`]) and the bound of its manifest field, never the value
 //! ([`ManifestBoundRefused`]). Each client renders the field in the path
 //! form of its own config.
 
 use std::collections::BTreeMap;
 
-use crate::core::config::bounded::BoundedU32;
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::worker_profile::{
     checked_worker_profiles, input, ChildPreload, DrainTimeout, ExecutorThreadsSetting,
     IsolatedSetting, MemoryLimitSetting, PoolSizeSetting, SharedAsyncSetting, SharedPool,
@@ -27,8 +27,8 @@ use crate::core::config::{
 use crate::core::history::periods::RetentionDays;
 use crate::worker_manifest as wire;
 
-/// Nanoseconds in a millisecond.
-const NANOS_PER_MILLI: u128 = 1_000_000;
+/// Nanoseconds in a microsecond.
+const NANOS_PER_MICRO: u128 = 1_000;
 
 /// The smallest payload threshold, in bytes ([`wire::PayloadBytes`]).
 const MIN_PAYLOAD_BYTES: u64 = 1;
@@ -74,8 +74,8 @@ pub enum RefusedValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigField {
     PrefetchBuffer,
-    ClaimLeaseMs,
-    MaxClaimRenewAgeMs,
+    ClaimLeaseMicros,
+    MaxClaimRenewAgeMicros,
     ClusterWideCap,
     /// A field of the custom queue at `position` of `custom_queues`, from 0.
     CustomQueue {
@@ -105,17 +105,17 @@ pub enum CustomQueueField {
 /// A field of the recovery section (`RecoveryConfig`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryField {
-    BeatIntervalMs,
-    SelfStopAfterMs,
-    LivenessMarginMs,
-    ClaimLeaseMs,
-    ShutdownWaitLimitMs,
+    BeatIntervalMicros,
+    SelfStopAfterMicros,
+    LivenessMarginMicros,
+    ClaimLeaseMicros,
+    ShutdownWaitLimitMicros,
     WakeUpCrashLimit,
-    WakeUpTimeLimitMs,
-    WakeUpTimeSliceMs,
-    WakeUpLingerMs,
-    CheckIntervalMs,
-    WorkerStateSnapshotIntervalMs,
+    WakeUpTimeLimitMicros,
+    WakeUpTimeSliceMicros,
+    WakeUpLingerMicros,
+    CheckIntervalMicros,
+    WorkerStateSnapshotIntervalMicros,
 }
 
 /// A field of the retention section (`RetentionConfig`).
@@ -162,8 +162,10 @@ impl ConfigField {
     pub fn segments(&self) -> Vec<FieldSegment<'_>> {
         match self {
             Self::PrefetchBuffer => vec![FieldSegment::Member("prefetch_buffer")],
-            Self::ClaimLeaseMs => vec![FieldSegment::Member("claim_lease_ms")],
-            Self::MaxClaimRenewAgeMs => vec![FieldSegment::Member("max_claim_renew_age_ms")],
+            Self::ClaimLeaseMicros => vec![FieldSegment::Member("claim_lease_micros")],
+            Self::MaxClaimRenewAgeMicros => {
+                vec![FieldSegment::Member("max_claim_renew_age_micros")]
+            }
             Self::ClusterWideCap => vec![FieldSegment::Member("cluster_wide_cap")],
             Self::CustomQueue { position, field } => vec![
                 FieldSegment::Member("custom_queues"),
@@ -203,17 +205,17 @@ impl CustomQueueField {
 impl RecoveryField {
     const fn config_name(self) -> &'static str {
         match self {
-            Self::BeatIntervalMs => "beat_interval_ms",
-            Self::SelfStopAfterMs => "self_stop_after_ms",
-            Self::LivenessMarginMs => "liveness_margin_ms",
-            Self::ClaimLeaseMs => "claim_lease_ms",
-            Self::ShutdownWaitLimitMs => "shutdown_wait_limit_ms",
+            Self::BeatIntervalMicros => "beat_interval_micros",
+            Self::SelfStopAfterMicros => "self_stop_after_micros",
+            Self::LivenessMarginMicros => "liveness_margin_micros",
+            Self::ClaimLeaseMicros => "claim_lease_micros",
+            Self::ShutdownWaitLimitMicros => "shutdown_wait_limit_micros",
             Self::WakeUpCrashLimit => "wake_up_crash_limit",
-            Self::WakeUpTimeLimitMs => "wake_up_time_limit_ms",
-            Self::WakeUpTimeSliceMs => "wake_up_time_slice_ms",
-            Self::WakeUpLingerMs => "wake_up_linger_ms",
-            Self::CheckIntervalMs => "check_interval_ms",
-            Self::WorkerStateSnapshotIntervalMs => "worker_state_snapshot_interval_ms",
+            Self::WakeUpTimeLimitMicros => "wake_up_time_limit_micros",
+            Self::WakeUpTimeSliceMicros => "wake_up_time_slice_micros",
+            Self::WakeUpLingerMicros => "wake_up_linger_micros",
+            Self::CheckIntervalMicros => "check_interval_micros",
+            Self::WorkerStateSnapshotIntervalMicros => "worker_state_snapshot_interval_micros",
         }
     }
 }
@@ -267,7 +269,7 @@ impl PayloadField {
 ///
 /// Errors: [`ManifestBoundRefused`] for the first value outside its
 /// manifest bound, in this order: the claim values (`prefetch_buffer`,
-/// `claim_lease_ms`, `max_claim_renew_age_ms`, `cluster_wide_cap`, each
+/// `claim_lease_micros`, `max_claim_renew_age_micros`, `cluster_wide_cap`, each
 /// custom queue in config order), then the recovery, retention (each mapped
 /// queue in name order) and payload sections, then the profiles (in name
 /// order, then in field order).
@@ -334,8 +336,8 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
                 name: profile.clone(),
                 field: input::DRAIN_TIMEOUT_FIELD.to_owned(),
             },
-            wire::MIN_DRAIN_TIMEOUT_MS,
-            wire::MAX_DRAIN_TIMEOUT_MS,
+            wire::MIN_DRAIN_TIMEOUT_MICROS,
+            wire::MAX_DRAIN_TIMEOUT_MICROS,
         ),
         input::ProfileValueRefused::MaxDrainTimeZero { profile, field } => refused(
             ConfigField::WorkerProfile {
@@ -343,7 +345,7 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
                 field: field.clone(),
             },
             1,
-            wire::MAX_DRAIN_TIME_MS,
+            wire::MAX_DRAIN_TIME_MICROS,
         ),
         input::ProfileValueRefused::MaxDrainTimeMissing { profile, field } => {
             ManifestBoundRefused {
@@ -352,7 +354,7 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
                     field: field.clone(),
                 },
                 min: 1,
-                max: wire::MAX_DRAIN_TIME_MS,
+                max: wire::MAX_DRAIN_TIME_MICROS,
                 refused: RefusedValue::Missing,
             }
         }
@@ -373,7 +375,7 @@ fn profile_manifest(profile: &WorkerProfile) -> wire::WorkerProfileManifest {
             per_queue_per_pass: task_limit(profile.claim.per_queue_per_pass),
             claimed_per_worker: task_limit(profile.claim.claimed_per_worker),
         },
-        drain_timeout_ms: drain_timeout_ms(profile.drain_timeout),
+        drain_timeout_micros: drain_timeout_micros(profile.drain_timeout),
         preload: preload(profile.preload),
         parent_cpu: profile.parent_cpu,
     }
@@ -414,7 +416,7 @@ fn shared_async_manifest(setting: &SharedAsyncSetting) -> wire::SharedAsync {
                     wire::DefaultExecutor::FromSeats
                 }
             },
-            max_drain_time_ms: wire::MaxDrainTimeMs(children.max_drain_time_ms),
+            max_drain_time_micros: wire::MaxDrainTimeMicros(children.max_drain_time_micros),
             database_step_connections: wire::DatabaseStepConnections(
                 children.database_step_connections,
             ),
@@ -430,7 +432,7 @@ fn shared_thread_manifest(setting: &SharedThreadSetting) -> wire::SharedThread {
             seats: wire::SharedThreadSeatCount(children.seats),
             recycle: shared_recycle(&children.recycle),
             pool: shared_pool(&children.pool),
-            max_drain_time_ms: wire::MaxDrainTimeMs(children.max_drain_time_ms),
+            max_drain_time_micros: wire::MaxDrainTimeMicros(children.max_drain_time_micros),
             database_step_connections: wire::DatabaseStepConnections(
                 children.database_step_connections,
             ),
@@ -489,15 +491,15 @@ fn preload(preload: ChildPreload) -> wire::Preload {
     }
 }
 
-/// `drain_timeout` in whole milliseconds, rounded up, so the worker never
-/// waits less than the profile asks (Python `drain_timeout_ms`). A
+/// `drain_timeout` in whole microseconds, rounded up, so the worker never
+/// waits less than the profile asks (Python `drain_timeout_micros`). A
 /// `DrainTimeout` is above 0 and at most 24 hours, so the count is inside
 /// the manifest bound; another count is a defect.
-fn drain_timeout_ms(drain_timeout: DrainTimeout) -> wire::DrainTimeoutMs {
-    let milliseconds = drain_timeout.get().as_nanos().div_ceil(NANOS_PER_MILLI);
-    u64::try_from(milliseconds)
-        .map_err(|_| "more milliseconds than a u64 holds".to_owned())
-        .and_then(wire::DrainTimeoutMs::try_from)
+fn drain_timeout_micros(drain_timeout: DrainTimeout) -> wire::DrainTimeoutMicros {
+    let micros = drain_timeout.get().as_nanos().div_ceil(NANOS_PER_MICRO);
+    u64::try_from(micros)
+        .map_err(|_| "more microseconds than a u64 holds".to_owned())
+        .and_then(wire::DrainTimeoutMicros::try_from)
         .unwrap_or_else(|refused| {
             unreachable!(
                 "a drain timeout above 0 and at most 24 hours fits the manifest: {refused}"
@@ -511,15 +513,15 @@ fn claim_manifest(config: &AppConfig) -> Result<wire::WorkerClaimManifest, Manif
         config.prefetch_buffer,
         ConfigField::PrefetchBuffer,
     )?);
-    let claim_lease = match config.claim_lease_ms {
+    let claim_lease = match config.claim_lease_micros {
         None => wire::ClaimLease::WorkerDefault,
-        Some(milliseconds) => wire::ClaimLease::Milliseconds {
-            ms: wire::Milliseconds(bounded(milliseconds, ConfigField::ClaimLeaseMs)?),
+        Some(micros) => wire::ClaimLease::Microseconds {
+            micros: wire::Microseconds(bounded_micros(micros, ConfigField::ClaimLeaseMicros)?),
         },
     };
-    let max_claim_renew_age_ms = wire::Milliseconds(bounded(
-        config.max_claim_renew_age_ms,
-        ConfigField::MaxClaimRenewAgeMs,
+    let max_claim_renew_age_micros = wire::Microseconds(bounded_micros(
+        config.max_claim_renew_age_micros,
+        ConfigField::MaxClaimRenewAgeMicros,
     )?);
     // The manifest keeps its own tags (`TASKS`, `NO_LIMIT`) for the two
     // config states.
@@ -534,7 +536,7 @@ fn claim_manifest(config: &AppConfig) -> Result<wire::WorkerClaimManifest, Manif
         queues,
         prefetch_buffer,
         claim_lease,
-        max_claim_renew_age_ms,
+        max_claim_renew_age_micros,
         cluster_wide_cap,
     })
 }
@@ -594,46 +596,46 @@ fn recovery_manifest(
         },
     };
     Ok(wire::RecoveryManifest {
-        beat_interval_ms: wire::BeatIntervalMs(bounded_wide(
-            config.beat_interval_ms,
-            field(RecoveryField::BeatIntervalMs),
+        beat_interval_micros: wire::BeatIntervalMicros(bounded_micros(
+            config.beat_interval_micros,
+            field(RecoveryField::BeatIntervalMicros),
         )?),
-        self_stop_after_ms: wire::SelfStopAfterMs(bounded_wide(
-            config.self_stop_after_ms,
-            field(RecoveryField::SelfStopAfterMs),
+        self_stop_after_micros: wire::SelfStopAfterMicros(bounded_micros(
+            config.self_stop_after_micros,
+            field(RecoveryField::SelfStopAfterMicros),
         )?),
-        liveness_margin_ms: wire::LivenessMarginMs(bounded_wide(
-            config.liveness_margin_ms,
-            field(RecoveryField::LivenessMarginMs),
+        liveness_margin_micros: wire::LivenessMarginMicros(bounded_micros(
+            config.liveness_margin_micros,
+            field(RecoveryField::LivenessMarginMicros),
         )?),
-        claim_lease_ms: wire::ClaimLeaseMs(bounded_wide(
-            config.claim_lease_ms,
-            field(RecoveryField::ClaimLeaseMs),
+        claim_lease_micros: wire::ClaimLeaseMicros(bounded_micros(
+            config.claim_lease_micros,
+            field(RecoveryField::ClaimLeaseMicros),
         )?),
-        shutdown_wait_limit_ms: wire::ShutdownWaitLimitMs(bounded_wide(
-            config.shutdown_wait_limit_ms,
-            field(RecoveryField::ShutdownWaitLimitMs),
+        shutdown_wait_limit_micros: wire::ShutdownWaitLimitMicros(bounded_micros(
+            config.shutdown_wait_limit_micros,
+            field(RecoveryField::ShutdownWaitLimitMicros),
         )?),
         wake_up_crash_limit,
-        wake_up_time_limit_ms: wire::WakeUpTimeLimitMs(bounded_wide(
-            config.wake_up_time_limit_ms,
-            field(RecoveryField::WakeUpTimeLimitMs),
+        wake_up_time_limit_micros: wire::WakeUpTimeLimitMicros(bounded_micros(
+            config.wake_up_time_limit_micros,
+            field(RecoveryField::WakeUpTimeLimitMicros),
         )?),
-        wake_up_time_slice_ms: wire::WakeUpTimeSliceMs(bounded_wide(
-            config.wake_up_time_slice_ms,
-            field(RecoveryField::WakeUpTimeSliceMs),
+        wake_up_time_slice_micros: wire::WakeUpTimeSliceMicros(bounded_micros(
+            config.wake_up_time_slice_micros,
+            field(RecoveryField::WakeUpTimeSliceMicros),
         )?),
-        wake_up_linger_ms: wire::WakeUpLingerMs(bounded_wide(
-            config.wake_up_linger_ms,
-            field(RecoveryField::WakeUpLingerMs),
+        wake_up_linger_micros: wire::WakeUpLingerMicros(bounded_micros(
+            config.wake_up_linger_micros,
+            field(RecoveryField::WakeUpLingerMicros),
         )?),
-        check_interval_ms: wire::CheckIntervalMs(bounded_wide(
-            config.check_interval_ms,
-            field(RecoveryField::CheckIntervalMs),
+        check_interval_micros: wire::CheckIntervalMicros(bounded_micros(
+            config.check_interval_micros,
+            field(RecoveryField::CheckIntervalMicros),
         )?),
-        worker_state_snapshot_interval_ms: wire::SnapshotIntervalMs(bounded_wide(
-            config.worker_state_snapshot_interval_ms,
-            field(RecoveryField::WorkerStateSnapshotIntervalMs),
+        worker_state_snapshot_interval_micros: wire::SnapshotIntervalMicros(bounded_micros(
+            config.worker_state_snapshot_interval_micros,
+            field(RecoveryField::WorkerStateSnapshotIntervalMicros),
         )?),
     })
 }
@@ -758,6 +760,15 @@ fn bounded<const MIN: u32, const MAX: u32>(
     field: ConfigField,
 ) -> Result<BoundedU32<MIN, MAX>, ManifestBoundRefused> {
     within(Some(value), field)
+}
+
+/// `value`, a length of the config in microseconds, as a bounded length of
+/// its manifest field.
+fn bounded_micros<const MIN: u64, const MAX: u64>(
+    value: u64,
+    field: ConfigField,
+) -> Result<BoundedU64<MIN, MAX>, ManifestBoundRefused> {
+    BoundedU64::try_from(value).map_err(|_out_of_bounds| refused(field, MIN, MAX))
 }
 
 /// `value`, a `u64` of the config, as a bounded count of its manifest field.

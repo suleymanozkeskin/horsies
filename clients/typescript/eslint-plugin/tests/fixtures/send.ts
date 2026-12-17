@@ -4,8 +4,8 @@
 import {
   defineTask,
   Duration,
-  Execution,
   h,
+  ignore,
   Queue,
   Retention,
   Retry,
@@ -17,9 +17,11 @@ const queue = Queue("default", { priority: 50 });
 
 const report = defineTask({
   name: "report",
-  signature: { input: h.object({ n: h.int() }), output: h.int() },
-  execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+  input: h.object({ n: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
   timeout: Duration.seconds(30),
+  queue,
   retry: Retry.none(),
   retention: Retention.days(7),
 });
@@ -29,15 +31,17 @@ export async function sendReports(app: Horsies): Promise<number> {
 
   app.send(report, { n: 2 }); // expect: horsies/no-dropped-result droppedPromisedResult
 
-  void (await app.send(report, { n: 3 }));
+  void (await app.send(report, { n: 3 })); // expect: horsies/no-dropped-result voidedResult
+
+  ignore(await app.send(report, { n: 5 }));
 
   const sent = await app.send(report, { n: 4 });
 
-  if (!sent.ok) {
+  if (sent.kind !== "SENT") {
     return 0;
   }
 
-  return readCount(app, sent.value.run);
+  return readCount(app, sent.run);
 }
 
 async function readCount(app: Horsies, run: TaskRunRef<{ readonly n: number }, number, never>): Promise<number> {
@@ -45,5 +49,5 @@ async function readCount(app: Horsies, run: TaskRunRef<{ readonly n: number }, n
 
   const outcome = await app.wait(run, { maxWait: Duration.seconds(5) });
 
-  return outcome.ok ? 1 : 0;
+  return outcome.kind === "COMPLETED" ? 1 : 0;
 }

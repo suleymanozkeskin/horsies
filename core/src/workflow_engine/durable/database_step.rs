@@ -42,6 +42,7 @@
 )]
 
 use crate::client::IdClock;
+use crate::core::length::millis_rounded_up;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::future::Future;
 use std::pin::Pin;
@@ -1028,15 +1029,24 @@ fn budget_of(call: &DatabaseStepCall<'_>) -> Option<StepBudget> {
 /// The budget within `step_timeout` and `wake_up_left`, capped at the
 /// largest `statement_timeout` (`i32::MAX` ms). Pure.
 fn budget_within(step_timeout: Option<Duration>, wake_up_left: Duration) -> Option<StepBudget> {
-    let millis = |duration: Duration| -> u64 {
-        u64::try_from(duration.as_millis())
-            .unwrap_or(u64::MAX)
-            .min(STATEMENT_TIMEOUT_MAXIMUM_MS)
+    // The step timeout is a length that a statement must not end before:
+    // whole milliseconds rounded UP. The time that the wake-up has left is a
+    // limit that the statement must not run past: whole milliseconds rounded
+    // DOWN. The cap is the real PostgreSQL maximum.
+    let capped = |millis: u64| millis.min(STATEMENT_TIMEOUT_MAXIMUM_MS);
+    let step_millis = |timeout: Duration| -> u64 {
+        match u64::try_from(timeout.as_micros()) {
+            Ok(micros) => capped(millis_rounded_up(micros)),
+            Err(_over_u64) => STATEMENT_TIMEOUT_MAXIMUM_MS,
+        }
     };
-    let wake_up_ms = millis(wake_up_left);
+    let wake_up_ms = match u64::try_from(wake_up_left.as_millis()) {
+        Ok(millis) => capped(millis),
+        Err(_over_u64) => STATEMENT_TIMEOUT_MAXIMUM_MS,
+    };
     let budget = match step_timeout {
-        Some(timeout) if millis(timeout) <= wake_up_ms => StepBudget {
-            millis: millis(timeout),
+        Some(timeout) if step_millis(timeout) <= wake_up_ms => StepBudget {
+            millis: step_millis(timeout),
             bound: StepBound::StepTimeout,
         },
         Some(_) | None => StepBudget {
@@ -2443,6 +2453,23 @@ mod pure_tests {
             })
         );
         assert_eq!(budget_within(None, Duration::from_micros(900)), None);
+        // A step timeout with a part below one millisecond rounds UP, so the
+        // statement never ends before the length; a wake-up with a part
+        // below one millisecond left rounds DOWN, so it never runs past it.
+        assert_eq!(
+            budget_within(Some(Duration::from_micros(1_500)), wake_up_left),
+            Some(StepBudget {
+                millis: 2,
+                bound: StepBound::StepTimeout
+            })
+        );
+        assert_eq!(
+            budget_within(None, Duration::from_micros(2_900)),
+            Some(StepBudget {
+                millis: 2,
+                bound: StepBound::WakeUpLimit
+            })
+        );
         assert_eq!(budget_within(Some(Duration::ZERO), wake_up_left), None);
     }
     fn driver_failure(sqlstate: SqlStateOf) -> CallerTxError {

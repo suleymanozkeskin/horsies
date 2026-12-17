@@ -1,4 +1,4 @@
-"""Pin tests for frozen v9 public surface, catalog enums, defaults, stub surface, and packaging."""
+"""Pin tests for frozen v10 public surface, catalog enums, defaults, stub surface, and packaging."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ from horsies.core import refusals as refusal_mod
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_V9_STUB_DIR = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/python/horsies'
+_V10_STUB_DIR = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/python/horsies'
 )
 
 
-def _extract_v9_exported_names() -> set[str]:
+def _extract_v10_exported_names() -> set[str]:
     names: set[str] = set()
-    for pyi in sorted(_V9_STUB_DIR.glob('*.pyi')):
+    for pyi in sorted(_V10_STUB_DIR.glob('*.pyi')):
         tree = ast.parse(pyi.read_text(encoding='utf-8'))
         for node in tree.body:
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -63,12 +63,32 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 
 _CATALOG_ENUMS = _catalog_enum_classes()
 
+_IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
+    # WAITS FOR the core package that names `create` and `check` as calls of a refusal.
+    'CallName': {'CREATE', 'CHECK'},
+    # WAITS FOR a later core package that adds these three codes (the client produces them: `client_only_problems`).
+    'CheckProblemCode': {
+        'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
+        'DECLARED_ERROR_IS_FINAL',
+        'OUTCOME_DISCARDED_WITHOUT_IGNORE',
+    },
+}
+"""Names that the v10 public enum has and the generated core catalog has not yet. The test fails when a core package adds one."""
+_IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
+    # Codes of the Rust client (a panic strategy): the Python surface has no such mistake.
+    'CheckProblemCode': {
+        'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
+        'PANIC_STRATEGY_IS_ABORT',
+    },
+}
+"""Names that the generated core catalog has and the v10 public enum has not. The test fails when a core package removes one."""
 
-def test_v9_public_surface_exact_match() -> None:
-    """Every frozen v9 name is exported by `horsies`, with zero missing and zero extra names."""
+
+def test_v10_public_surface_exact_match() -> None:
+    """Every public name of the v10 stubs is exported by `horsies`, with zero missing and zero extra names."""
     assert horsies.__version__ == '0.9.0'
-    expected = _extract_v9_exported_names()
-    assert len(expected) == 373
+    expected = _extract_v10_exported_names()
+    assert len(expected) > 800
     actual = set(horsies.__all__) - {'__version__'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
     assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'
@@ -106,7 +126,12 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
             # core uses ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL while v9 uses REFUSED_BY_RUN_LIMIT.
             assert 'REFUSED_BY_RUN_LIMIT' in pub_cls.__members__
         else:
-            assert pub_cls is enum_cls
+            # The public enum of the v10 client is its own class; the catalog enum is the internal form of the wire.
+            public = {m.name: m.value for m in pub_cls}
+            wire = {m.name: m.value for m in enum_cls}
+            assert {k: v for k, v in public.items() if k in wire} == {k: v for k, v in wire.items() if k in public}
+            assert set(public) - set(wire) == _IN_V10_NOT_IN_CORE.get(enum_cls.__name__, set())
+            assert set(wire) - set(public) == _IN_CORE_NOT_IN_V10.get(enum_cls.__name__, set())
 
 
 def test_core_stub_names_match_built_extension() -> None:
@@ -195,7 +220,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_STUCK in horsies.PROCESS_LOSS_CODES
-    assert len(list(horsies.CallName)) == 62
+    assert len(list(horsies.CallName)) == 64
     assert len(horsies.SUPPORTED_EXECUTION_KINDS) == 3
     assert horsies.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 
@@ -284,3 +309,13 @@ def test_session_database_fixture_url_and_prefix_guards(
         url, prefix = _admin_url_and_prefix()
         assert url == env_url
         assert prefix == expected_prefix
+
+
+def test_signal_refusal_alias_names_resolve() -> None:
+    """Every member of the signal target alias in `_outcomes` is bound; an unbound name raises `NameError`, and an ended
+    run is answered by `RunAlreadyEnded`."""
+    import horsies._outcomes as outcomes_module
+
+    members = outcomes_module._SignalTarget.__value__  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+    assert 'RunAlreadyEnded' in repr(members.__args__)  # pyright: ignore[reportUnknownMemberType]
+    assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'

@@ -48,7 +48,7 @@
 //!   row moved.
 //! - A stop for a lost claim routed to the run sends `cancel_run` with the
 //!   cause `claim_lost`, then kills the child after the task's
-//!   `cancel_grace_ms` when it declares one, else at once
+//!   `cancel_grace_micros` when it declares one, else at once
 //!   ([`IsolatedClaimLostStop`]); the deadline stays a bound. The end is
 //!   `ClaimLost`, and nothing is written. A result that the child sent before
 //!   it read the stop is the end, as without a stop; its write finds the row
@@ -88,10 +88,10 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
-    AttemptOccupant, CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame,
-    ChildFrame, EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork, ParentFrame, ProcessId,
-    ResultFrame, RssReading, RunCancelledFrame, RunFrame, TaskTimeoutMs, ISOLATED_LEFTOVER_GRACE,
-    STUCK_REPORT_DELAY,
+    AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledLoop,
+    ChildAfterFrame, ChildFrame, EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork,
+    ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
+    TaskTimeoutMicros, ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask,
@@ -338,7 +338,7 @@ fn grace_end_of(
     cancel_stop: IsolatedCancelStop,
     sent_at: Instant,
 ) -> Option<Instant> {
-    let after = |grace: CancelGraceMs| sent_at + Duration::from_millis(grace.get());
+    let after = |grace: CancelGraceMicros| sent_at + Duration::from_micros(grace.get());
     match cause {
         StopCause::OperatorCancel
         | StopCause::WorkflowEnding
@@ -1082,10 +1082,10 @@ async fn first_answer_of_sent_run(
     shared: &PoolShared,
     channel: &mut ChildChannel,
     task_id: uuid::Uuid,
-    timeout: Option<TaskTimeoutMs>,
+    timeout: Option<TaskTimeoutMicros>,
     watch: CancelWatch<'_>,
 ) -> SentRunWait {
-    let until = timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout.get()));
+    let until = timeout.map(|timeout| Instant::now() + Duration::from_micros(timeout.get()));
     let mut clock = RunClock::Deadline { until };
     let mut draining_notified = false;
     loop {
@@ -1167,7 +1167,7 @@ async fn end_at_send_failure(
 struct SentRun {
     task_id: uuid::Uuid,
     log: AttemptLog,
-    timeout: Option<TaskTimeoutMs>,
+    timeout: Option<TaskTimeoutMicros>,
 }
 
 /// Answers the sent run `run` by its first answer `first`, with the hold of
@@ -1271,7 +1271,7 @@ async fn frame_of_work(work: AttemptWork, worker_id: i32) -> Option<RunFrame> {
 
 /// The end of a task whose deadline passed. Only a task with a deadline
 /// can expire, so `timeout` is set; without one the wait has no bound.
-fn timeout_end(timeout: Option<TaskTimeoutMs>) -> AttemptEnd {
+fn timeout_end(timeout: Option<TaskTimeoutMicros>) -> AttemptEnd {
     match timeout {
         Some(timeout) => AttemptEnd::TimedOut {
             timeout,

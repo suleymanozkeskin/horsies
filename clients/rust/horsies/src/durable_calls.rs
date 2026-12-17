@@ -14,7 +14,7 @@ use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
     ChildAtParentEnd as CoreChildAtParentEnd, ContextAnswer, ContextReply, DatabaseStepCall as CoreDatabaseStepCall,
     DatabaseStepConfig, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
-    DurablePublishOutcome, DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
+    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError, RecordBegun,
     RecordComputed,
 };
@@ -170,6 +170,7 @@ fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> Invalid
         InvalidDurableCall::WireValueRefused { code, field, .. } => {
             (crate::link::invalid_call_code_of_core(*code), format!("{field:?}"))
         }
+        InvalidDurableCall::PublishedValueTooLarge { .. } => (InvalidCallCode::ValueTooLarge, "current".to_owned()),
         InvalidDurableCall::PublishedValueNotDeclared { .. } => {
             (InvalidCallCode::PublishedValueNotDeclared, "value".to_owned())
         }
@@ -549,17 +550,15 @@ where
 // Publish, sleep, stop_steps, record, now, new_id, patch_applies, segments
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Publishes a value of the run. A value that does not encode is a defect of the body. A value over the protocol
-/// maximum or over the stored value limit is recorded by the core, and the run goes on.
+/// Publishes a value of the run. A value that does not encode, or one over the stored value limit, is a defect of the
+/// body (the core refuses it as an invalid call).
 pub(crate) async fn publish<V: Value>(inner: &DurableInner, value: PublishedValue<V>, current: V) {
     let call = CallName::Publish;
     let plain = match serde_json::to_vec(&current) {
         Ok(plain) => plain,
         Err(cause) => crate::link::defect(format!("{call:?}"), format!("the value does not encode: {cause}")),
     };
-    match inner.answer(call, inner.handle.publish(value.name().to_owned(), plain).await).await {
-        DurablePublishOutcome::Published { .. } | DurablePublishOutcome::ValueTooLarge { .. } => {}
-    }
+    inner.answer(call, inner.handle.publish(value.name().to_owned(), plain).await).await;
 }
 
 pub(crate) fn timer_of(call: CallName, bound: Bound) -> GraphTimerTarget {

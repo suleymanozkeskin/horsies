@@ -1,0 +1,327 @@
+//! The end of a task attempt or a durable run whose code never looked at a
+//! failed outcome.
+//!
+//! A client that finds a failed outcome that its code dropped ends the attempt
+//! or the body with [`BuiltInCode::UnhandledFailedOutcome`] and a message that
+//! names the call and the outcome. The core builds both ends, so the three
+//! clients give one code and one message form. The code is reserved like every
+//! built-in code, and a retry policy retries it only when its `retry_for` lists
+//! it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::catalog::BuiltInCode;
+use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use crate::core::task::TaskError;
+use crate::workflow_engine::durable::DurableBodyResult;
+
+/// Which name of an [`UnhandledFailedOutcome`] a client gave wrongly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnhandledFailedOutcomeName {
+    Call,
+    Outcome,
+}
+
+/// Why the names of an unhandled failed outcome are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UnhandledFailedOutcomeRefused {
+    /// A name is empty.
+    #[error("the {name:?} name of an unhandled failed outcome is empty")]
+    Empty { name: UnhandledFailedOutcomeName },
+    /// A name has more bytes than a definition name.
+    #[error(
+        "the {name:?} name of an unhandled failed outcome has {bytes} bytes; the most is {maximum}"
+    )]
+    TooLong {
+        name: UnhandledFailedOutcomeName,
+        bytes: usize,
+        maximum: usize,
+    },
+}
+
+/// A failed outcome that the code of an attempt or a durable body never looked
+/// at: the call that gave it and the class of the outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnhandledFailedOutcome {
+    call: String,
+    outcome: String,
+}
+
+fn checked_name(
+    text: &str,
+    name: UnhandledFailedOutcomeName,
+) -> Result<String, UnhandledFailedOutcomeRefused> {
+    match (text.is_empty(), text.len() > DEFINITION_NAME_MAX_BYTES) {
+        (true, _) => Err(UnhandledFailedOutcomeRefused::Empty { name }),
+        (false, true) => Err(UnhandledFailedOutcomeRefused::TooLong {
+            name,
+            bytes: text.len(),
+            maximum: DEFINITION_NAME_MAX_BYTES,
+        }),
+        (false, false) => Ok(text.to_owned()),
+    }
+}
+
+impl UnhandledFailedOutcome {
+    /// The unhandled outcome of class `outcome` that `call` gave. Pure.
+    ///
+    /// Errors: [`UnhandledFailedOutcomeRefused`] for an empty name or a name
+    /// over the byte bound of a definition name.
+    pub fn new(call: &str, outcome: &str) -> Result<Self, UnhandledFailedOutcomeRefused> {
+        Ok(Self {
+            call: checked_name(call, UnhandledFailedOutcomeName::Call)?,
+            outcome: checked_name(outcome, UnhandledFailedOutcomeName::Outcome)?,
+        })
+    }
+
+    /// The message of the failure: it names the call and the outcome. Pure.
+    pub fn message(&self) -> String {
+        format!(
+            "the code did not look at the failed outcome {} of the call {}",
+            self.outcome, self.call
+        )
+    }
+
+    /// The error that ends a task attempt with this outcome. Pure.
+    pub fn into_task_error(self) -> TaskError {
+        TaskError::from_built_in_code(BuiltInCode::UnhandledFailedOutcome, self.message())
+    }
+
+    /// The end of a durable body with this outcome: the run ends failed with
+    /// the built-in code. Pure.
+    pub fn into_body_result(self) -> DurableBodyResult {
+        DurableBodyResult::Failed {
+            error_code: BuiltInCode::UnhandledFailedOutcome.as_str().to_owned(),
+            error_message: Some(self.message()),
+            error_data: None,
+        }
+    }
+}
+
+/// A failed outcome that the code of an attempt or a durable body returned:
+/// the call that gave it, the kind of the outcome and its reason code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnedFailedOutcome {
+    call: String,
+    kind: String,
+    reason_code: String,
+}
+
+impl ReturnedFailedOutcome {
+    /// The returned outcome of kind `kind` with the reason code
+    /// `reason_code` that `call` gave. Pure.
+    ///
+    /// Errors: [`UnhandledFailedOutcomeRefused`] for an empty name or a name
+    /// over the byte bound of a definition name.
+    pub fn new(
+        call: &str,
+        kind: &str,
+        reason_code: &str,
+    ) -> Result<Self, UnhandledFailedOutcomeRefused> {
+        Ok(Self {
+            call: checked_name(call, UnhandledFailedOutcomeName::Call)?,
+            kind: checked_name(kind, UnhandledFailedOutcomeName::Outcome)?,
+            reason_code: checked_name(reason_code, UnhandledFailedOutcomeName::Outcome)?,
+        })
+    }
+
+    /// The message of the failure: it names the call, the kind and the reason
+    /// code. Pure.
+    pub fn message(&self) -> String {
+        format!(
+            "the code returned the failed outcome {} ({}) of the call {}",
+            self.kind, self.reason_code, self.call
+        )
+    }
+
+    /// The error that ends a task attempt with this outcome. Pure.
+    pub fn into_task_error(self) -> TaskError {
+        TaskError::from_built_in_code(BuiltInCode::FailedOutcomeReturned, self.message())
+    }
+
+    /// The end of a durable body with this outcome. Pure.
+    pub fn into_body_result(self) -> DurableBodyResult {
+        DurableBodyResult::Failed {
+            error_code: BuiltInCode::FailedOutcomeReturned.as_str().to_owned(),
+            error_message: Some(self.message()),
+            error_data: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::SeatEndCode;
+    use crate::worker::retry::{
+        evaluate_retry_with_jitter, stored_retry_of, RetryDecision, RetryRejection,
+    };
+    use chrono::Utc;
+
+    fn outcome() -> UnhandledFailedOutcome {
+        UnhandledFailedOutcome::new("run_step", "TransientError").expect("names")
+    }
+
+    #[test]
+    fn the_message_names_the_call_and_the_outcome() {
+        let message = outcome().message();
+        assert!(message.contains("run_step"), "{message}");
+        assert!(message.contains("TransientError"), "{message}");
+    }
+
+    #[test]
+    fn an_attempt_ends_with_the_built_in_code_and_the_message() {
+        let error = outcome().into_task_error();
+        assert_eq!(
+            error.built_in_code(),
+            Some(BuiltInCode::UnhandledFailedOutcome)
+        );
+        assert_eq!(error.message, Some(outcome().message()));
+    }
+
+    #[test]
+    fn a_durable_body_ends_failed_with_the_built_in_code_and_the_message() {
+        assert_eq!(
+            outcome().into_body_result(),
+            DurableBodyResult::Failed {
+                error_code: "UNHANDLED_FAILED_OUTCOME".to_owned(),
+                error_message: Some(outcome().message()),
+                error_data: None,
+            }
+        );
+    }
+
+    #[test]
+    fn an_empty_or_a_long_name_is_refused() {
+        assert_eq!(
+            UnhandledFailedOutcome::new("", "X"),
+            Err(UnhandledFailedOutcomeRefused::Empty {
+                name: UnhandledFailedOutcomeName::Call
+            })
+        );
+        let long = "x".repeat(DEFINITION_NAME_MAX_BYTES + 1);
+        assert!(matches!(
+            UnhandledFailedOutcome::new("run_step", &long),
+            Err(UnhandledFailedOutcomeRefused::TooLong {
+                name: UnhandledFailedOutcomeName::Outcome,
+                ..
+            })
+        ));
+    }
+
+    /// The retry rule retries the code only when `retry_for` lists it.
+    #[test]
+    fn the_code_is_retried_only_when_the_retry_policy_lists_it() {
+        let error_code = outcome()
+            .into_task_error()
+            .built_in_code()
+            .expect("the error carries a built-in code");
+        let decide = |retry_for: &str| {
+            let options = format!(
+                r#"{{"retry_policy": {{"max_retries": 3, "intervals_micros": [1000000], "backoff_strategy": "fixed", "retry_for": [{retry_for}]}}}}"#
+            );
+            let retry = stored_retry_of(options.as_bytes());
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                4,
+                SeatEndCode::BodyEnded,
+                error_code.as_str(),
+                None,
+                Utc::now(),
+                None,
+                0.5,
+            )
+        };
+        assert_eq!(
+            decide(r#""TEMP_ERR""#),
+            RetryDecision::Terminal(RetryRejection::CodeNotListed)
+        );
+        assert!(matches!(
+            decide(r#""UNHANDLED_FAILED_OUTCOME""#),
+            RetryDecision::Retry { .. }
+        ));
+    }
+
+    fn returned() -> ReturnedFailedOutcome {
+        ReturnedFailedOutcome::new("run_step", "StepFailed", "CARD_DECLINED").expect("names")
+    }
+
+    #[test]
+    fn a_returned_outcome_names_the_call_the_kind_and_the_reason_code() {
+        let message = returned().message();
+        for part in ["run_step", "StepFailed", "CARD_DECLINED"] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_returned_outcome_ends_an_attempt_and_a_body_with_its_own_built_in_code() {
+        assert_eq!(
+            returned().into_task_error().built_in_code(),
+            Some(BuiltInCode::FailedOutcomeReturned)
+        );
+        assert_eq!(
+            returned().into_body_result(),
+            DurableBodyResult::Failed {
+                error_code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                error_message: Some(returned().message()),
+                error_data: None,
+            }
+        );
+        assert_eq!(
+            BuiltInCode::from_str_code("FAILED_OUTCOME_RETURNED"),
+            Some(BuiltInCode::FailedOutcomeReturned)
+        );
+    }
+
+    #[test]
+    fn a_returned_outcome_with_an_empty_name_is_refused() {
+        assert_eq!(
+            ReturnedFailedOutcome::new("run_step", "StepFailed", ""),
+            Err(UnhandledFailedOutcomeRefused::Empty {
+                name: UnhandledFailedOutcomeName::Outcome
+            })
+        );
+    }
+
+    #[test]
+    fn the_returned_code_is_retried_only_when_the_retry_policy_lists_it() {
+        let error_code = returned()
+            .into_task_error()
+            .built_in_code()
+            .expect("the error carries a built-in code");
+        let decide = |retry_for: &str| {
+            let options = format!(
+                r#"{{"retry_policy": {{"max_retries": 3, "intervals_micros": [1000000], "backoff_strategy": "fixed", "retry_for": [{retry_for}]}}}}"#
+            );
+            let retry = stored_retry_of(options.as_bytes());
+            evaluate_retry_with_jitter(
+                &retry,
+                1,
+                4,
+                SeatEndCode::BodyEnded,
+                error_code.as_str(),
+                None,
+                Utc::now(),
+                None,
+                0.5,
+            )
+        };
+        assert_eq!(
+            decide(r#""UNHANDLED_FAILED_OUTCOME""#),
+            RetryDecision::Terminal(RetryRejection::CodeNotListed)
+        );
+        assert!(matches!(
+            decide(r#""FAILED_OUTCOME_RETURNED""#),
+            RetryDecision::Retry { .. }
+        ));
+    }
+}

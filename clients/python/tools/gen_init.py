@@ -1,0 +1,89 @@
+"""Writes horsies/__init__.py: every public name of the v10 stubs, imported from the module of the same name.
+
+Usage: python tools/gen_init.py <stub directory> <package directory>
+Exit 0: the file is written. Exit 2: a public name of a stub is missing in its module of the package (listed).
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+MODULES = (
+    '_app', '_blocking', '_codes', '_context', '_definitions', '_outcomes', '_reasons', '_runs', '_testing',
+)
+
+
+def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
+    """Public top-level names: classes, functions, aliases and constants. With `own_only`, imports do not count."""
+    names: list[str] = []
+    for node in tree.body:
+        match node:
+            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+                names.append(name)
+            case ast.TypeAlias(name=ast.Name(id=name)):
+                names.append(name)
+            case ast.Assign(targets=[ast.Name(id=name)]):
+                names.append(name)
+            case ast.AnnAssign(target=ast.Name(id=name)):
+                names.append(name)
+            case ast.ImportFrom(names=aliases) if not own_only:
+                names.extend(alias.asname or alias.name for alias in aliases)
+            case _:
+                pass
+    return sorted({n for n in names if not n.startswith('_')})
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__)
+        return 2
+    stubs, package = Path(argv[1]), Path(argv[2])
+    lines = [
+        '"""horsies Python client public API (0.9.0).',
+        '',
+        'Importing `horsies` starts no runtime, no thread, and no database connection.',
+        'Written by tools/gen_init.py from the public names of the v10 stubs. Do not edit.',
+        '"""',
+        '',
+        'from __future__ import annotations',
+        '',
+        'import horsies._core as _core',
+        'import horsies._outcomes',
+    ]
+    missing: list[str] = []
+    all_names: list[str] = []
+    for module in MODULES:
+        wanted = public_names_of(ast.parse((stubs / f'{module}.pyi').read_text()), own_only=True)
+        real = set(public_names_of(ast.parse((package / f'{module}.py').read_text()), own_only=False))
+        absent = [n for n in wanted if n not in real]
+        missing.extend(f'{module}.{n}' for n in absent)
+        present = [n for n in wanted if n in real]
+        all_names.extend(present)
+        lines.append(f'from horsies.{module} import (')
+        lines.extend(f'    {n} as {n},' for n in present)
+        lines.append(')')
+    lines += [
+        '',
+        'horsies._outcomes.bind_runtime_names()',
+        '',
+        "__version__ = '0.9.0'",
+        '',
+        '_core.set_defect_class(HorsiesDefect)',
+        '',
+        '__all__ = [',
+        "    '__version__',",
+        *[f"    '{n}'," for n in sorted(set(all_names))],
+        ']',
+        '',
+    ]
+    (package / '__init__.py').write_text('\n'.join(lines))
+    if missing:
+        print('missing in the package:', *missing, sep='\n  ', file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv))

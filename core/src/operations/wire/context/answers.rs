@@ -40,7 +40,6 @@ use crate::workflow_engine::durable::recorded_calls::{
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
     ReplayedRunState,
 };
-use crate::workflow_engine::durable::DurablePublishOutcome;
 use crate::workflow_engine::signals::{SignalRefusal, SignalSendAnswer};
 
 /// A name of PostgreSQL (a type name, a transaction control word).
@@ -154,37 +153,6 @@ context_union! {
     pub enum RecordBegunWire, tag "kind" {
         Recorded = "recorded" { outcome: StepOutcomeWire },
         ComputeNow = "compute_now" { slot: SlotNumber },
-    }
-}
-
-context_union! {
-    /// What a publish of the run recorded.
-    pub enum PublishOutcomeWire, tag "kind" {
-        Published = "published" { step_seq: Int32 },
-        ValueTooLarge = "value_too_large" {
-            step_seq: Int32,
-            stored_bytes: Count,
-            limit_bytes: Count,
-        },
-    }
-}
-
-impl From<DurablePublishOutcome> for PublishOutcomeWire {
-    fn from(outcome: DurablePublishOutcome) -> Self {
-        match outcome {
-            DurablePublishOutcome::Published { step_seq } => Self::Published {
-                step_seq: Int32(step_seq),
-            },
-            DurablePublishOutcome::ValueTooLarge {
-                step_seq,
-                stored_bytes,
-                limit_bytes,
-            } => Self::ValueTooLarge {
-                step_seq: Int32(step_seq),
-                stored_bytes: Count(stored_bytes),
-                limit_bytes: Count(limit_bytes),
-            },
-        }
     }
 }
 
@@ -407,7 +375,7 @@ context_union! {
     /// Why the target refused a signal.
     pub enum SignalRefusalWire, tag "kind" {
         RunEnding = "run_ending" {},
-        RunEnded = "run_ended" {},
+        RunEnded = "run_ended" { end: RunEndKindWire, ended_at: DateTime<Utc> },
         RunOfAnotherDefinition = "run_of_another_definition" {},
         NotDeclared = "not_declared" {},
         BufferFull = "buffer_full" { buffer_limit: Unsigned32 },
@@ -420,7 +388,10 @@ impl From<SignalRefusal> for SignalRefusalWire {
     fn from(refusal: SignalRefusal) -> Self {
         match refusal {
             SignalRefusal::RunEnding => Self::RunEnding {},
-            SignalRefusal::RunEnded => Self::RunEnded {},
+            SignalRefusal::RunEnded { end, ended_at } => Self::RunEnded {
+                end: end.into(),
+                ended_at,
+            },
             SignalRefusal::RunOfAnotherDefinition => Self::RunOfAnotherDefinition {},
             SignalRefusal::NotDeclared => Self::NotDeclared {},
             SignalRefusal::BufferFull { buffer_limit } => Self::BufferFull {

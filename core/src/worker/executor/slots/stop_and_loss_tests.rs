@@ -32,8 +32,8 @@ use super::*;
 use crate::catalog::SeatEndCode;
 use crate::core::config::payload::PayloadPolicy;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, ChildAfterFrame, DispatchNumber, IsolatedWork, ProcessId, RssReading, RunRef,
-    SeatEnd, SharedResultFrame, TaskTimeoutMs,
+    CancelGraceMicros, ChildAfterFrame, DispatchNumber, IsolatedWork, ProcessId, RssReading,
+    RunRef, SeatEnd, SharedResultFrame, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame, Spawner};
 
@@ -46,10 +46,10 @@ use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, Parti
 /// `shared_rules_tests::an_async_run_reports_its_stop_in_order`.
 #[test]
 fn a_timed_out_run_that_was_not_stuck_retries_in_its_class() {
-    let timeout = TaskTimeoutMs::new(1_000).unwrap();
+    let timeout = TaskTimeoutMicros::new(1_000_000).unwrap();
     let work = RunWork::AsyncTask {
         timeout,
-        grace: CancelGraceMs::new(500).unwrap(),
+        grace: CancelGraceMicros::new(500_000).unwrap(),
     };
     let run = RunRef {
         dispatch: DispatchNumber::new(1).unwrap(),

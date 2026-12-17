@@ -100,7 +100,7 @@ fn reported_value() -> AttemptEnd {
 /// (`TASK_TIMEOUT`), no retry.
 fn failed() -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: crate::worker::executor::protocol::TaskTimeoutMs::new(1_000)
+        timeout: crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000)
             .expect("a timeout in its bounds"),
         retry: RetryPlacement::SameClass,
         cancel: TimeoutCancel::NoSignal,

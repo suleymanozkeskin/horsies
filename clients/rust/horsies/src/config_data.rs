@@ -7,7 +7,7 @@ use horsies_core::client::{
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat,
     MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu,
     PreloadSettings, ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMs, RelayWakeManifest, SchedulerSettings,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
     SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
     TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
@@ -106,18 +106,18 @@ fn app_databases_manifest(
                 session_url: core_database_url(url),
             },
             RelayWake::Poll(interval) => {
-                if interval.subsec_nanos() % 1_000_000 != 0 {
+                if interval.subsec_nanos() % 1_000 != 0 {
                     return Err(ConfigRefusal::new(
                         &subject,
-                        "relay poll interval has a part below one millisecond",
+                        "relay poll interval has a part below one microsecond",
                     ));
                 }
-                let millis = u64::try_from(interval.as_millis()).map_err(|_| {
+                let micros = u64::try_from(interval.as_micros()).map_err(|_| {
                     ConfigRefusal::new(&subject, "relay poll interval is above bound")
                 })?;
-                let every_ms = RelayPollEveryMs::try_from(millis)
+                let every_micros = RelayPollEveryMicros::try_from(micros)
                     .map_err(|refused| ConfigRefusal::new(&subject, refused.to_string()))?;
-                RelayWakeManifest::Poll { every_ms }
+                RelayWakeManifest::Poll { every_micros }
             }
         };
         entries.insert(
@@ -248,7 +248,17 @@ pub(crate) fn client_config_data(
             false => SendsAndStarts::TurnedOff,
         },
         process_exit: ProcessExit::Standard,
+        give_up_after: give_up_after_of(config)?,
     })
+}
+
+/// The `give_up_after` of the config in whole microseconds, or the default of the core when the config sets none.
+fn give_up_after_of(config: &Config) -> Result<horsies_core::client::GiveUpAfter, ConfigRefusal> {
+    match config.give_up_after {
+        None => Ok(horsies_core::client::GiveUpAfter::default()),
+        Some(bound) => horsies_core::client::GiveUpAfter::new(bound)
+            .map_err(|refused| ConfigRefusal::new("give_up_after", refused.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -391,15 +401,27 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_poll_below_a_millisecond_or_below_the_floor_is_refused() {
-        let sub_ms = AppDatabase::new("reports", URL, RelayWake::Poll(Duration::new(1, 1_500)));
-        assert!(refusal(&base().app_database(sub_ms)).detail.contains("below one millisecond"));
+    fn a_relay_poll_below_a_microsecond_or_below_the_floor_is_refused() {
+        let sub_micro = AppDatabase::new("reports", URL, RelayWake::Poll(Duration::new(1, 1_500)));
+        assert!(refusal(&base().app_database(sub_micro)).detail.contains("below one microsecond"));
+        let whole_micros = AppDatabase::new("reports", URL, RelayWake::Poll(Duration::new(1, 1_500_000)));
+        accepted(&base().app_database(whole_micros));
         let below_floor = AppDatabase::new("reports", URL, RelayWake::Poll(Duration::from_millis(50)));
         assert_eq!(refusal(&base().app_database(below_floor)).subject, "app_database.reports");
         let fine = AppDatabase::new("reports", URL, RelayWake::Poll(Duration::from_millis(250)));
         accepted(&base().app_database(fine));
         let session = AppDatabase::new("reports", URL, RelayWake::ListenOnSessionUrl(URL.to_owned()));
         accepted(&base().app_database(session));
+    }
+
+    #[test]
+    fn the_give_up_after_of_the_config_reaches_the_data_of_the_core_in_whole_microseconds() {
+        let data = accepted(&base().give_up_after(Duration::from_micros(1_500)));
+        assert_eq!(data.give_up_after.length(), Duration::from_micros(1_500));
+        let zero = accepted(&base().give_up_after(Duration::ZERO));
+        assert_eq!(zero.give_up_after.length(), Duration::ZERO);
+        let refused = refusal(&base().give_up_after(Duration::new(1, 1_500)));
+        assert_eq!(refused.subject, "give_up_after");
     }
 
     #[test]

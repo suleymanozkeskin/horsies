@@ -340,10 +340,20 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
             format!("the published value does not read as its type: {cause}"),
         ),
     };
-    // The observed fact names no registered value name id; the token reads its `publish_count` only, and is for the
-    // next `ChangeOf::published_after` of the same value.
-    let token = token_text(CoreChangeToken::of_published(run.uuid(), 1, publish_count));
-    Ok(Seen { value, token, skipped: skipped_of(publish_count, after.seen_before()) })
+    // The token holds the id of the value name that the core registered for the workflow. The observed fact names
+    // none (`ObservedFact::WorkflowPublished` and `ObservedFact::TaskPublished`, `core/src/workflow_engine/
+    // change_waiters.rs`), and the client cannot read it: the core resolves it from its own tables. A token with
+    // another id is refused by the core as `TokenOfAnotherValue`, so no id is made up here.
+    // WAITS FOR CORE: `value_name_id` in `ObservedFact::WorkflowPublished` and `ObservedFact::TaskPublished`
+    // (the facts are made at `change_waiters.rs` `read_workflow_fact` and `read_task_fact`, and sent by
+    // `core/src/operations/wire/context/wait_answers.rs`, `ObservedFactWire`).
+    let _read = (value, publish_count, skipped_of(publish_count, after.seen_before()));
+    crate::link::defect(
+        "ChangeOf::published".to_owned(),
+        "the observed fact of the core carries no value name id, which the change token holds (waits for the core: \
+         `value_name_id` in `ObservedFact::WorkflowPublished` and `ObservedFact::TaskPublished`)"
+            .to_owned(),
+    )
 }
 
 /// The answer of `ChangeOf::reply`.
@@ -408,7 +418,14 @@ fn end_read_of(
             let root = CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(run.uuid()));
             match outcome {
                 TaskEndOutcome::Completed => value_read(codec, call, root, CoreCodecRole::Output, stored_result),
-                TaskEndOutcome::Failed => failed_read(codec, call, root, failure, stored_result, ended_at),
+                TaskEndOutcome::Failed => {
+                    // The declared error data of a failed task end is held beside its failure, not in `stored_result`.
+                    let (failure, stored_error_data) = match failure {
+                        Some(failed) => (Some(failed.failure), failed.stored_error_data),
+                        None => (None, None),
+                    };
+                    failed_read(codec, call, root, failure, stored_error_data, ended_at)
+                }
                 TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => stopped_read(call, ended_at, cancel_cause, deadline_cause),
             }
         }
@@ -530,7 +547,7 @@ pub(crate) fn decode_end<T: DeserializeOwned, E: StoredError, M: EndReasonWire, 
 mod tests {
     use chrono::TimeZone;
     use horsies_core::catalog::{CancelCause as CoreCancelCause, WorkflowRunState as CoreState};
-    use horsies_core::host::{EndFailure, FailureMessage};
+    use horsies_core::host::{EndFailure, FailureMessage, TaskEndFailure};
     use horsies_core::values::{encode_stored_bytes, CodecContext, ValueCodec};
     use uuid::Uuid;
 
@@ -539,6 +556,18 @@ mod tests {
     use crate::runs::TaskRunId;
 
     /// Keeps a value readable at encode time and erased at decode time.
+    /// A codec that reads every stored value back as it was written.
+    struct PlainCodec;
+
+    impl ValueCodec for PlainCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.to_vec()
+        }
+        fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            Some(data.to_vec())
+        }
+    }
+
     struct ErasedCodec;
 
     impl ValueCodec for ErasedCodec {
@@ -708,12 +737,35 @@ mod tests {
             ended_at: instant(),
             cancel_cause: None,
             deadline_cause: None,
-            failure: Some(EndFailure { code: "UNHANDLED_EXCEPTION".to_owned(), message: FailureMessage::Given("gone".to_owned()) }),
+            failure: Some(TaskEndFailure {
+                failure: EndFailure { code: "UNHANDLED_EXCEPTION".to_owned(), message: FailureMessage::Given("gone".to_owned()) },
+                stored_error_data: None,
+            }),
             stored_result: None,
         });
         let outcome = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(&kind, failed, &ErasedCodec)
             .expect("an end");
         assert!(matches!(outcome, Err(StepError::NotCompleted(NotCompleted { reason: TaskRunEndReason::SystemFailure(_) }))));
+    }
+
+    #[test]
+    fn a_failed_task_end_reads_its_declared_error_data_from_the_failure_not_from_the_result() {
+        let root = CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));
+        let failed = ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Failed,
+            ended_at: instant(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(TaskEndFailure {
+                failure: EndFailure { code: "DECLINED".to_owned(), message: FailureMessage::NotGiven },
+                stored_error_data: Some(stored(br#"{"reason":"declined"}"#, root, CoreCodecRole::ErrorData)),
+            }),
+            stored_result: None,
+        };
+        match end_read_of(&PlainCodec, &task(6), failed) {
+            EndRead::Declared { code, .. } => assert_eq!(code, "DECLINED"),
+            other => panic!("expected a declared error: {:?}", std::mem::discriminant(&other)),
+        }
     }
 
     #[test]
@@ -744,8 +796,14 @@ mod tests {
         assert!(matches!(reason, ChangeOfTaskEndReason::WaitTargetRunsInsideWakeUp(_)));
     }
 
+    /// The defect that `attempt` panics with.
+    fn defect_of(attempt: impl FnOnce() + std::panic::UnwindSafe) -> crate::HorsiesDefect {
+        let caught = std::panic::catch_unwind(attempt).expect_err("the call is a defect");
+        caught.downcast_ref::<crate::HorsiesDefect>().expect("the payload is a HorsiesDefect").clone()
+    }
+
     #[test]
-    fn a_published_value_of_a_task_run_gives_its_value_a_token_and_the_values_skipped() {
+    fn a_published_value_of_a_task_run_is_a_defect_that_names_the_missing_value_name_id() {
         let id = Uuid::from_u128(8);
         let kind = WaitMemberKind::ChangePublished {
             run: task(8),
@@ -757,11 +815,9 @@ mod tests {
             publish_count: 4,
             stored_value: stored(b"\"v\"", root, CoreCodecRole::PublishedValue),
         });
-        let seen = decode_published::<String, ChangeOfPublishedAfterReason>(&kind, answer, &ErasedCodec).expect("a value");
-        assert_eq!(seen.value, "v");
-        assert_eq!(seen.skipped, 2);
-        let token = CoreChangeToken::from_bytes(&seen.token.to_core().0).expect("a token");
-        assert_eq!(token.workflow_run_id(), id);
-        assert!(matches!(token.seen(), ChangeSeen::Published { publish_count: 4, .. }));
+        let defect = defect_of(|| {
+            let _ = decode_published::<String, ChangeOfPublishedAfterReason>(&kind, answer, &ErasedCodec);
+        });
+        assert!(defect.cause.contains("value_name_id"), "{defect}");
     }
 }

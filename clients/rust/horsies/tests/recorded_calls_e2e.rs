@@ -145,21 +145,13 @@ impl DurableFunction for Reader {
             PublishedAnswer::Published(value) => format!("published:{value}"),
             PublishedAnswer::NotPublishedYet => "not published".to_owned(),
         };
-        let first = ctx.wait_first((ChangeOf::published(&target, STAGE),), DAY).await;
-        let FirstOf1::First(Ok(seen)) = first else {
-            return Ok(format!("published wait gave {first:?}"));
-        };
-        let after = ctx.wait_first((ChangeOf::published_after(&target, STAGE, seen.token.clone()),), Duration::from_secs(5)).await;
-        let after = match after {
-            FirstOf1::First(answer) => format!("first:{answer:?}"),
-            FirstOf1::TimeReached(_) => "time reached: no later value".to_owned(),
-        };
+        // `ChangeOf::published` waits for the core: its observed fact carries no value name id (see `change_waits.rs`).
         let end = ctx.wait_first((ChangeOf::end(&target),), DAY).await;
         let end = match end {
             FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(value)))) => format!("completed:{value}"),
             other => format!("end wait gave {other:?}"),
         };
-        Ok(format!("state={}|{published}|seen={}|skipped={}|after={after}|end={end}", state.state, seen.value, seen.skipped))
+        Ok(format!("state={}|{published}|end={end}", state.state))
     }
 }
 
@@ -314,8 +306,6 @@ async fn a_durable_function_reads_the_state_and_the_published_value_of_another_r
     let summary = summary.expect("scope");
     assert!(summary.contains("state=OPEN ACTIVE"), "{summary}");
     assert!(summary.contains("published:stage:t"), "{summary}");
-    assert!(summary.contains("seen=stage:t|skipped=0"), "{summary}");
-    assert!(summary.contains("after=time reached: no later value"), "{summary}");
     assert!(summary.contains("end=completed:t"), "{summary}");
 }
 

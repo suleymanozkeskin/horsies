@@ -1,0 +1,66 @@
+"""`scan_discarded_outcomes`: `_ = <call of horsies>` is a finding, `ignore(...)` and a looked-at outcome are not."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import horsies
+from horsies import AsyncAttempt, AsyncWorkflowContext, Ok, TaskResult
+from horsies.core.client_checks import HostSubject, scan_discarded_outcomes
+
+
+@horsies.task('scan_target', execution=horsies.Execution.SHARED, timeout=__import__('datetime').timedelta(seconds=5))
+async def _target(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+    _ = attempt
+    return Ok(x)
+
+
+async def _discards_a_send(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+    _ = await attempt.app.send(_target, x)
+    return Ok(x)
+
+
+async def _ignores_a_send(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+    horsies.ignore(await attempt.app.send(_target, x))
+    return Ok(x)
+
+
+async def _looks_at_a_send(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+    match await attempt.app.send(_target, x):
+        case horsies.Sent():
+            pass
+        case _:
+            pass
+    return Ok(x)
+
+
+async def _discards_a_plain_value(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+    _ = attempt
+    _ = len(str(x))
+    return Ok(x)
+
+
+async def _discards_a_context_call(ctx: AsyncWorkflowContext, x: int) -> Any:
+    _ = await ctx.run_step(_target, x)
+    return Ok(x)
+
+
+def test_a_discarded_call_of_horsies_is_a_finding_with_its_line() -> None:
+    findings = scan_discarded_outcomes(_discards_a_send, HostSubject('TASK', name='x'))
+    assert [f.code for f in findings] == ['OUTCOME_DISCARDED_WITHOUT_IGNORE']
+    assert findings[0].severity == 'FINDING'
+    assert str(findings[0].subject) == 'task x'
+    assert '_ = attempt.app.send(...)' in findings[0].detail
+
+
+def test_a_discarded_step_of_the_context_is_a_finding() -> None:
+    assert len(scan_discarded_outcomes(_discards_a_context_call, HostSubject('WORKFLOW_VERSION', name='w', version=1))) == 1
+
+
+def test_ignore_and_a_looked_at_outcome_are_no_finding() -> None:
+    assert scan_discarded_outcomes(_ignores_a_send, HostSubject('TASK', name='s')) == []
+    assert scan_discarded_outcomes(_looks_at_a_send, HostSubject('TASK', name='s')) == []
+
+
+def test_a_discarded_value_that_is_no_call_of_horsies_is_no_finding() -> None:
+    assert scan_discarded_outcomes(_discards_a_plain_value, HostSubject('TASK', name='s')) == []

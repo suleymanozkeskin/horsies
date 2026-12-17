@@ -102,7 +102,6 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::SignalDedupKeyConflict { .. }
         | RefusalKind::ScheduleNameTaken
         | RefusalKind::SignalRefusedWorkflowRunEnding
-        | RefusalKind::SignalRefusedWorkflowRunEnded { .. }
         | RefusalKind::AttemptLostClaim
         | RefusalKind::OutputAfterLimit
         | RefusalKind::InlineStepHasNoOutput

@@ -24,6 +24,7 @@ pub mod context_calls;
 pub mod context_handle;
 pub mod hosted_steps;
 pub mod step_statements;
+pub mod unhandled_failed_outcome;
 
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
@@ -60,6 +61,10 @@ pub use hosted_steps::{
 pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
+};
+pub use unhandled_failed_outcome::{
+    ReturnedFailedOutcome, UnhandledFailedOutcome, UnhandledFailedOutcomeName,
+    UnhandledFailedOutcomeRefused,
 };
 
 // The task bodies of an app: the registry that `AppCode` holds, the two body
@@ -146,8 +151,8 @@ pub use crate::core::task::error::{
 pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
 pub use crate::workflow_engine::args_merge::NodeInputBinding;
 pub use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, EndFailure, FailureMessage, ObservedFact, SeenToken, TaskEndOutcome,
-    TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
+    ChangeMemberRefusal, EndFailure, FailureMessage, ObservedFact, SeenToken, TaskEndFailure,
+    TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 pub use crate::workflow_engine::durable::{
     DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,

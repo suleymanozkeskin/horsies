@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "core",
     "core/derive",
+    "core/check-rules",
     "clients/rust/horsies",
     "clients/rust/macros",
     "core/tests/outside-client",

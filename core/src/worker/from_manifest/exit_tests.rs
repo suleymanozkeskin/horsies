@@ -48,18 +48,18 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::supervisor::ChildCommand;
 
 /// The `max_drain_time` of the draining test: far below the timeout of its
-/// tasks ([`SHARED_TIMEOUT_MS`]), so the kill at it is the drain kill.
-const MAX_DRAIN_TIME_MS: u64 = 1_500;
+/// tasks ([`SHARED_TIMEOUT_MICROS`]), so the kill at it is the drain kill.
+const MAX_DRAIN_TIME_MICROS: u64 = 1_500_000;
 /// The timeout of each shared task of the tests.
-const SHARED_TIMEOUT_MS: u64 = 60_000;
+const SHARED_TIMEOUT_MICROS: u64 = 60_000_000;
 /// The longest wait for a state of the attempt queue.
 const STATE_WAIT: Duration = Duration::from_secs(60);
 /// How long a held count of the claim-ahead test is watched for growth.
 const HELD_WATCH: Duration = Duration::from_secs(2);
 
 /// A profile of one shared async child of 2 seats that drains for at most
-/// `max_drain_time_ms`.
-fn one_shared_async_child(max_drain_time_ms: u64) -> Value {
+/// `max_drain_time_micros`.
+fn one_shared_async_child(max_drain_time_micros: u64) -> Value {
     json!({
         "isolated": {"kind": "NO_CHILDREN"},
         "shared_async": {
@@ -69,7 +69,7 @@ fn one_shared_async_child(max_drain_time_ms: u64) -> Value {
             "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
             "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 1},
-            "max_drain_time_ms": max_drain_time_ms,
+            "max_drain_time_micros": max_drain_time_micros,
             "database_step_connections": 0
         },
         "shared_thread": {"kind": "NO_CHILDREN"},
@@ -78,7 +78,7 @@ fn one_shared_async_child(max_drain_time_ms: u64) -> Value {
             "per_queue_per_pass": {"kind": "TASKS", "tasks": 2},
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
-        "drain_timeout_ms": 5000,
+        "drain_timeout_micros": 5_000_000,
         "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
@@ -121,7 +121,7 @@ fn definitions_with(mode: ExecutionMode, options: &str) -> AppDefinitions {
 /// `retry_policy` (JSON text).
 fn shared_async_options(retry_policy: &str) -> String {
     format!(
-        r#"{{"retry_policy":{retry_policy},"good_until":null,"timeout_ms":{SHARED_TIMEOUT_MS},"execution":"SHARED_ASYNC","cancel_grace_ms":1000}}"#
+        r#"{{"retry_policy":{retry_policy},"good_until":null,"timeout_micros":{SHARED_TIMEOUT_MICROS},"execution":"SHARED_ASYNC","cancel_grace_micros":1000000}}"#
     )
 }
 
@@ -210,7 +210,7 @@ async fn a_shared_child_that_dies_with_two_occupants_records_one_incident_and_pu
     let dir = TestDir::new();
     let pid_file = dir.file("children.pids");
     let command = shared_child_dying_with_its_runs(Path::new(&pid_file), 2);
-    let profile = one_shared_async_child(15_000);
+    let profile = one_shared_async_child(15_000_000);
     let manifest = manifest_with(database.url(), &command, &profile, "SHARED_ASYNC", 0);
     let retry = r#"{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"]}"#;
     let definitions = definitions_with(ExecutionMode::SharedAsync, &shared_async_options(retry));
@@ -285,7 +285,7 @@ async fn a_draining_child_is_killed_at_its_max_drain_time_and_its_occupants_end_
     let dir = TestDir::new();
     let pid_file = dir.file("children.pids");
     let command = shared_child_with_a_stuck_run(Path::new(&pid_file));
-    let profile = one_shared_async_child(MAX_DRAIN_TIME_MS);
+    let profile = one_shared_async_child(MAX_DRAIN_TIME_MICROS);
     let manifest = manifest_with(database.url(), &command, &profile, "SHARED_ASYNC", 0);
     let definitions = definitions_with(ExecutionMode::SharedAsync, &shared_async_options("null"));
     let worker = RunningWorker::start(manifest, definitions);
@@ -298,7 +298,7 @@ async fn a_draining_child_is_killed_at_its_max_drain_time_and_its_occupants_end_
     let second = ended_run(&pool, ids[1]).await;
     pool.close();
     assert!(
-        sent_at.elapsed() < Duration::from_millis(SHARED_TIMEOUT_MS / 2),
+        sent_at.elapsed() < Duration::from_micros(SHARED_TIMEOUT_MICROS / 2),
         "the runs ended at the drain kill, not at their timeout"
     );
     let stuck: Uuid = std::fs::read_to_string(stuck_run_log(Path::new(&pid_file)))
@@ -476,7 +476,7 @@ fn the_claim_ahead_room_is_the_option_less_the_tasks_waiting_past_the_free_seats
     assert_eq!(claim_ahead_room(2, 5), 0);
 }
 
-/// A shared group with no `max_drain_time_ms` is refused at the parse of
+/// A shared group with no `max_drain_time_micros` is refused at the parse of
 /// the manifest: the value is required, and `NOT_SET` is no form of it.
 #[test]
 fn a_shared_group_with_no_max_drain_time_is_refused() {
@@ -486,7 +486,7 @@ fn a_shared_group_with_no_max_drain_time_is_refused() {
     let Some(children) = profile["shared_async"].as_object_mut() else {
         panic!("the profile has shared async children");
     };
-    let _removed = children.remove("max_drain_time_ms");
+    let _removed = children.remove("max_drain_time_micros");
     let Some(profiles) = document["profiles"].as_object_mut() else {
         panic!("the manifest has its profiles");
     };
@@ -506,10 +506,10 @@ fn the_start_hook_of_the_manifest_reaches_the_init_frame_and_a_zero_limit_is_ref
     let command = child_answering_every_run(Path::new("/nonexistent/child.pid"), 7);
     let mut document = worker_document_on("postgresql://u@h/db", &command);
     document["child_launch"]["start_hook"] =
-        json!({"kind": "START_HOOK", "max_duration_ms": 2_500});
+        json!({"kind": "START_HOOK", "max_duration_micros": 2_500_000});
     let plan = plan_of(&parsed(&document), &definitions()).expect("a plan");
     match plan.launch.start_hook {
-        StartHookLimit::Within(limit) => assert_eq!(limit.get(), 2_500),
+        StartHookLimit::Within(limit) => assert_eq!(limit.get(), 2_500_000),
         StartHookLimit::NoStartHook => panic!("the manifest names a start hook"),
     }
     let plan = plan_of(
@@ -518,6 +518,7 @@ fn the_start_hook_of_the_manifest_reaches_the_init_frame_and_a_zero_limit_is_ref
     )
     .expect("a plan");
     assert_eq!(plan.launch.start_hook, StartHookLimit::NoStartHook);
-    document["child_launch"]["start_hook"] = json!({"kind": "START_HOOK", "max_duration_ms": 0});
+    document["child_launch"]["start_hook"] =
+        json!({"kind": "START_HOOK", "max_duration_micros": 0});
     assert!(crate::worker_manifest::parse_worker_manifest(&document.to_string()).is_err());
 }

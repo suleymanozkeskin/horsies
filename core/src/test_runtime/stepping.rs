@@ -538,6 +538,7 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
         attempt: attempt.attempt,
         max_attempts: attempt.max_attempts,
         workflow_run_id: attempt.workflow_run_id,
+        retention_class_id: attempt.retention_class_id,
         input: attempt.decoded_input.clone().unwrap_or_default(),
     }
 }

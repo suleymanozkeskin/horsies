@@ -1,4 +1,4 @@
-"""Live-worker E2E tests: all six v9 standard programs, child-host runtime modes, hooks, cancel, CLI, and health."""
+"""Live-worker E2E tests: all six v10 standard programs, child-host runtime modes, hooks, cancel, CLI, and health."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 import psutil
 import pytest
 
+
 import horsies
 from tests.e2e.worker_apps import (
     PROGRESS,
@@ -27,7 +28,8 @@ from tests.e2e.worker_apps import (
     repair_live_flow,
     thread_gil_task,
 )
-from tests.v9_programs_support import install_all_fake_clients
+from tests.v10_programs_support import install_all_fake_clients
+
 
 _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -94,7 +96,7 @@ async def _wait_for_live_worker(app: horsies.AsyncHorsies, *, timeout_s: float =
     last_err: object = None
     while time.monotonic() < deadline:
         res = await app.ops.health()
-        if isinstance(res, horsies.Ok) and len(res.value.workers) >= 1:
+        if isinstance(res, horsies.Found) and len(res.value.workers) >= 1:
             return
         last_err = res
         await asyncio.sleep(0.2)
@@ -107,16 +109,42 @@ def _producer(defs: horsies.Definitions, db_url: str) -> horsies.AsyncHorsies:
     return res.value
 
 
+def _id_range_not_open(res: Any) -> bool:
+    """True when `res` is a refused write whose reason is the transient `ID_RANGE_NOT_OPEN`."""
+    if not isinstance(res, (horsies.NotSent, horsies.NotStarted)):
+        return False
+    reason = res.reason
+    return isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
+
+
 async def _send_ready(app: horsies.AsyncHorsies, task: Any, inp: Any, **kwargs: Any) -> Any:
     """Retry transient `ID_RANGE_NOT_OPEN` briefly while a fresh worker opens today's partition range."""
     deadline = time.monotonic() + 10.0
     while True:
         res = await app.send(task, inp, **kwargs)
-        if (
-            isinstance(res, horsies.TransientError)
-            and res.code is horsies.RefusalCode.ID_RANGE_NOT_OPEN
-            and time.monotonic() < deadline
-        ):
+        if _id_range_not_open(res) and time.monotonic() < deadline:
+            await asyncio.sleep(0.2)
+            continue
+        return res
+
+
+async def _send_ready_keyed(app: horsies.AsyncHorsies, task: Any, inp: Any, *, key: horsies.Once) -> Any:
+    """Like `_send_ready`, for a keyed send."""
+    deadline = time.monotonic() + 10.0
+    while True:
+        res = await app.send_keyed(task, inp, key=key)
+        if _id_range_not_open(res) and time.monotonic() < deadline:
+            await asyncio.sleep(0.2)
+            continue
+        return res
+
+
+async def _start_ready_keyed(app: horsies.AsyncHorsies, wf: Any, inp: Any, *, key: horsies.Once) -> Any:
+    """Like `_start_ready`, for a keyed start."""
+    deadline = time.monotonic() + 10.0
+    while True:
+        res = await app.start_keyed(wf, inp, key=key)
+        if _id_range_not_open(res) and time.monotonic() < deadline:
             await asyncio.sleep(0.2)
             continue
         return res
@@ -127,11 +155,7 @@ async def _start_ready(app: horsies.AsyncHorsies, wf: Any, inp: Any, **kwargs: A
     deadline = time.monotonic() + 10.0
     while True:
         res = await app.start(wf, inp, **kwargs)
-        if (
-            isinstance(res, horsies.TransientError)
-            and res.code is horsies.RefusalCode.ID_RANGE_NOT_OPEN
-            and time.monotonic() < deadline
-        ):
+        if _id_range_not_open(res) and time.monotonic() < deadline:
             await asyncio.sleep(0.2)
             continue
         return res
@@ -154,9 +178,9 @@ async def test_live_worker_quick_start_and_keyed_send(db_url: str) -> None:
                 send_welcome_email,
                 WelcomeEmailInput(user_name='Grace Hopper', email='grace@example.test'),
             )
-            assert isinstance(sent, horsies.Ok), sent
-            out = await app.wait(sent.value.run, max_wait=timedelta(seconds=15))
-            assert isinstance(out, horsies.Ok), out
+            assert isinstance(sent, horsies.Sent), sent
+            out = await app.wait(sent.run, max_wait=timedelta(seconds=15))
+            assert isinstance(out, horsies.Completed), out
             assert 'grace@example.test' in out.value
 
     from keyed_send.app import DEFINITIONS as KS_DEFS  # type: ignore[import-not-found]
@@ -171,13 +195,13 @@ async def test_live_worker_quick_start_and_keyed_send(db_url: str) -> None:
                 await _wait_for_live_worker(app)
                 req = ReportInput(report_id='live-q4', report_format=ReportFormat.CSV)
                 key = horsies.Once('live-report-q4', keep=timedelta(days=1))
-                first = await _send_ready(app, generate_report, req, key=key)
-                assert isinstance(first, horsies.Ok) and not first.value.replayed
-                second = await _send_ready(app, generate_report, req, key=key)
-                assert isinstance(second, horsies.Ok) and second.value.replayed
-                assert second.value.run.id == first.value.run.id
-                res = await app.wait(first.value.run, max_wait=timedelta(seconds=15))
-                assert isinstance(res, horsies.Ok), res
+                first = await _send_ready_keyed(app, generate_report, req, key=key)
+                assert isinstance(first, horsies.Sent) and not first.already_sent
+                second = await _send_ready_keyed(app, generate_report, req, key=key)
+                assert isinstance(second, horsies.Sent) and second.already_sent
+                assert second.run.id == first.run.id
+                res = await app.wait(first.run, max_wait=timedelta(seconds=15))
+                assert isinstance(res, horsies.Completed), res
                 assert 'live-q4' in res.value.download_url
     finally:
         drop_temp_database(admin2, name2)
@@ -188,6 +212,7 @@ async def test_live_worker_quick_start_and_keyed_send(db_url: str) -> None:
 async def test_live_worker_durable_order_and_operator_repair(
     db_url: str,
     tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Programs 3 & 5 (`durable_order` and `operator_repair`) run on real live workers."""
     install_all_fake_clients(database_url=db_url)
@@ -207,14 +232,14 @@ async def test_live_worker_durable_order_and_operator_repair(
                 shipping_address='1 Main St',
                 amount_cents=2_500,
             )
-            started = await _start_ready(
+            started = await _start_ready_keyed(
                 app,
                 process_order,
                 order,
                 key=horsies.Once('live-order-1', keep=timedelta(days=1)),
             )
-            assert isinstance(started, horsies.Ok), started
-            wf_ref = started.value.run
+            assert isinstance(started, horsies.Started), started
+            wf_ref = started.run
 
             sig = await app.signal(
                 wf_ref,
@@ -222,9 +247,9 @@ async def test_live_worker_durable_order_and_operator_repair(
                 match_key='live-ord-1',
                 dedup_key='live-pay-dedup-1',
             )
-            assert isinstance(sig, horsies.Ok), sig
-            ack = await app.wait_reply(sig.value, max_wait=timedelta(seconds=15))
-            assert isinstance(ack, horsies.Ok), ack
+            assert isinstance(sig, horsies.Signaled), sig
+            ack = await app.wait_reply(sig.sent, max_wait=timedelta(seconds=15))
+            assert isinstance(ack, horsies.Replied), ack
             assert ack.value.order_id == 'live-ord-1'
             # Cancel before the 1-hour real wall-clock cool-off sleep.
             canceled = await app.cancel(
@@ -232,7 +257,7 @@ async def test_live_worker_durable_order_and_operator_repair(
                 running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS,
                 reason='end live cool-off sleep',
             )
-            assert isinstance(canceled, horsies.Ok), canceled
+            assert isinstance(canceled, horsies.Applied), canceled
 
     # Program 5: quarantine on live worker v1 (buggy), deploy worker v2 (fixed), run operator_repair.main.repair_workflow.
     from operator_repair.domain import RepairAction  # type: ignore[import-not-found]
@@ -250,32 +275,34 @@ async def test_live_worker_durable_order_and_operator_repair(
             ):
                 await _wait_for_live_worker(app)
                 started2 = await _start_ready(app, repair_live_flow, 14)
-                assert isinstance(started2, horsies.Ok), started2
-                wf_ref2 = started2.value.run
+                assert isinstance(started2, horsies.Started), started2
+                wf_ref2 = started2.run
 
                 # Wait until live worker v1 quarantines the run.
                 deadline = time.monotonic() + 15.0
                 while time.monotonic() < deadline:
                     st = await app.state(wf_ref2)
-                    if isinstance(st, horsies.Ok) and st.value.state is horsies.WorkflowRunStateCode.QUARANTINED:
+                    if isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.WorkflowRunQuarantined):
                         break
                     await asyncio.sleep(0.15)
                 else:
                     raise AssertionError('repair_live_flow did not reach QUARANTINED on live worker')
 
-            # Deploy fixed worker v2, then run the real v9 operator_repair program.
+            # Deploy fixed worker v2, then run the real v10 operator_repair program.
             async with _running_worker(
                 'tests.e2e.worker_apps:repair_app',
                 url2,
                 extra_env={'HORSIES_REPAIR_FIXED': '1'},
             ):
                 await _wait_for_live_worker(app)
-                reports = await repair_workflow(app, 'repair_live_flow')
-                assert len(reports) == 1
-                assert reports[0].action is RepairAction.UNBLOCKED
+                capsys.readouterr()
+                await repair_workflow(app, 'repair_live_flow')
+                report_lines = [ln for ln in capsys.readouterr().out.splitlines() if f'{RepairAction.UNBLOCKED.value}' in ln]
+                assert len(report_lines) == 1, report_lines
+                assert report_lines[0].startswith(wf_ref2.id.to_text())
 
                 done = await app.wait(wf_ref2, max_wait=timedelta(seconds=15))
-                assert isinstance(done, horsies.Ok) and done.value == 42
+                assert isinstance(done, horsies.Completed) and done.value == 42
     finally:
         drop_temp_database(admin2, name2)
 
@@ -283,13 +310,12 @@ async def test_live_worker_durable_order_and_operator_repair(
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_live_worker_graph_fanout(db_url: str) -> None:
-    """Programs 4 & 6 (`graph_fanout` and `acme-billing`) execute end-to-end on real live workers."""
+    """Program 4 (`graph_fanout`): the batch graph runs on a live worker."""
     install_all_fake_clients(database_url=db_url)
     from graph_fanout.app import DEFINITIONS as GF_DEFS  # type: ignore[import-not-found]
     from graph_fanout.domain import BatchInput  # type: ignore[import-not-found]
     from graph_fanout.workflow import process_batch  # type: ignore[import-not-found]
 
-    # Program 4: graph_fanout live worker.
     async with _running_worker('tests.e2e.worker_apps:graph_fanout_app', db_url):
         async with _producer(GF_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
@@ -298,19 +324,23 @@ async def test_live_worker_graph_fanout(db_url: str) -> None:
                 process_batch,
                 BatchInput(file_names=('a.csv', 'corrupt-b.csv', 'c.csv')),
             )
-            assert isinstance(started, horsies.Ok), started
-            res = await app.wait(started.value.run, max_wait=timedelta(seconds=20))
-            assert isinstance(res, horsies.Ok), res
+            assert isinstance(started, horsies.Started), started
+            res = await app.wait(started.run, max_wait=timedelta(seconds=20))
+            assert isinstance(res, horsies.Completed), res
             assert res.value.good_files == 2
             assert res.value.corrupt_files == 1
             assert res.value.unfinished_files == 0
 
-    # Program 6: acme-billing live worker (invoice_lifecycle approval + charge + end hook + nightly_reconcile graph).
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_live_worker_acme_billing_invoice_lifecycle(db_url: str) -> None:
+    """Program 6 (`acme-billing`): the invoice lifecycle (approval signal and reply, charge notice) runs on a live worker."""
+    install_all_fake_clients(database_url=db_url)
     from billing.app import DEFINITIONS as AB_DEFS  # type: ignore[import-not-found]
-    from billing.domain import InvoiceInput, ReconcileInput  # type: ignore[import-not-found]
+    from billing.shared import InvoiceInput  # type: ignore[import-not-found]
     from billing.shared import FinanceApproval  # type: ignore[import-not-found]
     from billing.workflows.invoice_lifecycle import invoice_lifecycle  # type: ignore[import-not-found]
-    from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]
     from tests.conftest import create_temp_database, drop_temp_database
 
     admin2, name2, url2 = create_temp_database()
@@ -327,26 +357,53 @@ async def test_live_worker_graph_fanout(db_url: str) -> None:
                     amount_cents=150_000,
                 )
                 s_inv = await _start_ready(app, invoice_lifecycle, inv)
-                assert isinstance(s_inv, horsies.Ok), s_inv
+                assert isinstance(s_inv, horsies.Started), s_inv
                 sig = await app.signal(
-                    s_inv.value.run,
+                    s_inv.run,
                     FinanceApproval(approved=True, reviewer='carol', note='live ok'),
                     match_key='live-inv-500',
                 )
-                assert isinstance(sig, horsies.Ok), sig
-                ack = await app.wait_reply(sig.value, max_wait=timedelta(seconds=20))
-                assert isinstance(ack, horsies.Ok) and ack.value.accepted
-                receipt = await app.wait(s_inv.value.run, max_wait=timedelta(seconds=20))
-                assert isinstance(receipt, horsies.Ok) and receipt.value.invoice_id == 'live-inv-500'
+                assert isinstance(sig, horsies.Signaled), sig
+                ack = await app.wait_reply(sig.sent, max_wait=timedelta(seconds=20))
+                assert isinstance(ack, horsies.Replied) and ack.value.accepted
+                # After the approval the v10 program sends the charge notice and sleeps for two days of wall-clock
+                # time: the run is still open. The charge itself runs on `TestRuntime` (the clock can advance there).
+                still = await app.wait(s_inv.run, max_wait=timedelta(seconds=3))
+                assert isinstance(still, horsies.StillOpen), still
+                canceled = await app.cancel(
+                    s_inv.run,
+                    running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS,
+                    reason='end live charge-notice sleep',
+                )
+                assert isinstance(canceled, horsies.Applied), canceled
+    finally:
+        drop_temp_database(admin2, name2)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_live_worker_acme_billing_nightly_reconcile_graph(db_url: str) -> None:
+    """Program 6 (`acme-billing`): the `nightly_reconcile` graph runs on a live worker."""
+    install_all_fake_clients(database_url=db_url)
+    from billing.app import DEFINITIONS as AB_DEFS  # type: ignore[import-not-found]
+    from billing.shared import ReconcileInput  # type: ignore[import-not-found]
+    from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]
+    from tests.conftest import create_temp_database, drop_temp_database
+
+    admin2, name2, url2 = create_temp_database()
+    try:
+        async with _running_worker('tests.e2e.worker_apps:acme_billing_app', url2):
+            async with _producer(AB_DEFS, url2) as app:
+                await _wait_for_live_worker(app)
 
                 s_rec = await _start_ready(
                     app,
                     nightly_reconcile,
                     ReconcileInput(tenant_id='acme', account_ids=('acc_1', 'acc_down_2', 'acc_3')),
                 )
-                assert isinstance(s_rec, horsies.Ok), s_rec
-                rec_out = await app.wait(s_rec.value.run, max_wait=timedelta(seconds=20))
-                assert isinstance(rec_out, horsies.Ok)
+                assert isinstance(s_rec, horsies.Started), s_rec
+                rec_out = await app.wait(s_rec.run, max_wait=timedelta(seconds=20))
+                assert isinstance(rec_out, horsies.Completed), rec_out
                 assert rec_out.value.checked == 2
                 assert rec_out.value.failed == 1
                 assert rec_out.value.total_discrepancy_cents == 50
@@ -365,15 +422,15 @@ async def test_live_worker_shared_async_and_contextvars(db_url: str) -> None:
             refs = []
             for tag in tags:
                 sent = await _send_ready(app, ctx_isolation_task, tag)
-                assert isinstance(sent, horsies.Ok), sent
-                refs.append((tag, sent.value.run))
+                assert isinstance(sent, horsies.Sent), sent
+                refs.append((tag, sent.run))
 
             results = await asyncio.gather(
                 *(app.wait(ref, max_wait=timedelta(seconds=15)) for _, ref in refs)
             )
             pids = set()
             for (tag, _), res in zip(refs, results, strict=True):
-                assert isinstance(res, horsies.Ok), res
+                assert isinstance(res, horsies.Completed), res
                 assert f'before=unset:after={tag}:att=1' in res.value
                 pid_part = res.value.split(':', 1)[0]
                 pids.add(pid_part)
@@ -389,22 +446,22 @@ async def test_live_worker_shared_thread_and_gil(db_url: str) -> None:
             await _wait_for_live_worker(app)
             s1 = await _send_ready(app, thread_gil_task, 't1')
             s2 = await _send_ready(app, thread_gil_task, 't2')
-            assert isinstance(s1, horsies.Ok) and isinstance(s2, horsies.Ok)
+            assert isinstance(s1, horsies.Sent) and isinstance(s2, horsies.Sent)
 
             r1, r2 = await asyncio.gather(
-                app.wait(s1.value.run, max_wait=timedelta(seconds=15)),
-                app.wait(s2.value.run, max_wait=timedelta(seconds=15)),
+                app.wait(s1.run, max_wait=timedelta(seconds=15)),
+                app.wait(s2.run, max_wait=timedelta(seconds=15)),
             )
-            assert isinstance(r1, horsies.Ok) and isinstance(r2, horsies.Ok)
-            d1: dict[str, Any] = r1.value
-            d2: dict[str, Any] = r2.value
-            assert d1['pid'] == d2['pid']
+            assert isinstance(r1, horsies.Completed) and isinstance(r2, horsies.Completed)
+            d1 = r1.value
+            d2 = r2.value
+            assert d1.pid == d2.pid
             # Overlap proof: both threads ran concurrently inside the same child process.
-            overlap = min(float(d1['end']), float(d2['end'])) - max(float(d1['start']), float(d2['start']))
+            overlap = min(d1.end, d2.end) - max(d1.start, d2.start)
             assert overlap > 0.05, f'expected concurrent overlap across SHARED_THREAD seats, got {d1} vs {d2}'
 
-            pub1 = await app.published(s1.value.run, PROGRESS)
-            assert isinstance(pub1, horsies.Ok) and pub1.value == 100
+            pub1 = await app.published(s1.run, PROGRESS)
+            assert isinstance(pub1, horsies.Published) and pub1.value == 100
 
 
 @pytest.mark.e2e
@@ -416,7 +473,7 @@ async def test_live_worker_cancel_and_isolated_stop(db_url: str, tmp_path: pathl
         async with _producer(RUNTIME_MODES_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
             sent = await _send_ready(app, isolated_sleep_task, str(marker))
-            assert isinstance(sent, horsies.Ok), sent
+            assert isinstance(sent, horsies.Sent), sent
 
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline and not marker.exists():
@@ -424,14 +481,14 @@ async def test_live_worker_cancel_and_isolated_stop(db_url: str, tmp_path: pathl
             assert marker.exists(), 'isolated_sleep_task did not start within 15s'
 
             cmd = await app.cancel(
-                sent.value.run,
+                sent.run,
                 scope=horsies.CancelScope.STOP_IF_RUNNING,
                 reason='e2e isolated cancel',
             )
-            assert isinstance(cmd, horsies.Ok), cmd
+            assert isinstance(cmd, horsies.Applied), cmd
 
-            ended = await app.wait(sent.value.run, max_wait=timedelta(seconds=15))
-            assert isinstance(ended, horsies.Cancelled), ended
+            ended = await app.wait(sent.run, max_wait=timedelta(seconds=15))
+            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.Cancelled), ended
 
 
 @pytest.mark.e2e
@@ -447,9 +504,9 @@ async def test_live_worker_child_process_start_hook(db_url: str, tmp_path: pathl
         async with _producer(RUNTIME_MODES_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
             sent = await _send_ready(app, ctx_isolation_task, 'after-hook')
-            assert isinstance(sent, horsies.Ok), sent
-            out = await app.wait(sent.value.run, max_wait=timedelta(seconds=15))
-            assert isinstance(out, horsies.Ok), out
+            assert isinstance(sent, horsies.Sent), sent
+            out = await app.wait(sent.run, max_wait=timedelta(seconds=15))
+            assert isinstance(out, horsies.Completed), out
             assert hook_marker.exists(), 'ChildProcessStart hook marker file was not written'
             lines = hook_marker.read_text(encoding='utf-8').splitlines()
             assert len(lines) >= 1 and f'pid={os.getpid()} ' not in lines[0]
@@ -463,13 +520,13 @@ async def test_live_worker_cli_check_and_health(db_url: str) -> None:
         async with _producer(RUNTIME_MODES_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
             health = await app.ops.health()
-            assert isinstance(health, horsies.Ok), health
+            assert isinstance(health, horsies.Found), health
             assert len(health.value.workers) >= 1
 
             live_chk = await app.ops.check_live()
-            assert isinstance(live_chk, (horsies.Ok, horsies.LiveCheckProblems)), live_chk
-            if isinstance(live_chk, horsies.LiveCheckProblems):
-                assert all(p.subject == 'server' for p in live_chk.problems), live_chk
+            assert isinstance(live_chk, (horsies.LiveCheckPassed, horsies.LiveCheckFoundProblems)), live_chk
+            if isinstance(live_chk, horsies.LiveCheckFoundProblems):
+                assert all(p.subject.text == 'server' for p in live_chk.problems), live_chk
 
             # Run CLI static + live checks in a real subprocess.
             env = dict(os.environ)

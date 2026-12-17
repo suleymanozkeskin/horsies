@@ -1566,8 +1566,9 @@ pub struct ClientShared {
     pub(crate) registry: Arc<Registry>,
     pub(crate) specs: Arc<CallSpecs>,
     pub(crate) host: Arc<HostState>,
-    /// The bound that a call of this client repairs a lost reply within (`None`: the default of the core).
-    // WAITS FOR CORE (in-call repair and `give_up_after`): the core takes no bound yet, so the value is kept here.
+    /// The bound of `with_give_up_after` for the calls of this client (`None`: the bound of the config).
+    // WAITS FOR CORE (per-call `give_up_after`): the core reads the bound from the config of the client only, so the
+    // bound of `with_give_up_after` is kept here and is not sent. The config's own bound is sent (`config_data.rs`).
     pub(crate) give_up_after: Option<Duration>,
 }
 

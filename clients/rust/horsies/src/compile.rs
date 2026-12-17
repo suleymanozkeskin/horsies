@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use horsies_core::check::{
     BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity,
-    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+    CheckSubject, ClientCheckCode, ClientCheckProblem, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
-    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds, DeclaredRetry,
+    DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionClassDeclaration,
     RetentionFamily, RetentionKind, RetryCodeScope, RunLimitBinding, RunLimitDeclaration,
     RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
@@ -41,7 +42,11 @@ pub(crate) struct Compiled {
     pub(crate) parts: AppCodeParts,
     pub(crate) task_checks: Vec<TaskCheckDeclaration>,
     pub(crate) blueprints: Vec<BuiltBlueprint>,
-    pub(crate) problems: Vec<CheckProblem>,
+    /// Definitions that the core cannot receive because they do not convert to its data (a value out of bound, a name
+    /// repeated). They are listed by this client beside the problems of the core.
+    pub(crate) refusals: Vec<CheckProblem>,
+    /// The problems that only this client finds.
+    pub(crate) client_problems: Vec<ClientCheckProblem>,
 }
 
 fn problem(code: CoreCheckCode, subject: &str, detail: impl AsRef<str>) -> CheckProblem {
@@ -56,24 +61,19 @@ fn execution_mode_of(kind: ExecutionKind) -> ExecutionMode {
     }
 }
 
-fn milliseconds(
-    subject: &str,
-    field: &str,
-    duration: Duration,
-    problems: &mut Vec<CheckProblem>,
-) -> u64 {
-    if !duration.subsec_nanos().is_multiple_of(1_000_000) {
+fn micros(subject: &str, field: &str, duration: Duration, problems: &mut Vec<CheckProblem>) -> u64 {
+    if !duration.subsec_nanos().is_multiple_of(1_000) {
         problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
+            CoreCheckCode::DurationNotWholeMicroseconds,
             subject,
-            format!("{field} has a part below one millisecond"),
+            format!("{field} has a part below one microsecond"),
         ));
     }
-    u64::try_from(duration.as_millis()).unwrap_or_else(|_| {
+    u64::try_from(duration.as_micros()).unwrap_or_else(|_| {
         problems.push(problem(
             CoreCheckCode::ValueOutOfBound,
             subject,
-            format!("{field} is above 64 bits of milliseconds"),
+            format!("{field} is above 64 bits of microseconds"),
         ));
         u64::MAX
     })
@@ -131,13 +131,7 @@ fn retry_declaration(retry: &RetryData) -> RetryDeclaration {
                 .map(|text| RetryCodeDeclaration::Declared((*text).to_owned()))
                 .collect();
             for code in &retry.on_built_in {
-                codes.push(match crate::mirror::built_in_code_to_core(*code) {
-                    Some(core_code) => RetryCodeDeclaration::BuiltIn(core_code),
-                    // A code that the core does not list yet (waits for the core package that lists
-                    // `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED`): the core's check refuses it as a code the
-                    // task does not declare.
-                    None => RetryCodeDeclaration::Declared(code.text().to_owned()),
-                });
+                codes.push(RetryCodeDeclaration::BuiltIn(crate::mirror::built_in_code_to_core(*code)));
             }
             RetryDeclaration::RetryOn { codes }
         }
@@ -238,20 +232,17 @@ fn task_declaration(
 ) -> Option<TaskDeclaration> {
     let spec = &entry.spec;
     let execution_mode = execution_mode_of(spec.execution.kind);
-    let timeout = milliseconds(entry.name, "the timeout", spec.timeout, problems);
+    let timeout = micros(entry.name, "the timeout", spec.timeout, problems);
     let cancel_grace = match (
         spec.execution.kind,
         spec.execution.on_stop_request,
         spec.execution.cancel_grace,
     ) {
-        (ExecutionKind::Isolated, OnStopRequest::LeaveToBody, _) => DeclaredMilliseconds::NotSet,
-        (_, _, Some(grace)) => DeclaredMilliseconds::Set(milliseconds(
-            entry.name,
-            "the cancel grace",
-            grace,
-            problems,
-        )),
-        (_, _, None) => DeclaredMilliseconds::NotSet,
+        (ExecutionKind::Isolated, OnStopRequest::LeaveToBody, _) => DeclaredMicroseconds::NotSet,
+        (_, _, Some(grace)) => {
+            DeclaredMicroseconds::Set(micros(entry.name, "the cancel grace", grace, problems))
+        }
+        (_, _, None) => DeclaredMicroseconds::NotSet,
     };
     let mut allowed_retry_codes: Vec<String> = entry
         .error_codes
@@ -267,8 +258,8 @@ fn task_declaration(
         task_name: entry.name.to_owned(),
         queue: spec.execution.queue.name().to_owned(),
         execution: execution_mode,
-        timeout_ms: DeclaredMilliseconds::Set(timeout),
-        cancel_grace_ms: cancel_grace,
+        timeout_micros: DeclaredMicroseconds::Set(timeout),
+        cancel_grace_micros: cancel_grace,
         retry: declared_retry(&spec.retry),
         retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
@@ -305,15 +296,7 @@ fn database_step_declaration(
     entry: &DatabaseStepEntry,
     problems: &mut Vec<CheckProblem>,
 ) -> Option<TaskDeclaration> {
-    let timeout_u64 = milliseconds(entry.name, "the timeout", entry.spec.timeout, problems);
-    let timeout_ms = u32::try_from(timeout_u64).unwrap_or_else(|_| {
-        problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
-            entry.name,
-            "the timeout is above 32 bits of milliseconds",
-        ));
-        u32::MAX
-    });
+    let timeout_micros = micros(entry.name, "the timeout", entry.spec.timeout, problems);
     let retry = entry
         .spec
         .retry
@@ -331,7 +314,7 @@ fn database_step_declaration(
     }
     let declared = DeclaredDatabaseStepOptions {
         task_name: entry.name.to_owned(),
-        timeout_ms,
+        timeout_micros,
         retry,
         retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
@@ -484,6 +467,7 @@ fn compile_workflows(
     value_types: &mut BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>,
     blueprints: &mut Vec<BuiltBlueprint>,
     problems: &mut Vec<CheckProblem>,
+    client_problems: &mut Vec<ClientCheckProblem>,
 ) -> (Vec<WorkflowDeclaration>, Vec<WorkflowVersionDeclaration>) {
     let entries = &registry.workflows;
     let mut all_step_targets: Vec<WaitTarget> = Vec::new();
@@ -703,13 +687,26 @@ fn compile_workflows(
                         ),
                     ));
                 }
-                for (index, input) in spec.check_inputs.iter().enumerate() {
+                for (index, input) in spec
+                    .check_inputs
+                    .iter()
+                    .enumerate()
+                    .take(CHECK_INPUT_LIST_MAXIMUM)
+                {
+                    let Ok(position) = u16::try_from(index) else {
+                        break;
+                    };
+                    let check_input_subject = CheckSubject::CheckInput {
+                        name: entry.name.to_owned(),
+                        version: version_i16,
+                        index: position,
+                    };
                     match input {
                         Err(cause) => {
-                            problems.push(problem(
-                                CoreCheckCode::GraphBuilderRaisedOnCheckInput,
-                                &owner,
-                                format!("check_inputs[{index}] does not encode as JSON: {cause}"),
+                            client_problems.push(ClientCheckProblem::new(
+                                ClientCheckCode::GraphCheckInputDoesNotEncode,
+                                check_input_subject,
+                                &format!("does not encode as JSON: {cause}"),
                             ));
                         }
                         Ok(plain) => {
@@ -759,10 +756,10 @@ fn compile_workflows(
                                     });
                                 }
                                 Err(failure) => {
-                                    problems.push(problem(
-                                        CoreCheckCode::GraphBuilderRaisedOnCheckInput,
-                                        &owner,
-                                        format!("check_inputs[{index}] failed to build: {failure}"),
+                                    client_problems.push(ClientCheckProblem::new(
+                                        ClientCheckCode::GraphBuilderRaisedOnCheckInput,
+                                        check_input_subject,
+                                        &format!("failed to build: {failure}"),
                                     ));
                                 }
                             }
@@ -838,6 +835,7 @@ fn compile_code_schedule(
     entry: &CodeScheduleEntry,
     registry: &Registry,
     problems: &mut Vec<CheckProblem>,
+    client_problems: &mut Vec<ClientCheckProblem>,
 ) -> Option<CodeScheduleDeclaration> {
     let subject = format!("schedule {}", entry.name);
     if !entry.target.forbidden_options.is_empty() {
@@ -853,10 +851,12 @@ fn compile_code_schedule(
     let input = match &entry.target.input {
         Ok(bytes) => bytes.clone(),
         Err(cause) => {
-            problems.push(problem(
-                CoreCheckCode::ScheduleInputDoesNotFit,
-                &subject,
-                format!("schedule input does not encode as JSON: {cause}"),
+            client_problems.push(ClientCheckProblem::new(
+                ClientCheckCode::ScheduleInputDoesNotFit,
+                CheckSubject::Schedule {
+                    name: entry.name.to_owned(),
+                },
+                &format!("schedule input does not encode as JSON: {cause}"),
             ));
             return None;
         }
@@ -1032,6 +1032,7 @@ pub(crate) fn compile(
     child_start: Option<&ChildProcessStart>,
 ) -> Compiled {
     let mut problems: Vec<CheckProblem> = Vec::new();
+    let mut client_problems: Vec<ClientCheckProblem> = Vec::new();
     let mut tasks = Vec::new();
     let mut task_option_texts: std::collections::HashMap<&'static str, String> =
         std::collections::HashMap::new();
@@ -1161,11 +1162,14 @@ pub(crate) fn compile(
         &mut value_types,
         &mut blueprints,
         &mut problems,
+        &mut client_problems,
     );
 
     let mut code_schedules = Vec::new();
     for entry in &registry.schedules {
-        if let Some(schedule) = compile_code_schedule(entry, registry, &mut problems) {
+        if let Some(schedule) =
+            compile_code_schedule(entry, registry, &mut problems, &mut client_problems)
+        {
             code_schedules.push(schedule);
         }
     }
@@ -1194,7 +1198,8 @@ pub(crate) fn compile(
         parts,
         task_checks,
         blueprints,
-        problems,
+        refusals: problems,
+        client_problems,
     }
 }
 
@@ -1209,5 +1214,49 @@ pub(crate) fn queue_declaration(
             .cap_limit()
             .map(|limit| crate::link::narrowed::<_, i32>("compile.rs", limit)),
         stripe_count: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A length with a part below one millisecond keeps every microsecond,
+    /// and a part below one microsecond is a check problem with its own code.
+    #[test]
+    fn a_length_is_whole_microseconds() {
+        let mut problems = Vec::new();
+        assert_eq!(
+            micros(
+                "t",
+                "the timeout",
+                Duration::from_micros(1_000_500),
+                &mut problems
+            ),
+            1_000_500
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+
+        micros("t", "the timeout", Duration::new(1, 1_500), &mut problems);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(
+            problems[0].code,
+            CoreCheckCode::DurationNotWholeMicroseconds
+        );
+    }
+
+    /// A length above 64 bits of microseconds is a check problem of its own.
+    #[test]
+    fn a_length_above_64_bits_of_microseconds_is_a_check_problem() {
+        let mut problems = Vec::new();
+        micros(
+            "t",
+            "the timeout",
+            Duration::from_secs(u64::MAX),
+            &mut problems,
+        );
+        assert!(problems
+            .iter()
+            .any(|problem| problem.code == CoreCheckCode::ValueOutOfBound));
     }
 }

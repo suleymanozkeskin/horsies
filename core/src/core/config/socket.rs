@@ -31,9 +31,10 @@ pub const MAX_KEEPALIVE_SECONDS: u32 = 32_767;
 /// (tcp(7)).
 pub const MAX_KEEPALIVE_PROBES: u32 = 127;
 
-/// Largest TCP user timeout in milliseconds: `TCP_USER_TIMEOUT` takes a C
-/// `int`.
-pub const MAX_TCP_USER_TIMEOUT_MS: u32 = 2_147_483_647;
+/// Largest TCP user timeout in microseconds: `TCP_USER_TIMEOUT` takes a C
+/// `int` of whole milliseconds, so the largest value is `i32::MAX` ms. A
+/// smaller value is rounded UP to whole milliseconds when it is sent.
+pub const MAX_TCP_USER_TIMEOUT_MICROS: u64 = 2_147_483_647_000;
 
 /// Seconds of a keepalive setting, from 1 to [`MAX_KEEPALIVE_SECONDS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,41 +117,41 @@ impl ManifestValue for KeepaliveProbes {
     });
 }
 
-/// A TCP user timeout in milliseconds, from 1 to [`MAX_TCP_USER_TIMEOUT_MS`].
+/// A TCP user timeout in microseconds, from 1 to [`MAX_TCP_USER_TIMEOUT_MICROS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u32", into = "u32")]
-pub struct TcpUserTimeoutMs(u32);
+#[serde(try_from = "u64", into = "u64")]
+pub struct TcpUserTimeoutMicros(u64);
 
-impl TcpUserTimeoutMs {
-    pub const fn get(self) -> u32 {
+impl TcpUserTimeoutMicros {
+    pub const fn get(self) -> u64 {
         self.0
     }
 }
 
-impl TryFrom<u32> for TcpUserTimeoutMs {
+impl TryFrom<u64> for TcpUserTimeoutMicros {
     type Error = String;
 
-    fn try_from(value: u32) -> Result<Self, Self::Error> {
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
         match value {
-            1..=MAX_TCP_USER_TIMEOUT_MS => Ok(Self(value)),
+            1..=MAX_TCP_USER_TIMEOUT_MICROS => Ok(Self(value)),
             _ => Err(format!(
-                "a TCP user timeout must be from 1 to {MAX_TCP_USER_TIMEOUT_MS} ms"
+                "a TCP user timeout must be from 1 to {MAX_TCP_USER_TIMEOUT_MICROS} microseconds"
             )),
         }
     }
 }
 
-impl From<TcpUserTimeoutMs> for u32 {
-    fn from(milliseconds: TcpUserTimeoutMs) -> Self {
-        milliseconds.0
+impl From<TcpUserTimeoutMicros> for u64 {
+    fn from(microseconds: TcpUserTimeoutMicros) -> Self {
+        microseconds.0
     }
 }
 
-impl ManifestValue for TcpUserTimeoutMs {
+impl ManifestValue for TcpUserTimeoutMicros {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "TCP_USER_TIMEOUT_MS",
+        name: "TCP_USER_TIMEOUT_MICROS",
         min: 1,
-        max: MAX_TCP_USER_TIMEOUT_MS as u64,
+        max: MAX_TCP_USER_TIMEOUT_MICROS,
     });
 }
 
@@ -212,14 +213,14 @@ pub enum TcpUserTimeoutConfig {
     SystemDefault,
     /// Sent data may stay unacknowledged this long before the kernel closes
     /// the connection (libpq `tcp_user_timeout`).
-    After { milliseconds: TcpUserTimeoutMs },
+    After { microseconds: TcpUserTimeoutMicros },
 }
 
-/// Python's default: 30,000 ms.
+/// Python's default: 30 s.
 impl Default for TcpUserTimeoutConfig {
     fn default() -> Self {
         TcpUserTimeoutConfig::After {
-            milliseconds: TcpUserTimeoutMs(30_000),
+            microseconds: TcpUserTimeoutMicros(30_000_000),
         }
     }
 }
@@ -229,8 +230,8 @@ impl TcpUserTimeoutConfig {
     pub fn tcp_user_timeout(self) -> TcpUserTimeout {
         match self {
             TcpUserTimeoutConfig::SystemDefault => TcpUserTimeout::SystemDefault,
-            TcpUserTimeoutConfig::After { milliseconds } => {
-                TcpUserTimeout::After(Duration::from_millis(u64::from(milliseconds.get())))
+            TcpUserTimeoutConfig::After { microseconds } => {
+                TcpUserTimeout::After(Duration::from_micros(microseconds.get()))
             }
         }
     }
@@ -260,7 +261,7 @@ pub mod input {
     use crate::core::config::no_member_after_the_tag;
     use crate::db::{Keepalives, TcpUserTimeout};
 
-    use super::{KeepaliveProbes, KeepaliveSeconds, TcpUserTimeoutMs};
+    use super::{KeepaliveProbes, KeepaliveSeconds, TcpUserTimeoutMicros};
 
     /// A socket setting value outside its bound. `field` is the path of the
     /// value in `PostgresConfig`; `cause` names the bound, never the value.
@@ -326,15 +327,15 @@ pub mod input {
                     interval_seconds,
                     probes,
                 } => Ok(super::TcpKeepalivesConfig::On {
-                    idle_seconds: bounded::<KeepaliveSeconds>(
+                    idle_seconds: bounded::<_, KeepaliveSeconds>(
                         "tcp_keepalives.idle_seconds",
                         idle_seconds,
                     )?,
-                    interval_seconds: bounded::<KeepaliveSeconds>(
+                    interval_seconds: bounded::<_, KeepaliveSeconds>(
                         "tcp_keepalives.interval_seconds",
                         interval_seconds,
                     )?,
-                    probes: bounded::<KeepaliveProbes>("tcp_keepalives.probes", probes)?,
+                    probes: bounded::<_, KeepaliveProbes>("tcp_keepalives.probes", probes)?,
                 }),
             }
         }
@@ -359,7 +360,7 @@ pub mod input {
 
     /// The TCP user timeout of every core connection (Python
     /// `TcpUserTimeoutSystemDefault`, `TcpUserTimeoutAfter`). Default:
-    /// 30,000 ms.
+    /// 30 s.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
     pub enum TcpUserTimeoutConfig {
@@ -368,8 +369,8 @@ pub mod input {
         SystemDefault,
         /// Sent data may stay unacknowledged this long before the kernel
         /// closes the connection (libpq `tcp_user_timeout`): 1 to
-        /// [`super::MAX_TCP_USER_TIMEOUT_MS`] ms.
-        After { milliseconds: u32 },
+        /// [`super::MAX_TCP_USER_TIMEOUT_MICROS`] microseconds.
+        After { microseconds: u64 },
     }
 
     impl Default for TcpUserTimeoutConfig {
@@ -382,22 +383,22 @@ pub mod input {
         fn from(checked: super::TcpUserTimeoutConfig) -> Self {
             match checked {
                 super::TcpUserTimeoutConfig::SystemDefault => Self::SystemDefault,
-                super::TcpUserTimeoutConfig::After { milliseconds } => Self::After {
-                    milliseconds: milliseconds.get(),
+                super::TcpUserTimeoutConfig::After { microseconds } => Self::After {
+                    microseconds: microseconds.get(),
                 },
             }
         }
     }
 
     impl TcpUserTimeoutConfig {
-        /// The checked form, or the milliseconds outside their bound. Pure.
+        /// The checked form, or the microseconds outside their bound. Pure.
         pub fn checked(self) -> Result<super::TcpUserTimeoutConfig, SocketValueRefused> {
             match self {
                 Self::SystemDefault => Ok(super::TcpUserTimeoutConfig::SystemDefault),
-                Self::After { milliseconds } => Ok(super::TcpUserTimeoutConfig::After {
-                    milliseconds: bounded::<TcpUserTimeoutMs>(
-                        "tcp_user_timeout.milliseconds",
-                        milliseconds,
+                Self::After { microseconds } => Ok(super::TcpUserTimeoutConfig::After {
+                    microseconds: bounded::<_, TcpUserTimeoutMicros>(
+                        "tcp_user_timeout.microseconds",
+                        microseconds,
                     )?,
                 }),
             }
@@ -408,17 +409,17 @@ pub mod input {
         pub fn tcp_user_timeout(self) -> TcpUserTimeout {
             match self {
                 Self::SystemDefault => TcpUserTimeout::SystemDefault,
-                Self::After { milliseconds } => {
-                    TcpUserTimeout::After(Duration::from_millis(u64::from(milliseconds)))
+                Self::After { microseconds } => {
+                    TcpUserTimeout::After(Duration::from_micros(microseconds))
                 }
             }
         }
     }
 
     /// `value` as the bounded type `T`, or the refusal of `field`. Pure.
-    fn bounded<T: TryFrom<u32, Error = String>>(
+    fn bounded<V, T: TryFrom<V, Error = String>>(
         field: &'static str,
-        value: u32,
+        value: V,
     ) -> Result<T, SocketValueRefused> {
         T::try_from(value).map_err(|cause| SocketValueRefused { field, cause })
     }
@@ -450,10 +451,10 @@ mod tests {
         .checked()
         .expect_err("the interval is above its bound");
         assert_eq!(refused.field, "tcp_keepalives.interval_seconds");
-        let refused = input::TcpUserTimeoutConfig::After { milliseconds: 0 }
+        let refused = input::TcpUserTimeoutConfig::After { microseconds: 0 }
             .checked()
-            .expect_err("zero milliseconds are below the bound");
-        assert_eq!(refused.field, "tcp_user_timeout.milliseconds");
+            .expect_err("zero microseconds are below the bound");
+        assert_eq!(refused.field, "tcp_user_timeout.microseconds");
     }
 
     #[test]
@@ -466,8 +467,10 @@ mod tests {
         let checked = config.checked().expect("every value is in bounds");
         assert_eq!(input::TcpKeepalivesConfig::from(checked), config);
         assert_eq!(checked.keepalives(), config.keepalives());
-        let timeout = input::TcpUserTimeoutConfig::After { milliseconds: 1500 };
-        let checked = timeout.checked().expect("1500 ms is in bounds");
+        let timeout = input::TcpUserTimeoutConfig::After {
+            microseconds: 1_500_000,
+        };
+        let checked = timeout.checked().expect("1.5 s is in bounds");
         assert_eq!(input::TcpUserTimeoutConfig::from(checked), timeout);
     }
 
@@ -481,10 +484,13 @@ mod tests {
             assert!(KeepaliveProbes::try_from(refused).is_err(), "{refused}");
         }
         assert!(KeepaliveProbes::try_from(MAX_KEEPALIVE_PROBES).is_ok());
-        for refused in [0, MAX_TCP_USER_TIMEOUT_MS + 1] {
-            assert!(TcpUserTimeoutMs::try_from(refused).is_err(), "{refused}");
+        for refused in [0, MAX_TCP_USER_TIMEOUT_MICROS + 1] {
+            assert!(
+                TcpUserTimeoutMicros::try_from(refused).is_err(),
+                "{refused}"
+            );
         }
-        assert!(TcpUserTimeoutMs::try_from(MAX_TCP_USER_TIMEOUT_MS).is_ok());
+        assert!(TcpUserTimeoutMicros::try_from(MAX_TCP_USER_TIMEOUT_MICROS).is_ok());
     }
 
     #[test]
@@ -513,11 +519,11 @@ mod tests {
             }
         );
         let parsed: TcpUserTimeoutConfig =
-            serde_json::from_str(r#"{"kind": "AFTER", "milliseconds": 1500}"#)
+            serde_json::from_str(r#"{"kind": "AFTER", "microseconds": 1500000}"#)
                 .expect("a valid timeout config");
         assert_eq!(
             parsed.tcp_user_timeout(),
-            TcpUserTimeout::After(Duration::from_millis(1500))
+            TcpUserTimeout::After(Duration::from_micros(1_500_000))
         );
         assert!(serde_json::from_str::<TcpKeepalivesConfig>(
             r#"{"kind": "ON", "idle_seconds": 0, "interval_seconds": 5, "probes": 4}"#

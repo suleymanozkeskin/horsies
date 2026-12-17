@@ -31,7 +31,7 @@ pub(crate) fn full_profile() -> Value {
             },
             "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 4},
-            "max_drain_time_ms": 15000,
+            "max_drain_time_micros": 15_000_000,
             "database_step_connections": 0
         },
         "shared_thread": {"kind": "NO_CHILDREN"},
@@ -40,7 +40,7 @@ pub(crate) fn full_profile() -> Value {
             "per_queue_per_pass": {"kind": "TASKS", "tasks": 5},
             "claimed_per_worker": {"kind": "NO_LIMIT"}
         },
-        "drain_timeout_ms": 1500,
+        "drain_timeout_micros": 1_500_000,
         "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED"
     })
@@ -67,8 +67,8 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "session_database": {"kind": "SAME_AS_DATABASE_URL"},
             "pool_pre_ping": true,
             "worker_pool_pre_ping": false,
-            "pool_timeout_ms": 30_000,
-            "pool_recycle": {"kind": "AFTER_MILLISECONDS", "milliseconds": 1_800_000},
+            "pool_timeout_micros": 30_000_000,
+            "pool_recycle": {"kind": "AFTER_MICROSECONDS", "microseconds": 1_800_000_000},
             "echo": false,
             "tcp_keepalives": {
                 "kind": "ON",
@@ -76,7 +76,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
                 "interval_seconds": 10,
                 "probes": 3
             },
-            "tcp_user_timeout": {"kind": "AFTER", "milliseconds": 30000}
+            "tcp_user_timeout": {"kind": "AFTER", "microseconds": 30000000}
         },
         "send": {
             "retain_rerun_input_default": true
@@ -94,7 +94,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             },
             "prefetch_buffer": 0,
             "claim_lease": {"kind": "WORKER_DEFAULT"},
-            "max_claim_renew_age_ms": 180_000,
+            "max_claim_renew_age_micros": 180_000_000,
             "cluster_wide_cap": {"kind": "TASKS", "tasks": 20}
         },
         "recovery": recovery_section(),
@@ -137,17 +137,17 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
 /// A recovery section with a value of its own in every field.
 fn recovery_section() -> Value {
     json!({
-        "beat_interval_ms": 20_000,
-        "self_stop_after_ms": 120_000,
-        "liveness_margin_ms": 30_000,
-        "claim_lease_ms": 60_000,
-        "shutdown_wait_limit_ms": 300_000,
+        "beat_interval_micros": 20_000_000,
+        "self_stop_after_micros": 120_000_000,
+        "liveness_margin_micros": 30_000_000,
+        "claim_lease_micros": 60_000_000,
+        "shutdown_wait_limit_micros": 300_000_000,
         "wake_up_crash_limit": {"kind": "LIMIT", "limit": 5},
-        "wake_up_time_limit_ms": 60_000,
-        "wake_up_time_slice_ms": 10_000,
-        "wake_up_linger_ms": 2_000,
-        "check_interval_ms": 30_000,
-        "worker_state_snapshot_interval_ms": 15_000
+        "wake_up_time_limit_micros": 60_000_000,
+        "wake_up_time_slice_micros": 10_000_000,
+        "wake_up_linger_micros": 2_000_000,
+        "check_interval_micros": 30_000_000,
+        "worker_state_snapshot_interval_micros": 15_000_000
     })
 }
 
@@ -248,7 +248,7 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             executor: ExecutorThreadsSetting::ExecutorThreads {
                 threads: bounded(4),
             },
-            max_drain_time_ms: std::num::NonZeroU64::new(15_000).expect("15 s"),
+            max_drain_time_micros: std::num::NonZeroU64::new(15_000_000).expect("15 s"),
             database_step_connections: bounded(0),
         }),
         shared_thread: SharedThreadSetting::NoSharedThreadChildren {},
@@ -268,13 +268,13 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
 }
 
 #[test]
-fn a_drain_timeout_is_whole_milliseconds_from_one_to_a_day() {
-    for (milliseconds, duration) in [
-        (1, Duration::from_millis(1)),
-        (MAX_DRAIN_TIMEOUT_MS, MAX_DRAIN_TIMEOUT),
+fn a_drain_timeout_is_whole_microseconds_from_one_to_a_day() {
+    for (micros, duration) in [
+        (1, Duration::from_micros(1)),
+        (MAX_DRAIN_TIMEOUT_MICROS, MAX_DRAIN_TIMEOUT),
     ] {
         let mut profile = full_profile();
-        profile["drain_timeout_ms"] = json!(milliseconds);
+        profile["drain_timeout_micros"] = json!(micros);
         let manifest = parsed(&manifest(&json!({"batch": profile}), &named("batch")));
         assert_eq!(
             manifest.profiles["batch"].to_profile().drain_timeout.get(),
@@ -283,15 +283,15 @@ fn a_drain_timeout_is_whole_milliseconds_from_one_to_a_day() {
     }
     for outside in [
         json!(0),
-        json!(MAX_DRAIN_TIMEOUT_MS + 1),
+        json!(MAX_DRAIN_TIMEOUT_MICROS + 1),
         json!(1.5),
         json!({"secs": 1, "nanos": 0}),
     ] {
         let mut profile = full_profile();
-        profile["drain_timeout_ms"] = outside;
+        profile["drain_timeout_micros"] = outside;
         assert_eq!(
             refused_path(&manifest(&json!({"batch": profile}), &named("batch"))),
-            "profiles.batch.drain_timeout_ms"
+            "profiles.batch.drain_timeout_micros"
         );
     }
 }
@@ -730,7 +730,7 @@ fn each_choice_parses_from_its_wire_name() {
         assert_eq!(manifest.profiles["batch"].to_profile().preload, preload);
     }
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    document["claim"]["claim_lease"] = json!({"kind": "MILLISECONDS", "ms": 30_000});
+    document["claim"]["claim_lease"] = json!({"kind": "MICROSECONDS", "micros": 30_000_000});
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["child_launch"]["program"] = json!({"kind": "HOST"});
     let manifest = parsed(&document);
@@ -738,7 +738,7 @@ fn each_choice_parses_from_its_wire_name() {
     assert_eq!(manifest.child_launch.program, ChildProgram::Host);
     assert!(matches!(
         manifest.claim.claim_lease,
-        ClaimLease::Milliseconds { ms } if ms.0.get() == 30_000
+        ClaimLease::Microseconds { micros } if micros.0.get() == 30_000_000
     ));
 }
 
@@ -768,17 +768,17 @@ fn the_recovery_section_maps_to_the_config_field_by_field() {
         &named("batch"),
     ));
     let config = manifest.recovery.to_config();
-    assert_eq!(config.beat_interval_ms, 20_000);
-    assert_eq!(config.self_stop_after_ms, 120_000);
-    assert_eq!(config.liveness_margin_ms, 30_000);
-    assert_eq!(config.claim_lease_ms, 60_000);
-    assert_eq!(config.shutdown_wait_limit_ms, 300_000);
+    assert_eq!(config.beat_interval_micros, 20_000_000);
+    assert_eq!(config.self_stop_after_micros, 120_000_000);
+    assert_eq!(config.liveness_margin_micros, 30_000_000);
+    assert_eq!(config.claim_lease_micros, 60_000_000);
+    assert_eq!(config.shutdown_wait_limit_micros, 300_000_000);
     assert_eq!(config.wake_up_crash_limit, Some(5));
-    assert_eq!(config.wake_up_time_limit_ms, 60_000);
-    assert_eq!(config.wake_up_time_slice_ms, 10_000);
-    assert_eq!(config.wake_up_linger_ms, 2_000);
-    assert_eq!(config.check_interval_ms, 30_000);
-    assert_eq!(config.worker_state_snapshot_interval_ms, 15_000);
+    assert_eq!(config.wake_up_time_limit_micros, 60_000_000);
+    assert_eq!(config.wake_up_time_slice_micros, 10_000_000);
+    assert_eq!(config.wake_up_linger_micros, 2_000_000);
+    assert_eq!(config.check_interval_micros, 30_000_000);
+    assert_eq!(config.worker_state_snapshot_interval_micros, 15_000_000);
     assert!(config.validate().is_empty(), "{:?}", config.validate());
 }
 
@@ -963,22 +963,28 @@ fn a_profile_set_with_an_unknown_field_is_refused() {
     assert!(refused.field_path.starts_with("small"), "{refused}");
 }
 
-/// `self_stop_after_ms` maps from 2 seconds to one hour; values outside the
+/// `self_stop_after_micros` maps from 2 seconds to one hour; values outside the
 /// bound are refused with their path.
 #[test]
 fn self_stop_after_maps_inside_its_bounds_and_refuses_outside() {
     let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
-    for ms in [2_000_u64, 3_600_000] {
-        document["recovery"]["self_stop_after_ms"] = json!(ms);
+    for micros in [2_000_000_u64, 3_600_000_000] {
+        document["recovery"]["self_stop_after_micros"] = json!(micros);
         assert_eq!(
-            parsed(&document).recovery.to_config().self_stop_after_ms,
-            ms
+            parsed(&document)
+                .recovery
+                .to_config()
+                .self_stop_after_micros,
+            micros
         );
     }
-    for ms in [1_999_u64, 3_600_001] {
-        document["recovery"]["self_stop_after_ms"] = json!(ms);
+    for micros in [1_999_999_u64, 3_600_000_001] {
+        document["recovery"]["self_stop_after_micros"] = json!(micros);
         let path = refused_path(&document);
-        assert!(path.starts_with("recovery.self_stop_after_ms"), "{path}");
+        assert!(
+            path.starts_with("recovery.self_stop_after_micros"),
+            "{path}"
+        );
     }
 }
 
@@ -1032,10 +1038,10 @@ fn a_manifest_that_sets_a_retired_resilience_or_outage_tolerance_section_is_refu
         (
             "resilience",
             json!({
-                "database_retry_initial_ms": 500,
-                "database_retry_max_ms": 30_000,
+                "database_retry_initial_micros": 500_000,
+                "database_retry_max_micros": 30_000_000,
                 "database_retry_max_attempts": {"kind": "NO_LIMIT"},
-                "notify_poll_interval_ms": 5_000
+                "notify_poll_interval_micros": 5_000_000
             }),
         ),
         ("outage_tolerance", json!({"kind": "NO_TOLERANCE"})),

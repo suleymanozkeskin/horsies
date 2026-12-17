@@ -1,0 +1,620 @@
+//! Tests of the retry and the repair inside one call of the app: the judgement
+//! of one try, each path of the loop on scripted operations (a transient
+//! fault, a lost reply, a first call that did not commit, the bound passed for
+//! a call with a repeat, a call with the same call again and a read), and the
+//! three write paths on a real send.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::*;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::SendItemOutcome;
+use crate::broker::pools::open_pools_for_test_url;
+use crate::catalog::TransientCode;
+use crate::client::{
+    AnyAnswer, ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot,
+    TestFaultHooks,
+};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::value_codec::NoValueCodec;
+use crate::operations::sends::task_send::SendTask;
+use crate::operations::{
+    sealed, CallName, LostCallRecord, LostCallText, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{BoundedRunIds, RunId, SubjectTarget, TaskRunId};
+use crate::test_runtime::CrashPoint;
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// A URL that no server answers: the scripted operations never check out a
+/// connection.
+const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies_v10r_unused";
+
+fn scripted_connection() -> Connected {
+    Connected::new(
+        ConnectedScope::WakeUpChild {
+            pools: open_pools_for_test_url(UNUSED_URL),
+            log: StatementLog::Off,
+        },
+        Arc::new(NoValueCodec),
+        4,
+    )
+}
+
+fn run_id() -> RunId {
+    RunId::Task(TaskRunId::new(Uuid::nil()))
+}
+
+pub(crate) fn record() -> LostCallRecord {
+    LostCallRecord::new(
+        CallName::Send,
+        BoundedRunIds::new(vec![run_id()]).expect("one id"),
+        LostCallText::new("lost-call-text".to_owned()).expect("a short text"),
+        crate::operations::LostCallKeying::Unkeyed,
+    )
+}
+
+fn transient() -> Failure {
+    Failure::refused(
+        RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
+        "scripted transient fault",
+    )
+}
+
+fn lost_reply() -> Failure {
+    Failure::refused(
+        RefusalKind::OutcomeUnknown {
+            lost_call: record(),
+        },
+        "scripted lost reply",
+    )
+}
+
+/// A bound of `bound` and the counts that its call writes.
+struct Bounded {
+    bound: GiveUpAfter,
+    counts: RepairCounts,
+}
+
+impl Bounded {
+    fn call(&self) -> CallBound<'_> {
+        CallBound {
+            bound: self.bound,
+            started: Instant::now(),
+            counts: &self.counts,
+        }
+    }
+}
+
+fn bound(milliseconds: u32) -> Bounded {
+    Bounded {
+        bound: GiveUpAfter::from_micros(u64::from(milliseconds) * 1_000),
+        counts: RepairCounts::default(),
+    }
+}
+
+// ---- The judgement of one try ----
+
+fn judged(failure: Failure, ran: CallCopy, reach: WriteReach) -> Judged<u32> {
+    judge(Applied::Failed(failure), ran, reach)
+}
+
+fn again_of(judged: Judged<u32>) -> Again {
+    match judged {
+        Judged::Again(again) => again,
+        Judged::Finished(applied) => panic!("the call should run again, got {applied:?}"),
+    }
+}
+
+#[test]
+fn an_answer_and_a_crash_finish_the_call() {
+    for applied in [
+        Applied::Answered(1_u32),
+        Applied::Crashed(CrashPoint::AfterSendCommit),
+    ] {
+        let judged = judge(applied, CallCopy::First, WriteReach::NothingWritten);
+        assert!(matches!(judged, Judged::Finished(_)), "{judged:?}");
+    }
+}
+
+#[test]
+fn a_transient_fault_runs_the_same_copy_again_and_keeps_the_reach() {
+    for (ran, reach) in [
+        (CallCopy::First, WriteReach::NothingWritten),
+        (CallCopy::Repeat, WriteReach::MayHaveWritten),
+    ] {
+        let again = again_of(judged(transient(), ran, reach));
+        assert_eq!(
+            (again.copy, again.reach, again.event),
+            (ran, reach, RepairEvent::TransientRetried)
+        );
+    }
+}
+
+#[test]
+fn a_lost_reply_runs_the_repeat_and_a_write_may_have_committed() {
+    let again = again_of(judged(
+        lost_reply(),
+        CallCopy::First,
+        WriteReach::NothingWritten,
+    ));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::Repeat,
+            WriteReach::MayHaveWritten,
+            RepairEvent::LostReplyRepeated
+        )
+    );
+}
+
+#[test]
+fn a_lost_reply_of_a_call_with_the_same_call_again_runs_the_first_copy() {
+    let failure = Failure::refused(RefusalKind::OutcomeUnknownCallAgain, "lost");
+    let again = again_of(judged(failure, CallCopy::First, WriteReach::NothingWritten));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::First,
+            WriteReach::MayHaveWritten,
+            RepairEvent::LostReplyCalledAgain
+        )
+    );
+}
+
+#[test]
+fn a_repeat_that_proves_the_first_call_did_not_commit_runs_the_first_copy_again() {
+    let failure = Failure::refused(RefusalKind::RepeatRefusedFirstCallNotCommitted, "closed");
+    let again = again_of(judged(
+        failure,
+        CallCopy::Repeat,
+        WriteReach::MayHaveWritten,
+    ));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::First,
+            WriteReach::NothingWritten,
+            RepairEvent::FirstCallNotCommittedCalledAgain
+        )
+    );
+}
+
+#[test]
+fn a_refusal_that_is_not_a_fault_finishes_the_call() {
+    let key_conflict = Failure::refused(RefusalKind::KeyConflict { existing: run_id() }, "key");
+    let unknowable = Failure::refused(
+        RefusalKind::OutcomeUnknowable {
+            run_ids: crate::refusal::RunsToReconcile::NoRunExists,
+        },
+        "gone",
+    );
+    let refused_first = Failure::refused(RefusalKind::RepeatRefusedFirstCallNotCommitted, "x");
+    for (failure, ran) in [
+        (key_conflict, CallCopy::First),
+        (unknowable, CallCopy::Repeat),
+        (refused_first, CallCopy::First),
+    ] {
+        let judged = judged(failure, ran, WriteReach::MayHaveWritten);
+        assert!(matches!(judged, Judged::Finished(_)), "{judged:?}");
+    }
+}
+
+#[test]
+fn nothing_written_at_the_bound_answers_the_held_fault_and_a_repeat_that_found_no_first_call_answers_a_transient_one(
+) {
+    let held = again_of(judged(
+        transient(),
+        CallCopy::First,
+        WriteReach::NothingWritten,
+    ));
+    let (failure, event) = given_up(held, None);
+    assert_eq!(event, RepairEvent::GaveUpNothingWritten);
+    assert_eq!(failure, transient());
+    let closed = again_of(judged(
+        Failure::refused(RefusalKind::RepeatRefusedFirstCallNotCommitted, "closed"),
+        CallCopy::Repeat,
+        WriteReach::MayHaveWritten,
+    ));
+    let (failure, _) = given_up(closed, None);
+    assert!(matches!(
+        failure,
+        Failure::Refused {
+            kind: RefusalKind::Transient(TransientCode::IdRangeNotOpen),
+            ..
+        }
+    ));
+}
+
+// ---- Scripted operations ----
+
+/// What one try of a [`Sequence`] does.
+#[derive(Clone)]
+enum Reply {
+    Answer(u32),
+    Fail(Failure),
+}
+
+/// An operation that does what its replies say, one for each try; the last
+/// reply repeats. It records the copy of each try.
+#[derive(Clone)]
+struct Sequence {
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+    copies: Arc<Mutex<Vec<CallCopy>>>,
+    repair: LostReplyRepair,
+}
+
+impl Sequence {
+    fn new(repair: LostReplyRepair, replies: Vec<Reply>) -> Self {
+        Self {
+            replies: Arc::new(Mutex::new(replies.into())),
+            copies: Arc::new(Mutex::new(Vec::new())),
+            repair,
+        }
+    }
+
+    fn copies(&self) -> Vec<CallCopy> {
+        self.copies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn next_reply(&self) -> Reply {
+        let mut replies = self.replies.lock().unwrap_or_else(PoisonError::into_inner);
+        match replies.len() {
+            0 | 1 => replies.front().cloned().expect("a script has a reply"),
+            _ => replies.pop_front().expect("a script has a reply"),
+        }
+    }
+}
+
+impl sealed::Sealed for Sequence {}
+
+impl CoreOperation for Sequence {
+    const CALL: CallName = CallName::Send;
+    const REFUSALS: &'static [RefusalCode] = &[
+        RefusalCode::DatabaseConnectionLost,
+        RefusalCode::OutcomeUnknown,
+        RefusalCode::OutcomeUnknownCallAgain,
+        RefusalCode::KeyConflict,
+    ];
+    type Answer = u32;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(run_id())
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        self.repair.clone()
+    }
+
+    fn apply<'a>(self, _on: &'a Connected, mode: CallMode) -> OperationFuture<'a, u32> {
+        Box::pin(async move {
+            self.copies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(mode.copy);
+            match self.next_reply() {
+                Reply::Answer(answer) => Ok(answer),
+                Reply::Fail(failure) => Err(failure),
+            }
+        })
+    }
+}
+
+async fn run(op: Sequence, within: &CallBound<'_>) -> Result<u32, Refusal> {
+    dispatch_within_bound(
+        &scripted_connection(),
+        op,
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+        within,
+    )
+    .await
+}
+
+fn creating(replies: Vec<Reply>) -> Sequence {
+    Sequence::new(LostReplyRepair::Repeat(record()), replies)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_fault_before_the_write_is_retried_and_then_answered() {
+    let op = creating(vec![
+        Reply::Fail(transient()),
+        Reply::Fail(transient()),
+        Reply::Answer(5),
+    ]);
+    let within = bound(5_000);
+    assert_eq!(run(op.clone(), &within.call()).await, Ok(5));
+    assert_eq!(op.copies(), vec![CallCopy::First; 3]);
+    assert_eq!(within.counts.snapshot().transient_retried, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_reply_is_repeated_as_the_repeat_copy_and_answered() {
+    let op = creating(vec![Reply::Fail(lost_reply()), Reply::Answer(8)]);
+    let within = bound(5_000);
+    assert_eq!(run(op.clone(), &within.call()).await, Ok(8));
+    assert_eq!(op.copies(), vec![CallCopy::First, CallCopy::Repeat]);
+    assert_eq!(within.counts.snapshot().lost_reply_repeated, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_that_proves_the_first_call_did_not_commit_makes_the_call_again() {
+    let refused = Failure::refused(RefusalKind::RepeatRefusedFirstCallNotCommitted, "closed");
+    let op = creating(vec![
+        Reply::Fail(lost_reply()),
+        Reply::Fail(refused),
+        Reply::Answer(9),
+    ]);
+    let within = bound(5_000);
+    assert_eq!(run(op.clone(), &within.call()).await, Ok(9));
+    assert_eq!(
+        op.copies(),
+        vec![CallCopy::First, CallCopy::Repeat, CallCopy::First]
+    );
+    let counts = within.counts.snapshot();
+    assert_eq!(counts.lost_reply_repeated, 1);
+    assert_eq!(counts.first_call_not_committed_called_again, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_passed_with_nothing_written_answers_the_transient_fault() {
+    let op = creating(vec![Reply::Fail(transient())]);
+    let within = bound(200);
+    let refusal = run(op.clone(), &within.call())
+        .await
+        .expect_err("the bound passes");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+    assert!(op.copies().len() > 1, "the bound allowed a retry");
+    assert_eq!(within.counts.snapshot().gave_up_nothing_written, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_passed_after_a_lost_reply_of_an_unkeyed_call_answers_its_text_for_a_repeat() {
+    let op = creating(vec![Reply::Fail(lost_reply()), Reply::Fail(transient())]);
+    let within = bound(200);
+    let refusal = run(op, &within.call()).await.expect_err("the bound passes");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::OutcomeUnknown {
+            lost_call: record()
+        }
+    );
+    assert_eq!(refusal.kind.retry(), RetryCondition::OnlyAsRepeat);
+    assert_eq!(within.counts.snapshot().gave_up_outcome_unknown, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_passed_after_a_lost_reply_of_a_keyed_call_answers_the_same_call_again() {
+    let lost = Failure::refused(RefusalKind::OutcomeUnknownCallAgain, "lost");
+    let op = Sequence::new(
+        LostReplyRepair::CallAgain,
+        vec![Reply::Fail(lost), Reply::Fail(transient())],
+    );
+    let within = bound(200);
+    let refusal = run(op.clone(), &within.call())
+        .await
+        .expect_err("the bound passes");
+    assert_eq!(refusal.kind, RefusalKind::OutcomeUnknownCallAgain);
+    assert_eq!(refusal.kind.retry(), RetryCondition::SameCallAgain);
+    assert!(op.copies().iter().all(|copy| *copy == CallCopy::First));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_reply_of_a_call_with_the_same_call_again_runs_the_call_again() {
+    let lost = Failure::refused(RefusalKind::OutcomeUnknownCallAgain, "lost");
+    let op = Sequence::new(
+        LostReplyRepair::CallAgain,
+        vec![Reply::Fail(lost), Reply::Answer(3)],
+    );
+    let within = bound(5_000);
+    assert_eq!(run(op.clone(), &within.call()).await, Ok(3));
+    assert_eq!(op.copies(), vec![CallCopy::First; 2]);
+    assert_eq!(within.counts.snapshot().lost_reply_called_again, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_retries_a_transient_fault_inside_the_bound_and_a_bound_of_zero_is_one_try() {
+    let read = Sequence::new(
+        LostReplyRepair::ReadOnly,
+        vec![Reply::Fail(transient()), Reply::Answer(4)],
+    );
+    assert_eq!(run(read.clone(), &bound(5_000).call()).await, Ok(4));
+    assert_eq!(read.copies(), vec![CallCopy::First; 2]);
+    let once = Sequence::new(LostReplyRepair::ReadOnly, vec![Reply::Fail(transient())]);
+    let refusal = run(once.clone(), &bound(0).call())
+        .await
+        .expect_err("one try");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+    assert_eq!(once.copies().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_that_a_retry_cannot_change_is_answered_after_one_try() {
+    let conflict = Failure::refused(RefusalKind::KeyConflict { existing: run_id() }, "key");
+    let op = creating(vec![Reply::Fail(conflict)]);
+    let within = bound(5_000);
+    let refusal = run(op.clone(), &within.call()).await.expect_err("refused");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::KeyConflict { existing: run_id() }
+    );
+    assert_eq!(op.copies().len(), 1);
+    assert_eq!(within.counts.snapshot(), RepairCountsSnapshot::default());
+}
+
+// ---- Fault script for a real send ----
+
+/// What one try does under a [`FaultScript`].
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    /// The try runs.
+    Run,
+    /// The try meets a transient fault before it writes.
+    TransientBeforeWrite,
+    /// The try runs and commits, and its reply is lost.
+    CommitThenLoseReply,
+    /// The try loses its reply before it writes anything.
+    LoseReplyWithoutWriting,
+}
+
+/// A test runtime that plays one [`Step`] for each try, and runs every try
+/// after the script.
+pub(crate) struct FaultScript {
+    steps: Mutex<VecDeque<Step>>,
+    lost_call: LostCallRecord,
+    tries: AtomicUsize,
+}
+
+impl FaultScript {
+    pub(crate) fn new(steps: Vec<Step>, lost_call: LostCallRecord) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            lost_call,
+            tries: AtomicUsize::new(0),
+        })
+    }
+
+    pub(crate) fn tries(&self) -> usize {
+        self.tries.load(Ordering::SeqCst)
+    }
+
+    fn next_step(&self) -> Step {
+        let _previous = self.tries.fetch_add(1, Ordering::SeqCst);
+        self.steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(Step::Run)
+    }
+
+    fn lost(&self) -> Failure {
+        Failure::refused(
+            RefusalKind::OutcomeUnknown {
+                lost_call: self.lost_call.clone(),
+            },
+            "scripted lost reply",
+        )
+    }
+}
+
+impl sealed::Sealed for FaultScript {}
+
+impl TestFaultHooks for FaultScript {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: OperationFuture<'a, AnyAnswer>,
+    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        Box::pin(async move {
+            match self.next_step() {
+                Step::Run => apply.await.map(CrashOr::Completed),
+                Step::TransientBeforeWrite => Err(transient()),
+                Step::CommitThenLoseReply => {
+                    let _answer = apply.await?;
+                    Err(self.lost())
+                }
+                Step::LoseReplyWithoutWriting => Err(self.lost()),
+            }
+        })
+    }
+
+    fn take_lost_reply(&self, _call: CallName) -> LostReplyArm {
+        LostReplyArm::NotArmed
+    }
+
+    fn recover_after_crash(&self, _point: CrashPoint) -> RecoveryFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+async fn sent_under(steps: Vec<Step>) -> (TaskSendFixture, Uuid, Arc<FaultScript>, RepairCounts) {
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let mut item = TaskSendItem::new(
+        "plain_task",
+        fixture.period_14d_class,
+        b"{\"a\":1}".to_vec(),
+    );
+    item.max_attempts = 2;
+    let op = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a send prepares");
+    let id = op.task_run_id().uuid();
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a send is repaired by a repeat");
+    };
+    let script = FaultScript::new(steps, lost);
+    let counts = RepairCounts::default();
+    let within = CallBound {
+        bound: GiveUpAfter::from_micros(10_000_000),
+        started: Instant::now(),
+        counts: &counts,
+    };
+    let faults = FaultSeam::TestRuntime(Arc::clone(&script) as Arc<dyn TestFaultHooks>);
+    let answer = dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &within)
+        .await
+        .expect("the send answers inside the bound");
+    assert!(
+        matches!(
+            answer.item,
+            SendItemOutcome::Sent { task_run_id, .. } | SendItemOutcome::Replayed { task_run_id, .. }
+                if task_run_id == id
+        ),
+        "the answer names the first run id: {:?}",
+        answer.item
+    );
+    (fixture, id, script, counts)
+}
+
+async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count the task runs of an id")
+}
+
+#[tokio::test]
+async fn a_send_that_meets_a_transient_fault_before_the_write_is_retried_and_writes_one_run() {
+    let (fixture, id, script, counts) =
+        sent_under(vec![Step::TransientBeforeWrite, Step::TransientBeforeWrite]).await;
+    assert_eq!(script.tries(), 3);
+    assert_eq!(counts.snapshot().transient_retried, 2);
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_send_whose_reply_is_lost_after_the_commit_is_repaired_with_no_second_run() {
+    let (fixture, id, script, counts) = sent_under(vec![Step::CommitThenLoseReply]).await;
+    assert_eq!(script.tries(), 2);
+    assert_eq!(counts.snapshot().lost_reply_repeated, 1);
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_send_whose_first_call_did_not_commit_is_made_by_its_repeat_with_one_run() {
+    let (fixture, id, script, counts) = sent_under(vec![Step::LoseReplyWithoutWriting]).await;
+    assert_eq!(script.tries(), 2);
+    assert_eq!(counts.snapshot().lost_reply_repeated, 1);
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}

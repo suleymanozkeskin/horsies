@@ -40,18 +40,33 @@ impl BlockingRuntime {
         }
     }
 
-    /// Runs `future` to its end on the calling thread. A call from inside an async task (a thread that a runtime
-    /// drives) is a defect of the caller: it panics with a [`HorsiesDefect`] that names the call. A blocking body
-    /// runs on a thread seat, which no async task drives, so it is allowed.
+    /// Runs `future` to its end on the calling thread. A call from a thread that a runtime drives (an async task, or
+    /// the thread that blocks on a runtime's own future) is a defect of the caller: it panics with a [`HorsiesDefect`]
+    /// that names the call. A blocking body runs on a thread of the blocking pool, which no runtime drives as a task
+    /// thread, so it is allowed.
     pub(crate) fn run<F: Future>(&self, future: F) -> F::Output {
-        if tokio::task::try_id().is_some() {
+        fn defect_inside_runtime() -> ! {
             std::panic::panic_any(HorsiesDefect {
                 subject: "blocking call".to_owned(),
-                cause: "a blocking call ran inside an async task; call the async form of the call, or call it from a                         thread that no async runtime drives"
+                cause: "a blocking call ran on a thread that an async runtime drives; call the async form of the call, \
+                        or call it from a thread that no async runtime drives"
                     .to_owned(),
-            });
+            })
         }
-        self.runtime.block_on(future)
+        // The runtime refuses `block_on` on a thread that another runtime drives, by a panic before it polls the
+        // future. A panic of the future itself is not that refusal: the flag tells the two apart.
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let guarded = async {
+            started.store(true, std::sync::atomic::Ordering::Release);
+            future.await
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.runtime.block_on(guarded))) {
+            Ok(output) => output,
+            Err(payload) => match started.load(std::sync::atomic::Ordering::Acquire) {
+                true => std::panic::resume_unwind(payload),
+                false => defect_inside_runtime(),
+            },
+        }
     }
 }
 
@@ -890,9 +905,8 @@ impl Client {
 }
 
 impl OutputWriter {
-    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A refused write gives
-    /// no outcome and the attempt goes on (decision of 2026-12-16). WAITS FOR A CORE PACKAGE: the core has no call
-    /// that records a refused progress write, so the refusal is discarded here.
+    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
+    /// another cause gives no outcome and the attempt goes on: the core records the failure and answers success.
     pub fn write(&self, chunk: &[u8]) {
         self.runtime.run(self.inner.write(chunk));
     }
@@ -1084,9 +1098,9 @@ impl Attempt {
     pub fn stop_request(&self) -> StopRequestAnswer {
         self.inner.stop_request()
     }
-    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
-    /// goes on. A value that does not encode, or a name the core refuses, is a defect of the body. WAITS FOR A CORE
-    /// PACKAGE: the core has no call that records a refused progress write, so the refusal is discarded here.
+    /// Publishes the latest value of a declared name. No outcome: the core records a publish that fails, and the
+    /// attempt goes on. A value that does not encode, a value over the stored value limit, or a name the core refuses
+    /// is a defect of the body (the core refuses it as an invalid call).
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime.run(self.inner.publish(value, current));
     }

@@ -44,7 +44,7 @@ pub use ids::{
 };
 pub use kind::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, RefusalKind,
-    RunKey, RunStateCode,
+    RunStateCode,
 };
 pub use subject::{
     NameKind, NamedTarget, RefusalSubject, RegisteredName, RegisteredNameRefused, SchemaVersions,

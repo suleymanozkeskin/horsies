@@ -17,7 +17,7 @@ use horsies_core::host::{
     AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace, DatabaseStepBody, DatabaseStepBodyError,
     DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook, RawTaskResult, RegisteredTask, ResultBlocks,
-    QuarantineDetail, StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
+    QuarantineDetail, ReturnedFailedOutcome, StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
 };
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
@@ -29,9 +29,9 @@ use crate::client::{ChildProcessStart, CodecContext, CodecRole, CodecRoot, Decod
 use crate::blocking_forms;
 use crate::context::{Attempt, AttemptCallFailure, AttemptStop, CallFailure, RunStop, StepNotCompleted, WorkflowContext};
 use crate::durable_calls::SuspendMode;
-use crate::reasons::Reason;
+use crate::reasons::{Reason, ReasonSubject};
 use crate::definitions::{
-    BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, BuiltInCode, DatabaseStepTask, DurableFunction, Graph,
+    BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, DatabaseStepTask, DurableFunction, Graph,
     HorsiesError, Task,
 };
 use crate::registry::CallSpecs;
@@ -63,25 +63,26 @@ pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
     }
 }
 
-/// The task error of a body that returned the failed outcome of one of its calls (`?` on the call): the built-in code
-/// `FailedOutcomeReturned`, and the reason of the call in its message.
-// WAITS FOR A CORE PACKAGE: the core's built-in codes do not list `FailedOutcomeReturned`. Until they do, the task
-// error is a custom error that carries the code text of the client's catalog, so a retry rule of the core does not
-// match it by the built-in code.
-fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
-    let code = BuiltInCode::FailedOutcomeReturned.text();
-    let message = match failure {
-        AttemptCallFailure::Not { outcome, reason } => {
-            format!("the body returned {outcome:?}: {}: {}", reason.code, reason.detail)
-        }
-        AttemptCallFailure::Maybe { outcome, runs, reason } => {
-            format!("the body returned {outcome:?} (runs that may exist: {}): {}: {}", runs.len(), reason.code, reason.detail)
-        }
-    };
-    match TaskError::custom(code, message) {
-        Ok(error) => error,
-        Err(refused) => crate::link::defect("failed_outcome_returned_error".to_owned(), format!("the code {code} is refused: {refused}")),
+/// The core's record of a failed outcome that a body returned: its call, its kind and its reason code. The core
+/// makes the message, so the three clients give one message form. A call, kind or code that the core refuses (empty,
+/// or longer than a definition name) is a defect.
+fn returned_failed_outcome(call: &ReasonSubject, kind: &str, reason_code: &str) -> ReturnedFailedOutcome {
+    match ReturnedFailedOutcome::new(&format!("{:?}", call.call), kind, reason_code) {
+        Ok(returned) => returned,
+        Err(refused) => crate::link::defect(
+            "returned failed outcome".to_owned(),
+            format!("the core refuses the call, kind or reason code of the failed outcome: {refused:?}"),
+        ),
     }
+}
+
+/// The task error of a body that returned the failed outcome of one of its calls (`?` on the call): the built-in code
+/// `FailedOutcomeReturned`, with the message that the core makes.
+fn failed_outcome_returned_error(failure: &AttemptCallFailure) -> TaskError {
+    let (outcome, reason) = match failure {
+        AttemptCallFailure::Not { outcome, reason } | AttemptCallFailure::Maybe { outcome, reason, .. } => (outcome, reason),
+    };
+    returned_failed_outcome(&reason.subject, &format!("{outcome:?}"), reason.code.text()).into_task_error()
 }
 
 /// The result of a body that stopped with `stop`.
@@ -395,32 +396,21 @@ where
     }
 }
 
-/// The built-in code that a durable run ends with when its body returns the failed outcome of one of its calls.
-// WAITS FOR A CORE PACKAGE: the core's built-in codes do not list `FailedOutcomeReturned` (and not
-// `UnhandledFailedOutcome`). Until they do, the run fails with a code of this text that the core stores as a declared
-// failure; the end reason read back from the core (`FailureCause`) lists the code, so a reader sees it.
-fn failed_outcome_returned_code() -> &'static str {
-    BuiltInCode::FailedOutcomeReturned.text()
+/// The end of a durable run whose body returned the failed outcome of one of its calls: the built-in code
+/// `FailedOutcomeReturned`, with the message that the core makes.
+fn call_failure_result(failure: &CallFailure) -> DurableBodyResult {
+    returned_failed_outcome(failure.subject(), failure.kind_name(), failure.code().text()).into_body_result()
 }
 
-fn call_failure_text(failure: &CallFailure) -> String {
-    format!("the body returned the failed outcome of a call: {failure}")
-}
-
-fn step_not_completed_text(not_completed: &StepNotCompleted) -> String {
-    match not_completed {
-        StepNotCompleted::Step(step) => format!("the body returned a step that did not complete: {}", step.reason.code()),
-        StepNotCompleted::DurableChild(child) => {
-            format!("the body returned a child that did not complete: {}", child.reason.code())
-        }
-        StepNotCompleted::GraphChild(child) => {
-            format!("the body returned a child graph that did not complete: {}", child.reason.code())
-        }
-    }
-}
-
-fn failed_without_data(code: &str, message: String) -> DurableBodyResult {
-    DurableBodyResult::Failed { error_code: code.to_owned(), error_message: Some(message), error_data: None }
+/// The end of a durable run whose body returned a step or child that did not complete: the built-in code
+/// `FailedOutcomeReturned`, with the message that the core makes. The kind names the three places of the step.
+fn step_not_completed_result(not_completed: &StepNotCompleted) -> DurableBodyResult {
+    let (kind, subject, code) = match not_completed {
+        StepNotCompleted::Step(step) => ("StepNotCompleted", step.reason.subject(), step.reason.code()),
+        StepNotCompleted::DurableChild(child) => ("DurableChildNotCompleted", child.reason.subject(), child.reason.code()),
+        StepNotCompleted::GraphChild(child) => ("GraphChildNotCompleted", child.reason.subject(), child.reason.code()),
+    };
+    returned_failed_outcome(subject, kind, code.text()).into_body_result()
 }
 
 /// The end of a durable run, from the stop or the output of its body.
@@ -448,9 +438,9 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
             }
         }
         Err(RunStop::StepNotCompleted(not_completed)) => {
-            Ok(failed_without_data(failed_outcome_returned_code(), step_not_completed_text(&not_completed)))
+            Ok(step_not_completed_result(&not_completed))
         }
-        Err(RunStop::CallFailed(failure)) => Ok(failed_without_data(failed_outcome_returned_code(), call_failure_text(&failure))),
+        Err(RunStop::CallFailed(failure)) => Ok(call_failure_result(&failure)),
         Err(RunStop::CancelledByEndRequest(_)) => {
             let accepted = end_run_cancelled_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
             match accepted {
@@ -694,9 +684,10 @@ mod task_body_tests {
         let failure = AttemptCallFailure::Not { outcome: OutcomeKind::NotSent, reason: facts() };
         let result = result_of_stop(&AttemptStop::<crate::definitions::NoError>::CallFailed(failure));
         let error = error_of(result);
-        assert!(format!("{:?}", error.error_code).contains(BuiltInCode::FailedOutcomeReturned.text()), "{:?}", error.error_code);
+        assert_eq!(error.built_in_code(), Some(CoreBuiltInCode::FailedOutcomeReturned), "{:?}", error.error_code);
         let message = error.message.expect("a message");
-        assert!(message.contains("NotSent") && message.contains("no route"), "{message}");
+        assert!(message.contains("NotSent"), "{message}");
+        assert!(message.contains(facts().code.text()), "{message}");
     }
 
     #[test]

@@ -481,7 +481,12 @@ fn signal_refusal_any(call: CallName, subject: ReasonSubject, refusal: CoreSigna
             subject,
             detail: "the target workflow run is ending".to_owned(),
         }),
-        CoreSignalRefusal::RunEnded => core_sends_no(call, "RunEnded", "end and end time of the run (`RunAlreadyEnded`)"),
+        CoreSignalRefusal::RunEnded { end, ended_at } => AnyRefusal::RunAlreadyEnded(RunAlreadyEnded {
+            end: crate::mirror::run_end_kind_of_core(end),
+            ended_at,
+            subject,
+            detail: "the target workflow run has ended".to_owned(),
+        }),
         CoreSignalRefusal::RunOfAnotherDefinition => {
             core_sends_no(call, "RunOfAnotherDefinition", "definition that the run has (`found`)")
         }
@@ -609,7 +614,7 @@ fn signal_or_start_refusal_any(
             | CoreSignalRefusal::PayloadOverLimit { .. }),
         ) => Ok(signal_refusal_any(call, subject, refusal)),
         RecordedSignalOrStartRefusal::Signal(
-            refusal @ (CoreSignalRefusal::RunEnding | CoreSignalRefusal::RunEnded | CoreSignalRefusal::RunOfAnotherDefinition),
+            refusal @ (CoreSignalRefusal::RunEnding | CoreSignalRefusal::RunEnded { .. } | CoreSignalRefusal::RunOfAnotherDefinition),
         ) => crate::link::defect(
             format!("{call:?}"),
             format!("the open run of the key answered {refusal:?}, which the reasons of signal_or_start do not list"),
@@ -1132,6 +1137,14 @@ mod tests {
         let reason: RecordedSignalReason =
             from_any(signal_refusal_any(CallName::Signal, subject(), CoreSignalRefusal::RunEnding));
         assert!(matches!(reason, RecordedSignalReason::SignalRefusedWorkflowRunEnding(_)));
+        let ended_at = chrono::Utc::now();
+        let reason: RecordedSignalReason = from_any(signal_refusal_any(
+            CallName::Signal,
+            subject(),
+            CoreSignalRefusal::RunEnded { end: horsies_core::catalog::RunEndKind::Completed, ended_at },
+        ));
+        assert!(matches!(reason, RecordedSignalReason::RunAlreadyEnded(ref found)
+            if found.end == RunEndKind::Completed && found.ended_at == ended_at));
         let reason: RecordedSignalReason =
             from_any(signal_refusal_any(CallName::Signal, subject(), CoreSignalRefusal::NotDeclared));
         assert!(matches!(reason, RecordedSignalReason::InvalidCall(ref invalid) if invalid.code == RecordedSignalInvalid::SignalNotDeclared));
@@ -1145,10 +1158,6 @@ mod tests {
 
     #[test]
     fn a_recorded_signal_refusal_without_the_facts_of_its_reason_is_a_defect_that_names_the_missing_fact() {
-        let ended = defect_of(|| {
-            let _ = signal_refusal_any(CallName::Signal, subject(), CoreSignalRefusal::RunEnded);
-        });
-        assert!(ended.cause.contains("RunEnded") && ended.cause.contains("WAITS FOR CORE"), "{ended}");
         let other = defect_of(|| {
             let _ = signal_refusal_any(CallName::Signal, subject(), CoreSignalRefusal::RunOfAnotherDefinition);
         });

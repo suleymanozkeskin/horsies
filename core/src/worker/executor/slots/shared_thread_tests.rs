@@ -17,7 +17,7 @@ use super::scripted::{
     input, isolated_config, isolated_init, layout, process_ended, read_frame, reported, run_ref,
     send, send_later, serving, shared_async_init, shared_config, shared_result,
     shared_result_with_rss, shared_thread_init, shared_timed_out, shell, short_of_descriptors,
-    start_shared, submit_shared, take, task, thread_work, ticket, tickets, timeout_ms, until,
+    start_shared, submit_shared, take, task, thread_work, ticket, tickets, timeout_micros, until,
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
@@ -28,14 +28,14 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
 
-const SHORT_MS: u64 = 1_000;
+const SHORT_MICROS: u64 = 1_000_000;
 
 fn long_work() -> SharedWork {
-    thread_work(60_000)
+    thread_work(60_000_000)
 }
 
 fn short_work() -> SharedWork {
-    thread_work(SHORT_MS)
+    thread_work(SHORT_MICROS)
 }
 
 fn thread_task(number: u128) -> ClaimedTask {
@@ -92,9 +92,9 @@ fn crash_reason(end: AttemptEnd) -> String {
 }
 
 /// The timeout of a run at a kill of its child: no start reached the worker.
-fn timed_out(milliseconds: u64, retry: RetryPlacement) -> AttemptEnd {
+fn timed_out(micros: u64, retry: RetryPlacement) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(milliseconds),
+        timeout: timeout_micros(micros),
         retry,
         cancel: TimeoutCancel::NoSignal,
         seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -103,9 +103,9 @@ fn timed_out(milliseconds: u64, retry: RetryPlacement) -> AttemptEnd {
 
 /// The timeout of a run that its child ended at the deadline, with the
 /// start of the scripted `shared_result` frame.
-fn timed_out_in_child(milliseconds: u64, retry: RetryPlacement) -> AttemptEnd {
+fn timed_out_in_child(micros: u64, retry: RetryPlacement) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(milliseconds),
+        timeout: timeout_micros(micros),
         retry,
         cancel: TimeoutCancel::NoSignal,
         seen: crate::worker::executor::slots::TimeoutSeen::ReportedByChild {
@@ -274,7 +274,7 @@ async fn each_kind_of_shared_child_takes_only_its_own_tasks() {
     let async_answer = submit_shared(
         &async_pool,
         &async_task,
-        super::scripted::async_work(60_000, 1_000),
+        super::scripted::async_work(60_000_000, 1_000_000),
     );
     let thread_answer = submit_shared(&threads, &thread, long_work());
 
@@ -306,7 +306,7 @@ async fn async_work_routed_to_the_thread_pool_is_a_defect() {
     let _ = pool.submit(
         &thread_task(1),
         input(),
-        super::scripted::async_work(60_000, 1_000),
+        super::scripted::async_work(60_000_000, 1_000_000),
     );
 }
 
@@ -485,7 +485,7 @@ async fn the_kill_waits_for_the_last_deadline_in_the_thread_child() {
     let started = Instant::now();
 
     let first_answer = submit_shared(&pool, &first, short_work());
-    let second_answer = submit_shared(&pool, &second, thread_work(2_500));
+    let second_answer = submit_shared(&pool, &second, thread_work(2_500_000));
 
     assert_eq!(
         seat_end_of(&answer_of(first_answer).await, &first),
@@ -549,7 +549,7 @@ async fn a_thread_run_that_ends_after_its_deadline_times_out_and_the_child_retir
 
     assert_eq!(
         answer_of(late_answer).await,
-        timed_out_in_child(SHORT_MS, RetryPlacement::SameClass)
+        timed_out_in_child(SHORT_MICROS, RetryPlacement::SameClass)
     );
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
     assert_eq!(

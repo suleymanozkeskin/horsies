@@ -37,6 +37,7 @@ use super::{ChildExitInput, ExitedWakeUp, WorkerCoordinator, WorkerCoordinatorEr
 use crate::broker::claims::ClaimedWakeUp;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
+use crate::core::length::whole_micros;
 use crate::events::RunTrace;
 use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
@@ -457,10 +458,10 @@ impl WorkerCoordinator {
             worker_id: wake_up.worker_id,
             claim_generation: wake_up.claim_generation,
             began_at: wake_up.began_at,
-            wake_up_time_limit_ms: millis_of(policy.wake_up_time_limit),
-            wake_up_time_slice_ms: millis_of(policy.wake_up_time_slice),
-            wake_up_linger_ms: millis_of(policy.wake_up_linger),
-            cancel_grace_ms: millis_of(policy.cancel_grace),
+            wake_up_time_limit_micros: whole_micros(policy.wake_up_time_limit),
+            wake_up_time_slice_micros: whole_micros(policy.wake_up_time_slice),
+            wake_up_linger_micros: whole_micros(policy.wake_up_linger),
+            cancel_grace_micros: whole_micros(policy.cancel_grace),
             wake_up_crash_limit: policy.wake_up_crash_limit,
             trace: RunTrace::NoCarrier,
         }
@@ -614,11 +615,6 @@ fn log_end_not_written(
          its entry stays claimed by this worker until the reaper releases it",
         ended_how.as_str()
     );
-}
-
-/// `duration` in whole milliseconds, at most `u64::MAX`. Pure.
-fn millis_of(duration: std::time::Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

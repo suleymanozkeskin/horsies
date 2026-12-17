@@ -66,9 +66,9 @@ async fn a_shared_frame_that_cannot_be_encoded_costs_the_runs_of_its_child() {
     let neighbour = submit_shared(
         &pool,
         &task(1, ExecutionMode::SharedAsync),
-        async_work(60_000, 1_000),
+        async_work(60_000_000, 1_000_000),
     );
-    let defect = submit_shared(&pool, &unsendable(2), async_work(60_000, 1_000));
+    let defect = submit_shared(&pool, &unsendable(2), async_work(60_000_000, 1_000_000));
     let neighbour_reason = crash_reason(answer_of(neighbour).await);
     let defect_reason = crash_reason(answer_of(defect).await);
 
@@ -110,7 +110,7 @@ async fn three_shared_frame_defects_in_a_row_fail_the_pools() {
             answer_of(submit_shared(
                 &pool,
                 &unsendable(number),
-                async_work(60_000, 1_000),
+                async_work(60_000_000, 1_000_000),
             ))
             .await,
         );
@@ -120,7 +120,7 @@ async fn three_shared_frame_defects_in_a_row_fail_the_pools() {
     let _ = answer_of(submit_shared(
         &pool,
         &unsendable(3),
-        async_work(60_000, 1_000),
+        async_work(60_000_000, 1_000_000),
     ))
     .await;
 

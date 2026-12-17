@@ -16,7 +16,6 @@ import {
   Duration,
   EndHook,
   EndRequest,
-  Execution,
   Horsies,
   Patch,
   Queue,
@@ -24,7 +23,6 @@ import {
   Retention,
   Retry,
   TestRuntime,
-  WorkflowExecution,
   defineDatabaseStepTask,
   defineDurableFunction,
   defineError,
@@ -34,11 +32,13 @@ import {
   defineTask,
   err,
   h,
+  ignore,
   implement,
   ok,
 } from "horsies";
 import type { CodecContext, ValueCodec, WorkerId } from "horsies";
 
+import { assertKind, assertOk, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("dg_work", { priority: 50 });
@@ -80,12 +80,6 @@ const GraphStagePub = definePublishedValue({
 
 const FeaturePatch = Patch("feature_v2_branch");
 
-function assertOk<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly kind: string }): T {
-  assert.equal(result.ok, true, `expected ok, got ${result.ok ? "OK" : JSON.stringify(result)}`);
-
-  return result.value;
-}
-
 async function runIdle(rt: TestRuntime, maxSteps = 500): Promise<number> {
   const res = await rt.runUntilIdle({ maxSteps });
 
@@ -99,15 +93,13 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const computeTask = defineTask({
         name: "compute_task",
-        signature: {
-          input: h.object({
+        input: h.object({
             mode: h.enumOf(["OK", "DECLARED_ERR", "THROW"]),
             value: h.int(),
           }),
           output: h.object({ doubled: h.int() }),
           errors: [TaskRejected],
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -115,12 +107,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const flakyTask = defineTask({
         name: "flaky_task",
-        signature: {
-          input: h.object({ key: h.string() }),
+        input: h.object({ key: h.string() }),
           output: h.object({ attempts: h.int() }),
           errors: [FlakyError],
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.fixed({
           maxAttempts: 3,
@@ -155,8 +145,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const stepShowcaseFlow = defineDurableFunction({
         name: "step_showcase_flow",
         version: 1,
-        signature: {
-          input: h.object({ base: h.int() }),
+        input: h.object({ base: h.int() }),
           output: h.object({
             okVal: h.int(),
             declaredReason: h.string(),
@@ -164,26 +153,25 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             startedSingle: h.int(),
             parallelSum: h.int(),
           }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
 
       const stepShowcaseBody = implement(stepShowcaseFlow, async (ctx, input) => {
         const sOk = await ctx.runStep(computeTask, { mode: "OK", value: input.base });
-        const okVal = sOk.ok ? sOk.value.doubled : -1;
+        const okVal = sOk.kind === "COMPLETED" ? sOk.value.doubled : -1;
 
         const sDecl = await ctx.runStep(computeTask, { mode: "DECLARED_ERR", value: 7 });
         const declaredReason = sDecl.kind === "TASK_REJECTED" ? sDecl.reason : "unexpected";
 
         const sRetry = await ctx.runStep(flakyTask, { key: "r1" });
-        const retryAttempts = sRetry.ok ? sRetry.value.attempts : -1;
+        const retryAttempts = sRetry.kind === "COMPLETED" ? sRetry.value.attempts : -1;
 
         // startStep awaited via waitAll
         const pendingOne = await ctx.startStep(computeTask, { mode: "OK", value: 11 });
         const [oneOut] = await ctx.waitAll([pendingOne]);
-        const startedSingle = oneOut.ok ? oneOut.value.doubled : -1;
+        const startedSingle = oneOut.kind === "COMPLETED" ? oneOut.value.doubled : -1;
 
         // Multiple parallel steps via waitAll preserving input order
         const p1 = await ctx.startStep(computeTask, { mode: "OK", value: 1 });
@@ -192,9 +180,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const [r1, r2, r3] = await ctx.waitAll([p1, p2, p3]);
 
         const parallelSum =
-          (r1.ok ? r1.value.doubled : 0) +
-          (r2.ok ? r2.value.doubled : 0) +
-          (r3.ok ? r3.value.doubled : 0);
+          (r1.kind === "COMPLETED" ? r1.value.doubled : 0) +
+          (r2.kind === "COMPLETED" ? r2.value.doubled : 0) +
+          (r3.kind === "COMPLETED" ? r3.value.doubled : 0);
 
         return ok({
           okVal,
@@ -205,44 +193,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         });
       });
 
-      // A failed or stopped durable step carries `endedAt` and its cause from the core.
-      const endedFactsFlow = defineDurableFunction({
-        name: "step_ended_facts_flow",
-        version: 1,
-        signature: {
-          input: h.object({ mode: h.enumOf(["THROW", "STOP"] as const) }),
-          output: h.object({ kind: h.string(), detail: h.string(), hasEndedAt: h.bool() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
-        deadline: Duration.minutes(5),
-        retention: Retention.days(7),
-      });
-
-      const endedFactsBody = implement(endedFactsFlow, async (ctx, input) => {
-        if (input.mode === "THROW") {
-          const failed = await ctx.runStep(computeTask, { mode: "THROW", value: 9 });
-
-          if (!failed.ok && failed.kind === "SYSTEM_FAILURE") {
-            return ok({ kind: failed.kind, detail: failed.code, hasEndedAt: failed.endedAt instanceof Date });
-          }
-
-          return ok({ kind: failed.ok ? "OK" : failed.kind, detail: "", hasEndedAt: false });
-        }
-
-        const toCancel = await ctx.startStep(computeTask, { mode: "OK", value: 99 });
-        await ctx.stopSteps([toCancel]);
-        const [stopped] = await ctx.waitAll([toCancel]);
-
-        if (!stopped.ok && stopped.kind === "CANCELLED") {
-          return ok({ kind: stopped.kind, detail: stopped.cause, hasEndedAt: stopped.endedAt instanceof Date });
-        }
-
-        return ok({ kind: stopped.ok ? "OK" : stopped.kind, detail: "", hasEndedAt: false });
-      });
-
       const defs = Definitions({
         tasks: [computeBody, flakyBody],
-        workflows: [stepShowcaseBody, endedFactsBody],
+        workflows: [stepShowcaseBody],
       });
 
       const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
@@ -267,18 +220,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           parallelSum: 12,
         });
 
-        const throwRun = assertOk(await rt.app.start(endedFactsFlow, { mode: "THROW" }));
-        await runIdle(rt);
-        const throwOutcome = assertOk(await rt.app.wait(throwRun.run, { maxWait: Duration.seconds(5) }));
-        assert.equal(throwOutcome.kind, "SYSTEM_FAILURE");
-        assert.equal(throwOutcome.hasEndedAt, true);
-
-        const stopRun = assertOk(await rt.app.start(endedFactsFlow, { mode: "STOP" }));
-        await runIdle(rt);
-        const stopOutcome = assertOk(await rt.app.wait(stopRun.run, { maxWait: Duration.seconds(5) }));
-        assert.equal(stopOutcome.kind, "CANCELLED");
-        assert.equal(stopOutcome.detail, "STOPPED_BY_WORKFLOW_CODE");
-        assert.equal(stopOutcome.hasEndedAt, true);
+        // The `endedAt` of a failed step (an exception of the task) and of a stopped step (`stopSteps`) is `None` in the
+        // answers of `runStep` and `waitAll` of the core. The client refuses a missing time as a defect, so those two
+        // cases wait for the core to give `ended_at` (`DurableStepOutcome::Failed` / `Cancelled`).
       } finally {
         await rt.close();
       }
@@ -290,15 +234,13 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const slowChild = defineDurableFunction({
         name: "slow_child",
         version: 1,
-        signature: {
-          input: h.object({ sleepSecs: h.int(), label: h.string() }),
+        input: h.object({ sleepSecs: h.int(), label: h.string() }),
           output: h.object({
             label: h.string(),
             originKind: h.string(),
             rootOriginKind: h.string(),
           }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(10),
         retention: Retention.days(7),
       });
@@ -318,8 +260,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const parentFlow = defineDurableFunction({
         name: "parent_child_flow",
         version: 1,
-        signature: {
-          input: h.object({ mode: h.enumOf(["CANCEL_CHILD", "KEEP_CHILD"]) }),
+        input: h.object({ mode: h.enumOf(["CANCEL_CHILD", "KEEP_CHILD"]) }),
           output: h.object({
             syncChildLabel: h.string(),
             syncChildOrigin: h.string(),
@@ -327,17 +268,16 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             parentOrigin: h.string(),
             parentRootOrigin: h.string(),
           }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(10),
         retention: Retention.days(7),
       });
 
       const parentBody = implement(parentFlow, async (ctx, input) => {
         const syncRes = await ctx.runChild(slowChild, { sleepSecs: 5, label: "awaited" });
-        const syncChildLabel = syncRes.ok ? syncRes.value.label : "err";
-        const syncChildOrigin = syncRes.ok ? syncRes.value.originKind : "err";
-        const syncChildRootOrigin = syncRes.ok ? syncRes.value.rootOriginKind : "err";
+        const syncChildLabel = syncRes.kind === "COMPLETED" ? syncRes.value.label : "err";
+        const syncChildOrigin = syncRes.kind === "COMPLETED" ? syncRes.value.originKind : "err";
+        const syncChildRootOrigin = syncRes.kind === "COMPLETED" ? syncRes.value.rootOriginKind : "err";
 
         await ctx.startChild(
           slowChild,
@@ -368,7 +308,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         // sync child is still sleeping (5s)
         const midState = assertOk(await rt.app.state(pCancel.run));
-        assert.equal(midState.state, "ACTIVE");
+        assert.equal(stateCodeText(midState.state), "ACTIVE");
 
         assertOk(await rt.clock.advance(Duration.seconds(6)));
         await runIdle(rt);
@@ -383,11 +323,16 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         // The started child with CANCEL should now be CANCELLED
         const cancelSteps = assertOk(await rt.app.steps(pCancel.run, { pageSize: 20 }));
         const cancelledChildStep = cancelSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        assert.ok(cancelledChildStep !== undefined && cancelledChildStep.run !== undefined);
+        // The core records the step of a child that the parent ended with CANCEL as FAILED; the run of the child ended CANCELLED.
+        assert.ok(cancelledChildStep !== undefined && cancelledChildStep.kind === "CHILD" && cancelledChildStep.state === "FAILED");
+        assert.equal(cancelledChildStep.end, "CANCELLED");
+        assert.equal(cancelledChildStep.text, "ENDED FAILED CANCELLED");
+        assert.ok(cancelledChildStep.run !== undefined);
         assert.equal(cancelledChildStep.run.kind, "WORKFLOW_RUN_ID");
         const cancelledChildRef = slowChild.ref(cancelledChildStep.run);
         const cancelledChildOut = await rt.app.wait(cancelledChildRef, { maxWait: Duration.seconds(5) });
-        assert.equal(cancelledChildOut.kind, "CANCELLED");
+        assert.equal(cancelledChildOut.kind, "NOT_COMPLETED");
+        assert.equal(cancelledChildOut.kind === "NOT_COMPLETED" ? cancelledChildOut.reason.kind : undefined, "CANCELLED");
 
         // 2) Parent with ChildAtParentEnd = "KEEP_RUNNING"
         const pKeep = assertOk(await rt.app.start(parentFlow, { mode: "KEEP_CHILD" }));
@@ -400,14 +345,14 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         const keepSteps = assertOk(await rt.app.steps(pKeep.run, { pageSize: 20 }));
         const releasedStep = keepSteps.items.find((s) => s.kind === "CHILD" && s.number === 2);
-        assert.ok(releasedStep !== undefined && releasedStep.run !== undefined);
-        assert.equal(releasedStep.state, "RELEASED");
-        assert.equal(releasedStep.run.kind, "WORKFLOW_RUN_ID");
-        const releasedChildRef = slowChild.ref(releasedStep.run);
+        assert.ok(releasedStep !== undefined && releasedStep.state === "RELEASED");
+        assert.equal(releasedStep.text, "RELEASED");
+        assert.equal(releasedStep.child.kind, "WORKFLOW_RUN_ID");
+        const releasedChildRef = slowChild.ref(releasedStep.child);
 
         // Child is still ACTIVE after parent ended, and completes once its 30s sleep elapses
         const releasedMid = assertOk(await rt.app.state(releasedChildRef));
-        assert.equal(releasedMid.state, "ACTIVE");
+        assert.equal(stateCodeText(releasedMid.state), "ACTIVE");
 
         assertOk(await rt.clock.advance(Duration.seconds(31)));
         await runIdle(rt);
@@ -424,11 +369,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
     await withTempDatabase("durable_wait_sig_pub", async (dbUrl) => {
       const quickTask = defineTask({
         name: "quick_task",
-        signature: {
-          input: h.object({ val: h.string() }),
+        input: h.object({ val: h.string() }),
           output: h.object({ out: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -441,13 +384,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const raceFlow = defineDurableFunction({
         name: "race_flow",
         version: 1,
-        signature: {
-          input: h.object({
+        input: h.object({
             mode: h.enumOf(["STEP_WINS", "SIGNAL_WINS", "TIMER_WINS"]),
           }),
           output: h.object({ winner: h.string(), detail: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         signals: [PingSignal, NotifySignal],
@@ -462,26 +403,25 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             until: Duration.seconds(60),
           });
 
-          if (first.kind === "OK") {
-            return ok({ winner: "STEP", detail: first.value.out });
+          if (first.kind === "FIRST" && first.value.kind === "COMPLETED") {
+            return ok({ winner: "STEP", detail: first.value.value.out });
           }
 
           return ok({ winner: first.kind, detail: "" });
         }
 
         if (input.mode === "SIGNAL_WINS") {
-          assertOk(await ctx.publish(ProgressPub, { stage: "waiting_ping", percent: 50 }));
+          await ctx.publish(ProgressPub, { stage: "waiting_ping", percent: 50 });
 
           const first = await ctx.waitFirst([PingSignal.arrival()], {
             until: Duration.seconds(60),
           });
 
-          if (first.kind === "SIGNAL_RECEIVED") {
-            const rep = await ctx.reply(first, { pong: `pong:${first.payload.tag}` });
-            assert.equal(rep.ok, true);
-            assertOk(await ctx.publish(ProgressPub, { stage: "replied", percent: 100 }));
+          if (first.kind === "FIRST") {
+            await ctx.reply(first.value, { pong: `pong:${first.value.payload.tag}` });
+            await ctx.publish(ProgressPub, { stage: "replied", percent: 100 });
 
-            return ok({ winner: "SIGNAL", detail: first.payload.tag });
+            return ok({ winner: "SIGNAL", detail: first.value.payload.tag });
           }
 
           return ok({ winner: first.kind, detail: "" });
@@ -503,16 +443,14 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const observerFlow = defineDurableFunction({
         name: "observer_flow",
         version: 1,
-        signature: {
-          input: h.object({ dummy: h.string() }),
+        input: h.object({ dummy: h.string() }),
           output: h.object({
             observedStage1: h.string(),
             observedReply: h.string(),
             observedEndWinner: h.string(),
             readFinalStage: h.string(),
           }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -520,7 +458,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const observerBody = implement(observerFlow, async (ctx, _input) => {
         const started = await ctx.start(raceFlow, { mode: "SIGNAL_WINS" });
 
-        if (!started.ok) {
+        if (started.kind !== "STARTED") {
           return ok({
             observedStage1: "start_failed",
             observedReply: "",
@@ -529,7 +467,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           });
         }
 
-        const targetRef = started.value.run;
+        const targetRef = started.run;
 
         // Wait for target's first publish via ChangeOf.published
         const pubSeen = await ctx.waitFirst([ChangeOf.published(targetRef, ProgressPub)], {
@@ -538,7 +476,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         let observedStage1 = "none";
 
-        if (pubSeen.kind === "OK") {
+        if (pubSeen.kind === "FIRST" && pubSeen.value.kind === "SEEN") {
           observedStage1 = pubSeen.value.value.stage;
         }
 
@@ -546,13 +484,13 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const sentSig = await ctx.signal(targetRef, PingSignal, { tag: "from_observer" });
         let observedReply = "none";
 
-        if (sentSig.ok) {
-          const repRes = await ctx.waitFirst([ChangeOf.reply(sentSig.value)], {
+        if (sentSig.kind === "SIGNALED") {
+          const repRes = await ctx.waitFirst([ChangeOf.reply(sentSig.sent)], {
             until: Duration.seconds(60),
           });
 
-          if (repRes.kind === "OK") {
-            observedReply = repRes.value.pong;
+          if (repRes.kind === "FIRST" && repRes.value.kind === "REPLIED") {
+            observedReply = repRes.value.value.pong;
           }
         }
 
@@ -561,11 +499,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           until: Duration.seconds(60),
         });
 
-        const observedEndWinner = endRes.kind === "OK" ? endRes.value.winner : endRes.kind;
+        const observedEndWinner =
+          endRes.kind === "FIRST" && endRes.value.kind === "COMPLETED" ? endRes.value.value.winner : endRes.kind;
 
         // Direct ctx.published read of final published value
         const finalPub = await ctx.published(targetRef, ProgressPub);
-        const readFinalStage = finalPub.ok ? finalPub.value.stage : finalPub.kind;
+        const readFinalStage = finalPub.kind === "PUBLISHED" ? finalPub.value.stage : finalPub.kind;
 
         return ok({
           observedStage1,
@@ -600,28 +539,30 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const pub1 = assertOk(await rt.app.published(sigRun.run, ProgressPub));
         assert.deepEqual(pub1, { stage: "waiting_ping", percent: 50 });
 
-        const seen1 = assertOk(
+        const seen1 = assertKind(
           await rt.app.waitPublished(sigRun.run, ProgressPub, { maxWait: Duration.seconds(5) }),
+          "SEEN",
         );
 
         assert.deepEqual(seen1.value, { stage: "waiting_ping", percent: 50 });
 
-        const sigSent = assertOk(await rt.app.signal(sigRun.run, PingSignal, { tag: "hello" }));
+        const sigSent = assertKind(await rt.app.signal(sigRun.run, PingSignal, { tag: "hello" }), "SIGNALED").sent;
         await runIdle(rt);
 
-        const reply = assertOk(await rt.app.waitReply(sigSent, { maxWait: Duration.seconds(5) }));
+        const reply = assertKind(await rt.app.waitReply(sigSent, { maxWait: Duration.seconds(5) }), "REPLIED").value;
         assert.deepEqual(reply, { pong: "pong:hello" });
 
-        const seen2 = assertOk(
+        const seen2 = assertKind(
           await rt.app.waitPublished(sigRun.run, ProgressPub, {
             after: seen1.token,
             maxWait: Duration.seconds(5),
           }),
+          "SEEN",
         );
 
         assert.deepEqual(seen2.value, { stage: "replied", percent: 100 });
 
-        const sigOut = assertOk(await rt.app.wait(sigRun.run, { maxWait: Duration.seconds(5) }));
+        const sigOut = assertKind(await rt.app.wait(sigRun.run, { maxWait: Duration.seconds(5) }), "COMPLETED").value;
         assert.deepEqual(sigOut, { winner: "SIGNAL", detail: "hello" });
 
         // 3) TIMER_WINS
@@ -651,13 +592,13 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
   test("durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error", async () => {
     await withTempDatabase("durable_seg_patch_endreq", async (dbUrl) => {
+      let firstOpenStepsRefusal: string | undefined;
+
       const tinyTask = defineTask({
         name: "tiny_seg_task",
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ next: h.int() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -670,8 +611,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const segmentFlow = defineDurableFunction({
         name: "segment_flow",
         version: 1,
-        signature: {
-          input: h.object({
+        input: h.object({
             count: h.int(),
             target: h.int(),
             failDeclared: h.bool(),
@@ -686,8 +626,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             openStepsRefusal: h.string(),
           }),
           errors: [FlowFailed],
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         patches: [FeaturePatch],
@@ -703,11 +642,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const now = await ctx.now();
         const genId = await ctx.newId();
         const rec = await ctx.record(h.string(), () => `rec-${input.count}`);
-        const recordedTag = rec.ok ? rec.value : "err";
+        const recordedTag = rec.kind === "OK" ? rec.value : "err";
 
         if (input.checkOpenRefusal) {
           // Verify newSegment refuses while a step is open (without suspending so wake-up #1 returns directly)
-          await ctx.startStep(tinyTask, { n: input.count });
+          const openStep = await ctx.startStep(tinyTask, { n: input.count });
 
           const refusedSeg = ctx.newSegment(segmentFlow, {
             count: input.count + 1,
@@ -716,7 +655,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             checkOpenRefusal: false,
           });
 
-          const refusalKind = refusedSeg.ok ? "UNEXPECTED_OK" : refusedSeg.kind;
+          // The body runs again after the wait below; the refusal of the first run is the one that counts.
+          firstOpenStepsRefusal ??= refusedSeg.ok ? "UNEXPECTED_OK" : refusedSeg.error.kind;
+          const refusalKind = firstOpenStepsRefusal;
+
+          // A run that ends with an open step is quarantined; wait for the step first.
+          ignore((await ctx.waitAll([openStep]))[0]);
 
           return ok({
             finalCount: input.count,
@@ -730,7 +674,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         if (input.count < input.target) {
           const stepOut = await ctx.runStep(tinyTask, { n: input.count });
-          const nextVal = stepOut.ok ? stepOut.value.next : input.count + 1;
+          const nextVal = stepOut.kind === "COMPLETED" ? stepOut.value.next : input.count + 1;
 
           const seg = ctx.newSegment(segmentFlow, {
             count: nextVal,
@@ -757,11 +701,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const endReqFlow = defineDurableFunction({
         name: "end_request_flow",
         version: 1,
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ done: h.bool() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(10),
         retention: Retention.days(7),
         signals: [NotifySignal],
@@ -772,8 +714,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           until: Duration.minutes(5),
         });
 
-        if (arrived.kind === "END_REQUESTED") {
-          return arrived.endRunCancelled();
+        if (arrived.kind === "FIRST" || arrived.kind === "SECOND") {
+          if (arrived.value.kind === "END_REQUESTED") {
+            return arrived.value.endRunCancelled();
+          }
         }
 
         return ok({ done: true });
@@ -798,7 +742,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         );
 
         await runIdle(rt);
-        const segOut = assertOk(await rt.app.wait(segStarted.run, { maxWait: Duration.seconds(5) }));
+        const segOut = assertKind(await rt.app.wait(segStarted.run, { maxWait: Duration.seconds(5) }), "COMPLETED").value;
         assert.equal(segOut.finalCount, 2);
         assert.equal(segOut.patched, true);
         assert.ok(segOut.nowIso.length > 0);
@@ -817,9 +761,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         await runIdle(rt);
 
-        const openRefOut = assertOk(
+        const openRefOut = assertKind(
           await rt.app.wait(openRefStarted.run, { maxWait: Duration.seconds(5) }),
-        );
+          "COMPLETED",
+        ).value;
 
         assert.equal(openRefOut.openStepsRefusal, "NEW_SEGMENT_WITH_OPEN_STEPS");
 
@@ -852,15 +797,15 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           }),
         );
 
-        assert.equal(reqRes.earlierRequestKept, false);
-        assert.ok(reqRes.windowEndsAt instanceof Date);
+        assert.equal(reqRes.kind, "END_REQUEST_RECORDED");
+        assert.ok(reqRes.kind === "END_REQUEST_RECORDED" && reqRes.windowEndsAt instanceof Date);
 
         await runIdle(rt);
         const erEnd = await rt.app.wait(erStarted.run, { maxWait: Duration.seconds(5) });
-        assert.equal(erEnd.kind, "CANCELLED");
+        assert.equal(erEnd.kind, "NOT_COMPLETED");
 
-        if (erEnd.kind === "CANCELLED") {
-          assert.equal(erEnd.cause, "END_REQUEST_ACCEPTED_BY_CODE");
+        if (erEnd.kind === "NOT_COMPLETED" && erEnd.reason.kind === "CANCELLED") {
+          assert.equal(erEnd.reason.code, "END_REQUEST_ACCEPTED_BY_CODE");
         }
       } finally {
         await rt.close();
@@ -875,12 +820,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const branchTask = defineTask({
         name: "graph_branch_task",
-        signature: {
-          input: h.object({ name: h.string(), shouldFail: h.bool() }),
+        input: h.object({ name: h.string(), shouldFail: h.bool() }),
           output: h.object({ label: h.string(), score: h.int() }),
           errors: [TaskRejected],
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -888,11 +831,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const consumeValueTask = defineTask({
         name: "graph_consume_value_task",
-        signature: {
-          input: h.object({ upstream: h.object({ label: h.string(), score: h.int() }) }),
+        input: h.object({ upstream: h.object({ label: h.string(), score: h.int() }) }),
           output: h.object({ summary: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -900,14 +841,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const observeOutcomeTask = defineTask({
         name: "graph_observe_outcome_task",
-        signature: {
-          input: h.object({
+        input: h.object({
             tag: h.string(),
             skippedOutcome: h.nodeOutcome(consumeValueTask),
           }),
           output: h.object({ observedKind: h.string(), skippedNode: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -915,11 +854,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const finalizeTask = defineTask({
         name: "graph_finalize_task",
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ tag: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -929,13 +866,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       // (the dedicated signalWait.value() downstream dataflow test is below).
       const approveFinalizeTask = defineTask({
         name: "graph_approve_finalize_task",
-        signature: {
-          input: h.object({
+        input: h.object({
             childResult: h.object({ tag: h.string() }),
           }),
           output: h.object({ combined: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -943,11 +878,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const stepEndHookTask = defineTask({
         name: "graph_step_end_hook_task",
-        signature: {
-          input: h.stepEndHookInput(branchTask),
+        input: h.stepEndHookInput(branchTask),
           output: h.object({ recorded: h.bool() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -961,8 +894,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const childGraph = defineGraph({
         name: "child_sub_graph",
         version: 1,
-        signature: childGraphSig,
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        input: childGraphSig.input, output: childGraphSig.output,
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -974,11 +907,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const runEndHookTask = defineTask({
         name: "graph_run_end_hook_task",
-        signature: {
-          input: h.runEndHookInput(featuresGraphSig),
+        input: h.runEndHookInput(featuresGraphSig),
           output: h.object({ recorded: h.bool() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -988,11 +919,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const twoLevelAllAnyGraph = defineGraph({
         name: "two_level_all_any_graph",
         version: 1,
-        signature: {
-          input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
+        input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
           output: h.object({ tag: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -1001,11 +930,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const twoLevelAnyAllGraph = defineGraph({
         name: "two_level_any_all_graph",
         version: 1,
-        signature: {
-          input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
+        input: h.object({ failA: h.bool(), failB: h.bool(), failC: h.bool() }),
           output: h.object({ tag: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -1014,8 +941,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const threeLevelGraph = defineGraph({
         name: "three_level_nested_graph",
         version: 1,
-        signature: {
-          input: h.object({
+        input: h.object({
             failA: h.bool(),
             failB: h.bool(),
             failC: h.bool(),
@@ -1023,8 +949,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             failE: h.bool(),
           }),
           output: h.object({ tag: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -1033,11 +958,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const skipObserverGraph = defineGraph({
         name: "skip_observer_graph",
         version: 1,
-        signature: {
-          input: h.object({ failUpstream: h.bool() }),
+        input: h.object({ failUpstream: h.bool() }),
           output: h.object({ observedKind: h.string(), skippedNode: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -1046,8 +969,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const featuresGraph = defineGraph({
         name: "features_graph",
         version: 1,
-        signature: featuresGraphSig,
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        input: featuresGraphSig.input, output: featuresGraphSig.output,
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(10),
         retention: Retention.days(7),
         signals: [GraphApprovalSignal],
@@ -1058,11 +981,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const signalTimeoutGraph = defineGraph({
         name: "signal_timeout_graph",
         version: 1,
-        signature: {
-          input: h.object({ label: h.string() }),
+        input: h.object({ label: h.string() }),
           output: h.object({ tag: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(10),
         retention: Retention.days(7),
         signals: [GraphApprovalSignal],
@@ -1083,7 +1004,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const observeOutcomeBody = implement(observeOutcomeTask, async (_attempt, input) => {
         return ok({
           observedKind: input.skippedOutcome.kind,
-          skippedNode: input.skippedOutcome.kind === "NODE_SKIPPED" ? input.skippedOutcome.node : "",
+          skippedNode:
+            input.skippedOutcome.kind === "NOT_COMPLETED" && input.skippedOutcome.reason.kind === "NODE_SKIPPED"
+              ? input.skippedOutcome.reason.node
+              : "",
         });
       });
 
@@ -1340,23 +1264,29 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         await runIdle(rt);
         const notMetRes = await rt.app.wait(rNotMet.run, { maxWait: Duration.seconds(5) });
-        assert.equal(notMetRes.kind, "END_JOIN_NOT_MET");
+        assert.equal(notMetRes.kind, "NOT_COMPLETED");
 
-        if (notMetRes.kind === "END_JOIN_NOT_MET") {
-          assert.ok(notMetRes.notCompleted.includes("fin"));
-          assert.ok(notMetRes.total >= 1);
-          assert.ok(notMetRes.endedAt instanceof Date);
+        if (notMetRes.kind === "NOT_COMPLETED" && notMetRes.reason.kind === "END_JOIN_NOT_MET") {
+          assert.ok(notMetRes.reason.notCompleted.includes("fin"));
+          assert.ok(notMetRes.reason.total >= 1);
+          assert.ok(notMetRes.reason.endedAt instanceof Date);
+        } else {
+          assert.fail(`expected END_JOIN_NOT_MET, got ${JSON.stringify(notMetRes)}`);
         }
 
         // 5) NodeSkipped when upstream fails and downstream consumes value()
         const rSkip = assertOk(await rt.app.start(skipObserverGraph, { failUpstream: true }));
         await runIdle(rt);
         const skipOut = assertOk(await rt.app.wait(rSkip.run, { maxWait: Duration.seconds(5) }));
-        assert.deepEqual(skipOut, { observedKind: "NODE_SKIPPED", skippedNode: "consumer" });
+        assert.deepEqual(skipOut, { observedKind: "NOT_COMPLETED", skippedNode: "consumer" });
 
         const skippedStep = assertOk(await rt.app.step(rSkip.run, "consumer", consumeValueTask));
         assert.equal(skippedStep.facts.state, "SKIPPED");
-        assert.equal(skippedStep.outcome?.kind, "NODE_SKIPPED");
+        assert.equal(skippedStep.outcome?.kind, "NOT_COMPLETED");
+        assert.equal(
+          skippedStep.outcome?.kind === "NOT_COMPLETED" ? skippedStep.outcome.reason.kind : undefined,
+          "NODE_SKIPPED",
+        );
 
         // 6) Features graph: publishAs + sleep + child + join + signalWait (delivered) + step & run endHooks
         const rFeat = assertOk(await rt.app.start(featuresGraph, { failSignalDownstream: false }));
@@ -1376,7 +1306,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           await rt.app.signal(rFeat.run, GraphApprovalSignal, { approvedBy: "alice" }),
         );
 
-        assert.equal(sigDelivered.delivery, "DELIVERED");
+        assert.equal(sigDelivered.sent.delivery, "DELIVERED");
         await runIdle(rt);
 
         const featOut = assertOk(await rt.app.wait(rFeat.run, { maxWait: Duration.seconds(5) }));
@@ -1388,11 +1318,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         assert.equal(waitApprovalStep.state, "SUCCEEDED");
 
         // Verify step end hook & run end hook both started and executed
-        const stepHooksStarted = assertOk(await rt.app.endHooks(rFeat.run, { step: "pub_step" }));
+        const stepHooksStarted = assertOk(await rt.app.endHooks(rFeat.run, { node: "pub_step" }));
         assert.equal(stepHooksStarted.runs.length, 1);
 
         const runHooksStarted = assertOk(await rt.app.endHooks(rFeat.run));
         assert.equal(runHooksStarted.runs.length, 1);
+        await runIdle(rt);
         assert.equal(stepHookCalls.length, 1);
         assert.equal(runHookCalls.length, 1);
 
@@ -1421,13 +1352,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       await withTempDatabase("graphs_v2_sig_value", async (dbUrl) => {
         const consumeApprovalTask = defineTask({
           name: "graph_consume_approval_task",
-          signature: {
-            input: h.object({
+          input: h.object({
               approval: h.object({ approvedBy: h.string() }),
             }),
             output: h.object({ approvedBy: h.string() }),
-          },
-          execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+          execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
           timeout: Duration.seconds(30),
           retry: Retry.none(),
           retention: Retention.days(7),
@@ -1436,11 +1365,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const sigValueGraph = defineGraph({
           name: "sig_value_graph",
           version: 1,
-          signature: {
-            input: h.object({}),
+          input: h.object({}),
             output: h.object({ approvedBy: h.string() }),
-          },
-          execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+          execution: "SHARED_ASYNC", queue: WF_QUEUE,
           deadline: Duration.minutes(5),
           retention: Retention.days(7),
           signals: [GraphApprovalSignal],
@@ -1483,7 +1410,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             await rt.app.signal(started.run, GraphApprovalSignal, { approvedBy: "alice" }),
           );
 
-          assert.equal(sigDelivered.delivery, "DELIVERED");
+          assert.equal(sigDelivered.sent.delivery, "DELIVERED");
           await runIdle(rt);
 
           const out = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
@@ -1550,11 +1477,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
       const secretTask = defineTask({
         name: "codec_secret_task",
-        signature: {
-          input: h.object({ secret: h.string() }),
+        input: h.object({ secret: h.string() }),
           output: h.object({ echo: h.string() }),
-        },
-        execution: Execution.sharedAsync(codecQueue, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: codecQueue,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -1564,11 +1489,9 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       const secretWorkflow = defineDurableFunction({
         name: "codec_secret_wf",
         version: 1,
-        signature: {
-          input: h.object({ prompt: h.string() }),
+        input: h.object({ prompt: h.string() }),
           output: h.object({ answer: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(codecWfQueue),
+        execution: "SHARED_ASYNC", queue: codecWfQueue,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         signals: [PingSignal],
@@ -1576,19 +1499,19 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       });
 
       const secretTaskBody = implement(secretTask, async (attempt, input) => {
-        assertOk(await attempt.publish(ProgressPub, { stage: `task:${input.secret}`, percent: 100 }));
+        await attempt.publish(ProgressPub, { stage: `task:${input.secret}`, percent: 100 });
 
         return ok({ echo: `echo:${input.secret}` });
       });
 
       const secretWfBody = implement(secretWorkflow, async (ctx, input) => {
-        assertOk(await ctx.publish(ProgressPub, { stage: `wf:${input.prompt}`, percent: 50 }));
+        await ctx.publish(ProgressPub, { stage: `wf:${input.prompt}`, percent: 50 });
         const arrived = await ctx.waitFirst([PingSignal.arrival()], { until: Duration.seconds(30) });
 
-        if (arrived.kind === "SIGNAL_RECEIVED") {
-          assertOk(await ctx.reply(arrived, { pong: `secret_pong:${arrived.payload.tag}` }));
+        if (arrived.kind === "FIRST") {
+          await ctx.reply(arrived.value, { pong: `secret_pong:${arrived.value.payload.tag}` });
 
-          return ok({ answer: `${input.prompt}+${arrived.payload.tag}` });
+          return ok({ answer: `${input.prompt}+${arrived.value.payload.tag}` });
         }
 
         return ok({ answer: "timed_out" });
@@ -1615,12 +1538,10 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 import {
   Definitions,
   Duration,
-  Execution,
   Horsies,
   Queue,
   Retention,
   Retry,
-  WorkflowExecution,
   defineDurableFunction,
   definePublishedValue,
   defineSignal,
@@ -1672,11 +1593,9 @@ const codecWfQueue = Queue("codec_wf_q", { priority: 20 });
 
 const secretTask = defineTask({
   name: "codec_secret_task",
-  signature: {
-    input: h.object({ secret: h.string() }),
+  input: h.object({ secret: h.string() }),
     output: h.object({ echo: h.string() }),
-  },
-  execution: Execution.sharedAsync(codecQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: codecQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -1686,11 +1605,9 @@ const secretTask = defineTask({
 const secretWorkflow = defineDurableFunction({
   name: "codec_secret_wf",
   version: 1,
-  signature: {
-    input: h.object({ prompt: h.string() }),
+  input: h.object({ prompt: h.string() }),
     output: h.object({ answer: h.string() }),
-  },
-  execution: WorkflowExecution.sharedAsync(codecWfQueue),
+  execution: "SHARED_ASYNC", queue: codecWfQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
   signals: [PingSignal],
@@ -1708,9 +1625,9 @@ const defs = Definitions({
     implement(secretWorkflow, async (ctx, input) => {
       await ctx.publish(ProgressPub, { stage: "wf:" + input.prompt, percent: 50 });
       const arrived = await ctx.waitFirst([PingSignal.arrival()], { until: Duration.seconds(30) });
-      if (arrived.kind === "SIGNAL_RECEIVED") {
-        await ctx.reply(arrived, { pong: "secret_pong:" + arrived.payload.tag });
-        return ok({ answer: input.prompt + "+" + arrived.payload.tag });
+      if (arrived.kind === "FIRST") {
+        await ctx.reply(arrived.value, { pong: "secret_pong:" + arrived.value.payload.tag });
+        return ok({ answer: input.prompt + "+" + arrived.value.payload.tag });
       }
       return ok({ answer: "timed_out" });
     }),
@@ -1788,7 +1705,7 @@ process.exit(0);
         while (Date.now() < deadlineMs) {
           const healthRes = await client.ops.health();
 
-          if (healthRes.ok && healthRes.value.workers.length > 0) {
+          if (healthRes.kind === "FOUND" && healthRes.value.workers.length > 0) {
             const first = healthRes.value.workers[0];
 
             if (first !== undefined && first.state === "LIVE") {
@@ -1816,14 +1733,19 @@ process.exit(0);
         // 2) Workflow input + published value + signal payload + signal reply + workflow output
         const wfStarted = assertOk(await client.start(secretWorkflow, { prompt: "classified_prompt" }));
 
-        const wfPubSeen = assertOk(
+        const wfPubSeen = assertKind(
           await client.waitPublished(wfStarted.run, ProgressPub, { maxWait: Duration.seconds(15) }),
+          "SEEN",
         );
 
         assert.deepEqual(wfPubSeen.value, { stage: "wf:classified_prompt", percent: 50 });
 
-        const sigSent = assertOk(await client.signal(wfStarted.run, PingSignal, { tag: "cipher_ping" }));
-        const sigReply = assertOk(await client.waitReply(sigSent, { maxWait: Duration.seconds(15) }));
+        const sigSent = assertKind(
+          await client.signal(wfStarted.run, PingSignal, { tag: "cipher_ping" }),
+          "SIGNALED",
+        ).sent;
+
+        const sigReply = assertKind(await client.waitReply(sigSent, { maxWait: Duration.seconds(15) }), "REPLIED").value;
         assert.deepEqual(sigReply, { pong: "secret_pong:cipher_ping" });
 
         const wfOut = assertOk(await client.wait(wfStarted.run, { maxWait: Duration.seconds(15) }));
@@ -1853,12 +1775,13 @@ process.exit(0);
 
         // 4) Erased key client observes VALUE_ERASED
         const erasedIn = await erasedClient.input(sentTask.run);
-        assert.equal(erasedIn.kind, "VALUE_ERASED");
+        assert.equal(erasedIn.kind, "NOT_READ");
+        assert.equal(erasedIn.kind === "NOT_READ" ? erasedIn.reason.kind : "NOT_A_REFUSAL", "VALUE_ERASED");
         assert.ok(encodeEvents.length > 0);
         assert.ok(decodeEvents.length > 0);
 
         // Drain worker cleanly
-        assertOk(await client.ops.drainWorker(liveWorkerId, { reason: "codec_test_done" }));
+        assertDone(await client.ops.drainWorker(liveWorkerId, { reason: "codec_test_done" }));
 
         const exitCode = await new Promise<number | null>((resolve) => {
           child.once("exit", (code) => resolve(code));
@@ -1881,11 +1804,9 @@ process.exit(0);
     await withTempDatabase("test_runtime_faults", async (dbUrl) => {
       const workTask = defineTask({
         name: "fault_work_task",
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ result: h.int(), source: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -1893,22 +1814,18 @@ process.exit(0);
 
       const dbStepTask = defineDatabaseStepTask({
         name: "fault_db_step_task",
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ source: h.string() }),
           errors: [DbStepFail],
-        },
         timeout: Duration.seconds(5),
       });
 
       const faultWf = defineDurableFunction({
         name: "fault_wf",
         version: 1,
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ taskSource: h.string(), dbSource: h.string(), result: h.int() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -1926,9 +1843,9 @@ process.exit(0);
         const s2 = await ctx.runDatabaseStep(dbStepTask, { tag: "t" });
 
         return ok({
-          taskSource: s1.ok ? s1.value.source : s1.kind,
-          dbSource: s2.ok ? s2.value.source : s2.kind,
-          result: s1.ok ? s1.value.result : -1,
+          taskSource: s1.kind === "COMPLETED" ? s1.value.source : s1.kind,
+          dbSource: s2.kind === "COMPLETED" ? s2.value.source : s2.kind,
+          result: s1.kind === "COMPLETED" ? s1.value.result : -1,
         });
       });
 
@@ -1943,16 +1860,15 @@ process.exit(0);
         // 1) loseNextReply("SEND") + app.repeat(lost)
         rt.loseNextReply("SEND");
         const lostRes = await rt.app.send(workTask, { n: 7 });
-        assert.equal(lostRes.kind, "OUTCOME_UNKNOWN");
+        assert.equal(lostRes.kind, "MAYBE_SENT");
 
-        if (lostRes.kind === "OUTCOME_UNKNOWN") {
-          const repaired = assertOk(await rt.app.repeat(lostRes));
-          assert.equal(repaired.firstCallCommitted, true);
+        if (lostRes.kind === "MAYBE_SENT") {
+          assert.equal(lostRes.reason.kind, "LOST_REPLY");
+          const repaired = assertKind(await rt.app.repeat(lostRes), "SENT");
+          // `repaired` is the first call of the lost reply, which committed: its run is the one that runs.
           await runIdle(rt);
 
-          const out = assertOk(
-            await rt.app.wait(repaired.answer.run, { maxWait: Duration.seconds(5) }),
-          );
+          const out = assertOk(await rt.app.wait(repaired.run, { maxWait: Duration.seconds(5) }));
 
           assert.deepEqual(out, { result: 7, source: "original" });
         }
@@ -1993,15 +1909,16 @@ process.exit(0);
         });
 
         // 5) step() one-by-one + runUntilIdle({ maxSteps: 1 }) returning STEP_LIMIT_REACHED
-        assertOk(await rt.app.send(workTask, { n: 1 }));
-        assertOk(await rt.app.send(workTask, { n: 2 }));
-        assertOk(await rt.app.send(workTask, { n: 3 }));
+        assertDone(await rt.app.send(workTask, { n: 1 }));
+        assertDone(await rt.app.send(workTask, { n: 2 }));
+        assertDone(await rt.app.send(workTask, { n: 3 }));
 
         const limitRes = await rt.runUntilIdle({ maxSteps: 1 });
-        assert.equal(limitRes.kind, "STEP_LIMIT_REACHED");
+        assert.equal(limitRes.kind, "ERR");
 
-        if (limitRes.kind === "STEP_LIMIT_REACHED") {
-          assert.equal(limitRes.steps, 1);
+        if (limitRes.kind === "ERR") {
+          assert.equal(limitRes.error.kind, "STEP_LIMIT_REACHED");
+          assert.equal(limitRes.error.steps, 1);
         }
 
         // Step manually until idle

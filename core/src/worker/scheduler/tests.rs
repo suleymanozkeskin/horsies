@@ -634,7 +634,7 @@ async fn a_schedule_pattern_with_no_computable_next_fire_is_refused() {
 #[tokio::test]
 async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
     let fx = TaskSendFixture::new().await;
-    let options_json = r#"{"timeout_ms":5000,"retry_policy":{"max_retries":2,"intervals_micros":[60000000,120000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["UNHANDLED_EXCEPTION"]}}"#;
+    let options_json = r#"{"timeout_micros":5000000,"retry_policy":{"max_retries":2,"intervals_micros":[60000000,120000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["UNHANDLED_EXCEPTION"]}}"#;
     let options_id: i32 = 9101;
     sql::query(
         "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \

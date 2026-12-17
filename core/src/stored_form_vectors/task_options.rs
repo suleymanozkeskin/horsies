@@ -126,9 +126,9 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
         good_until: None,
         retry_for,
         retry_policy,
-        timeout_ms: whole_number(name, &options["timeout_ms"]),
+        timeout_micros: whole_u64(name, &options["timeout_micros"]),
         execution: execution(name, options),
-        cancel_grace_ms: whole_number(name, &options["cancel_grace_ms"]).map(u64::from),
+        cancel_grace_micros: whole_u64(name, &options["cancel_grace_micros"]),
     }
 }
 
@@ -188,13 +188,13 @@ fn each_text_reads_back_at_enqueue_and_dispatch() {
             "{name}"
         );
         let permit = read_stored_options(Some(vector.text.as_str())).run_permit();
-        match expected.timeout_ms {
+        match expected.timeout_micros {
             None => assert!(
                 matches!(permit, RunPermit::RunWithoutTimeout),
                 "{name}: {permit:?}"
             ),
             Some(timeout) => assert!(
-                matches!(permit, RunPermit::RunWithTimeout(limit) if limit == Duration::from_millis(u64::from(timeout))),
+                matches!(permit, RunPermit::RunWithTimeout(limit) if limit == Duration::from_micros(timeout)),
                 "{name}: {permit:?}"
             ),
         }

@@ -39,9 +39,6 @@ pub enum CoreOnlyRefusal {
     GraphRunRefusesEndRequest { subject: ReasonSubject, detail: String },
     /// A graph run cannot move to another version. The API makes the call impossible: a graph run ref has no move.
     VersionMoveOfGraphRun { subject: ReasonSubject, detail: String },
-    /// The workflow run ended and read no signal. The model's reason for this fact is `RunAlreadyEnded`, which also
-    /// holds the end and its time; the core gives only the key of the run, so the mapping waits for the core.
-    SignalRefusedWorkflowRunEnded { run_key: RunKey, subject: ReasonSubject, detail: String },
     /// The attempt no longer holds its task run. `output.write` and `publish` give no outcome: horsies records it.
     AttemptLostClaim { subject: ReasonSubject, detail: String },
     /// The output of the attempt is past its limit. Recorded by horsies; the write gives no outcome.
@@ -58,7 +55,6 @@ impl CoreOnlyRefusal {
         match self {
             Self::GraphRunRefusesEndRequest { .. } => "GraphRunRefusesEndRequest",
             Self::VersionMoveOfGraphRun { .. } => "VersionMoveOfGraphRun",
-            Self::SignalRefusedWorkflowRunEnded { .. } => "SignalRefusedWorkflowRunEnded",
             Self::AttemptLostClaim { .. } => "AttemptLostClaim",
             Self::OutputAfterLimit { .. } => "OutputAfterLimit",
             Self::InlineStepHasNoOutput { .. } => "InlineStepHasNoOutput",
@@ -293,8 +289,17 @@ pub(crate) fn any_refusal_parts(
         RefusalKind::KeyConflict { existing } => AnyRefusal::KeyConflict { existing: run_id_of(existing) },
         RefusalKind::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
         RefusalKind::OutcomeUnknown { lost_call } => AnyRefusal::LostReplyRepeatable {
-            reply: LostReply::new(subject, detail, RetryCondition::OnlyAsRepeat)
-                .with_lost_text(lost_call.text().as_str().to_owned()),
+            // The retry follows the keying that the core recorded with the lost call: a keyed call repeats by the same
+            // call, an unkeyed one only by `app.repeat`.
+            reply: LostReply::new(
+                subject,
+                detail,
+                match lost_call.keying() {
+                    horsies_core::operations::LostCallKeying::Keyed => RetryCondition::SameCallAgain,
+                    horsies_core::operations::LostCallKeying::Unkeyed => RetryCondition::OnlyAsRepeat,
+                },
+            )
+            .with_lost_text(lost_call.text().as_str().to_owned()),
             lost_call: LostCallFacts {
                 run_ids: lost_call.new_runs().ids().iter().copied().map(run_id_of).collect(),
                 text: lost_call.text().as_str().to_owned(),
@@ -340,13 +345,6 @@ fn any_domain_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String)
         }),
         RefusalKind::SignalRefusedWorkflowRunEnding => {
             AnyRefusal::SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding { subject, detail })
-        }
-        RefusalKind::SignalRefusedWorkflowRunEnded { run_key } => {
-            AnyRefusal::CoreOnly(CoreOnlyRefusal::SignalRefusedWorkflowRunEnded {
-                run_key: run_key_of(run_key),
-                subject,
-                detail,
-            })
         }
         RefusalKind::AttemptLostClaim => AnyRefusal::CoreOnly(CoreOnlyRefusal::AttemptLostClaim { subject, detail }),
         RefusalKind::OutputAfterLimit => AnyRefusal::CoreOnly(CoreOnlyRefusal::OutputAfterLimit { subject, detail }),
@@ -539,14 +537,6 @@ fn named_target_of(named: &core_refusal::NamedTarget) -> NamedTarget {
     }
 }
 
-fn run_key_of(key: core_refusal::RunKey) -> RunKey {
-    match key {
-        core_refusal::RunKey::Keyed(text) => RunKey::Value(text.as_str().to_owned()),
-        core_refusal::RunKey::Erased => RunKey::Erased,
-        core_refusal::RunKey::Unkeyed => RunKey::NotKeyed,
-    }
-}
-
 fn run_state_code_of(state: core_refusal::RunStateCode) -> RunStateCode {
     match state {
         core_refusal::RunStateCode::Task(code) => RunStateCode::Task(mirror::task_run_state_code_of_core(code)),
@@ -571,6 +561,9 @@ fn caller_cause_of(cause: core_refusal::CallerStatementCause) -> CallerStatement
         }
         core_refusal::CallerStatementCause::Deploy(code) => {
             CallerStatementCause::from(mirror::deploy_code_of_core(code))
+        }
+        core_refusal::CallerStatementCause::TransactionAlreadyAborted => {
+            CallerStatementCause::TransactionAlreadyAborted
         }
     }
 }
@@ -714,6 +707,48 @@ mod tests {
             AnyRefusal::KeyConflict { existing: RunId::Task(_) } => {}
             other => panic!("another variant: {other:?}"),
         }
+    }
+
+    fn lost_call_of(keying: horsies_core::operations::LostCallKeying) -> horsies_core::operations::LostCallRecord {
+        horsies_core::operations::LostCallRecord::new(
+            horsies_core::operations::CallName::Send,
+            horsies_core::refusal::BoundedRunIds::new(vec![horsies_core::refusal::RunId::Task(
+                horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(9)),
+            )])
+            .expect("one id"),
+            horsies_core::operations::LostCallText::new("text".to_owned()).expect("a short text"),
+            keying,
+        )
+    }
+
+    #[test]
+    fn the_retry_of_a_lost_reply_follows_the_keying_that_the_core_recorded() {
+        use horsies_core::operations::LostCallKeying;
+        let expected = [(LostCallKeying::Keyed, RetryCondition::SameCallAgain), (LostCallKeying::Unkeyed, RetryCondition::OnlyAsRepeat)];
+        for (keying, retry) in expected {
+            match any_refusal(core_refusal(RefusalKind::OutcomeUnknown { lost_call: lost_call_of(keying) })) {
+                AnyRefusal::LostReplyRepeatable { reply, lost_call } => {
+                    assert_eq!(reply.retry(), retry, "{keying:?}");
+                    assert_eq!(lost_call.run_ids.len(), 1);
+                }
+                other => panic!("another variant: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_keyed_call_that_gets_an_unkeyed_lost_reply_is_a_defect() {
+        use horsies_core::operations::LostCallKeying;
+        let caught = std::panic::catch_unwind(|| {
+            let AnyRefusal::LostReplyRepeatable { reply, .. } =
+                any_refusal(core_refusal(RefusalKind::OutcomeUnknown { lost_call: lost_call_of(LostCallKeying::Unkeyed) }))
+            else {
+                panic!("a lost reply of the repeat form");
+            };
+            let _ = reply.into_same_call();
+        });
+        let defect = caught.expect_err("a defect").downcast::<crate::HorsiesDefect>().expect("a HorsiesDefect");
+        assert!(defect.cause.contains("unkeyed"), "{}", defect.cause);
     }
 
     #[test]

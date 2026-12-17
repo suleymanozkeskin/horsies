@@ -566,7 +566,7 @@ pub(super) fn child_broker_config(
     PostgresConfig {
         session_database,
         pool_pre_ping: pool.check,
-        pool_timeout: crate::manifest::WholeMilliseconds::from_secs(
+        pool_timeout: crate::manifest::WholeMicroseconds::from_secs(
             CHILD_POOL_CHECKOUT_WAIT_SECONDS,
         ),
         pool_recycle: CHILD_POOL_MAX_AGE,
@@ -882,10 +882,10 @@ fn run_task_start_hook(
         ChildStartHook::Run(hooks) => !hooks.is_empty(),
     };
     let bound = match (limit, has_hook) {
-        (StartHookLimit::Within(max), true) => Duration::from_millis(max.get()),
+        (StartHookLimit::Within(max), true) => Duration::from_micros(max.get()),
         (StartHookLimit::NoStartHook, false) => return Ok(()),
         (StartHookLimit::Within(max), false) => panic!(
-            "the init frame names a start hook of at most {} ms, and the app of this child \
+            "the init frame names a start hook of at most {} microseconds, and the app of this child \
              has none",
             max.get()
         ),
@@ -1010,11 +1010,11 @@ mod tests {
     use super::*;
     use crate::core::config::socket::{
         KeepaliveProbes, KeepaliveSeconds, TcpKeepalivesConfig, TcpUserTimeoutConfig,
-        TcpUserTimeoutMs,
+        TcpUserTimeoutMicros,
     };
     use crate::db::{Keepalives, SocketSettings, TcpUserTimeout};
     use crate::worker::executor::protocol::{
-        AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMs,
+        AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
         ThreadSeats,
     };
 
@@ -1153,7 +1153,7 @@ mod tests {
     #[test]
     fn a_task_child_runs_its_start_hook_for_the_limit_of_its_init_frame() {
         let runtime = small_runtime();
-        let limit = StartHookLimit::Within(StartHookMs::new(1_000).expect("1 s"));
+        let limit = StartHookLimit::Within(StartHookMicros::new(1_000_000).expect("1 s"));
         let quick = hook(|| async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             Ok(())
@@ -1162,7 +1162,7 @@ mod tests {
             run_task_start_hook(&runtime, quick, limit, isolated_task_child()),
             Ok(())
         );
-        let short = StartHookLimit::Within(StartHookMs::new(100).expect("100 ms"));
+        let short = StartHookLimit::Within(StartHookMicros::new(100_000).expect("100 ms"));
         let slow = hook(|| async {
             tokio::time::sleep(Duration::from_secs(5)).await;
             Ok(())
@@ -1356,7 +1356,7 @@ mod tests {
             seats: fifty,
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
                 crate::worker::executor::protocol::DatabaseStepConnections::new(0)
@@ -1368,8 +1368,10 @@ mod tests {
             TaskChild::SharedThread(SharedThreadChild {
                 seats: four,
                 pool: child_pool(3, true),
-                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
-                    .expect("15 s is a drain time"),
+                max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(
+                    15_000_000,
+                )
+                .expect("15 s is a drain time"),
                 database_step_connections:
                     crate::worker::executor::protocol::DatabaseStepConnections::new(0)
                         .expect("0 is a database step pool size"),
@@ -1525,7 +1527,7 @@ mod tests {
             seats: AsyncSeats::new(8).expect("8 async seats"),
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
                 crate::worker::executor::protocol::DatabaseStepConnections::new(0)
@@ -1553,7 +1555,7 @@ mod tests {
             seats: AsyncSeats::new(50).expect("50 async seats"),
             pool: child_pool(3, true),
             executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
                 crate::worker::executor::protocol::DatabaseStepConnections::new(0)
@@ -1562,7 +1564,7 @@ mod tests {
         let shared_thread = TaskChild::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).expect("4 thread seats"),
             pool: child_pool(3, true),
-            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMs::new(15_000)
+            max_drain_time: crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
                 .expect("15 s is a drain time"),
             database_step_connections:
                 crate::worker::executor::protocol::DatabaseStepConnections::new(0)
@@ -1616,7 +1618,7 @@ mod tests {
         assert!(!config.pool_pre_ping);
         assert_eq!(
             config.pool_timeout,
-            crate::manifest::WholeMilliseconds::from_secs(30)
+            crate::manifest::WholeMicroseconds::from_secs(30)
         );
         assert_eq!(config.pool_recycle, PoolRecycle::after_seconds(300));
         assert!(config.validate().is_ok());
@@ -1640,7 +1642,7 @@ mod tests {
                 probes: KeepaliveProbes::try_from(5_u32).expect("in bounds"),
             },
             tcp_user_timeout: TcpUserTimeoutConfig::After {
-                milliseconds: TcpUserTimeoutMs::try_from(1500_u32).expect("in bounds"),
+                microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
             server_sessions: ServerSessions::Kept,
         };

@@ -19,7 +19,7 @@ use horsies_core::client::{
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
     ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, RelayPollEveryMs, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
+    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
     SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
     WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
@@ -56,6 +56,10 @@ pub fn parse_client_config(
         codec,
         sends_and_starts,
         process_exit: ProcessExit::Standard,
+        give_up_after: match opt_u64(config, "give_up_after_micros")? {
+            Some(microseconds) => horsies_core::client::GiveUpAfter::from_micros(microseconds),
+            None => horsies_core::client::GiveUpAfter::default(),
+        },
     })
 }
 
@@ -119,10 +123,10 @@ fn parse_relay_wake(dict: &Bound<'_, PyDict>) -> PyResult<RelayWakeManifest> {
             session_url: core_database_url(&req_str(dict, "session_url")?),
         }),
         "POLL" => {
-            let ms = req_u64(dict, "every_ms")?;
-            let every_ms = RelayPollEveryMs::try_from(ms)
-                .map_err(|err| PyValueError::new_err(format!("relay poll every_ms: {err}")))?;
-            Ok(RelayWakeManifest::Poll { every_ms })
+            let micros = req_u64(dict, "every_micros")?;
+            let every_micros = RelayPollEveryMicros::try_from(micros)
+                .map_err(|err| PyValueError::new_err(format!("relay poll every_micros: {err}")))?;
+            Ok(RelayWakeManifest::Poll { every_micros })
         }
         other => Err(PyValueError::new_err(format!(
             "unknown relay_wake kind {other:?}"

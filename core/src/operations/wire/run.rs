@@ -358,7 +358,10 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
 ) -> Result<WireAnswer, Refusal> {
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let operation = build_caller_operation::<O>(call.core, request, call.form).await?;
-    let answer = call.core.run_caller(operation, caller, call.form).await?;
+    let answer = call
+        .core
+        .run_caller_leaving_transaction(operation, caller, call.form)
+        .await?;
     Ok(encode_answer(&answer))
 }
 
@@ -544,6 +547,7 @@ impl ClientCore {
                 },
             ),
         };
+        self.close_failed_call(&result, caller).await;
         reply_of(result, self.family())
     }
 }

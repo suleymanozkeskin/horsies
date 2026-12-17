@@ -162,12 +162,18 @@ impl TestRuntime {
     /// Makes the schema, registers the definitions and starts the in-process worker.
     async fn open(definitions: Definitions, settings: TestSettings) -> Result<TestRuntime, TestRuntimeReason> {
         let compiled = crate::compile::compile(definitions.registry(), &Cluster::new(), None, None);
+        if !compiled.refusals.is_empty() {
+            return Err(TestRuntimeReason::InvalidConfig(crate::checks::invalid_config_of(
+                CallName::TestRuntime,
+                compiled.refusals.iter().map(crate::checks::config_problem_of).collect(),
+            )));
+        }
         let mut inputs = horsies_core::testing::TestRuntimeInputs::new(
             horsies_core::client::ClientFamily::Rust,
             compiled.definitions,
             compiled.parts,
         );
-        inputs.host_problems = compiled.problems;
+        inputs.host_problems = compiled.client_problems;
         inputs.task_checks = compiled.task_checks;
         inputs.blueprints = compiled.blueprints;
         inputs.queues = definitions.registry().queues().iter().map(crate::compile::queue_declaration).collect();
@@ -216,9 +222,9 @@ impl TestRuntime {
     /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
     /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
     /// (a panic with `HorsiesDefect`).
-    // WAITS FOR CORE (in-call repair): the core arms this fault after the call's own repair has ended, so a call that
-    // repairs by repeating sees the lost reply as a `LostReply` answer until the core judges the fault inside the
-    // repair loop.
+    // WAITS FOR CORE (in-call repair): the core answers the lost reply form of the call at once, with no repair
+    // between (`core/src/test_runtime/mod.rs`, `lose_next_reply`), so the app sees the `Maybe` answer where the API
+    // says that the repair gives the success.
     pub fn lose_next_reply(&self, call: CallName) {
         let core_call = lost_reply_call_of(call);
         crate::link::with_defects_sync(|| self.runtime.lose_next_reply(core_call));

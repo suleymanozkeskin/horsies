@@ -60,6 +60,7 @@ fn record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![run_id()]).expect("one id"),
         LostCallText::new("text".to_owned()).expect("a short text"),
+        crate::operations::LostCallKeying::Unkeyed,
     )
 }
 
@@ -72,6 +73,7 @@ enum Script {
 }
 
 /// An operation of the call `SEND` that does what its script says.
+#[derive(Clone)]
 struct ScriptedOp {
     script: Script,
     repair: LostReplyRepair,
