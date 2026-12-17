@@ -5,8 +5,8 @@
 // - No call throws. A call gives its outcome as a value. Only a defect of the code throws `HorsiesDefect`.
 // - Each verb has its own outcome kinds. An outcome is an object with a `kind`. A write has three facts: it happened,
 //   it did not happen (`NOT_…`), it may have happened (`MAYBE_…`). `MAYBE_…` is never a kind of `NOT_…`.
-// - A call that can only work or fail gives `Ok` (`{ ok: true, kind: "OK", value }`) or `Err`
-//   (`{ ok: false, kind: "ERR", error }`). So one `switch (x.kind)` reads every member of a body result.
+// - A call that can only work or fail gives `Ok` (`{ kind: "OK", value }`) or `Err`
+//   (`{ kind: "ERR", error }`). So one `switch (x.kind)` reads every member of a body result.
 // - Each call returns one exact union. Each `NOT_…`, `MAYBE_…` and `NOT_READ` outcome holds one exact set of reasons.
 //   No type is a base over an answer and a failure: `Reason` holds reasons, never outcomes.
 // - Every reason has `kind`, `code`, `retry` (what must change before a second try can work), `subject` and `detail`.
@@ -14,7 +14,9 @@
 //   outcome is `MAYBE_…` with the reason `LostReply`. Its `retry` follows the key of the call: `"SAME_CALL_AGAIN"` with
 //   a key (a key, a dedup key, a schedule name, a command), `"ONLY_AS_REPEAT"` without one (only `app.repeat`).
 // - A failed outcome that a task or durable body never looked at ends the run as failed
-//   (`UNHANDLED_FAILED_OUTCOME`). `ignore(outcome)` is the one discard. `publish` and `output.write` give no outcome:
+//   (`UNHANDLED_FAILED_OUTCOME`; a Maybe outcome that it never looked at: `UNHANDLED_MAYBE_OUTCOME`). A task body can
+//   return a failure that its next attempt can safely repeat (a `NOT_…` outcome, or the `MAYBE_…` of a keyed call),
+//   never the `MAYBE_…` of an unkeyed call. `ignore(outcome)` is the one discard. `publish` and `output.write` give no outcome:
 //   horsies records a failure there, and the run goes on.
 // - Every outcome type carries the mark that the client's ESLint rule `horsies/no-dropped-result` reads, so a dropped
 //   outcome is a lint error also in code that horsies does not run (an HTTP handler).
@@ -73,12 +75,10 @@ export declare const Duration: {
 
 /** The call worked. */
 export interface Ok<T> extends Outcome<"OK"> {
-  readonly ok: true;
   readonly value: T;
 }
 /** The call failed, or a body ends with a declared error. */
 export interface Err<E> extends Outcome<"ERR"> {
-  readonly ok: false;
   readonly error: E;
 }
 export declare function ok<T>(value: T): Ok<T>;
@@ -143,6 +143,9 @@ export type TransientCode =
   | "KEY_MOVED_DURING_CALL"
   | "APP_DATABASE_UNREACHABLE";
 
+/** The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code.
+ * `TRANSACTION_ALREADY_ABORTED`: the caller's transaction was aborted before this call (SQLSTATE 25P02). */
+export type CallerTransactionCode = "TRANSACTION_ALREADY_ABORTED";
 /** The causes of `DeployError`. Each call gives only the codes of its own set (the `…Code` aliases at the end of this
  * file). */
 export type DeployCode =
@@ -254,7 +257,9 @@ export type InvalidCallCode =
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
  * retryable attempt codes; the `DEADLINE_PASSED_*` codes are attempt history and never retried.
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
- * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls. */
+ * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
+ * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
+ * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`). */
 export type BuiltInCode =
   | "UNHANDLED_EXCEPTION"
   | "RETURN_TYPE_MISMATCH"
@@ -282,11 +287,12 @@ export type BuiltInCode =
   | "CHILD_DEPTH_LIMIT_REACHED"
   | "SIGNAL_WAIT_TIMED_OUT"
   | "UNHANDLED_FAILED_OUTCOME"
-  | "FAILED_OUTCOME_RETURNED";
+  | "FAILED_OUTCOME_RETURNED"
+  | "UNHANDLED_MAYBE_OUTCOME";
 
 /** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
-export declare const PROCESS_LOSS_CODES: readonly BuiltInCode[];
+export declare const PROCESS_LOSS_CODES: readonly RetryableBuiltInCode[];
 
 /** Why a workflow run failed when its code returned no declared error. */
 export type WorkflowFailureCause = "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "END_JOIN_NOT_MET";
@@ -567,9 +573,12 @@ export type MaybeReason = LostReply | OutcomeUnknowable;
 
 // ── caller transactions and held calls ───────────────────────────────────────────────────────────────────────────────
 
-/** A statement failed on the caller connection; the caller transaction can only roll back. `C`: the causes of this
- * call. */
-export interface CallerTransactionFailed<C extends TransientCode | DeployCode = TransientCode | DeployCode>
+/** A statement failed on the caller connection, or the caller's transaction was aborted before the call
+ * (`TRANSACTION_ALREADY_ABORTED`); the caller transaction can only roll back. A transient or deployment fault on the
+ * caller connection is a cause here, never a `TRANSIENT_ERROR` of the call. `C`: the causes of this call. */
+export interface CallerTransactionFailed<
+  C extends TransientCode | DeployCode | CallerTransactionCode = TransientCode | DeployCode | CallerTransactionCode,
+>
   extends FlatReason<"CALLER_TRANSACTION_FAILED", "AFTER_CALLER_TRANSACTION_RESTART"> {
   readonly cause: C;
 }
@@ -986,11 +995,15 @@ export type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHoo
 export interface TaskRunOpen {
   readonly kind: "OPEN";
   readonly code: Exclude<TaskRunStateCode, "ENDED">;
+  /** The text form: `OPEN` and the code (`OPEN RUNNING`). */
+  readonly text: string;
 }
 /** A run that ended; `end` is how. The one place where an end exists in a state read. */
 export interface RunEnded {
   readonly kind: "ENDED";
   readonly end: RunEndKind;
+  /** The text form: `ENDED` and the end (`ENDED COMPLETED`). */
+  readonly text: string;
 }
 /** The state of a task run: open (with its state code), or ended (with its end). */
 export type TaskRunStatus = TaskRunOpen | RunEnded;
@@ -1077,11 +1090,15 @@ export type PauseReason = "OPERATOR" | "RUN" | "PARENT";
 export interface WorkflowRunOpen {
   readonly kind: "OPEN";
   readonly code: "ACTIVE" | "ENDING";
+  /** The text form: `OPEN` and the code (`OPEN ACTIVE`). */
+  readonly text: string;
 }
 /** A paused workflow run; `pauseReason` says who paused it. */
 export interface WorkflowRunPaused {
   readonly kind: "PAUSED";
   readonly pauseReason: PauseReason;
+  /** The text form: `PAUSED` and the reason (`PAUSED OPERATOR`). */
+  readonly text: string;
 }
 /** A quarantined workflow run that was running (`QUARANTINED`) or ending (`QUARANTINED_WHILE_ENDING`); `unblock`
  * returns it there. */
@@ -1089,12 +1106,16 @@ export interface WorkflowRunQuarantined {
   readonly kind: "QUARANTINED";
   readonly code: "QUARANTINED" | "QUARANTINED_WHILE_ENDING";
   readonly quarantine: Quarantine;
+  /** The text form: the code and the quarantine reason (`QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`). */
+  readonly text: string;
 }
 /** A quarantined workflow run that was paused; `unblock` returns it to `PAUSED` with `pauseReason`. */
 export interface WorkflowRunQuarantinedWhilePaused {
   readonly kind: "QUARANTINED_WHILE_PAUSED";
   readonly quarantine: Quarantine;
   readonly pauseReason: PauseReason;
+  /** The text form: `QUARANTINED_WHILE_PAUSED`, the quarantine reason and the pause reason. */
+  readonly text: string;
 }
 /** The state of a workflow run, with the data that only that state has. */
 export type WorkflowRunStatus =
@@ -1150,13 +1171,22 @@ export interface AttemptCancelled {
   readonly kind: "ATTEMPT_CANCELLED";
   readonly cause: CancelCause;
   readonly endedAt: Date;
-  readonly endedHow?: BuiltInCode | undefined;
-  readonly exitKind?: ChildProcessExitKind | undefined;
-  readonly exitValue?: number | undefined;
 }
-/** One attempt (1-based `number`): who ran it, claim count, timing, exit facts, and how it ended (`end`: absent while
- * it runs). */
-export interface AttemptFacts {
+/** An attempt that has not ended (1-based `number`): who ran it, claim count and timing. `beganAt` is absent until the
+ * body starts. */
+export interface AttemptOpen {
+  readonly kind: "OPEN";
+  readonly number: number;
+  readonly worker: WorkerId;
+  readonly claims: number;
+  readonly claimedAt: Date;
+  readonly beganAt?: Date | undefined;
+  /** The text form: `OPEN`. */
+  readonly text: string;
+}
+/** An attempt that ended: how it ended (`end`) and the exit facts that the end gave (absent: none). */
+export interface AttemptEnded {
+  readonly kind: "ENDED";
   readonly number: number;
   readonly worker: WorkerId;
   readonly claims: number;
@@ -1165,8 +1195,12 @@ export interface AttemptFacts {
   readonly endedHow?: BuiltInCode | undefined;
   readonly exitKind?: ChildProcessExitKind | undefined;
   readonly exitValue?: number | undefined;
-  readonly end?: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | undefined;
+  readonly end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled;
+  /** The text form: `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
+  readonly text: string;
 }
+/** One attempt of a task run: open, or ended. */
+export type AttemptFacts = AttemptOpen | AttemptEnded;
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
 export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
@@ -1192,20 +1226,66 @@ export type StepKind =
   | "REPLY"
   | "RECORDED_COMMAND";
 
-/** One step of a workflow run (`number` is 1-based). `node`: the node id of a graph step. `run`: the task run or child
- * run of the step. */
-export interface StepFacts {
+/** A step of a workflow run that has not ended (`number` is 1-based). `node`: the node id of a graph step. `run`: the
+ * task run or child run of the step. */
+export interface StepOpen {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
-  readonly state: StepStateCode;
+  readonly state: "PENDING" | "READY" | "STARTED";
   readonly run?: TaskRunId | WorkflowRunId | undefined;
   readonly recordedAt: Date;
-  readonly end?: RunEndKind | undefined;
+  /** The text form: `OPEN` and the state (`OPEN STARTED`). */
+  readonly text: string;
 }
-/** One step read with its definition: its facts and how it ended (absent: not ended). `N`: the run-end reasons of the
- * step (a child step adds `ChildStepReleased`). */
-export interface StepState<O, E, N extends RunEndReason = StepEndReason> {
+/** A step whose run ended, with its end. `state` tells it from the other `StepFacts`: `StepFacts` is discriminated by
+ * `state` because `kind` is the kind of the step. `run` is absent for a step with no run of its own (for example a
+ * sleep). */
+export interface StepEnded {
+  readonly number: number;
+  readonly node?: string | undefined;
+  readonly kind: StepKind;
+  readonly state: "SUCCEEDED" | "FAILED" | "CANCELLED";
+  readonly run?: TaskRunId | WorkflowRunId | undefined;
+  readonly recordedAt: Date;
+  readonly end: RunEndKind;
+  /** The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`). */
+  readonly text: string;
+}
+/** A step that never ran: it has no run and no end. */
+export interface StepSkipped {
+  readonly number: number;
+  readonly node?: string | undefined;
+  readonly kind: StepKind;
+  readonly state: "SKIPPED";
+  readonly recordedAt: Date;
+  /** The text form: `SKIPPED`. */
+  readonly text: string;
+}
+/** A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
+ * `releasedAt`: when the parent released it. */
+export interface StepReleased {
+  readonly number: number;
+  readonly node?: string | undefined;
+  readonly kind: StepKind;
+  readonly state: "RELEASED";
+  readonly child: WorkflowRunId;
+  readonly recordedAt: Date;
+  readonly releasedAt: Date;
+  /** The text form: `RELEASED`. */
+  readonly text: string;
+}
+/** One step of a workflow run: open, ended, skipped or released. */
+export type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased;
+/** The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`). */
+type TaskStepReadEnd = NodeEndReason | NodeSkipped;
+/** The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`). */
+type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepReleased;
+/** The ends of a child graph that `app.step` reads (the codes of the profile `child_end`). */
+type GraphStepReadEnd = DurableFunctionStepReadEnd | EndJoinNotMet;
+/** One step read with its definition: its facts and how it ended (absent: not ended). `N`: the end reasons of the
+ * definition's kind (`TaskStepReadEnd`, `DurableFunctionStepReadEnd`, `GraphStepReadEnd`). */
+export interface StepState<O, E, N extends RunEndReason = TaskStepReadEnd> {
   readonly facts: StepFacts;
   readonly outcome?: Completed<O> | E | NotCompleted<N> | undefined;
 }
@@ -1248,11 +1328,23 @@ export interface RunPage {
   readonly position: FeedPosition;
   readonly scanLimitReached: boolean;
 }
-/** The run that an idempotency key names, and its end so far (absent: open). */
-export interface KeyedRun<R> {
+/** The run that an idempotency key names, not ended. */
+export interface KeyedRunOpen<R> {
+  readonly kind: "OPEN";
   readonly run: R;
-  readonly end?: RunEndKind | undefined;
+  /** The text form: `OPEN`. */
+  readonly text: string;
 }
+/** The run that an idempotency key names, ended with `end`. */
+export interface KeyedRunEnded<R> {
+  readonly kind: "ENDED";
+  readonly run: R;
+  readonly end: RunEndKind;
+  /** The text form: `ENDED` and the end (`ENDED COMPLETED`). */
+  readonly text: string;
+}
+/** The run that an idempotency key names now: open, or ended. */
+export type KeyedRun<R> = KeyedRunOpen<R> | KeyedRunEnded<R>;
 /** One chunk of live attempt output (`number` is 1-based within the attempt). */
 export interface OutputChunk {
   readonly number: number;
@@ -1888,7 +1980,9 @@ export interface DeferredRerunKeyed<R = AnyRunRef> extends DeferredCallOf<"RERUN
 
 type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
- * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. */
+ * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. v10 decision: a rerun is one variant per
+ * verb (its run is a task-run ref or a workflow-run ref), so the kinds are the model's twelve; Rust splits it by the
+ * form of the source run. */
 export type DeferredCall =
   | DeferredSend<EncodedTaskRunRef>
   | DeferredSendKeyed<EncodedTaskRunRef>
@@ -1987,8 +2081,8 @@ export interface MaybeCommitted<T> extends Outcome<"MAYBE_COMMITTED"> {
   readonly reason: OutcomeUnknowable;
   readonly value: T;
 }
-/** v10 decision: the outcome of `app.inTransaction` (the lead's decision 2026-12-16 (3) gives horsies BEGIN and
- * COMMIT in TypeScript; the outcome names are not in the model). A write of three facts, plus `ROLLED_BACK`. */
+/** The outcome of `app.inTransaction` (horsies owns `BEGIN` and `COMMIT` in TypeScript, because node-pg has no
+ * transaction scope): a write of three facts, plus `ROLLED_BACK`. */
 export type TransactionOutcome<T> = Committed<T> | RolledBack<T> | NotCommitted | MaybeCommitted<T>;
 
 // ── commands ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2878,20 +2972,23 @@ export type CheckLiveOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChe
 
 // ── what a body returns ──────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The failures of the calls of `attempt.app` and of the reads of an attempt. A task body can return one: the attempt
- * fails with `FAILED_OUTCOME_RETURNED`, and that call is its cause. v10 decision: the `MAYBE_…` outcomes are in it too
- * (the model: "a body can return the failed outcome of any of its calls"; the typing-test stub had them). */
+/** The failures of the calls of `attempt.app` and of the reads of an attempt that the next attempt can safely repeat. A
+ * task body can return one: the attempt fails with `FAILED_OUTCOME_RETURNED`, and that call is its cause. Those are
+ * the `NOT_…` outcomes (nothing was written) and the `MAYBE_…` outcome of a KEYED call (`LostReply<"SAME_CALL_AGAIN">`:
+ * the same call again is safe). The `MAYBE_…` outcome of an unkeyed call (`LostReply<"ONLY_AS_REPEAT">`: a repeat
+ * would write twice) is not in it, so returning one is a type error. A body that never looks at a Maybe ends with
+ * `UNHANDLED_MAYBE_OUTCOME`. v10 decision (owner 2026-12-17, the Maybe decision, point 2). */
 export type AttemptCallFailure =
   | NotSent
-  | MaybeSent<AnyTaskRunRef, MaybeReason, unknown>
-  | MaybeBatchSent<AnyTaskRunRef, MaybeReason, unknown>
+  | MaybeSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeBatchSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotStarted
-  | MaybeStarted<AnyWorkflowRunRef, MaybeReason, unknown>
-  | MaybeBatchStarted<AnyWorkflowRunRef, MaybeReason, unknown>
+  | MaybeStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
+  | MaybeBatchStarted<AnyWorkflowRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaled
-  | MaybeSignaled<unknown, MaybeReason, unknown>
+  | MaybeSignaled<unknown, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaledOrStarted
-  | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, MaybeReason>
+  | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, LostReply<"SAME_CALL_AGAIN">>
   | NotApplied
   | MaybeApplied
   | NotRead;
@@ -3094,8 +3191,14 @@ export declare function defineError<const C extends string, D>(
   data: Schema<D>,
 ): ErrorDefinition<C, D>;
 
+/** The built-in codes that a retry policy can name: every `BuiltInCode` but `UNHANDLED_MAYBE_OUTCOME`. The forgotten
+ * Maybe may be the Maybe of an unkeyed call, and a retry could write twice, so the type refuses the code (and
+ * `create` refuses it too, as `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, for a policy that the type did not see). */
+export type RetryableBuiltInCode = Exclude<BuiltInCode, "UNHANDLED_MAYBE_OUTCOME">;
+
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
- * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed). */
+ * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
+ * `on` takes a `RetryableBuiltInCode`). */
 export interface Retry<X extends AnyErrorDefinition> {
   readonly [brand]: "Retry";
   readonly [phantom]?: X;
@@ -3118,10 +3221,10 @@ interface FixedRetry<On> {
   readonly jitterPct?: number | undefined;
 }
 export declare const Retry: {
-  exponential(options: ExponentialRetry<readonly BuiltInCode[]>): Retry<never>;
-  exponential<X extends AnyErrorDefinition>(options: ExponentialRetry<readonly (X | BuiltInCode)[]>): Retry<X>;
-  fixed(options: FixedRetry<readonly BuiltInCode[]>): Retry<never>;
-  fixed<X extends AnyErrorDefinition>(options: FixedRetry<readonly (X | BuiltInCode)[]>): Retry<X>;
+  exponential(options: ExponentialRetry<readonly RetryableBuiltInCode[]>): Retry<never>;
+  exponential<X extends AnyErrorDefinition>(options: ExponentialRetry<readonly (X | RetryableBuiltInCode)[]>): Retry<X>;
+  fixed(options: FixedRetry<readonly RetryableBuiltInCode[]>): Retry<never>;
+  fixed<X extends AnyErrorDefinition>(options: FixedRetry<readonly (X | RetryableBuiltInCode)[]>): Retry<X>;
   /** No retry: at most one attempt. The default. */
   none(): Retry<never>;
 };
@@ -4538,6 +4641,7 @@ export type CheckProblemCode =
   | "TYPE_CANNOT_CROSS_WIRE"
   | "RETRY_CODE_NOT_DECLARED_BY_TASK"
   | "RETRY_CODE_NAMED_TWICE"
+  | "RETRY_ON_UNHANDLED_MAYBE_OUTCOME"
   | "VALUE_OUT_OF_BOUND"
   | "DURATION_NOT_WHOLE_MICROSECONDS"
   | "NAME_INVALID"
@@ -5095,8 +5199,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   /** Runs `body` in a transaction of the caller on the horsies database: horsies sends `BEGIN`, runs the body, and
    * sends `COMMIT`. A failed call in the body leaves the transaction able only to roll back, so its row and its runs
    * are stored together, or not at all, also when the body forgets the failure. An exception that the body throws
-   * (for example of the driver) rolls back and is thrown again; it is not a horsies failure. v10 decision: the outcome
-   * names (`TransactionOutcome`); the lead's decision 2026-12-16 (3) fixes the form. */
+   * (for example of the driver) rolls back and is thrown again; it is not a horsies failure. */
   inTransaction<Conn extends CallerConnection, T>(
     connection: Conn,
     body: (tx: CallerTransaction<Conn>) => Promise<T>,
@@ -5180,12 +5283,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     run: AnyDurableRunRef,
     step: number,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, ChildStepEndReason>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<DurableStepReason>>;
   step<I, O>(
     run: AnyDurableRunRef,
     step: number,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, ChildStepEndReason | EndJoinNotMet>> | NotRead<DurableStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<DurableStepReason>>;
   /** One node of a graph run by its node id, typed by its definition. */
   step<I, O, E>(
     run: AnyGraphRunRef,
@@ -5196,12 +5299,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     run: AnyGraphRunRef,
     node: string,
     definition: DurableFunctionDefinition<I, O, E>,
-  ): Promise<Found<StepState<O, E, ChildStepEndReason>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, E, DurableFunctionStepReadEnd>> | NotRead<GraphStepReason>>;
   step<I, O>(
     run: AnyGraphRunRef,
     node: string,
     definition: GraphDefinition<I, O>,
-  ): Promise<Found<StepState<O, never, ChildStepEndReason | EndJoinNotMet>> | NotRead<GraphStepReason>>;
+  ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
   /** The runs that the end hooks of the run started. */
   endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. v10 decision: the
@@ -5297,6 +5400,10 @@ export interface TestRuntime {
    * sees the repair. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
    * defect. */
   loseNextReply(call: CallName): void;
+  /** The next call of this name commits, and the reply of every try is lost until the bound of `giveUpAfter` passes:
+   * the app sees the Maybe outcome (with `LostReply`). `loseNextReply` loses one reply, which the in-call repair
+   * repairs, so the app sees the success. Naming `SERVE`, `CREATE`, `CHECK`, `PARSE` or `TEST_RUNTIME` is a defect. */
+  loseReplyUntilGiveUp(call: CallName): void;
   /** Runs one due item (an attempt, a wake-up, a timer or a fire). `ok(false)`: nothing was due. */
   step(): Promise<Ok<boolean> | Err<TestRunFaults>>;
   /** The worker in this process dies with its claims; the next step recovers as a new worker would. */
@@ -6197,14 +6304,7 @@ export type ListRunsFaults =
   | TransientError<ListRunsTransient> | DeployError<ListRunsDeploy> | InvalidCall<ListRunsInvalid>;
 
 // profile tx_send
-export type TxSendTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxSendDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "TASK_NOT_REGISTERED"
@@ -6222,8 +6322,8 @@ export type TxSendCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxSendFaults = TransientError<TxSendTransient> | DeployError<TxSendDeploy> | InvalidCall<TxSendInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxSendFaults = DeployError<TxSendDeploy> | InvalidCall<TxSendInvalid>;
 export type TxSendTransactionFailure = CallerTransactionFailed<TxSendCallerCause>;
 
 // profile tx_begin_commit
@@ -6235,14 +6335,7 @@ export type TxBeginCommitTransient =
 export type TxBeginCommitFaults = TransientError<TxBeginCommitTransient>;
 
 // profile tx_send_keyed
-export type TxSendKeyedTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxSendKeyedDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "TASK_NOT_REGISTERED"
@@ -6260,20 +6353,12 @@ export type TxSendKeyedCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxSendKeyedFaults =
-  | TransientError<TxSendKeyedTransient> | DeployError<TxSendKeyedDeploy> | InvalidCall<TxSendKeyedInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxSendKeyedFaults = DeployError<TxSendKeyedDeploy> | InvalidCall<TxSendKeyedInvalid>;
 export type TxSendKeyedTransactionFailure = CallerTransactionFailed<TxSendKeyedCallerCause>;
 
 // profile tx_send_batch
-export type TxSendBatchTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxSendBatchDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "TASK_NOT_REGISTERED"
@@ -6292,20 +6377,12 @@ export type TxSendBatchCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxSendBatchFaults =
-  | TransientError<TxSendBatchTransient> | DeployError<TxSendBatchDeploy> | InvalidCall<TxSendBatchInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxSendBatchFaults = DeployError<TxSendBatchDeploy> | InvalidCall<TxSendBatchInvalid>;
 export type TxSendBatchTransactionFailure = CallerTransactionFailed<TxSendBatchCallerCause>;
 
 // profile tx_send_batch_keyed
-export type TxSendBatchKeyedTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxSendBatchKeyedDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "TASK_NOT_REGISTERED"
@@ -6324,21 +6401,12 @@ export type TxSendBatchKeyedCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxSendBatchKeyedFaults =
-  | TransientError<TxSendBatchKeyedTransient> | DeployError<TxSendBatchKeyedDeploy>
-  | InvalidCall<TxSendBatchKeyedInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxSendBatchKeyedFaults = DeployError<TxSendBatchKeyedDeploy> | InvalidCall<TxSendBatchKeyedInvalid>;
 export type TxSendBatchKeyedTransactionFailure = CallerTransactionFailed<TxSendBatchKeyedCallerCause>;
 
 // profile tx_start
-export type TxStartTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxStartDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6356,19 +6424,12 @@ export type TxStartCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxStartFaults = TransientError<TxStartTransient> | DeployError<TxStartDeploy> | InvalidCall<TxStartInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxStartFaults = DeployError<TxStartDeploy> | InvalidCall<TxStartInvalid>;
 export type TxStartTransactionFailure = CallerTransactionFailed<TxStartCallerCause>;
 
 // profile tx_start_keyed
-export type TxStartKeyedTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxStartKeyedDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6386,20 +6447,12 @@ export type TxStartKeyedCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxStartKeyedFaults =
-  | TransientError<TxStartKeyedTransient> | DeployError<TxStartKeyedDeploy> | InvalidCall<TxStartKeyedInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxStartKeyedFaults = DeployError<TxStartKeyedDeploy> | InvalidCall<TxStartKeyedInvalid>;
 export type TxStartKeyedTransactionFailure = CallerTransactionFailed<TxStartKeyedCallerCause>;
 
 // profile tx_start_batch
-export type TxStartBatchTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxStartBatchDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6418,20 +6471,12 @@ export type TxStartBatchCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxStartBatchFaults =
-  | TransientError<TxStartBatchTransient> | DeployError<TxStartBatchDeploy> | InvalidCall<TxStartBatchInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxStartBatchFaults = DeployError<TxStartBatchDeploy> | InvalidCall<TxStartBatchInvalid>;
 export type TxStartBatchTransactionFailure = CallerTransactionFailed<TxStartBatchCallerCause>;
 
 // profile tx_signal
-export type TxSignalTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxSignalDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6445,20 +6490,12 @@ export type TxSignalCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxSignalFaults =
-  | TransientError<TxSignalTransient> | DeployError<TxSignalDeploy> | InvalidCall<TxSignalInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxSignalFaults = DeployError<TxSignalDeploy> | InvalidCall<TxSignalInvalid>;
 export type TxSignalTransactionFailure = CallerTransactionFailed<TxSignalCallerCause>;
 
 // profile tx_signal_or_start
-export type TxSignalOrStartTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxSignalOrStartDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6476,20 +6513,12 @@ export type TxSignalOrStartCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxSignalOrStartFaults =
-  | TransientError<TxSignalOrStartTransient> | DeployError<TxSignalOrStartDeploy> | InvalidCall<TxSignalOrStartInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxSignalOrStartFaults = DeployError<TxSignalOrStartDeploy> | InvalidCall<TxSignalOrStartInvalid>;
 export type TxSignalOrStartTransactionFailure = CallerTransactionFailed<TxSignalOrStartCallerCause>;
 
 // profile tx_rerun
-export type TxRerunTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxRerunDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6502,19 +6531,12 @@ export type TxRerunCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxRerunFaults = TransientError<TxRerunTransient> | DeployError<TxRerunDeploy> | InvalidCall<TxRerunInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxRerunFaults = DeployError<TxRerunDeploy> | InvalidCall<TxRerunInvalid>;
 export type TxRerunTransactionFailure = CallerTransactionFailed<TxRerunCallerCause>;
 
 // profile tx_rerun_keyed
-export type TxRerunKeyedTransient =
-  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
-  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
-  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
 export type TxRerunKeyedDeploy =
-  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
-  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY"
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
@@ -6529,16 +6551,14 @@ export type TxRerunKeyedCallerCause =
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
   | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
   | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type TxRerunKeyedFaults =
-  | TransientError<TxRerunKeyedTransient> | DeployError<TxRerunKeyedDeploy> | InvalidCall<TxRerunKeyedInvalid>;
+  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+export type TxRerunKeyedFaults = DeployError<TxRerunKeyedDeploy> | InvalidCall<TxRerunKeyedInvalid>;
 export type TxRerunKeyedTransactionFailure = CallerTransactionFailed<TxRerunKeyedCallerCause>;
 
 // profile outbox_call
-export type OutboxCallTransient = "APP_DATABASE_UNREACHABLE";
 export type OutboxCallDeploy =
-  | "APP_DATABASE_READ_REFUSED" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED";
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED";
 export type OutboxCallInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED" | "TIME_ZONE_MISSING"
   | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6549,11 +6569,11 @@ export type OutboxCallCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
   | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
-  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_DISK_FULL"
-  | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING" | "DATABASE_CONFIGURATION_LIMIT_REACHED"
-  | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
-export type OutboxCallFaults =
-  | TransientError<OutboxCallTransient> | DeployError<OutboxCallDeploy> | InvalidCall<OutboxCallInvalid>;
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "APP_DATABASE_UNREACHABLE"
+  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
+  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_READ_ONLY" | "APP_DATABASE_READ_REFUSED"
+  | "TRANSACTION_ALREADY_ABORTED";
+export type OutboxCallFaults = DeployError<OutboxCallDeploy> | InvalidCall<OutboxCallInvalid>;
 export type OutboxCallTransactionFailure = CallerTransactionFailed<OutboxCallCallerCause>;
 
 // profile apply_refused
@@ -7041,9 +7061,9 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 
 // profile task_run_end
 export type TaskRunEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
+  | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP";
@@ -7057,9 +7077,9 @@ export type TaskRunEndReason =
 
 // profile step_end
 export type StepEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
+  | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
@@ -7073,7 +7093,8 @@ export type StepEndReason = SystemFailure<StepEndFailure> | Cancelled<StepEndCan
 
 // profile workflow_run_end
 export type WorkflowRunEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
+  | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
 export type WorkflowRunEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
   | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
@@ -7086,8 +7107,8 @@ export type WorkflowRunEndReason =
 
 // profile child_end
 export type ChildEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
-  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED";
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
+  | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED";
 export type ChildEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
   | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
@@ -7100,9 +7121,9 @@ export type ChildEndReason =
 
 // profile node_end
 export type NodeEndFailure =
-  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
+  | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"

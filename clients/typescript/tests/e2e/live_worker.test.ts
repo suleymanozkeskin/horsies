@@ -480,7 +480,7 @@ process.exit(0);
         );
 
         const parsedId = TaskRunId.parse(dispatchOut.sentTaskRunId);
-        assert.ok(parsedId.ok, "expected valid TaskRunId string from attempt.app.send");
+        assert.ok(parsedId.kind === "OK", "expected valid TaskRunId string from attempt.app.send");
         const dispatchedRef = doubleTask.ref(parsedId.value);
 
         const dispatchedOut = assertOk(

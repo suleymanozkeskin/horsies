@@ -68,7 +68,7 @@ async function openRuntime(dbUrl: string): Promise<TestRuntime> {
   const created = await TestRuntime.create(DEFINITIONS, { url: dbUrl });
 
   assert.equal(created.kind, "OK", JSON.stringify(created));
-  assert.ok(created.ok);
+  assert.ok(created.kind === "OK");
 
   return created.value;
 }

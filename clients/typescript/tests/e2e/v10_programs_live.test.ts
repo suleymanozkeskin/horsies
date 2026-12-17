@@ -156,9 +156,9 @@ async function withLiveProgram(
     const mainMod = await loadModule<{ readonly DEFINITIONS: never }>(pathToFileURL(mainPath).href);
     const created = Horsies.create(definitionsOf(mainMod), { database: { url: dbUrl } });
 
-    assert.equal(created.ok, true, `Horsies.create failed: ${JSON.stringify(created)}`);
+    assert.equal(created.kind, "OK", `Horsies.create failed: ${JSON.stringify(created)}`);
 
-    if (!created.ok) {
+    if (created.kind !== "OK") {
       return;
     }
 
@@ -412,9 +412,9 @@ export function buildApp() {
 
         const innerId = TaskRunId.parse(waited.value.innerRun);
 
-        assert.equal(innerId.ok, true);
+        assert.equal(innerId.kind, "OK");
 
-        if (!innerId.ok) {
+        if (innerId.kind !== "OK") {
           return;
         }
 

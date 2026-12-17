@@ -65,13 +65,11 @@ describe("body scan wiring", () => {
   it("check scans the durable bodies with acorn: a body that reads the clock fails the check", () => {
     const result = check(definitions);
 
-    assert.equal(result.ok, false);
+    assert.equal(result.kind, "ERR");
 
-    if (!result.ok) {
-      assert.equal(
-        result.error.problems.some((problem) => problem.code === "DURABLE_BODY_READS_CLOCK"),
-        true,
-      );
-    }
+    assert.equal(
+      result.error.problems.some((problem) => problem.code === "DURABLE_BODY_READS_CLOCK"),
+      true,
+    );
   });
 });

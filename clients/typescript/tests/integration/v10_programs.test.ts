@@ -69,7 +69,7 @@ function programModulePath(relativePath: string): string {
 async function openTestRuntime(definitions: Definitions, dbUrl: string): Promise<TestRuntime> {
   const created = await TestRuntime.create(definitions, { url: dbUrl });
 
-  if (!created.ok) {
+  if (created.kind !== "OK") {
     return assert.fail(`TestRuntime.create failed: ${JSON.stringify(created.error)}`);
   }
 
@@ -79,7 +79,7 @@ async function openTestRuntime(definitions: Definitions, dbUrl: string): Promise
 async function driveUntilIdle(rt: TestRuntime): Promise<number> {
   const ran = await rt.runUntilIdle({ maxSteps: MAX_STEPS });
 
-  if (!ran.ok) {
+  if (ran.kind !== "OK") {
     return assert.fail(`runUntilIdle failed: ${JSON.stringify(ran.error)}`);
   }
 
@@ -89,7 +89,7 @@ async function driveUntilIdle(rt: TestRuntime): Promise<number> {
 async function advance(rt: TestRuntime, by: Duration): Promise<void> {
   const moved = await rt.clock.advance(by);
 
-  assert.equal(moved.ok, true, `clock.advance failed: ${JSON.stringify(moved)}`);
+  assert.equal(moved.kind, "OK", `clock.advance failed: ${JSON.stringify(moved)}`);
   await driveUntilIdle(rt);
 }
 
