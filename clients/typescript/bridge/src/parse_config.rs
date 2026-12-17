@@ -31,6 +31,9 @@ pub struct ClientConfigDto {
     pub scheduler: Option<SchedulerDto>,
     pub telemetry: TelemetryDto,
     pub sends_and_starts_allowed: bool,
+    /// The bound of one app call in whole microseconds (`giveUpAfter` of the app); `null`: the app names none, so the
+    /// core's default holds. A bound of 0 is one try.
+    pub give_up_after_micros: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,7 +199,10 @@ fn convert_client_config(
         codec,
         sends_and_starts,
         process_exit: ProcessExit::Standard,
-        give_up_after: horsies_core::client::GiveUpAfter::default(),
+        give_up_after: match dto.give_up_after_micros {
+            Some(micros) => horsies_core::client::GiveUpAfter::from_micros(micros),
+            None => horsies_core::client::GiveUpAfter::default(),
+        },
     })
 }
 
@@ -423,12 +429,47 @@ mod tests {
             "worker": null,
             "scheduler": null,
             "telemetry": { "logs": "TEXT", "metrics_port": null, "otlp_trace": null },
-            "sends_and_starts_allowed": true
+            "sends_and_starts_allowed": true,
+            "give_up_after_micros": null
         }"#;
         let parsed =
             parse_client_config_json(json, AppCodec::PlainValues).expect("minimal config parses");
         assert!(matches!(parsed.worker, WorkerChoice::NoWorker));
         assert!(matches!(parsed.scheduler, SchedulerSettings::NoScheduler));
         assert!(matches!(parsed.sends_and_starts, SendsAndStarts::Allowed));
+        assert_eq!(
+            parsed.give_up_after,
+            horsies_core::client::GiveUpAfter::default()
+        );
+    }
+
+    #[test]
+    fn the_give_up_after_of_the_app_reaches_the_client_config_and_zero_is_one_try() {
+        for micros in [0_u64, 2_500_000] {
+            let json = format!(
+                r#"{{
+                "database": {{
+                    "url": "postgresql://postgres@127.0.0.1:55433/postgres",
+                    "pooler_session_url": null,
+                    "pool_size": 10,
+                    "acquire_timeout_us": 5000000,
+                    "recycle_after_us": 1800000000,
+                    "tcp_user_timeout_us": 30000000
+                }},
+                "app_databases": {{}},
+                "worker": null,
+                "scheduler": null,
+                "telemetry": {{ "logs": "TEXT", "metrics_port": null, "otlp_trace": null }},
+                "sends_and_starts_allowed": true,
+                "give_up_after_micros": {micros}
+            }}"#
+            );
+            let parsed = parse_client_config_json(&json, AppCodec::PlainValues)
+                .expect("a config with a give_up_after parses");
+            assert_eq!(
+                parsed.give_up_after,
+                horsies_core::client::GiveUpAfter::from_micros(micros)
+            );
+        }
     }
 }

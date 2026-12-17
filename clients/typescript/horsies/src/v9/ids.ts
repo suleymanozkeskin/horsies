@@ -1,43 +1,51 @@
 // Branded IDs, refs, tokens, cursors, and DeferredCall wired directly to
 // horsies-core text-form parsers and formatters via the native bridge.
 
+import type { ParsedLostCall } from "./results.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import {
+  err,
+  HorsiesDefect,
   makeInvalidCall,
-  makeOutcomeUnknown,
+  makeLostReply,
   ok,
-  registerOutcomeUnknownParser,
+  registerLostCallParser,
   registerRefusalIdMakers,
 } from "./results.ts";
 import { brand } from "./types.ts";
 import type {
   ChangeToken as ChangeTokenType,
-  ChangeTokenValueType,
+  ChangeTokenApi,
   DeferredCall as DeferredCallType,
-  DeferredCallValueType,
+  DeferredCallApi,
   EncodedError,
   EncodedValue,
   FeedPosition as FeedPositionType,
-  FeedPositionValueType,
+  FeedPositionApi,
   InvalidCall,
   InvalidCallCode,
+  Err,
   Ok,
-  OutcomeUnknown,
+  DurableRunRef as DurableRunRefType,
+  GraphRunRef as GraphRunRefType,
+  ParseDeferredInvalid,
+  ParseInvalid,
+  ParseLostInvalid,
+  GraphRunRefApi,
+  DurableRunRefApi,
   PageCursor as PageCursorType,
-  PageCursorValueType,
+  PageCursorApi,
   QuarantineId as QuarantineIdType,
-  QuarantineIdValueType,
-  Refusal,
+  QuarantineIdApi,
   TaskRunId as TaskRunIdType,
-  TaskRunIdValueType,
+  TaskRunIdApi,
   TaskRunRef as TaskRunRefType,
-  TaskRunRefNamespace,
+  TaskRunRefApi,
   WorkerId as WorkerIdType,
-  WorkerIdValueType,
+  WorkerIdApi,
   WorkflowRunId as WorkflowRunIdType,
-  WorkflowRunIdValueType,
+  WorkflowRunIdApi,
   WorkflowRunRef as WorkflowRunRefType,
-  WorkflowRunRefNamespace,
 } from "./types.ts";
 
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -53,14 +61,21 @@ export interface TaskRunRefInternal<I, O, E> extends TaskRunRefType<I, O, E> {
   readonly _isUntyped?: boolean | undefined;
 }
 
-export interface WorkflowRunRefInternal<I, O, E> extends WorkflowRunRefType<I, O, E> {
+/** A workflow run ref with the definition that made it (absent for a ref from an id). */
+export type WorkflowRunRefInternal<I, O, E> = WorkflowRunRefType<I, O, E> & {
   readonly _definition?: unknown;
   readonly _isUntyped?: boolean | undefined;
-}
+};
 
-export interface DeferredCallInternal<S, R extends Refusal> extends DeferredCallType<S, R> {
+/** The kind of a held call: one per held verb (`SEND`, `SEND_KEYED`, ...). */
+export type DeferredVerb = DeferredCallType["kind"];
+
+export interface DeferredCallInternal<A> {
+  readonly kind: DeferredVerb;
   readonly _text: string;
-  readonly _decodeAnswer?: ((bytes: Uint8Array) => S) | undefined;
+  /** Turns the applied outcome of the core into the v10 outcome of the held verb (`app.callAnswer`). */
+  readonly _decodeOutcome?: ((outcome: unknown) => A) | undefined;
+  toText(): string;
 }
 
 /** Build a branded `TaskRunId` from its canonical UUID or text form. */
@@ -299,15 +314,26 @@ export function makeTaskRunRef<I, O, E>(
   return Object.freeze(ref);
 }
 
+/** The form of a workflow definition: a graph, or a durable function. */
+function formOf(definition: { readonly kind?: string } | undefined): "DURABLE_FUNCTION" | "GRAPH" {
+  return definition?.kind === "GRAPH" ? "GRAPH" : "DURABLE_FUNCTION";
+}
+
+/**
+ * A ref to a workflow run. `form` follows `definition.kind` (a graph or a durable function); a ref from an id
+ * (`DurableRunRef.ofId`, `GraphRunRef.ofId`) names its form in `form`.
+ */
 export function makeWorkflowRunRef<I, O, E>(
   id: WorkflowRunIdType,
   definition?: unknown,
   isUntyped?: boolean,
+  form?: "DURABLE_FUNCTION" | "GRAPH",
 ): WorkflowRunRefType<I, O, E> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const defObj = definition as { readonly name?: string; readonly version?: number } | undefined;
+  const defObj = definition as { readonly name?: string; readonly version?: number; readonly kind?: string } | undefined;
 
-  const ref: WorkflowRunRefInternal<I, O, E> = {
+  const ref = {
+    form: form ?? formOf(defObj),
     id,
     workflowName: defObj?.name ?? "",
     workflowVersion: defObj?.version ?? 0,
@@ -315,36 +341,61 @@ export function makeWorkflowRunRef<I, O, E>(
     _isUntyped: isUntyped,
   };
 
-  return Object.freeze(ref);
+  // SAFETY: the object has the fields of the ref type of its form.
+  return Object.freeze(ref) as unknown as WorkflowRunRefType<I, O, E>;
 }
 
-export function makeDeferredCall<S, R extends Refusal>(
+/**
+ * A deferred call of one held verb. `kind` absent: the text form of a parsed call carries no verb, so reading `kind`
+ * is a defect until the core text form names it.
+ */
+export function makeDeferredCall<A>(
   text: string,
-  decodeAnswer?: (bytes: Uint8Array) => S,
-): DeferredCallType<S, R> {
-  const call: DeferredCallInternal<S, R> = {
-    kind: "DEFERRED_CALL" as const,
+  kind: DeferredVerb | undefined,
+  decodeOutcome?: (outcome: unknown) => A,
+): DeferredCallInternal<A> {
+  const call = {
     _text: text,
-    _decodeAnswer: decodeAnswer,
+    _decodeOutcome: decodeOutcome,
     toText(): string {
       return text;
     },
   };
 
-  return Object.freeze(call);
+  // `kind` is a getter that is not listed when the object is read as data (`JSON.stringify`, a spread) while it is
+  // unknown: listing a getter that throws would make every dump of the call a defect.
+  Object.defineProperty(call, "kind", {
+    enumerable: kind !== undefined,
+    get(): DeferredVerb {
+      if (kind === undefined) {
+        throw new HorsiesDefect("DeferredCall.kind", "the text form of a parsed deferred call names no verb");
+      }
+
+      return kind;
+    },
+  });
+
+  // SAFETY: the object has the fields of `DeferredCallInternal`; `kind` is a getter.
+  return Object.freeze(call) as unknown as DeferredCallInternal<A>;
 }
 
-function invalidTextCall(code: string | null | undefined, detail: string | null | undefined): InvalidCall {
-  return makeInvalidCall(
-    (/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode),
+function invalidTextCall<C extends string>(
+  code: string | null | undefined,
+  detail: string | null | undefined,
+): Err<InvalidCall<C & InvalidCallCode>> {
+  // SAFETY: the core names the code of the text form check; the call site types it as the codes of its call.
+  const invalid = makeInvalidCall(
+    (code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
     "PARSE",
     detail ?? "invalid text form",
     "text",
-  );
+  ) as InvalidCall<C & InvalidCallCode>;
+
+  return err(invalid);
 }
 
-export const TaskRunId: TaskRunIdValueType = Object.freeze({
-  parse(text: string): Ok<TaskRunIdType> | InvalidCall {
+export const TaskRunId: TaskRunIdApi = Object.freeze({
+  parse(text: string): Ok<TaskRunIdType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(text));
 
     if (!res.ok || typeof res.value !== "string") {
@@ -355,8 +406,8 @@ export const TaskRunId: TaskRunIdValueType = Object.freeze({
   },
 });
 
-export const WorkflowRunId: WorkflowRunIdValueType = Object.freeze({
-  parse(text: string): Ok<WorkflowRunIdType> | InvalidCall {
+export const WorkflowRunId: WorkflowRunIdApi = Object.freeze({
+  parse(text: string): Ok<WorkflowRunIdType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(text));
 
     if (!res.ok || typeof res.value !== "string") {
@@ -367,8 +418,8 @@ export const WorkflowRunId: WorkflowRunIdValueType = Object.freeze({
   },
 });
 
-export const QuarantineId: QuarantineIdValueType = Object.freeze({
-  parse(text: string): Ok<QuarantineIdType> | InvalidCall {
+export const QuarantineId: QuarantineIdApi = Object.freeze({
+  parse(text: string): Ok<QuarantineIdType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(text));
 
     if (!res.ok) {
@@ -379,8 +430,8 @@ export const QuarantineId: QuarantineIdValueType = Object.freeze({
   },
 });
 
-export const WorkerId: WorkerIdValueType = Object.freeze({
-  parse(text: string): Ok<WorkerIdType> | InvalidCall {
+export const WorkerId: WorkerIdApi = Object.freeze({
+  parse(text: string): Ok<WorkerIdType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseWorkerId", () => getAddon().parseWorkerId(text));
 
     if (!res.ok || typeof res.value !== "number") {
@@ -391,8 +442,8 @@ export const WorkerId: WorkerIdValueType = Object.freeze({
   },
 });
 
-export const FeedPosition: FeedPositionValueType = Object.freeze({
-  parse(text: string): Ok<FeedPositionType> | InvalidCall {
+export const FeedPosition: FeedPositionApi = Object.freeze({
+  parse(text: string): Ok<FeedPositionType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseFeedPosition", () => getAddon().parseFeedPosition(text));
 
     if (!res.ok) {
@@ -403,8 +454,8 @@ export const FeedPosition: FeedPositionValueType = Object.freeze({
   },
 });
 
-export const ChangeToken: ChangeTokenValueType = Object.freeze({
-  parse(text: string): Ok<ChangeTokenType> | InvalidCall {
+export const ChangeToken: ChangeTokenApi = Object.freeze({
+  parse(text: string): Ok<ChangeTokenType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseChangeToken", () => getAddon().parseChangeToken(text));
 
     if (!res.ok || typeof res.value !== "string") {
@@ -415,8 +466,8 @@ export const ChangeToken: ChangeTokenValueType = Object.freeze({
   },
 });
 
-export const PageCursor: PageCursorValueType = Object.freeze({
-  parse(text: string): Ok<PageCursorType> | InvalidCall {
+export const PageCursor: PageCursorApi = Object.freeze({
+  parse(text: string): Ok<PageCursorType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parsePageCursor", () => getAddon().parsePageCursor(text));
 
     if (!res.ok || typeof res.value !== "string") {
@@ -427,51 +478,66 @@ export const PageCursor: PageCursorValueType = Object.freeze({
   },
 });
 
-export const TaskRunRef: TaskRunRefNamespace = Object.freeze({
+export const TaskRunRef: TaskRunRefApi = Object.freeze({
   ofId(id: TaskRunIdType): TaskRunRefType<EncodedValue, EncodedValue, EncodedError> {
     return makeTaskRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true);
   },
 });
 
-export const WorkflowRunRef: WorkflowRunRefNamespace = Object.freeze({
-  ofId(id: WorkflowRunIdType): WorkflowRunRefType<EncodedValue, EncodedValue, EncodedError> {
-    return makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true);
+export const DurableRunRef: DurableRunRefApi = Object.freeze({
+  ofId(id: WorkflowRunIdType): DurableRunRefType<EncodedValue, EncodedValue, EncodedError> {
+    // SAFETY: `form` is DURABLE_FUNCTION, so the ref is a durable run ref.
+    return makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, "DURABLE_FUNCTION") as DurableRunRefType<EncodedValue, EncodedValue, EncodedError>;
   },
 });
 
-export const DeferredCall: DeferredCallValueType = Object.freeze({
-  parse(text: string): Ok<DeferredCallType<EncodedValue, Refusal>> | InvalidCall {
+export const GraphRunRef: GraphRunRefApi = Object.freeze({
+  ofId(id: WorkflowRunIdType): GraphRunRefType<EncodedValue, EncodedValue> {
+    // SAFETY: `form` is GRAPH, so the ref is a graph run ref.
+    return makeWorkflowRunRef<EncodedValue, EncodedValue, never>(id, undefined, true, "GRAPH") as GraphRunRefType<EncodedValue, EncodedValue>;
+  },
+});
+
+export const DeferredCall: DeferredCallApi = Object.freeze({
+  parse(text: string): Ok<DeferredCallType> | Err<InvalidCall<ParseDeferredInvalid>> {
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 
     if (!res.ok || typeof res.value !== "string") {
       return invalidTextCall(res.code, res.detail);
     }
 
-    return ok(makeDeferredCall<EncodedValue, Refusal>(res.value, (bytes) => makeEncodedValue(bytes)));
+    // SAFETY: a parsed call is one of the per-verb deferred calls; its verb is read when it is needed.
+    return ok(makeDeferredCall<unknown>(res.value, undefined) as unknown as DeferredCallType);
   },
 });
 
-/** Parse a lost-call text form and verify its subtag matches `expectedSubtag` (if given). */
-export function parseLostCallText<S = EncodedValue, R = Refusal>(
+/** Reads the text form of a lost call and checks its operation (`expectedSubtag`, when given). The text form holds no run id that the client can read, so the reason carries the text only. */
+function parseLostCallText(
   text: string,
   expectedSubtag?: string,
-): Ok<OutcomeUnknown<S, R>> | InvalidCall {
+): Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>> {
   const res = unwrapSync("lostCallSubtag", () => getAddon().lostCallSubtag(text));
 
   if (!res.ok || typeof res.value !== "string") {
-    return invalidTextCall(res.code, res.detail);
+    return invalidTextCall<ParseLostInvalid>(res.code, res.detail);
   }
 
   if (expectedSubtag !== undefined && res.value !== expectedSubtag) {
-    return makeInvalidCall(
-      "TEXT_OF_ANOTHER_KIND",
-      "PARSE",
-      `expected lost call subtag ${expectedSubtag}, got ${res.value}`,
-      "text",
+    return err(
+      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+      makeInvalidCall(
+        "TEXT_OF_ANOTHER_KIND",
+        "PARSE",
+        `expected lost call subtag ${expectedSubtag}, got ${res.value}`,
+        "text",
+      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
     );
   }
 
-  return ok(makeOutcomeUnknown<S, R>({ call: "PARSE" }, "parsed lost call", text));
+  return ok({
+    subtag: res.value,
+    reason: makeLostReply({ call: "PARSE" }, "parsed lost call", { keyed: false, text }),
+  });
 }
 
 // Register ID makers and OutcomeUnknown.parse with results.ts.
@@ -481,11 +547,11 @@ registerRefusalIdMakers({
   quarantineId: makeQuarantineId,
 });
 
-registerOutcomeUnknownParser((text: string) => parseLostCallText(text));
+registerLostCallParser(parseLostCallText);
 
 export type ChangeToken = ChangeTokenType;
 
-export type DeferredCall<S = EncodedValue, R extends Refusal = Refusal> = DeferredCallType<S, R>;
+export type DeferredCall = DeferredCallType;
 
 export type FeedPosition = FeedPositionType;
 

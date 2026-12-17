@@ -7,13 +7,11 @@ import {
   defineTask,
   Duration,
   err,
-  Execution,
   h,
   ok,
   Queue,
   Retention,
   Retry,
-  WorkflowExecution,
 } from "../../horsies/src/index.ts";
 import {
   checkSchemaBytes,
@@ -22,7 +20,6 @@ import {
   fromWireJsonValue,
   SchemaValidationError,
   toWireJsonValue,
-  unwrapStoredValueBytes,
 } from "../../horsies/src/v9/schema.ts";
 
 const SAMPLE_WF_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
@@ -161,8 +158,8 @@ describe("defineError, ok, and err helpers", () => {
     assert.ok(Object.isFrozen(declinedVal));
 
     assert.deepEqual(ok("done"), { ok: true, kind: "OK", value: "done" });
-    assert.deepEqual(err(notFoundVal), { ok: false, error: { kind: "NOT_FOUND" } });
-    assert.deepEqual(err(declinedVal), { ok: false, error: declinedVal });
+    assert.deepEqual(err(notFoundVal), { ok: false, kind: "ERR", error: { kind: "NOT_FOUND" } });
+    assert.deepEqual(err(declinedVal), { ok: false, kind: "ERR", error: declinedVal });
   });
 });
 
@@ -173,12 +170,10 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
   const chargeTask = defineTask({
     name: "charge",
-    signature: {
-      input: h.object({ orderId: h.string() }),
+    input: h.object({ orderId: h.string() }),
       output: h.object({ chargeId: h.string(), chargedAt: h.date() }),
       errors: [NotFound, Declined] as const,
-    },
-    execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+    execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
     timeout: Duration.seconds(30),
     retry: Retry.none(),
     retention: Retention.days(7),
@@ -187,12 +182,10 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
   const orderWf = defineDurableFunction({
     name: "order_wf",
     version: 1,
-    signature: {
-      input: h.object({ orderId: h.string() }),
+    input: h.object({ orderId: h.string() }),
       output: h.object({ receiptId: h.string() }),
       errors: [Declined] as const,
-    },
-    execution: WorkflowExecution.sharedAsync(queue),
+    execution: "SHARED_ASYNC", queue: queue,
     deadline: Duration.minutes(10),
     retention: Retention.days(7),
   });
@@ -205,17 +198,18 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       value: { chargeId: "ch_1", chargedAt: "2026-06-15T10:00:00.000Z" },
     });
 
-    assert.equal(okOutcome.ok, true);
-    assert.equal(okOutcome.kind, "OK");
-    assert.equal(okOutcome.value.chargeId, "ch_1");
-    assert.ok(okOutcome.value.chargedAt instanceof Date);
+    assert.equal(okOutcome.kind, "COMPLETED");
+
+    if (okOutcome.kind === "COMPLETED") {
+      assert.equal(okOutcome.value.chargeId, "ch_1");
+      assert.ok(okOutcome.value.chargedAt instanceof Date);
+    }
 
     const declaredVoid = fromWireJsonValue(outcomeSchema, {
       kind: "FAILED",
       error_code: "NOT_FOUND",
     });
 
-    assert.equal(declaredVoid.ok, false);
     assert.equal(declaredVoid.kind, "NOT_FOUND");
 
     const declaredTyped = fromWireJsonValue(outcomeSchema, {
@@ -224,7 +218,6 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       error_data: { reason: "expired_card" },
     });
 
-    assert.equal(declaredTyped.ok, false);
     assert.equal(declaredTyped.kind, "DECLINED");
 
     if (declaredTyped.kind === "DECLINED") {
@@ -240,13 +233,15 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       deadline_cause: null,
     });
 
-    assert.equal(systemFailure.ok, false);
-    assert.equal(systemFailure.kind, "SYSTEM_FAILURE");
+    assert.equal(systemFailure.kind, "NOT_COMPLETED");
 
-    if (systemFailure.kind === "SYSTEM_FAILURE") {
-      assert.equal(systemFailure.code, "TASK_TIMEOUT");
-      assert.equal(systemFailure.detail, "attempt exceeded timeout");
-      assert.equal(systemFailure.endedAt.toISOString(), "2026-06-15T10:04:00.000Z");
+    if (systemFailure.kind === "NOT_COMPLETED") {
+      const reason = systemFailure.reason;
+
+      assert.equal(reason.kind, "SYSTEM_FAILURE");
+      assert.equal(reason.code, "TASK_TIMEOUT");
+      assert.equal(reason.detail, "attempt exceeded timeout");
+      assert.equal(reason.kind === "SYSTEM_FAILURE" ? reason.endedAt.toISOString() : "", "2026-06-15T10:04:00.000Z");
     }
 
     assert.throws(
@@ -261,15 +256,21 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       deadline_cause: "WORKFLOW_RUN_DEADLINE_PASSED",
     });
 
-    assert.equal(cancelledByDeadline.ok, false);
-    assert.equal(cancelledByDeadline.kind, "DEADLINE_PASSED");
+    assert.equal(cancelledByDeadline.kind, "NOT_COMPLETED");
+    assert.equal(cancelledByDeadline.kind === "NOT_COMPLETED" ? cancelledByDeadline.reason.kind : "", "DEADLINE_PASSED");
 
     const skipped = fromWireJsonValue(outcomeSchema, {
       kind: "SKIPPED",
       node_id: "charge_step",
     });
 
-    assert.deepEqual(skipped, { ok: false, kind: "NODE_SKIPPED", node: "charge_step" });
+    assert.equal(skipped.kind, "NOT_COMPLETED");
+
+    if (skipped.kind === "NOT_COMPLETED") {
+      assert.equal(skipped.reason.kind, "NODE_SKIPPED");
+      assert.equal(skipped.reason.kind === "NODE_SKIPPED" ? skipped.reason.node : "", "charge_step");
+      assert.equal(skipped.reason.retry, "NEVER");
+    }
 
     const released = fromWireJsonValue(outcomeSchema, {
       kind: "released",
@@ -280,10 +281,13 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       released_at: "2026-06-15T10:06:00.000006Z",
     });
 
-    assert.equal(released.ok, false);
-    assert.equal(released.kind, "CHILD_STEP_RELEASED");
-    // SAFETY: the kind check above narrows the outcome to the released child step.
-    assert.equal((released as unknown as { releasedAt: Date }).releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    assert.equal(released.kind, "NOT_COMPLETED");
+
+    // SAFETY: the node outcome type of a plain node omits the reason of a released child step; the wire gives it.
+    const releasedReason = (released as unknown as { reason: { kind: string; releasedAt: Date } }).reason;
+
+    assert.equal(releasedReason.kind, "CHILD_STEP_RELEASED");
+    assert.equal(releasedReason.releasedAt.toISOString(), "2026-06-15T10:06:00.000Z");
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
@@ -291,12 +295,13 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       ended_at: "2026-06-15T10:05:00.000Z",
     });
 
-    assert.equal(cancelled.ok, false);
-    assert.equal(cancelled.kind, "CANCELLED");
+    assert.equal(cancelled.kind, "NOT_COMPLETED");
 
-    if (cancelled.kind === "CANCELLED") {
-      assert.equal(cancelled.cause, "CANCELLED_BY_OPERATOR");
-      assert.equal(cancelled.endedAt.toISOString(), "2026-06-15T10:05:00.000Z");
+    if (cancelled.kind === "NOT_COMPLETED" && cancelled.reason.kind === "CANCELLED") {
+      assert.equal(cancelled.reason.code, "CANCELLED_BY_OPERATOR");
+      assert.equal(cancelled.reason.endedAt.toISOString(), "2026-06-15T10:05:00.000Z");
+    } else {
+      assert.fail("a cancelled node gives NOT_COMPLETED with a CANCELLED reason");
     }
 
     const deadlinePassed = fromWireJsonValue(outcomeSchema, {
@@ -305,12 +310,13 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       ended_at: "2026-06-15T10:06:00.000Z",
     });
 
-    assert.equal(deadlinePassed.ok, false);
-    assert.equal(deadlinePassed.kind, "DEADLINE_PASSED");
+    assert.equal(deadlinePassed.kind, "NOT_COMPLETED");
 
-    if (deadlinePassed.kind === "DEADLINE_PASSED") {
-      assert.equal(deadlinePassed.cause, "DEADLINE_PASSED_BEFORE_ATTEMPT");
-      assert.equal(deadlinePassed.endedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    if (deadlinePassed.kind === "NOT_COMPLETED" && deadlinePassed.reason.kind === "DEADLINE_PASSED") {
+      assert.equal(deadlinePassed.reason.code, "DEADLINE_PASSED_BEFORE_ATTEMPT");
+      assert.equal(deadlinePassed.reason.endedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    } else {
+      assert.fail("a deadline node gives NOT_COMPLETED with a DEADLINE_PASSED reason");
     }
 
     const wfOutcomeSchema = h.nodeOutcome(orderWf);
@@ -322,14 +328,17 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       ended_at: "2026-06-15T10:07:00.000Z",
     });
 
-    assert.equal(endJoinNotMet.ok, false);
-    assert.equal(endJoinNotMet.kind, "END_JOIN_NOT_MET");
+    assert.equal(endJoinNotMet.kind, "NOT_COMPLETED");
 
-    if (endJoinNotMet.kind === "END_JOIN_NOT_MET") {
-      assert.deepEqual(endJoinNotMet.notCompleted, ["step_a", "step_b"]);
-      assert.equal(endJoinNotMet.total, 3);
-      assert.equal(endJoinNotMet.endedAt.toISOString(), "2026-06-15T10:07:00.000Z");
-    }
+    // SAFETY: the node outcome of a graph child can end with the join reason; the test reads its fields.
+    const joinReason = (endJoinNotMet as unknown as {
+      readonly reason: { readonly kind: string; readonly notCompleted: readonly string[]; readonly total: number; readonly endedAt: Date };
+    }).reason;
+
+    assert.equal(joinReason.kind, "END_JOIN_NOT_MET");
+    assert.deepEqual(joinReason.notCompleted, ["step_a", "step_b"]);
+    assert.equal(joinReason.total, 3);
+    assert.equal(joinReason.endedAt.toISOString(), "2026-06-15T10:07:00.000Z");
   });
 
   it("refuses to invent missing ended_at or cause on CANCELLED, DEADLINE_PASSED, and END_JOIN_NOT_MET", () => {
@@ -381,15 +390,22 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     );
   });
 
-  it("decodes h.runEndHookInput and h.stepEndHookInput", () => {
+  it("decodes h.runEndHookInput and h.stepEndHookInput from the end hook input text of format version 2", () => {
     const runHookSchema = h.runEndHookInput(orderWf);
+    const endedAt = "2026-06-15T10:05:00.123456Z";
 
     const runHook = fromWireJsonValue(runHookSchema, {
-      workflow_run_id: SAMPLE_WF_UUID,
+      end_hook_input: 2,
+      subject: "RUN_END",
+      run_id: SAMPLE_WF_UUID,
       workflow_name: "order_wf",
       workflow_version: 1,
       input: { orderId: "ord-99" },
-      end: { kind: "OK", value: { receiptId: "rcpt-99" } },
+      end_kind: "COMPLETED",
+      end_cause: { kind: "NONE" },
+      outcome: { kind: "VALUE", value: { receiptId: "rcpt-99" } },
+      ended_at: endedAt,
+      end_request: { kind: "NOT_REQUESTED" },
     });
 
     assert.equal(runHook.run.workflowName, "order_wf");
@@ -397,102 +413,77 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     assert.ok(runHook.run.id.toText().startsWith("wr_"));
     assert.deepEqual(runHook.input, { orderId: "ord-99" });
     assert.equal(runHook.endKind, "COMPLETED");
-    assert.equal(runHook.end.ok, true);
+    assert.equal(runHook.end.kind, "COMPLETED");
+
+    const cancelledRunHook = fromWireJsonValue(runHookSchema, {
+      end_hook_input: 2,
+      subject: "RUN_END",
+      run_id: SAMPLE_WF_UUID,
+      workflow_name: "order_wf",
+      workflow_version: 1,
+      input: { orderId: "ord-99" },
+      end_kind: "CANCELLED",
+      end_cause: { kind: "CANCEL", code: "CANCELLED_BY_OPERATOR" },
+      outcome: { kind: "NONE" },
+      ended_at: endedAt,
+      end_request: { kind: "NOT_REQUESTED" },
+    });
+
+    assert.equal(cancelledRunHook.endKind, "CANCELLED");
+    assert.equal(cancelledRunHook.end.kind, "NOT_COMPLETED");
 
     const stepHookSchema = h.stepEndHookInput(orderWf);
 
+    const succeededStepHook = fromWireJsonValue(stepHookSchema, {
+      end_hook_input: 2,
+      subject: "STEP_END",
+      run_id: SAMPLE_WF_UUID,
+      step_seq: 2,
+      step_state: "SUCCEEDED",
+      end_cause: { kind: "NONE" },
+      work: { kind: "TASK_RUN", id: SAMPLE_CHILD_UUID, superseded_attempts: 0 },
+      input: { orderId: "ord-101" },
+      outcome: { kind: "VALUE", value: { receiptId: "rcpt-101" } },
+      ended_at: endedAt,
+    });
+
+    assert.equal(succeededStepHook.step, 2);
+    assert.equal(succeededStepHook.endKind, "COMPLETED");
+    assert.equal(succeededStepHook.end.kind, "COMPLETED");
+
     const releasedStepHook = fromWireJsonValue(stepHookSchema, {
-      workflow_run_id: SAMPLE_WF_UUID,
-      step: 4,
+      end_hook_input: 2,
+      subject: "STEP_END",
+      run_id: SAMPLE_WF_UUID,
+      step_seq: 4,
+      step_state: "RELEASED",
+      end_cause: { kind: "CHILD_RELEASED" },
+      work: { kind: "CHILD_RUN", id: SAMPLE_CHILD_UUID },
       input: { orderId: "ord-100" },
-      end: {
-        kind: "CHILD_STEP_RELEASED",
-        child_run_id: SAMPLE_CHILD_UUID,
-        released_at: "2026-06-15T11:00:00.000Z",
-      },
-      end_kind: "CHILD_RELEASED",
+      outcome: { kind: "NONE" },
+      ended_at: "2026-06-15T11:00:00.000Z",
     });
 
     assert.equal(releasedStepHook.step, 4);
     assert.equal(releasedStepHook.endKind, "CHILD_RELEASED");
-    assert.equal(releasedStepHook.end.kind, "CHILD_STEP_RELEASED");
+    assert.equal(releasedStepHook.end.kind, "NOT_COMPLETED");
 
-    if (releasedStepHook.end.kind === "CHILD_STEP_RELEASED") {
-      assert.ok(releasedStepHook.end.child.toText().startsWith("wr_"));
-      assert.equal(releasedStepHook.end.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
-    }
-  });
-});
-
-describe("unwrapStoredValueBytes codec header handling", () => {
-  const sampleRoot = {
-    kind: "CODEC_SCHEDULE_ROOT" as const,
-    id: "sched-1",
-    toText(): string {
-      return "sched-1";
-    },
-  };
-
-  it("strips 0x00 plain header and passes through raw JSON bytes", () => {
-    const payload = new TextEncoder().encode('{"x":1}');
-    const withPlainHeader = Uint8Array.from([0x00, ...payload]);
-
-    const plainRes = unwrapStoredValueBytes(withPlainHeader, undefined, "INPUT", sampleRoot);
-
-    assert.equal(plainRes.ok, true);
-
-    if (plainRes.ok) {
-      assert.deepEqual(plainRes.bytes, payload);
-    }
-
-    const rawRes = unwrapStoredValueBytes(payload, undefined, "INPUT", sampleRoot);
-
-    assert.equal(rawRes.ok, true);
-
-    if (rawRes.ok) {
-      assert.deepEqual(rawRes.bytes, payload);
+    if (releasedStepHook.end.kind === "NOT_COMPLETED" && releasedStepHook.end.reason.kind === "CHILD_STEP_RELEASED") {
+      assert.ok(releasedStepHook.end.reason.child.toText().startsWith("wr_"));
+      assert.equal(releasedStepHook.end.reason.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
+    } else {
+      assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_RELEASED reason");
     }
   });
 
-  it("decodes 0x01 encoded bytes with ValueCodec, reports erased, and throws HorsiesDefect if codec missing", () => {
-    const cipher = Uint8Array.from([0x01, 10, 20, 30]);
-
+  it("refuses an end hook input text of another format version or of the other subject", () => {
     assert.throws(
-      () => unwrapStoredValueBytes(cipher, undefined, "OUTPUT", sampleRoot),
-      { name: "HorsiesDefect", subject: "ValueCodec" },
+      () => fromWireJsonValue(h.runEndHookInput(orderWf), { end_hook_input: 1, subject: "RUN_END" }),
+      { name: "SchemaValidationError" },
     );
-
-    const decoded = unwrapStoredValueBytes(
-      cipher,
-      {
-        encode: (plain) => plain,
-        decode: (data, ctx) => {
-          assert.equal(ctx.role, "OUTPUT");
-          assert.deepEqual(ctx.root, sampleRoot);
-
-          return Uint8Array.from(data.map((b) => b + 1));
-        },
-      },
-      "OUTPUT",
-      sampleRoot,
+    assert.throws(
+      () => fromWireJsonValue(h.stepEndHookInput(orderWf), { end_hook_input: 2, subject: "RUN_END" }),
+      { name: "SchemaValidationError" },
     );
-
-    assert.equal(decoded.ok, true);
-
-    if (decoded.ok) {
-      assert.deepEqual(decoded.bytes, Uint8Array.from([11, 21, 31]));
-    }
-
-    const erased = unwrapStoredValueBytes(
-      cipher,
-      {
-        encode: (plain) => plain,
-        decode: () => undefined,
-      },
-      "OUTPUT",
-      sampleRoot,
-    );
-
-    assert.deepEqual(erased, { ok: false, erased: true });
   });
 });

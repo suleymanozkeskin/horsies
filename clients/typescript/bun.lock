@@ -59,6 +59,9 @@
       "bin": {
         "horsies": "./dist/tools/bin.js",
       },
+      "dependencies": {
+        "acorn": "8.19.0",
+      },
       "devDependencies": {
         "@opentelemetry/api": "1.10.0",
         "zod": "4.1.13",

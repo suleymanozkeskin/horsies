@@ -3,8 +3,14 @@
 // `parse_definitions.rs`, `app_code.rs`).
 
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
-import { buildGraphBlueprintJson } from "./graph.ts";
-import { encodeSchemaBytes } from "./schema.ts";
+import { walkChildNesting } from "../check/child_nesting.ts";
+import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake, staticInputJsonOf } from "./graph.ts";
+import { scanBody } from "../check/body_scan.ts";
+import type { ParseProgram } from "../check/body_scan.ts";
+import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
+import type { BodyCheckProblem } from "../check/host_problems.ts";
+import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { durationToMicros } from "./units.ts";
 import type {
@@ -183,6 +189,8 @@ export function serializeDefinitions(
   options?: {
     readonly cluster?: Cluster | undefined;
     readonly valueCodec?: ValueCodec | undefined;
+    /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
+    readonly parseProgram?: ParseProgram | undefined;
   },
 ): SerializedDefinitions {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -300,6 +308,8 @@ export function serializeDefinitions(
     processWorkflowImpl(impl);
   }
 
+  hostProblemsDto.push(...toHostProblemDtos(childNestingProblems(defs._workflows)));
+
   for (const sched of defs._schedules) {
     processSchedule(sched);
   }
@@ -311,7 +321,7 @@ export function serializeDefinitions(
 
       registeredTaskNames.push(def.name);
       addQueue(def._execution._queue);
-      addRetention("TASK", def._retention);
+      addRetention("TASK", def._retention ?? defs._defaultRetention);
       addRunLimit(def._runLimit);
 
       const declaredErrors = (def._signature.errors ?? []).map((e) => e.code);
@@ -453,7 +463,7 @@ export function serializeDefinitions(
     const def = impl._definition;
 
     addQueue(def._execution._queue);
-    addRetention("WORKFLOW", def._retention);
+    addRetention("WORKFLOW", def._retention ?? defs._defaultRetention);
     addRunLimit(def._runLimit);
 
     let wfAgg = workflowsMap.get(def.name);
@@ -495,6 +505,18 @@ export function serializeDefinitions(
       });
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
+
+      if (options?.parseProgram !== undefined && impl._durableBody !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            problemsOfScan(
+              scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, options.parseProgram),
+              { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+            ),
+          ),
+        );
+      }
+
       const bodyIds = extractNormalizedIdentifiers(bodySource);
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
       const scannedStepTargets: WaitTargetDto[] = [];
@@ -571,6 +593,17 @@ export function serializeDefinitions(
 
       const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
 
+      if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            problemsOfScan(
+              scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram),
+              { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version },
+            ),
+          ),
+        );
+      }
+
       if (impl._graphBody !== undefined) {
         for (const [checkInputIndex, checkInput] of impl._graphBody.checkInputs.entries()) {
           const checkInputSubject = {
@@ -585,11 +618,15 @@ export function serializeDefinitions(
           try {
             checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
           } catch (err) {
-            hostProblemsDto.push({
-              code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
-              subject: checkInputSubject,
-              detail: err instanceof Error ? err.message : String(err),
-            });
+            hostProblemsDto.push(
+              ...toHostProblemDtos([
+                {
+                  code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
+                  subject: checkInputSubject,
+                  detail: err instanceof Error ? err.message : String(err),
+                },
+              ]),
+            );
             continue;
           }
 
@@ -632,11 +669,15 @@ export function serializeDefinitions(
               blueprint_json: blueprintJson,
             });
           } catch (err) {
-            hostProblemsDto.push({
-              code: "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
-              subject: checkInputSubject,
-              detail: err instanceof Error ? err.message : String(err),
-            });
+            hostProblemsDto.push(
+              ...toHostProblemDtos([
+                {
+                  code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
+                  subject: checkInputSubject,
+                  detail: err instanceof Error ? err.message : String(err),
+                },
+              ]),
+            );
           }
         }
       }
@@ -679,7 +720,7 @@ export function serializeDefinitions(
     const target = sched._target;
     const inputBytes = encodeSchemaBytes(target._signature.input, sched._input);
     const inputUtf8 = UTF8_DECODER.decode(inputBytes);
-    const retention = sched._retention ?? target._retention;
+    const retention = sched._retention ?? target._retention ?? defs._defaultRetention;
 
     addRetention(target.kind === "TASK" ? "TASK" : "WORKFLOW", retention);
 
@@ -951,4 +992,89 @@ export function serializeClientConfig(
     telemetry: telemetryDto,
     sends_and_starts_allowed: !(config.refuseSendsAndStarts ?? false),
   });
+}
+
+/** The graph version that an implementation is, or `undefined` for a durable function. */
+function graphOf(impl: WorkflowImplementationInternal): GraphDefinitionInternal<unknown, unknown> | undefined {
+  // SAFETY: `_graphBody` is set only by the implementation of a graph; its definition is the graph definition.
+  return impl._graphBody === undefined ? undefined : (impl._definition as GraphDefinitionInternal<unknown, unknown>);
+}
+
+/** The child graphs that the builder of `run` starts with no wait and no bound input. Effects: runs the builder. */
+function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplementationInternal[]): ChildStarts {
+  const impl = impls.find((candidate) => candidate._definition.name === run.workflowName && candidate._definition.version === run.version);
+  const graph = impl === undefined ? undefined : graphOf(impl);
+
+  if (impl === undefined || graph === undefined || impl._graphBody === undefined) {
+    return "NOT_FOLLOWED";
+  }
+
+  try {
+    const blueprint = buildGraphBlueprintJson(
+      impl._graphBody,
+      fromWireJsonValue(graph._signature.input, JSON.parse(run.inputJson)),
+      { kind: "SENT_BY_CALLER" },
+      { kind: "SENT_BY_CALLER" },
+    );
+
+    // SAFETY: the blueprint is the JSON text that `buildGraphBlueprintJson` wrote.
+    const parsed = JSON.parse(blueprint) as {
+      readonly nodes: readonly {
+        readonly waits_for: unknown;
+        readonly body: {
+          readonly CHILD_WORKFLOW?: {
+            readonly workflow_name: string;
+            readonly version: number;
+            readonly static_input_json: string | null;
+            readonly input_bindings: readonly unknown[];
+          };
+        };
+      }[];
+    };
+
+    const starts: NestedGraphRun[] = [];
+
+    for (const node of parsed.nodes) {
+      const child = node.body.CHILD_WORKFLOW;
+
+      if (child !== undefined && node.waits_for === null && child.input_bindings.length === 0 && child.static_input_json !== null) {
+        starts.push({ workflowName: child.workflow_name, version: child.version, inputJson: child.static_input_json });
+      }
+    }
+
+    return starts;
+  } catch {
+    // The builder run of the check input reports its own failure.
+    return "NOT_FOLLOWED";
+  }
+}
+
+/** `CHILD_NESTING_CANNOT_END` for each check input of each graph whose child starts never reach an end. */
+function childNestingProblems(impls: readonly WorkflowImplementationInternal[]): readonly BodyCheckProblem[] {
+  const problems: BodyCheckProblem[] = [];
+
+  for (const impl of impls) {
+    const graph = graphOf(impl);
+
+    if (graph === undefined || impl._graphBody === undefined) {
+      continue;
+    }
+
+    for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
+      const walked = walkChildNesting(
+        { workflowName: graph.name, version: graph.version, inputJson: staticInputJsonOf(checkInput) },
+        (run) => childStartsOfRun(run, impls),
+      );
+
+      if (walked.kind === "CANNOT_END") {
+        problems.push({
+          code: "CHILD_NESTING_CANNOT_END",
+          subject: { kind: "CHECK_INPUT", name: graph.name, version: graph.version, index },
+          detail: `unbounded child graph nesting at ${walked.at.workflowName} version ${walked.at.version}`,
+        });
+      }
+    }
+  }
+
+  return problems;
 }

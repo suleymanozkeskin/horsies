@@ -11,6 +11,7 @@ import type {
   EndJoinNotMet,
   GraphBody,
   GraphBuilder,
+  RunEndReason,
   GraphEnd,
   Join,
   JoinMember,
@@ -44,8 +45,26 @@ interface JoinTreeJson {
   readonly members: readonly JoinMemberJson[];
 }
 
+/** The mistakes of a graph builder that the check names with a code. */
+export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT";
+
+/** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
+export class GraphBuildMistake extends Error {
+  readonly code: GraphBuildMistakeCode;
+
+  constructor(code: GraphBuildMistakeCode, detail: string) {
+    super(`${code}: ${detail}`);
+    this.name = "GraphBuildMistake";
+    this.code = code;
+  }
+}
+
+/** The identity of one run of a graph builder. A node holds the identity of the run that made it. */
+type BuilderIdentity = symbol;
+
 interface NodeInternal extends Node {
   readonly _stepSeq: number;
+  readonly _builder: BuilderIdentity;
   readonly _isJoinNode?: boolean | undefined;
   readonly _joinMembers?: readonly number[] | undefined;
 }
@@ -53,6 +72,7 @@ interface NodeInternal extends Node {
 interface EndedInternal {
   readonly [brand]: "Ended";
   readonly _stepSeq: number;
+  readonly _builder: BuilderIdentity;
 }
 
 interface JoinInternal extends Join {
@@ -68,12 +88,13 @@ interface GraphEndInternal<O> extends GraphEnd<O> {
 /** Placeholder symbol carried inside Proxy stand-ins for dataflow binding extraction. */
 const BINDING_SYM = Symbol("horsies.graph.binding");
 
-type BindingPlaceholder =
+type BindingPlaceholder = { readonly builder: BuilderIdentity } & (
   | { readonly kind: "NODE_VALUE"; readonly sourceStepSeq: number }
   | { readonly kind: "VALUES_OF"; readonly sourceStepSeqs: readonly number[] }
   | { readonly kind: "NODE_OUTCOME"; readonly sourceStepSeq: number }
   | { readonly kind: "OUTCOMES_OF"; readonly sourceStepSeqs: readonly number[] }
-  | { readonly kind: "JOIN_OUTCOMES_OF"; readonly sourceStepSeqs: readonly number[] };
+  | { readonly kind: "JOIN_OUTCOMES_OF"; readonly sourceStepSeqs: readonly number[] }
+);
 
 interface BindingHolder {
   readonly [BINDING_SYM]: BindingPlaceholder;
@@ -84,18 +105,17 @@ function makeBindingProxy<T>(placeholder: BindingPlaceholder): T {
     [BINDING_SYM]: placeholder,
   };
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  // SAFETY: the stand-in is typed as the value that it stands for; any read of it other than the binding read throws.
   return new Proxy(target, {
     get(obj, prop): unknown {
       if (prop === BINDING_SYM) {
         return obj[BINDING_SYM];
       }
 
-      if (prop === "toJSON") {
-        return () => null;
-      }
-
-      return undefined;
+      throw new GraphBuildMistake(
+        "NODE_VALUE_USED_OUTSIDE_INPUT",
+        `a node value or outcome is only a stand-in; it can be passed as a whole to the input of a node (read: ${String(prop)})`,
+      );
     },
   }) as unknown as T;
 }
@@ -130,29 +150,50 @@ export function QuorumOf(minCompleted: number, members: readonly JoinMember[]): 
   return makeJoin({ QUORUM_OF: { min_met: minCompleted } }, members);
 }
 
-export function outcomesOf<O, E>(nodes: readonly WorkNode<O, E>[]): readonly NodeOutcome<O, E>[] {
+/** The one builder run that made all `nodes` (not empty); nodes of two runs are a mistake. */
+function sameBuilderOf(nodes: readonly NodeInternal[], call: string): BuilderIdentity {
+  const first = nodes[0];
+
+  if (first === undefined) {
+    throw new TypeError(`${call} needs at least one node`);
+  }
+
+  for (const node of nodes) {
+    if (node._builder !== first._builder) {
+      throw new GraphBuildMistake("NODE_OF_ANOTHER_BUILDER", `${call} got nodes of two runs of a builder`);
+    }
+  }
+
+  return first._builder;
+}
+
+export function outcomesOf<O, E, N extends RunEndReason>(nodes: readonly WorkNode<O, E, N>[]): readonly NodeOutcome<O, E, N>[] {
   if (nodes.length === 0) {
     return Object.freeze([]);
   }
 
-  const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
+  const internals = nodes.map((n) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal);
+  const builder = sameBuilderOf(internals, "outcomesOf");
 
-  return makeBindingProxy<readonly NodeOutcome<O, E>[]>({
+  return makeBindingProxy<readonly NodeOutcome<O, E, N>[]>({
+    builder,
     kind: "OUTCOMES_OF",
-    sourceStepSeqs: seqs,
+    sourceStepSeqs: internals.map((n) => n._stepSeq),
   });
 }
 
-export function valuesOf<O>(nodes: readonly WorkNode<O, unknown>[]): readonly O[] {
+export function valuesOf<O>(nodes: readonly WorkNode<O, unknown, RunEndReason>[]): readonly O[] {
   if (nodes.length === 0) {
     return Object.freeze([]);
   }
 
-  const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
+  const internals = nodes.map((n) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal);
+  const builder = sameBuilderOf(internals, "valuesOf");
 
   return makeBindingProxy<readonly O[]>({
+    builder,
     kind: "VALUES_OF",
-    sourceStepSeqs: seqs,
+    sourceStepSeqs: internals.map((n) => n._stepSeq),
   });
 }
 
@@ -161,9 +202,16 @@ interface TaggedGraphMember {
   readonly _rule?: JoinRuleJson | undefined;
   readonly _members?: readonly JoinMember[] | undefined;
   readonly _stepSeq?: number | undefined;
+  readonly _builder?: BuilderIdentity | undefined;
 }
 
-function encodeJoinTree(join: Join): JoinTreeJson {
+function requireSameBuilder(member: { readonly _builder?: BuilderIdentity | undefined }, builder: BuilderIdentity, what: string): void {
+  if (member._builder !== builder) {
+    throw new GraphBuildMistake("NODE_OF_ANOTHER_BUILDER", `${what} is a node of another run of a builder`);
+  }
+}
+
+function encodeJoinTree(join: Join, builder: BuilderIdentity): JoinTreeJson {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = join as unknown as JoinInternal;
 
@@ -172,14 +220,18 @@ function encodeJoinTree(join: Join): JoinTreeJson {
     const tagged = member as unknown as TaggedGraphMember;
 
     if (tagged[brand] === "Join" && tagged._rule !== undefined && tagged._members !== undefined) {
-      return { JOIN: encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ member as Join) };
+      return { JOIN: encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ member as Join, builder) };
     }
 
     if (tagged[brand] === "Ended" && typeof tagged._stepSeq === "number") {
+      requireSameBuilder(tagged, builder, "an ended() member of a join");
+
       return { STEP: { from_step_seq: tagged._stepSeq, allow_failure: true } };
     }
 
     if (typeof tagged._stepSeq === "number") {
+      requireSameBuilder(tagged, builder, "a member of a join");
+
       return { STEP: { from_step_seq: tagged._stepSeq, allow_failure: false } };
     }
 
@@ -189,7 +241,7 @@ function encodeJoinTree(join: Join): JoinTreeJson {
   return { rule: internal._rule, members };
 }
 
-function encodeWaitsFor(waitsFor: Node | Join | undefined): JoinTreeJson | null {
+function encodeWaitsFor(waitsFor: Node | Join | undefined, builder: BuilderIdentity): JoinTreeJson | null {
   if (waitsFor === undefined) {
     return null;
   }
@@ -198,10 +250,12 @@ function encodeWaitsFor(waitsFor: Node | Join | undefined): JoinTreeJson | null 
   const tagged = waitsFor as unknown as TaggedGraphMember;
 
   if (tagged[brand] === "Join") {
-    return encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ waitsFor as Join);
+    return encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ waitsFor as Join, builder);
   }
 
   if (typeof tagged._stepSeq === "number") {
+    requireSameBuilder(tagged, builder, "waitsFor");
+
     return {
       rule: "ALL_OF",
       members: [{ STEP: { from_step_seq: tagged._stepSeq, allow_failure: false } }],
@@ -219,13 +273,15 @@ interface BindingDataJson {
   readonly JOIN_OUTCOMES_OF?: { readonly field: string; readonly source_step_seqs: readonly number[] };
 }
 
-function splitInputAndBindings(input: unknown): {
+function splitInputAndBindings(input: unknown, builder: BuilderIdentity): {
   readonly staticInputJson: string | null;
   readonly bindings: readonly BindingDataJson[];
 } {
   const direct = extractBinding(input);
 
   if (direct !== null) {
+    requireBindingBuilder(direct, builder);
+
     return {
       staticInputJson: null,
       bindings: [toBindingJson("", direct)],
@@ -242,6 +298,7 @@ function splitInputAndBindings(input: unknown): {
       const placeholder = extractBinding(val);
 
       if (placeholder !== null) {
+        requireBindingBuilder(placeholder, builder);
         bindings.push(toBindingJson(key, placeholder));
       } else if (val !== undefined) {
         staticObj[key] = normalizeJsonVal(val);
@@ -263,6 +320,13 @@ function splitInputAndBindings(input: unknown): {
 }
 
 function normalizeJsonVal(val: unknown): unknown {
+  if (extractBinding(val) !== null) {
+    throw new GraphBuildMistake(
+      "NODE_VALUE_USED_OUTSIDE_INPUT",
+      "a node value or outcome is only a stand-in; it can be passed as a whole member of the input of a node, not inside a nested value",
+    );
+  }
+
   if (val instanceof Date) {
     return val.toISOString();
   }
@@ -284,6 +348,17 @@ function normalizeJsonVal(val: unknown): unknown {
   }
 
   return val;
+}
+
+function requireBindingBuilder(placeholder: BindingPlaceholder, builder: BuilderIdentity): void {
+  if (placeholder.builder !== builder) {
+    throw new GraphBuildMistake("NODE_OF_ANOTHER_BUILDER", "a node value or outcome of another run of a builder is bound to this input");
+  }
+}
+
+/** The static input text of a graph run with no bound member: what a child node holds as `static_input_json`. */
+export function staticInputJsonOf(input: unknown): string {
+  return JSON.stringify(normalizeJsonVal(input));
 }
 
 function toBindingJson(field: string, placeholder: BindingPlaceholder): BindingDataJson {
@@ -422,6 +497,7 @@ export function buildGraphBlueprintJson<I, O>(
   rootOrigin: Origin,
 ): string {
   const nodes: unknown[] = [];
+  const builderId: BuilderIdentity = Symbol("horsies.graph.builder");
   let nextStepSeq = 1;
 
   function makeNodeBase(id: string, stepSeq: number): NodeInternal {
@@ -429,8 +505,9 @@ export function buildGraphBlueprintJson<I, O>(
       [brand]: "Node",
       id,
       _stepSeq: stepSeq,
+      _builder: builderId,
       ended() {
-        const ended: EndedInternal = { [brand]: "Ended", _stepSeq: stepSeq };
+        const ended: EndedInternal = { [brand]: "Ended", _stepSeq: stepSeq, _builder: builderId };
 
         return Object.freeze(ended);
       },
@@ -450,14 +527,14 @@ export function buildGraphBlueprintJson<I, O>(
       },
     ): WorkNode<TO, TE> {
       const stepSeq = nextStepSeq++;
-      const { staticInputJson, bindings } = splitInputAndBindings(taskInput);
+      const { staticInputJson, bindings } = splitInputAndBindings(taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
       const staticLimitKeyText = bindings.length === 0 ? computeStaticLimitKey(task, taskInput) : null;
 
       nodes.push({
         step_seq: stepSeq,
         node_id: nodeId,
-        waits_for: encodeWaitsFor(options?.waitsFor),
+        waits_for: encodeWaitsFor(options?.waitsFor, builderId),
         body: {
           TASK: {
             task_name: task.name,
@@ -480,33 +557,35 @@ export function buildGraphBlueprintJson<I, O>(
       return Object.freeze({
         ...base,
         value(): TO {
-          return makeBindingProxy<TO>({ kind: "NODE_VALUE", sourceStepSeq: stepSeq });
+          return makeBindingProxy<TO>({ builder: builderId, kind: "NODE_VALUE", sourceStepSeq: stepSeq });
         },
         outcome(): NodeOutcome<TO, TE> {
-          return makeBindingProxy<NodeOutcome<TO, TE>>({ kind: "NODE_OUTCOME", sourceStepSeq: stepSeq });
+          return makeBindingProxy<NodeOutcome<TO, TE>>({ builder: builderId, kind: "NODE_OUTCOME", sourceStepSeq: stepSeq });
         },
       });
     },
 
-    child<CI, CO, CE>(
+    // The three overloads of `child` (a task-free durable function, a graph) share this implementation.
+    // SAFETY: `child` takes the options of `GraphBuilder['child']` and adds the internal end-hook field; the public type is the contract.
+    child: (function child<CI, CO, CE>(
       nodeId: string,
       workflow: WorkflowDefinition<CI, CO, CE>,
       childInput: NoInfer<CI>,
       options?: {
         readonly waitsFor?: Node | Join | undefined;
         readonly deadline?: Duration | undefined;
-        readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<CI>, NoInfer<CO>, NoInfer<CE> | EndJoinNotMet>>[] | undefined;
+        readonly endHooks?: readonly EndHook<unknown>[] | undefined;
       },
     ): WorkNode<CO, CE | EndJoinNotMet> {
       const stepSeq = nextStepSeq++;
-      const { staticInputJson, bindings } = splitInputAndBindings(childInput);
+      const { staticInputJson, bindings } = splitInputAndBindings(childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
       const staticLimitKeyText = bindings.length === 0 ? computeStaticLimitKey(workflow, childInput) : null;
 
       nodes.push({
         step_seq: stepSeq,
         node_id: nodeId,
-        waits_for: encodeWaitsFor(options?.waitsFor),
+        waits_for: encodeWaitsFor(options?.waitsFor, builderId),
         body: {
           CHILD_WORKFLOW: {
             workflow_name: workflow.name,
@@ -529,16 +608,17 @@ export function buildGraphBlueprintJson<I, O>(
       return Object.freeze({
         ...base,
         value(): CO {
-          return makeBindingProxy<CO>({ kind: "NODE_VALUE", sourceStepSeq: stepSeq });
+          return makeBindingProxy<CO>({ builder: builderId, kind: "NODE_VALUE", sourceStepSeq: stepSeq });
         },
         outcome(): NodeOutcome<CO, CE | EndJoinNotMet> {
           return makeBindingProxy<NodeOutcome<CO, CE | EndJoinNotMet>>({
+            builder: builderId,
             kind: "NODE_OUTCOME",
             sourceStepSeq: stepSeq,
           });
         },
       });
-    },
+    }) as unknown as GraphBuilder["child"],
 
     signalWait<N extends string, P>(
       nodeId: string,
@@ -554,7 +634,7 @@ export function buildGraphBlueprintJson<I, O>(
       nodes.push({
         step_seq: stepSeq,
         node_id: nodeId,
-        waits_for: encodeWaitsFor(options.waitsFor),
+        waits_for: encodeWaitsFor(options.waitsFor, builderId),
         body: {
           SIGNAL_WAIT: {
             signal_name: signal.name,
@@ -570,7 +650,7 @@ export function buildGraphBlueprintJson<I, O>(
       return Object.freeze({
         ...base,
         value(): P {
-          return makeBindingProxy<P>({ kind: "NODE_VALUE", sourceStepSeq: stepSeq });
+          return makeBindingProxy<P>({ builder: builderId, kind: "NODE_VALUE", sourceStepSeq: stepSeq });
         },
       });
     },
@@ -585,7 +665,7 @@ export function buildGraphBlueprintJson<I, O>(
       nodes.push({
         step_seq: stepSeq,
         node_id: nodeId,
-        waits_for: encodeWaitsFor(options?.waitsFor),
+        waits_for: encodeWaitsFor(options?.waitsFor, builderId),
         body: {
           SLEEP: {
             target: encodeTimerTarget(until),
@@ -607,7 +687,7 @@ export function buildGraphBlueprintJson<I, O>(
       nodes.push({
         step_seq: stepSeq,
         node_id: nodeId,
-        waits_for: encodeJoinTree(join),
+        waits_for: encodeJoinTree(join, builderId),
         body: "JOIN",
       });
 
@@ -625,6 +705,8 @@ export function buildGraphBlueprintJson<I, O>(
     }): GraphEnd<EO> {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const outInternal = rule.output as unknown as NodeInternal;
+
+      requireSameBuilder(outInternal, builderId, "the output node of the end");
 
       const endObj: GraphEndInternal<EO> = {
         [brand]: "GraphEnd",
@@ -652,7 +734,7 @@ export function buildGraphBlueprintJson<I, O>(
     nodes,
     end: {
       output_step_seq: end._outputStepSeq,
-      completes_when: encodeJoinTree(end._completesWhen),
+      completes_when: encodeJoinTree(end._completesWhen, builderId),
     },
   };
 
