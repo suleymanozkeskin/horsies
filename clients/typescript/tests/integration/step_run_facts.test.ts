@@ -77,11 +77,13 @@ const parentBody = implement(parentFlow, async (ctx, input) => {
 
       return ok({ n: done.kind === "COMPLETED" ? done.value.n : -1 });
     }
+
     case "RUN_CHILD": {
       const done = await ctx.runChild(slowChild, { n: 1 });
 
       return ok({ n: done.kind === "COMPLETED" ? done.value.n : -1 });
     }
+
     case "CANCEL_CHILD":
       await ctx.startChild(slowChild, { n: 2 }, { whenParentEnds: "CANCEL" });
 

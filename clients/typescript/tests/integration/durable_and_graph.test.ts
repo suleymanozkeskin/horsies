@@ -1315,7 +1315,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const featSteps = assertOk(await rt.app.steps(rFeat.run, { pageSize: 20 }));
         const waitApprovalStep = featSteps.items.find((s) => s.node === "wait_approval");
         assert.ok(waitApprovalStep !== undefined, "expected wait_approval step");
-        assert.equal(waitApprovalStep.state, "SUCCEEDED");
+        assert.equal(waitApprovalStep.state, "ENDED");
+        assert.match(waitApprovalStep.text, /^ENDED SUCCEEDED /);
 
         // Verify step end hook & run end hook both started and executed
         const stepHooksStarted = assertOk(await rt.app.endHooks(rFeat.run, { node: "pub_step" }));
@@ -1339,7 +1340,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         const sigToSteps = assertOk(await rt.app.steps(rSigTo.run, { pageSize: 20 }));
         const waitSigStep = sigToSteps.items.find((s) => s.node === "wait_sig_to");
         assert.ok(waitSigStep !== undefined);
-        assert.equal(waitSigStep.state, "FAILED");
+        assert.equal(waitSigStep.state, "ENDED");
+        assert.match(waitSigStep.text, /^ENDED FAILED /);
       } finally {
         await rt.close();
       }

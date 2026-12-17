@@ -170,6 +170,7 @@ describe("v10 types of the real client", () => {
 
   it("holds v10-30 and v10-31 (a run read on a step with no run, and on a step whose run is not made yet) and the client refuses both", () => {
     const cases = path.join(FROZEN_V10_ROOT, "tests/typescript/v9-cases");
+
     const source = collectTsFiles(cases)
       .map((file) => readFileSync(file, "utf8"))
       .join("\n");
