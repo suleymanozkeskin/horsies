@@ -87,26 +87,39 @@ async fn stored_deadline(h: &GraphTestHarness, run: Uuid) -> Option<chrono::Date
 }
 
 #[tokio::test]
-async fn a_wire_start_with_no_deadline_stores_no_deadline_and_a_named_one_stores_it() {
-    let h = harness().await;
+async fn a_wire_start_with_no_deadline_has_none_where_its_version_declares_one() {
+    let declaring = WorkflowSpecConfig {
+        run_deadline: crate::broker::registries::WorkflowRunDeadline::AfterDue(
+            std::time::Duration::from_secs(7_200),
+        ),
+        ..WorkflowSpecConfig::graph(GRAPH)
+    };
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(declaring)).await;
     let client = client_on(h.db.url());
     let input = b"{}";
-    let mut none = workflow_item(whole(input));
-    none["deadline"] = json!({ "kind": "no_deadline" });
-    let (started, _) =
-        answered(call(&client, "start_workflow", start_args(GRAPH, none), input).await);
-    assert_eq!(started["answer"]["item"]["kind"], "started");
-    assert_eq!(
-        stored_deadline(&h, run_of(&started["answer"]["item"])).await,
-        None
+    let started_with = |deadline: Value| {
+        let mut item = workflow_item(whole(input));
+        item["deadline"] = deadline;
+        start_args(GRAPH, item)
+    };
+    let mut stored = Vec::new();
+    for deadline in [
+        json!({ "kind": "of_version" }),
+        json!({ "kind": "no_deadline" }),
+        json!({ "kind": "after_due", "after": 3_600_000_000_u64 }),
+    ] {
+        let args = started_with(deadline);
+        let (started, _) = answered(call(&client, "start_workflow", args, input).await);
+        assert_eq!(started["answer"]["item"]["kind"], "started");
+        stored.push(stored_deadline(&h, run_of(&started["answer"]["item"])).await);
+    }
+    assert!(
+        stored[0].is_some(),
+        "of_version takes the deadline of the version"
     );
-    let mut named = workflow_item(whole(input));
-    named["deadline"] = json!({ "kind": "after_due", "after": 3_600_000_000_u64 });
-    let (started, _) =
-        answered(call(&client, "start_workflow", start_args(GRAPH, named), input).await);
-    assert!(stored_deadline(&h, run_of(&started["answer"]["item"]))
-        .await
-        .is_some());
+    assert_eq!(stored[1], None, "no_deadline has none");
+    assert!(stored[2].is_some(), "a named deadline is stored");
+    assert_ne!(stored[0], stored[2]);
 }
 
 #[tokio::test]
