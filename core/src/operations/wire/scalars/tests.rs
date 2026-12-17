@@ -18,6 +18,11 @@ fn read_refusal<T: ReadWire + std::fmt::Debug>(value: &Value) -> ValueRefused {
     }
 }
 
+/// The reader of `T` accepts `value`.
+fn read_ok<T: ReadWire + std::fmt::Debug>(value: &Value) -> bool {
+    T::read(&Reader::root(value, ValueArea::new(&[]))).is_ok()
+}
+
 #[test]
 fn a_hand_built_integer_outside_its_bound_is_refused_at_its_constructor_as_the_reader_refuses_it() {
     let refused = Int::<1, 100>::new(500).expect_err("500 is outside 1..=100");
@@ -114,6 +119,11 @@ fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
         wait.invalid_call(),
         InvalidCallCode::DurationNotWholeMicroseconds
     );
+    assert!(
+        MaxWait::new(Duration::ZERO).is_ok(),
+        "a wait of zero is a wait"
+    );
+    assert!(read_ok::<MaxWait>(&json!(0)), "0 microseconds reads once");
     let read = read_refusal::<MaxWait>(&json!(-1));
     assert_eq!(read.code, InvalidCallCode::DurationOutOfRange);
     let page = PageSize::new(0).expect_err("a page of 0 items");

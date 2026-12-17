@@ -81,3 +81,13 @@ fn a_stage_cell_starts_not_connected_and_close_takes_the_stage_once() {
     assert!(cell.is_closed());
     assert!(matches!(cell.take_for_close(), ClientStage::Closed));
 }
+
+#[test]
+fn a_wait_of_zero_keeps_the_connect_bound_and_a_longer_wait_shortens_it() {
+    assert_eq!(
+        ConnectWait::of_wait(Duration::ZERO),
+        ConnectWait::ForConnectBound
+    );
+    let length = Duration::from_millis(250);
+    assert_eq!(ConnectWait::of_wait(length), ConnectWait::UpTo(length));
+}

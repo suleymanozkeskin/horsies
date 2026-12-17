@@ -62,6 +62,18 @@ fn a_lost_signal_or_start_text_round_trips() {
 }
 
 #[test]
+fn a_lost_signal_or_start_text_of_a_start_with_no_deadline_round_trips() {
+    let mut start = start();
+    start.deadline = WorkflowStartDeadline::NoDeadline;
+    let signal = signal_for(&start);
+    let form = OutcomeUnknownSignalOrStart { start, signal };
+    let text = form.to_text().expect("text");
+    let parsed = OutcomeUnknownSignalOrStart::parse(&text).expect("parse");
+    assert_eq!(parsed.start.deadline, WorkflowStartDeadline::NoDeadline);
+    assert_eq!(parsed, form);
+}
+
+#[test]
 fn a_text_over_its_byte_cap_is_refused_before_decode() {
     let text = format!(
         "ou_{}",

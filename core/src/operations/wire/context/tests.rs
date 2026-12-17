@@ -379,6 +379,20 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
 
     let mut out = WireOut::new();
     let input = out.slot(b"{}");
+    let members_none = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+        "deadline": {"kind": "no_deadline"},
+    });
+    let call_none = read_record::<ChildCall>(&members_none, &out.into_values())
+        .expect("no-deadline child call");
+    let req_none: DurableChildRequest = call_none.into();
+    assert_eq!(req_none.deadline, WorkflowStartDeadline::NoDeadline);
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
     let members_default = json!({
         "workflow_name": "child.flow",
         "plain_input": input,

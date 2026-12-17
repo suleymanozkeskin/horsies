@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{json, Value};
 
 use super::tests::{
-    app_call, definitions, end_outcome, failing_stand_in, idle, runtime_on, runtime_with,
-    send_echo, start_flow, ECHO, PARENT_FLOW, PUBLISHED_VALUE, SLEEP_LENGTH,
+    app_call, app_call_within, definitions, end_outcome, failing_stand_in, idle, runtime_on,
+    runtime_with, send_echo, start_flow, ECHO, PARENT_FLOW, PUBLISHED_VALUE, SHORT_GIVE_UP_MICROS,
+    SLEEP_LENGTH,
 };
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
@@ -271,8 +272,17 @@ async fn a_lost_reply_of_parse_test_runtime_or_serve_is_the_defect_not_armable()
 async fn a_lost_reply_of_a_read_answers_the_lost_connection_and_the_next_read_answers() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    runtime.lose_next_reply(CallName::DatabaseTime);
-    let record = refused(app_call(&runtime, "read_database_time", json!({}), &[]).await);
+    runtime.lose_reply_until_give_up(CallName::DatabaseTime);
+    let record = refused(
+        app_call_within(
+            &runtime,
+            "read_database_time",
+            json!({}),
+            &[],
+            Some(SHORT_GIVE_UP_MICROS),
+        )
+        .await,
+    );
     assert_eq!(record["class"], "Transient", "{record}");
     assert_eq!(record["code"], "DATABASE_CONNECTION_LOST", "{record}");
     let _read = answered(app_call(&runtime, "read_database_time", json!({}), &[]).await);

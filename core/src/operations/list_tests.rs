@@ -162,7 +162,7 @@ fn members_named(shape: &WireType, name: &str) -> Vec<WireType> {
 }
 
 #[test]
-fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
+fn the_schema_of_a_wait_states_that_max_wait_is_zero_or_more() {
     let mut waits = 0_usize;
     for schema in OPERATION_SCHEMAS {
         for member in members_named(&schema.request, "max_wait") {
@@ -184,8 +184,8 @@ fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
                 | WireType::Document { .. } => member,
             };
             assert!(
-                matches!(inner, WireType::Micros { min: 1, .. }),
-                "{}: max_wait is {inner:?}, not a length of at least 1 microsecond",
+                matches!(inner, WireType::Micros { min: 0, .. }),
+                "{}: max_wait is {inner:?}, not a length of zero or more",
                 schema.name
             );
             waits += 1;

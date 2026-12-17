@@ -67,3 +67,46 @@ async fn a_member_that_the_shape_lacks_raises_call_shape_refused_with_its_path()
     };
     assert!(path.as_str().starts_with("args.run"), "{}", path.as_str());
 }
+
+const ABSENT_RUN: &str = "0192f6b0-0000-7000-8000-000000000000";
+
+#[tokio::test]
+async fn a_call_that_names_its_own_give_up_after_runs_and_answers_as_without_it() {
+    let fixture = WireFixture::new().await;
+    for give_up_after in [serde_json::Value::Null, json!(0), json!(5_000_000)] {
+        let call = call_of(&json!({
+            "op": "read_task_input",
+            "args": {"run": ABSENT_RUN, "expected": null},
+            "give_up_after": give_up_after,
+        }));
+        let record = refused(fixture.client.run_wire(call, CallForm::Async).await);
+        assert_eq!(record["code"], "RUN_NOT_FOUND", "{give_up_after}");
+    }
+}
+
+#[tokio::test]
+async fn a_negative_give_up_after_raises_call_shape_refused_with_its_path() {
+    let fixture = WireFixture::new().await;
+    let call = call_of(&json!({
+        "op": "read_task_input",
+        "args": {"run": ABSENT_RUN, "expected": null},
+        "give_up_after": -1,
+    }));
+    let raised = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        fixture.client.run_wire(call, CallForm::Async),
+    ))
+    .await;
+    let payload = raised.expect_err("a negative bound is a defect");
+    let defect = crate::refusal::defect_of_panic(
+        payload,
+        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+    );
+    let crate::refusal::DefectCause::CallShapeRefused { path } = &defect.cause else {
+        panic!("expected CallShapeRefused, got {:?}", defect.cause);
+    };
+    assert!(
+        path.as_str().starts_with("meta.give_up_after"),
+        "{}",
+        path.as_str()
+    );
+}

@@ -197,16 +197,48 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn every_wait_refuses_a_bound_of_zero_or_below_as_a_duration_out_of_range_of_max_wait() {
+async fn every_wait_refuses_a_negative_bound_as_a_duration_out_of_range_of_max_wait() {
     let fixture = WireFixture::new().await;
-    for max_wait in [json!(0), json!(-1)] {
-        for (op, args) in every_wait(&max_wait) {
-            let (code, field) = invalid_call_of(&refused(fixture.call(op, args, &[]).await));
-            assert_eq!(
-                (code.as_str(), field.as_str()),
-                ("DURATION_OUT_OF_RANGE", "max_wait"),
-                "{op} with {max_wait}"
-            );
+    for (op, args) in every_wait(&json!(-1)) {
+        let (code, field) = invalid_call_of(&refused(fixture.call(op, args, &[]).await));
+        assert_eq!(
+            (code.as_str(), field.as_str()),
+            ("DURATION_OUT_OF_RANGE", "max_wait"),
+            "{op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
+    let fixture = WireFixture::new().await;
+    for (op, args) in every_wait(&json!(0)) {
+        let reply = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fixture.call(
+            op,
+            args,
+            &[],
+        )))
+        .await;
+        match reply {
+            Ok(reply) => {
+                let record = refused(reply);
+                assert_ne!(
+                    record["field"], "max_wait",
+                    "{op} refused a wait of zero: {record}"
+                );
+            }
+            Err(payload) => {
+                let defect = crate::refusal::defect_of_panic(
+                    payload,
+                    crate::refusal::DefectSubject::Component(
+                        crate::refusal::CoreComponent::Dispatch,
+                    ),
+                );
+                panic!(
+                    "{op} raised a defect on a wait of zero: {}",
+                    defect.cause.text()
+                );
+            }
         }
     }
 }

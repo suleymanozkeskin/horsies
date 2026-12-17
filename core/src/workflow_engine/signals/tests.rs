@@ -846,6 +846,15 @@ async fn wait_for_reply_times_out_while_the_receiver_is_open_and_answers_not_com
             receiver_state: WorkflowRunState::Active
         }
     ));
+    let read_once = wait_for_reply(&h.pool, StatementLog::Off, None, sent, Duration::ZERO)
+        .await
+        .expect("a wait of zero reads the answer once");
+    assert!(matches!(
+        read_once,
+        ReplyWaitAnswer::TimedOut {
+            receiver_state: WorkflowRunState::Active
+        }
+    ));
     let _ended = turn(&h, |_ctx| {
         Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
     })

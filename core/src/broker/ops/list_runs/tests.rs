@@ -15,7 +15,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
-    list_runs, NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest,
+    list_runs, NotCompletedEnd, OpenTaskState, RunFilter, RunForm, RunListCursor, RunListRequest,
     RunListRequestError, RunPage, RunPageScan, RunState, RunSubject, RunsBefore, TaskRunScope,
     TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
@@ -27,7 +27,8 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::registries::ExecutionMode;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelScope, TaskRunCancel};
 use crate::catalog::{
-    EndingTaskPolicy, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
+    EndingTaskPolicy, PauseReason, QuarantineReason, RunEndKind, TaskRunStateCode,
+    WorkflowRunStateCode,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_workflow_id;
@@ -169,6 +170,23 @@ async fn list_runs_all_filter_variants() {
     assert_eq!(
         paused_only.items[0].state,
         RunState::Workflow(WorkflowRunStateCode::Paused)
+    );
+    assert_eq!(
+        paused_only.items[0].pause_reason,
+        Some(PauseReason::Operator),
+        "a paused run names why"
+    );
+    assert!(
+        every
+            .items
+            .iter()
+            .filter(|item| item.subject != RunSubject::WorkflowRun(paused))
+            .all(|item| item.pause_reason.is_none()),
+        "a run that is not paused names no reason"
+    );
+    assert!(
+        every.items.iter().all(|item| item.form == RunForm::Graph),
+        "a run of a graph lists as a graph"
     );
     h.teardown().await;
 }
@@ -430,6 +448,8 @@ async fn the_task_lists_read_open_ended_and_live_task_runs() {
     let in_state = |state| task_filter(TaskRunScope::OpenInState(state));
     let in_claimed = page_of(pool, in_state(OpenTaskState::Claimed), 10).await;
     assert_eq!(ids(&in_claimed), [claimed]);
+    assert_eq!(in_claimed.items[0].form, RunForm::Task);
+    assert_eq!(in_claimed.items[0].pause_reason, None);
     let in_waiting = page_of(pool, in_state(OpenTaskState::Waiting), 10).await;
     assert_eq!(in_waiting.items.len(), 1);
 
@@ -676,4 +696,14 @@ async fn workflow_runs_before_excludes_runs_at_or_after_its_upper_bound() {
     .await;
     assert_eq!(ids(&wf_before), [wf_first]);
     h.teardown().await;
+}
+
+#[test]
+fn each_workflow_form_lists_as_its_own_run_form() {
+    use crate::broker::registries::WorkflowForm;
+    assert_eq!(RunForm::of_workflow(WorkflowForm::Graph), RunForm::Graph);
+    assert_eq!(
+        RunForm::of_workflow(WorkflowForm::DurableFunction),
+        RunForm::DurableFunction
+    );
 }

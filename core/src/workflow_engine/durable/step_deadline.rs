@@ -170,6 +170,20 @@ mod tests {
     }
 
     #[test]
+    fn a_child_with_no_deadline_has_none_whatever_its_version_declares() {
+        let due = utc(1_000);
+        for version in [
+            WorkflowRunDeadline::AfterDue(Duration::from_secs(300)),
+            WorkflowRunDeadline::NoDeadline,
+        ] {
+            assert_eq!(
+                resolve_child_deadline(WorkflowStartDeadline::NoDeadline, version, due),
+                Ok(None)
+            );
+        }
+    }
+
+    #[test]
     fn a_child_deadline_overrides_the_version_deadline_and_must_follow_due_time() {
         let due = utc(1_000);
         let version = WorkflowRunDeadline::AfterDue(Duration::from_secs(300));

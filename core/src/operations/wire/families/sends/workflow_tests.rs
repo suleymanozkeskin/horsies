@@ -74,6 +74,41 @@ async fn a_wire_start_answers_started_by_the_first_copy() {
     assert_eq!(item["limit"]["kind"], "unlimited");
 }
 
+/// The stored deadline of the run `run`.
+async fn stored_deadline(h: &GraphTestHarness, run: Uuid) -> Option<chrono::DateTime<chrono::Utc>> {
+    h.db.client()
+        .query_one(
+            "SELECT deadline FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the run")
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_wire_start_with_no_deadline_stores_no_deadline_and_a_named_one_stores_it() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let mut none = workflow_item(whole(input));
+    none["deadline"] = json!({ "kind": "no_deadline" });
+    let (started, _) =
+        answered(call(&client, "start_workflow", start_args(GRAPH, none), input).await);
+    assert_eq!(started["answer"]["item"]["kind"], "started");
+    assert_eq!(
+        stored_deadline(&h, run_of(&started["answer"]["item"])).await,
+        None
+    );
+    let mut named = workflow_item(whole(input));
+    named["deadline"] = json!({ "kind": "after_due", "after": 3_600_000_000_u64 });
+    let (started, _) =
+        answered(call(&client, "start_workflow", start_args(GRAPH, named), input).await);
+    assert!(stored_deadline(&h, run_of(&started["answer"]["item"]))
+        .await
+        .is_some());
+}
+
 #[tokio::test]
 async fn a_wire_start_of_version_zero_is_refused_on_the_version() {
     let h = harness().await;

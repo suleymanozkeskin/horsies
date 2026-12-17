@@ -667,6 +667,9 @@ pub(super) async fn class_of(runtime: &TestRuntime, family: RetentionFamily) -> 
     }
 }
 
+/// The bound of a call that loses every reply until it gives up.
+pub(super) const SHORT_GIVE_UP_MICROS: u64 = 300_000;
+
 /// The reply of the call `op` of the app of `runtime`.
 pub(super) async fn app_call(
     runtime: &TestRuntime,
@@ -674,7 +677,24 @@ pub(super) async fn app_call(
     args: Value,
     values: &[u8],
 ) -> WireReply {
-    let meta = serde_json::to_vec(&json!({ "op": op, "args": args })).expect("the metadata writes");
+    app_call_within(runtime, op, args, values, None).await
+}
+
+/// The reply of the call `op` of the app of `runtime`, with the bound
+/// `give_up_after_micros` that the call names for itself (`None`: the bound
+/// of the app).
+pub(super) async fn app_call_within(
+    runtime: &TestRuntime,
+    op: &str,
+    args: Value,
+    values: &[u8],
+    give_up_after_micros: Option<u64>,
+) -> WireReply {
+    let mut meta_value = json!({ "op": op, "args": args });
+    if let Some(micros) = give_up_after_micros {
+        meta_value["give_up_after"] = json!(micros);
+    }
+    let meta = serde_json::to_vec(&meta_value).expect("the metadata writes");
     let call = WireCall {
         meta,
         values: values.to_vec(),
@@ -1185,13 +1205,22 @@ async fn a_lost_reply_leaves_the_send_committed_and_a_repeat_finds_it_applied() 
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let args = send_args(ECHO, b"1", Some("order-1"));
-    runtime.lose_next_reply(CallName::Send);
-    let lost = refused(app_call(&runtime, "send_task", args, b"1").await);
+    runtime.lose_reply_until_give_up(CallName::Send);
+    let lost = refused(
+        app_call_within(
+            &runtime,
+            "send_task",
+            args,
+            b"1",
+            Some(SHORT_GIVE_UP_MICROS),
+        )
+        .await,
+    );
     assert_eq!(lost["class"], "OutcomeUnknown", "{lost}");
     assert_eq!(
         runtime.lost_reply_armed(),
         None,
-        "the lost reply fired once"
+        "the arm ended with the call"
     );
     let text = lost["lost_call"]["text"]
         .as_str()
@@ -1206,6 +1235,64 @@ async fn a_lost_reply_leaves_the_send_committed_and_a_repeat_finds_it_applied() 
         end_outcome(&database, id).await,
         Some(1),
         "one run, ended once"
+    );
+    runtime.close().await.expect("close");
+}
+
+/// The reply of a keyed send is lost once: the in-call repair runs the same
+/// keyed call again and the app sees the success, with one run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_lost_once_is_repaired_inside_the_call_and_the_app_sees_the_success() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let args = send_args(ECHO, b"1", Some("order-once"));
+    runtime.lose_next_reply(CallName::Send);
+    let (sent, _) = answered(app_call(&runtime, "send_task", args, b"1").await);
+    assert_eq!(runtime.lost_reply_armed(), None, "the lost reply fired");
+    let id = run_of(&sent["item"]);
+    idle(&runtime).await;
+    assert_eq!(
+        end_outcome(&database, id).await,
+        Some(1),
+        "one run, ended once"
+    );
+    let runs: i64 = database
+        .client()
+        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .await
+        .expect("count the runs")
+        .get(0);
+    assert_eq!(runs, 1, "the repair did not create a second run");
+    runtime.close().await.expect("close");
+}
+
+/// An arm until the call gives up ends with the call: the next call of the
+/// same name answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_lost_until_give_up_ends_with_the_call() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    runtime.lose_reply_until_give_up(CallName::Send);
+    let lost = refused(
+        app_call_within(
+            &runtime,
+            "send_task",
+            send_args(ECHO, b"1", Some("order-until-1")),
+            b"1",
+            Some(SHORT_GIVE_UP_MICROS),
+        )
+        .await,
+    );
+    assert_eq!(lost["class"], "OutcomeUnknown", "{lost}");
+    assert_eq!(runtime.lost_reply_armed(), None);
+    let _next = answered(
+        app_call(
+            &runtime,
+            "send_task",
+            send_args(ECHO, b"2", Some("order-until-2")),
+            b"2",
+        )
+        .await,
     );
     runtime.close().await.expect("close");
 }
@@ -1243,8 +1330,17 @@ async fn real_engine_clock_crash_lost_reply() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let args = send_args(ECHO, b"1", Some("k"));
-    runtime.lose_next_reply(CallName::Send);
-    let lost = refused(app_call(&runtime, "send_task", args.clone(), b"1").await);
+    runtime.lose_reply_until_give_up(CallName::Send);
+    let lost = refused(
+        app_call_within(
+            &runtime,
+            "send_task",
+            args.clone(),
+            b"1",
+            Some(SHORT_GIVE_UP_MICROS),
+        )
+        .await,
+    );
     assert_eq!(lost["class"], "OutcomeUnknown", "{lost}");
     runtime.crash_at(CrashPoint::AfterBeginCommit);
     assert!(runtime.step().await.expect("the crashed step"));
