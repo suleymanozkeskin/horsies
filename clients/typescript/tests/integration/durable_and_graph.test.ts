@@ -1657,14 +1657,14 @@ const created = Horsies.create(defs, {
     selfStopAfter: Duration.seconds(10),
   },
 });
-if (!created.ok) {
-  process.stderr.write("create failed: " + JSON.stringify(created.problems) + "\\n");
+if (created.kind !== "OK") {
+  process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
 const app = created.value;
 const stopped = await app.serve();
 await app.close();
-if (!stopped.ok) {
+if (stopped.kind !== "OK") {
   process.stderr.write("serve failed: " + JSON.stringify(stopped) + "\\n");
   process.exit(3);
 }

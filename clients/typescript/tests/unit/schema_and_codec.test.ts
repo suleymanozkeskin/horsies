@@ -157,9 +157,9 @@ describe("defineError, ok, and err helpers", () => {
     });
     assert.ok(Object.isFrozen(declinedVal));
 
-    assert.deepEqual(ok("done"), { ok: true, kind: "OK", value: "done" });
-    assert.deepEqual(err(notFoundVal), { ok: false, kind: "ERR", error: { kind: "NOT_FOUND" } });
-    assert.deepEqual(err(declinedVal), { ok: false, kind: "ERR", error: declinedVal });
+    assert.deepEqual(ok("done"), { kind: "OK", value: "done" });
+    assert.deepEqual(err(notFoundVal), { kind: "ERR", error: { kind: "NOT_FOUND" } });
+    assert.deepEqual(err(declinedVal), { kind: "ERR", error: declinedVal });
   });
 });
 

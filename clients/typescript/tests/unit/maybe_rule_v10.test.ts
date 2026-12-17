@@ -32,7 +32,7 @@ const REASON = {
 };
 
 const CERTAIN_REASON = { ...REASON, kind: "TRANSIENT_ERROR", code: "DATABASE_UNREACHABLE", retry: "LATER" };
-const COMPLETED = { ok: true, kind: "OK", value: 1 };
+const COMPLETED = { kind: "OK", value: 1 };
 
 function textOf(verdict: BodyEndVerdict): string {
   assert.notEqual(verdict.kind, "CLEAN");

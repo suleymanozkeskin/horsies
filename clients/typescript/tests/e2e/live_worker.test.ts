@@ -430,7 +430,7 @@ const created = Horsies.create(defs, {
   },
 });
 
-if (!created.ok) {
+if (created.kind !== "OK") {
   process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
@@ -441,7 +441,7 @@ app.ops.onNotice(emitNotice);
 const stopped = await app.serve();
 await app.close();
 
-if (!stopped.ok) {
+if (stopped.kind !== "OK") {
   process.stdout.write("STOPPED:" + JSON.stringify({ ok: false }) + "\\n");
   process.stderr.write("serve refused: " + JSON.stringify(stopped) + "\\n");
   process.exit(3);
@@ -730,7 +730,7 @@ const created = Horsies.create(isoDefs, {
   },
 });
 
-if (!created.ok) {
+if (created.kind !== "OK") {
   process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
@@ -739,7 +739,7 @@ const app = created.value;
 const stopped = await app.serve();
 await app.close();
 
-if (!stopped.ok) {
+if (stopped.kind !== "OK") {
   process.stdout.write("STOPPED:" + JSON.stringify({ ok: false }) + "\\n");
   process.stderr.write("serve refused: " + JSON.stringify(stopped) + "\\n");
   process.exit(3);

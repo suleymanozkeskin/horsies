@@ -629,6 +629,7 @@ export type {
   RerunWorkflowReason,
   RerunWorkflowTransient,
   RetryCondition,
+  RetryableBuiltInCode,
   ReturnValueKind,
   RolledBack,
   RunAlreadyEnded,

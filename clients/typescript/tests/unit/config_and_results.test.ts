@@ -332,8 +332,8 @@ describe("Horsies.create pure configuration validation", () => {
 
 describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", () => {
   it("constructs ok, err, and HorsiesDefect with subject, cause, message, and Error prototype", () => {
-    assert.deepEqual(ok(123), { ok: true, kind: "OK", value: 123 });
-    assert.deepEqual(err("BAD"), { ok: false, kind: "ERR", error: "BAD" });
+    assert.deepEqual(ok(123), { kind: "OK", value: 123 });
+    assert.deepEqual(err("BAD"), { kind: "ERR", error: "BAD" });
 
     const defect = new HorsiesDefect("TestSurface", "CONTRACT_BROKEN");
 
