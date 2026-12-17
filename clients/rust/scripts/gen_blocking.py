@@ -44,7 +44,9 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::durable_calls::{DurableInner, StartCallRunTypes, SuspendMode};
 use crate::*;
+use horsies_core::values::ValueCodec as CoreValueCodec;
 
 /// The runtime that runs the async call of each blocking call. One runtime serves every blocking type of the process.
 #[derive(Debug, Clone)]
@@ -220,11 +222,38 @@ pub struct Attempt {
     app: NoWaitApp,
 }
 
+impl Attempt {
+    /// The blocking attempt of an async attempt: its output writer and its no-wait app run on the shared runtime.
+    pub(crate) fn of(inner: crate::Attempt) -> Attempt {
+        let runtime = BlockingRuntime::shared();
+        Attempt {
+            output: OutputWriter { inner: inner.output().clone(), runtime: runtime.clone() },
+            app: NoWaitApp { inner: inner.app().clone(), runtime: runtime.clone() },
+            inner,
+            runtime,
+        }
+    }
+}
+
 /// The context of a blocking durable body: the same recorded calls as the async form.
 #[derive(Debug)]
 pub struct WorkflowContext {
     inner: crate::WorkflowContext,
     runtime: BlockingRuntime,
+}
+
+impl WorkflowContext {
+    /// The blocking context of an async context.
+    pub(crate) fn of(inner: crate::WorkflowContext) -> WorkflowContext {
+        WorkflowContext { inner, runtime: BlockingRuntime::shared() }
+    }
+
+    /// The slot that holds the end request that the body accepted.
+    pub(crate) fn end_run_cancelled_slot(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>> {
+        self.inner.end_run_cancelled_slot()
+    }
 }
 '''
 

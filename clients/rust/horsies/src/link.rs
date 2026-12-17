@@ -262,6 +262,12 @@ impl HeldAttempt {
 #[derive(Clone)]
 pub struct CallRunner(CallRunnerInner);
 
+impl std::fmt::Debug for CallRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CallRunner")
+    }
+}
+
 #[derive(Clone)]
 enum CallRunnerInner {
     Client(Link),

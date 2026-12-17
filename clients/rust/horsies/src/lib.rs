@@ -174,6 +174,7 @@ mod code_sets;
 mod config_data;
 mod context;
 mod definitions;
+mod durable_calls;
 mod error_codec;
 mod graph;
 mod graph_build;
