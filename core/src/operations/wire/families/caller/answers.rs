@@ -41,13 +41,41 @@ fn notice_routes(routes: &[i32]) -> NoticeRoutes {
     Items(routes.iter().map(|route| Int(i64::from(*route))).collect())
 }
 
+/// The pre-assigned runs of a held task call, in call order: a send, a
+/// batch or a rerun.
+type PreAssignedTaskRuns = Items<TaskRunId, BATCH_ITEM_MAXIMUM>;
+
+/// The pre-assigned runs of a held workflow call, in call order: a start, a
+/// batch, a rerun or a signal or start.
+type PreAssignedWorkflowRuns = Items<WorkflowRunId, BATCH_ITEM_MAXIMUM>;
+
+fn task_runs(call: &DeferredCallRecord) -> PreAssignedTaskRuns {
+    Items(
+        call.run_entries
+            .iter()
+            .map(|entry| TaskRunId::new(entry.id()))
+            .collect(),
+    )
+}
+
+fn workflow_runs(call: &DeferredCallRecord) -> PreAssignedWorkflowRuns {
+    Items(
+        call.run_entries
+            .iter()
+            .map(|entry| WorkflowRunId::new(entry.id()))
+            .collect(),
+    )
+}
+
 wire_union!(HeldCallAnswer, "kind", {
     HeldCallAnswer::SameDatabase { call, caller_transaction_xid } => "same_database" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
         caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
     },
     HeldCallAnswer::AppOutbox { call } => "app_outbox" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
     },
 });
 
@@ -59,6 +87,7 @@ wire_union!(CallerSendOutcome, "kind", {
     },
     CallerSendOutcome::Deferred { call, caller_transaction_xid } => "deferred" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedTaskRuns = task_runs(call),
         caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
     },
 });
@@ -69,6 +98,7 @@ wire_union!(CallerSendAnswer, "kind", {
     },
     CallerSendAnswer::Queued { call } => "queued" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedTaskRuns = task_runs(call),
     },
 });
 
@@ -80,6 +110,7 @@ wire_union!(CallerBatchOutcome, "kind", {
     },
     CallerBatchOutcome::Deferred { call, caller_transaction_xid } => "deferred" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedTaskRuns = task_runs(call),
         caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
     },
 });
@@ -90,6 +121,7 @@ wire_union!(CallerBatchAnswer, "kind", {
     },
     CallerBatchAnswer::Queued { call } => "queued" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedTaskRuns = task_runs(call),
     },
 });
 
@@ -152,6 +184,7 @@ wire_union!(CallerRerunRan<'_>, "kind", {
     CallerRerunRan::Deferred { lineage, call, caller_transaction_xid } => "deferred" {
         lineage: RerunLineage = *lineage,
         call: DeferredCallRecord = (*call).clone(),
+        runs: PreAssignedTaskRuns = task_runs(call),
         caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
     },
 });
@@ -173,6 +206,7 @@ wire_union!(CallerRerunAnswer, "kind", {
     CallerRerunAnswer::Queued { lineage, call } => "queued" {
         lineage: RerunLineage = *lineage,
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedTaskRuns = task_runs(call),
     },
 });
 
@@ -189,10 +223,12 @@ wire_union!(CallerWorkflowRerunOutcome, "kind", {
     },
     CallerWorkflowRerunOutcome::Held { call, caller_transaction_xid } => "held" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
         caller_transaction_xid: Int8 = Decimal(*caller_transaction_xid),
     },
     CallerWorkflowRerunOutcome::Deferred { call } => "deferred" {
         call: DeferredCallRecord = call.clone(),
+        runs: PreAssignedWorkflowRuns = workflow_runs(call),
     },
 });
 

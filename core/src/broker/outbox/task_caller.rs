@@ -29,7 +29,8 @@ use crate::broker::outbox::{
     app_outbox_insert_statement, encode_task_rerun_command_payload,
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
     held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
-    CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, OutboxError,
+    CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
+    Keying, OutboxError,
     TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
@@ -61,10 +62,11 @@ fn same_database_record(
     command_id: Uuid,
     items: &[PreparedTaskSend],
 ) -> DeferredCallRecord {
+    let keying = Keying::of_any(items.iter().map(|item| Keying::of_once(&item.once)));
     DeferredCallRecord {
         app_database,
         storage,
-        kind,
+        verb: DeferredVerb::of(kind, keying),
         command_id,
         run_entries: run_entries(items),
     }

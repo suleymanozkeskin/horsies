@@ -232,6 +232,10 @@ pub enum ContractDefect {
     /// A held command of the caller's transaction has a payload that the core
     /// wrote and cannot read back.
     HeldCommandPayloadMalformed,
+    /// A stored apply refusal is one that the verb of its deferred call never
+    /// answers (a key conflict of a call with no key, a batch item refusal of
+    /// a single call).
+    HeldRefusalOutsideItsVerb,
     /// A batch error named an item index that no batch has.
     BatchItemIndexOutOfRange,
     /// A lost call keeps no run id, and its answer must name one.

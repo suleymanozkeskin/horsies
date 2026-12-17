@@ -74,6 +74,7 @@ async fn an_unkeyed_wire_send_in_the_callers_transaction_is_written_inline_and_c
         answer["outcome"]["call"]["storage"]["kind"],
         "same_database_inline"
     );
+    assert_eq!(answer["outcome"]["call"]["verb"]["kind"], "task_send");
     let run = run_of(&answer["outcome"]["outcome"]);
     assert_eq!(task_runs_of(&fixture, run).await, 0);
     caller.commit().await;
@@ -98,6 +99,9 @@ async fn a_keyed_wire_send_in_the_callers_transaction_is_held_and_its_answer_wai
     let (answer, _) = answered(reply.await);
     let outcome = &answer["outcome"];
     assert_eq!(outcome["kind"], "deferred");
+    assert_eq!(outcome["call"]["verb"]["kind"], "task_send_keyed");
+    assert_eq!(outcome["runs"].as_array().map(Vec::len), Some(1), "{outcome}");
+    assert_eq!(outcome["runs"][0], outcome["call"]["runs"][0]["run"]);
     assert!(outcome["caller_transaction_xid"].as_str().is_some());
     let text = outcome["call"]["text"]
         .as_str()
@@ -157,6 +161,8 @@ async fn a_wire_send_on_a_declared_app_database_is_queued_in_its_outbox() {
     let (answer, _) =
         answered(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
     assert_eq!(answer["kind"], "queued");
+    assert_eq!(answer["call"]["verb"]["kind"], "task_send");
+    assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
     assert_eq!(answer["call"]["storage"]["kind"], "separate_app_outbox");
     let command =
         Uuid::parse_str(answer["call"]["command_id"].as_str().expect("an id")).expect("a uuid");
@@ -240,8 +246,13 @@ async fn a_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database
         .await,
     );
     assert_eq!(answer["kind"], "same_database");
-    assert_eq!(answer["call"]["kind"]["kind"], "workflow_start");
+    assert_eq!(answer["call"]["verb"]["kind"], "workflow_start");
     assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
+    assert_eq!(
+        answer["runs"][0], answer["call"]["runs"][0]["run"],
+        "the pre-assigned run is the run of the call"
+    );
     caller.commit().await;
 }
 
@@ -262,8 +273,9 @@ async fn a_wire_start_batch_in_the_callers_transaction_holds_one_call_for_every_
     );
     let (answer, _) = answered(reply.await);
     assert_eq!(answer["kind"], "same_database");
-    assert_eq!(answer["call"]["kind"]["kind"], "workflow_start_batch");
+    assert_eq!(answer["call"]["verb"]["kind"], "workflow_start_batch");
     assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(answer["runs"].as_array().map(Vec::len), Some(2), "{answer}");
     caller.commit().await;
 }
 
@@ -321,7 +333,8 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
         .await,
     );
     assert_eq!(answer["kind"], "held");
-    assert_eq!(answer["call"]["kind"]["kind"], "signal");
+    assert_eq!(answer["call"]["verb"]["kind"], "signal");
+    assert!(answer.get("runs").is_none(), "a signal pre-assigns no run: {answer}");
     assert!(answer["caller_transaction_xid"].as_str().is_some());
     caller.commit().await;
 }
@@ -405,7 +418,8 @@ async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsie
     );
     let (answer, _) = answered(reply.await);
     assert_eq!(answer["kind"], "same_database");
-    assert_eq!(answer["call"]["kind"]["kind"], "signal_or_start");
+    assert_eq!(answer["call"]["verb"]["kind"], "signal_or_start");
+    assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
     caller.commit().await;
 }
 

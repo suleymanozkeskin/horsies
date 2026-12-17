@@ -38,7 +38,7 @@ use super::{
     format_range_ids_csv, read_opt_timestamp_detail, read_replayed_end_detail, read_u32_detail,
     read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
     AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
-    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, OutboxError,
+    DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, Keying, OutboxError,
     WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
     COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
@@ -445,7 +445,7 @@ pub(crate) async fn start_in_caller_tx(
     let payload = encode_start_payload(item)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
-        kind: CallerCommandKind::WorkflowStart,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::of_once(&item.once)),
         payload: &payload,
     };
     let items = std::slice::from_ref(item);
@@ -473,16 +473,21 @@ pub(crate) async fn start_batch_in_caller_tx(
     };
     let held = HeldWrite {
         command_id,
-        kind: CallerCommandKind::WorkflowStartBatch,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowStartBatch, batch_keying(&batch.items)),
         payload: &payload,
     };
     hold_workflow_command(tx, log, app_database, &held, &batch.items, deadline).await
 }
 
-/// One held caller command to write: its id, its kind and its payload.
+/// The keying of a batch of starts: keyed when any item is. Pure.
+pub(crate) fn batch_keying(items: &[PreparedWorkflowStart]) -> Keying {
+    Keying::of_any(items.iter().map(|item| Keying::of_once(&item.once)))
+}
+
+/// One held caller command to write: its id, its verb and its payload.
 pub(crate) struct HeldWrite<'a> {
     pub command_id: Uuid,
-    pub kind: CallerCommandKind,
+    pub verb: DeferredVerb,
     pub payload: &'a [u8],
 }
 
@@ -506,7 +511,7 @@ async fn hold_workflow_command(
         call: DeferredCallRecord {
             app_database,
             storage: DeferredCallStorage::SameDbHeld,
-            kind: held.kind,
+            verb: held.verb,
             command_id: held.command_id,
             run_entries: run_entries_of(items),
         },
@@ -755,7 +760,7 @@ pub(super) async fn insert_held_row(
 ) -> Result<HeldInsert, OutboxError> {
     let range_ids: Vec<i32> = ranges.iter().copied().collect();
     let range_csv = format_range_ids_csv(&range_ids);
-    let kind_code = held.kind.to_db_code();
+    let kind_code = held.verb.kind().to_db_code();
     let statement = HELD_CALLER_COMMAND_INSERT
         .bind()
         .value(&held.command_id)
@@ -829,7 +834,7 @@ pub(crate) async fn outbox_start_in_tx(
     let payload = encode_start_payload(item)?;
     let held = HeldWrite {
         command_id: item.workflow_run_id,
-        kind: CallerCommandKind::WorkflowStart,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::of_once(&item.once)),
         payload: &payload,
     };
     let entries = run_entries_of(std::slice::from_ref(item));
@@ -857,7 +862,7 @@ pub(crate) async fn outbox_start_batch_in_tx(
     };
     let held = HeldWrite {
         command_id,
-        kind: CallerCommandKind::WorkflowStartBatch,
+        verb: DeferredVerb::of(CallerCommandKind::WorkflowStartBatch, batch_keying(&batch.items)),
         payload: &payload,
     };
     let entries = run_entries_of(&batch.items);
@@ -884,7 +889,7 @@ pub(super) async fn write_outbox_row(
         log,
         outbox,
         held.command_id,
-        held.kind,
+        held.verb.kind(),
         held.payload,
         deadline,
     )
@@ -892,7 +897,7 @@ pub(super) async fn write_outbox_row(
     Ok(DeferredCallRecord {
         app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
-        kind: held.kind,
+        verb: held.verb,
         command_id: held.command_id,
         run_entries,
     })
@@ -1095,7 +1100,7 @@ pub(crate) async fn insert_held_row_in_caller<T: CallerTransaction>(
     let range_ids: Vec<i32> = ranges.iter().copied().collect();
     let statement = held_caller_command_statement(
         held.command_id,
-        held.kind,
+        held.verb.kind(),
         held.payload.to_vec(),
         &range_ids,
     )?;
@@ -1127,12 +1132,12 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
     run_entries: Vec<DeferredRunEntry>,
 ) -> Result<DeferredCallRecord, HeldWriteError> {
     let statement =
-        app_outbox_insert_statement(outbox, held.command_id, held.kind, held.payload.to_vec())?;
+        app_outbox_insert_statement(outbox, held.command_id, held.verb.kind(), held.payload.to_vec())?;
     let _row = run.one(&statement).await?;
     Ok(DeferredCallRecord {
         app_database: outbox.database().clone(),
         storage: DeferredCallStorage::SeparateAppOutbox,
-        kind: held.kind,
+        verb: held.verb,
         command_id: held.command_id,
         run_entries,
     })
