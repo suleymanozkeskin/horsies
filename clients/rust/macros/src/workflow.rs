@@ -1,0 +1,799 @@
+//! The scan of `#[horsies::workflow]`: the body facts and the findings of one durable body or graph builder.
+//!
+//! The scan reads the tokens of the `run` or `build` body. It never resolves a name, so a finding is a call written
+//! as a path that ends in an entry of the floor lists (design of the client checks, section 4.2). It has no type
+//! probe: the unordered iteration finding covers the written forms (`HashSet::from(..)`, `.collect::<HashSet<_>>()`).
+//! Not covered, by design of the floor: a call through an alias or a helper function outside the body.
+
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+
+/// The deepest group nesting that the scan walks. A body nested deeper is a compile error, not a silent stop.
+pub(crate) const NESTING_BOUND: usize = 128;
+
+/// The trait of the impl that takes the attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImplKind {
+    DurableFunction,
+    BlockingDurableFunction,
+    Graph,
+}
+
+impl ImplKind {
+    pub(crate) fn from_trait_name(name: &str) -> Option<ImplKind> {
+        match name {
+            "DurableFunction" => Some(ImplKind::DurableFunction),
+            "BlockingDurableFunction" => Some(ImplKind::BlockingDurableFunction),
+            "Graph" => Some(ImplKind::Graph),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn trait_name(self) -> &'static str {
+        match self {
+            ImplKind::DurableFunction => "DurableFunction",
+            ImplKind::BlockingDurableFunction => "BlockingDurableFunction",
+            ImplKind::Graph => "Graph",
+        }
+    }
+
+    /// The name of the function that the scan reads.
+    pub(crate) fn body_function(self) -> &'static str {
+        match self {
+            ImplKind::DurableFunction | ImplKind::BlockingDurableFunction => "run",
+            ImplKind::Graph => "build",
+        }
+    }
+}
+
+/// The lists of the floor, by the check code that a match gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FloorList {
+    Clock,
+    Randomness,
+    Network,
+    Database,
+    Environment,
+    File,
+    Concurrency,
+}
+
+impl FloorList {
+    /// The code of a match inside the body of a durable function or the compute of `record`; a graph builder is
+    /// scanned for the clock only.
+    fn code(self, kind: ImplKind, in_record_compute: bool) -> &'static str {
+        match (self, kind, in_record_compute) {
+            (FloorList::Clock, ImplKind::Graph, _) => "GRAPH_BUILDER_READS_CLOCK",
+            (FloorList::Clock, _, _) => "DURABLE_BODY_READS_CLOCK",
+            (FloorList::Randomness, _, _) => "DURABLE_BODY_READS_RANDOMNESS",
+            (FloorList::Network, _, false) => "DURABLE_BODY_CALLS_NETWORK",
+            (FloorList::Database, _, false) => "DURABLE_BODY_CALLS_DATABASE",
+            (FloorList::File, _, false) => "DURABLE_BODY_READS_FILE",
+            (FloorList::Network | FloorList::Database | FloorList::File, _, true) => "RECORD_FUNCTION_DOES_IO",
+            (FloorList::Environment, _, _) => "DURABLE_BODY_READS_ENVIRONMENT",
+            (FloorList::Concurrency, _, _) => "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            FloorList::Clock => "use `ctx.now()`",
+            FloorList::Randomness => "use `ctx.new_id()` or `ctx.record`",
+            FloorList::Network | FloorList::Database | FloorList::File => "do it in a step",
+            FloorList::Environment => "pass it in a step input",
+            FloorList::Concurrency => "use `wait_all` or steps",
+        }
+    }
+}
+
+/// How an entry of the floor must be written to match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Written {
+    /// The path is the callee of a call.
+    Call,
+    /// The path is the name of a macro call.
+    Macro,
+    /// The path is used in any way.
+    Any,
+}
+
+/// An entry of the floor: the path segments, whether the last segment is a wildcard, and how it is written.
+struct FloorEntry {
+    list: FloorList,
+    path: &'static [&'static str],
+    wildcard: bool,
+    written: Written,
+}
+
+const fn call(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
+    FloorEntry { list, path, wildcard: false, written: Written::Call }
+}
+
+const fn any_under(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
+    FloorEntry { list, path, wildcard: true, written: Written::Call }
+}
+
+const fn macro_call(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
+    FloorEntry { list, path, wildcard: false, written: Written::Macro }
+}
+
+const fn used(list: FloorList, path: &'static [&'static str]) -> FloorEntry {
+    FloorEntry { list, path, wildcard: false, written: Written::Any }
+}
+
+/// The Rust column of the floor lists. A `Type::f` entry matches any path that ends with these two segments; a
+/// wildcard entry matches a path that holds its segments in a row, followed by one more segment.
+const FLOOR: &[FloorEntry] = &[
+    call(FloorList::Clock, &["SystemTime", "now"]),
+    call(FloorList::Clock, &["Instant", "now"]),
+    call(FloorList::Clock, &["Utc", "now"]),
+    call(FloorList::Clock, &["Local", "now"]),
+    call(FloorList::Clock, &["OffsetDateTime", "now_utc"]),
+    call(FloorList::Clock, &["OffsetDateTime", "now_local"]),
+    call(FloorList::Clock, &["Timestamp", "now"]),
+    call(FloorList::Clock, &["Zoned", "now"]),
+    call(FloorList::Randomness, &["rand", "random"]),
+    call(FloorList::Randomness, &["rand", "thread_rng"]),
+    call(FloorList::Randomness, &["rand", "rng"]),
+    call(FloorList::Randomness, &["Uuid", "new_v4"]),
+    call(FloorList::Randomness, &["Uuid", "now_v7"]),
+    used(FloorList::Randomness, &["OsRng"]),
+    any_under(FloorList::Randomness, &["getrandom"]),
+    call(FloorList::Randomness, &["RandomState", "new"]),
+    any_under(FloorList::Network, &["reqwest"]),
+    call(FloorList::Network, &["TcpStream", "connect"]),
+    call(FloorList::Network, &["TcpListener", "bind"]),
+    call(FloorList::Network, &["UdpSocket", "bind"]),
+    any_under(FloorList::Network, &["hyper"]),
+    any_under(FloorList::Network, &["ureq"]),
+    any_under(FloorList::Network, &["tokio", "net"]),
+    any_under(FloorList::Database, &["sqlx"]),
+    any_under(FloorList::Database, &["tokio_postgres"]),
+    any_under(FloorList::Database, &["postgres"]),
+    any_under(FloorList::Database, &["diesel"]),
+    any_under(FloorList::Database, &["rusqlite"]),
+    call(FloorList::Environment, &["env", "var"]),
+    call(FloorList::Environment, &["env", "var_os"]),
+    call(FloorList::Environment, &["env", "vars"]),
+    call(FloorList::Environment, &["env", "vars_os"]),
+    any_under(FloorList::File, &["std", "fs"]),
+    any_under(FloorList::File, &["tokio", "fs"]),
+    call(FloorList::File, &["File", "open"]),
+    call(FloorList::File, &["File", "create"]),
+    call(FloorList::File, &["OpenOptions", "new"]),
+    call(FloorList::Concurrency, &["tokio", "spawn"]),
+    call(FloorList::Concurrency, &["spawn_blocking"]),
+    call(FloorList::Concurrency, &["thread", "spawn"]),
+    call(FloorList::Concurrency, &["thread", "scope"]),
+    macro_call(FloorList::Concurrency, &["join"]),
+    macro_call(FloorList::Concurrency, &["try_join"]),
+    macro_call(FloorList::Concurrency, &["select"]),
+    call(FloorList::Concurrency, &["join_all"]),
+    call(FloorList::Concurrency, &["tokio", "time", "sleep"]),
+    any_under(FloorList::Concurrency, &["rayon"]),
+];
+
+/// The methods of the context that take the call of a step or a child as their first argument.
+const STEP_METHODS: &[&str] = &[
+    "run_step",
+    "start_step",
+    "run_inline_step",
+    "run_database_step",
+    "run_child",
+    "start_child",
+    "run_step_with_end_hooks",
+    "start_step_with_end_hooks",
+    "run_inline_step_with_end_hooks",
+    "run_database_step_with_end_hooks",
+    "run_child_with_end_hooks",
+    "start_child_with_end_hooks",
+];
+
+/// A match of the floor, or another finding of the scan.
+#[derive(Debug, Clone)]
+pub(crate) struct Finding {
+    pub(crate) code: &'static str,
+    pub(crate) detail: String,
+    pub(crate) span: Span,
+}
+
+/// A `new_segment::<D>(..)` call: the tokens of `D`.
+#[derive(Debug, Clone)]
+pub(crate) struct SegmentTarget {
+    pub(crate) target: TokenStream,
+    pub(crate) span: Span,
+}
+
+/// What the scan of one body found.
+#[derive(Debug, Default)]
+pub(crate) struct BodyScan {
+    pub(crate) findings: Vec<Finding>,
+    /// Each patch that `patch_applies` names as a constant path or `Patch::new("..")`.
+    pub(crate) patches: Vec<TokenStream>,
+    /// The type path of each step or child that a step method names as `X::call(..)` or `X::inline_call(..)`.
+    pub(crate) step_targets: Vec<TokenStream>,
+    pub(crate) segment_targets: Vec<SegmentTarget>,
+}
+
+/// The scan could not finish.
+#[derive(Debug)]
+pub(crate) enum ScanFailure {
+    NestedTooDeep { span: Span },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    Body,
+    RecordCompute,
+}
+
+struct Scanner<'a> {
+    kind: ImplKind,
+    context_name: Option<&'a str>,
+    scan: BodyScan,
+}
+
+/// Scans the body of `run` or `build`. `context_name` is the name of the context parameter, when the function has one.
+pub(crate) fn scan_body(
+    body: TokenStream,
+    kind: ImplKind,
+    context_name: Option<&str>,
+) -> Result<BodyScan, ScanFailure> {
+    let mut scanner = Scanner { kind, context_name, scan: BodyScan::default() };
+    scanner.walk(body, Region::Body, 0)?;
+    Ok(scanner.scan)
+}
+
+fn is_punct(token: Option<&TokenTree>, character: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == character)
+}
+
+fn is_path_separator(tokens: &[TokenTree], at: usize) -> bool {
+    is_punct(tokens.get(at), ':') && is_punct(tokens.get(at + 1), ':')
+}
+
+fn ident_text(token: Option<&TokenTree>) -> Option<String> {
+    match token {
+        Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
+        _ => None,
+    }
+}
+
+/// A path written at `start`: its segments, and the index after it. A generic argument list after `::` is skipped.
+fn read_path(tokens: &[TokenTree], start: usize) -> Option<(Vec<String>, usize)> {
+    let first = ident_text(tokens.get(start))?;
+    let mut segments = vec![first];
+    let mut at = start + 1;
+    while is_path_separator(tokens, at) {
+        if let Some(next) = ident_text(tokens.get(at + 2)) {
+            segments.push(next);
+            at += 3;
+        } else if is_punct(tokens.get(at + 2), '<') {
+            at = skip_angle_arguments(tokens, at + 2);
+        } else {
+            break;
+        }
+    }
+    Some((segments, at))
+}
+
+/// The index after the `<..>` that opens at `open`.
+fn skip_angle_arguments(tokens: &[TokenTree], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut at = open;
+    while let Some(token) = tokens.get(at) {
+        if is_punct(Some(token), '<') {
+            depth += 1;
+        } else if is_punct(Some(token), '>') {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return at + 1;
+            }
+        }
+        at += 1;
+    }
+    at
+}
+
+fn entry_matches(entry: &FloorEntry, segments: &[String]) -> bool {
+    let wanted: Vec<&str> = entry.path.to_vec();
+    if entry.wildcard {
+        let held = wanted.len();
+        segments.len() > held
+            && segments
+                .windows(held)
+                .enumerate()
+                .any(|(at, window)| window.iter().map(String::as_str).eq(wanted.iter().copied()) && at + held < segments.len())
+    } else {
+        segments.len() >= wanted.len()
+            && segments[segments.len() - wanted.len()..].iter().map(String::as_str).eq(wanted.iter().copied())
+    }
+}
+
+fn path_text(segments: &[String]) -> String {
+    segments.join("::")
+}
+
+/// True when `name` is written in SCREAMING_CASE, as a constant is.
+fn is_constant_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_')
+        && name.chars().any(|character| character.is_ascii_uppercase())
+}
+
+fn starts_uppercase(name: &str) -> bool {
+    name.chars().next().is_some_and(|character| character.is_ascii_uppercase())
+}
+
+impl Scanner<'_> {
+    fn walk(&mut self, stream: TokenStream, region: Region, depth: usize) -> Result<(), ScanFailure> {
+        let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        let mut at = 0;
+        while at < tokens.len() {
+            at = self.step(&tokens, at, region, depth)?;
+        }
+        Ok(())
+    }
+
+    /// Reads the token at `at` and answers the index to go on from.
+    fn step(&mut self, tokens: &[TokenTree], at: usize, region: Region, depth: usize) -> Result<usize, ScanFailure> {
+        match &tokens[at] {
+            TokenTree::Group(group) => {
+                if depth + 1 > NESTING_BOUND {
+                    return Err(ScanFailure::NestedTooDeep { span: group.span() });
+                }
+                self.walk(group.stream(), region, depth + 1)?;
+                Ok(at + 1)
+            }
+            TokenTree::Ident(ident) if ident == "for" => {
+                self.read_for_loop(tokens, at);
+                Ok(at + 1)
+            }
+            TokenTree::Ident(_) if is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.') => {
+                self.read_method(tokens, at, region, depth)
+            }
+            TokenTree::Ident(_) => self.read_path_use(tokens, at, region),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => Ok(at + 1),
+        }
+    }
+
+    fn read_path_use(&mut self, tokens: &[TokenTree], at: usize, region: Region) -> Result<usize, ScanFailure> {
+        let Some((segments, end)) = read_path(tokens, at) else {
+            return Ok(at + 1);
+        };
+        let span = tokens[at].span();
+        let after = tokens.get(end);
+        let is_call = matches!(after, Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+        let is_macro = is_punct(after, '!');
+        if region == Region::RecordCompute {
+            self.read_record_compute_use(&segments, span);
+        }
+        for entry in FLOOR {
+            let written_as_wanted = match entry.written {
+                Written::Call => is_call,
+                Written::Macro => is_macro,
+                Written::Any => true,
+            };
+            let listed_for_graph = self.kind != ImplKind::Graph || entry.list == FloorList::Clock;
+            if written_as_wanted && listed_for_graph && entry_matches(entry, &segments) {
+                self.scan.findings.push(Finding {
+                    code: entry.list.code(self.kind, region == Region::RecordCompute),
+                    detail: format!("the body uses `{}`; {}", path_text(&segments), entry.list.hint()),
+                    span,
+                });
+                break;
+            }
+        }
+        if self.kind == ImplKind::BlockingDurableFunction
+            && is_call
+            && segments.last().is_some_and(|last| last == "catch_unwind")
+        {
+            self.scan.findings.push(Finding {
+                code: "DURABLE_BODY_SWALLOWS_SUSPEND",
+                detail: format!("the body calls `{}`, which can catch the suspend; catch a narrower failure", path_text(&segments)),
+                span,
+            });
+        }
+        Ok(end)
+    }
+
+    /// The uses inside the compute of `record` that call the context or horsies.
+    fn read_record_compute_use(&mut self, segments: &[String], span: Span) {
+        let calls_context = self.context_name.is_some_and(|name| segments.len() > 1 && segments[0] == name)
+            || segments.first().is_some_and(|first| first == "horsies");
+        if calls_context {
+            self.scan.findings.push(Finding {
+                code: "RECORD_FUNCTION_CALLS_HORSIES",
+                detail: format!("the compute of `record` uses `{}`; a compute does not call the context", path_text(segments)),
+                span,
+            });
+        }
+    }
+
+    /// A method call `.name(..)` or `.name::<T>(..)`.
+    fn read_method(&mut self, tokens: &[TokenTree], at: usize, region: Region, depth: usize) -> Result<usize, ScanFailure> {
+        let Some(name) = ident_text(tokens.get(at)) else {
+            return Ok(at + 1);
+        };
+        let mut open = at + 1;
+        if is_path_separator(tokens, open) && is_punct(tokens.get(open + 2), '<') {
+            if name == "new_segment" {
+                self.read_segment_target(tokens, open + 2);
+            }
+            open = skip_angle_arguments(tokens, open + 2);
+        }
+        let Some(TokenTree::Group(arguments)) = tokens.get(open) else {
+            return Ok(at + 1);
+        };
+        if arguments.delimiter() != Delimiter::Parenthesis {
+            return Ok(at + 1);
+        }
+        let self_context_call = region == Region::RecordCompute
+            && at >= 2
+            && ident_text(tokens.get(at - 2)).is_some_and(|receiver| self.context_name == Some(receiver.as_str()));
+        if self_context_call {
+            self.scan.findings.push(Finding {
+                code: "RECORD_FUNCTION_CALLS_HORSIES",
+                detail: format!("the compute of `record` calls `{name}` on the context; a compute does not call the context"),
+                span: tokens[at].span(),
+            });
+        }
+        let argument_tokens: Vec<TokenTree> = arguments.stream().into_iter().collect();
+        if name == "patch_applies" {
+            self.read_patch_argument(&argument_tokens);
+        }
+        if STEP_METHODS.contains(&name.as_str()) {
+            self.read_step_target(&argument_tokens);
+        }
+        let inner_region = if name == "record" { Region::RecordCompute } else { region };
+        if depth + 1 > NESTING_BOUND {
+            return Err(ScanFailure::NestedTooDeep { span: arguments.span() });
+        }
+        self.walk(arguments.stream(), inner_region, depth + 1)?;
+        Ok(open + 1)
+    }
+
+    fn read_segment_target(&mut self, tokens: &[TokenTree], open: usize) {
+        let close = skip_angle_arguments(tokens, open);
+        if close > open + 2 {
+            let target: TokenStream = tokens[open + 1..close - 1].iter().cloned().collect();
+            self.scan.segment_targets.push(SegmentTarget { target, span: tokens[open + 1].span() });
+        }
+    }
+
+    /// A patch written as a constant path or as `Patch::new("..")` is a fact; any other argument is computed.
+    fn read_patch_argument(&mut self, argument: &[TokenTree]) {
+        let Some((segments, end)) = read_path(argument, 0) else {
+            return;
+        };
+        let whole_argument = end == argument.len();
+        let is_constant_path = whole_argument && segments.last().is_some_and(|last| is_constant_name(last));
+        let is_patch_new = segments.len() >= 2
+            && segments[segments.len() - 2] == "Patch"
+            && segments[segments.len() - 1] == "new"
+            && end + 1 == argument.len()
+            && matches!(argument.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis && matches!(group.stream().into_iter().collect::<Vec<_>>().as_slice(), [TokenTree::Literal(_)]));
+        if is_constant_path || is_patch_new {
+            self.scan.patches.push(argument.iter().cloned().collect());
+        }
+    }
+
+    /// The first argument of a step method written as `X::call(..)` or `X::inline_call(..)`: `X` is a fact.
+    fn read_step_target(&mut self, argument: &[TokenTree]) {
+        let Some((segments, end)) = read_path(argument, 0) else {
+            return;
+        };
+        let is_call = matches!(argument.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+        let names_a_call = segments.last().is_some_and(|last| last == "call" || last == "inline_call");
+        if !is_call || !names_a_call || segments.len() < 2 || !starts_uppercase(&segments[segments.len() - 2]) {
+            return;
+        }
+        // The last segment is the identifier at `end - 1`, and `::` stands before it: the type path is what comes first.
+        self.scan.step_targets.push(argument[..end - 3].iter().cloned().collect());
+    }
+
+    /// `for .. in <expression> {`: the written forms of unordered iteration in the expression.
+    fn read_for_loop(&mut self, tokens: &[TokenTree], at: usize) {
+        if is_punct(tokens.get(at + 1), '<') {
+            return;
+        }
+        let Some(in_at) = (at + 1..tokens.len())
+            .take_while(|&index| !matches!(&tokens[index], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace))
+            .find(|&index| ident_text(tokens.get(index)).is_some_and(|text| text == "in"))
+        else {
+            return;
+        };
+        let mut index = in_at + 1;
+        while index < tokens.len() && !matches!(&tokens[index], TokenTree::Group(group) if group.delimiter() == Delimiter::Brace) {
+            let unordered = |name: Option<String>| name.is_some_and(|text| text == "HashSet" || text == "HashMap");
+            let from_literal = unordered(ident_text(tokens.get(index)))
+                && is_path_separator(tokens, index + 1)
+                && ident_text(tokens.get(index + 3)).is_some_and(|text| text == "from");
+            let collected = ident_text(tokens.get(index)).is_some_and(|text| text == "collect")
+                && is_path_separator(tokens, index + 1)
+                && is_punct(tokens.get(index + 3), '<')
+                && unordered(ident_text(tokens.get(index + 4)));
+            if from_literal || collected {
+                self.scan.findings.push(Finding {
+                    code: "DURABLE_BODY_UNORDERED_ITERATION",
+                    detail: "the body iterates an unordered collection; iterate a sorted list".to_owned(),
+                    span: tokens[index].span(),
+                });
+                return;
+            }
+            index += 1;
+        }
+    }
+}
+
+
+/// The parts of the impl that the attribute reads.
+struct ImplParts {
+    kind: ImplKind,
+    /// The type after `for`, when the impl has no generics: the module-level assertion names it.
+    self_type: Option<TokenStream>,
+    name: Option<String>,
+    version: Option<String>,
+    context_name: Option<String>,
+    body_function: TokenStream,
+}
+
+fn compile_error(span: Span, message: &str) -> TokenStream {
+    quote::quote_spanned!(span=> ::core::compile_error!(#message);)
+}
+
+/// The kind of the impl and its self type, from the tokens before the body.
+fn read_head(head: &[TokenTree]) -> Option<(ImplKind, Option<TokenStream>)> {
+    let impl_at = head.iter().position(|token| ident_text(Some(token)).is_some_and(|text| text == "impl"))?;
+    let for_at = head.iter().position(|token| ident_text(Some(token)).is_some_and(|text| text == "for"))?;
+    let has_generics = is_punct(head.get(impl_at + 1), '<');
+    let kind = head[impl_at + 1..for_at].iter().rev().find_map(|token| ident_text(Some(token)).and_then(|text| ImplKind::from_trait_name(&text)))?;
+    let self_tokens: TokenStream = head[for_at + 1..]
+        .iter()
+        .take_while(|token| ident_text(Some(token)).is_none_or(|text| text != "where"))
+        .cloned()
+        .collect();
+    let self_type = (!has_generics && !self_tokens.is_empty()).then_some(self_tokens);
+    Some((kind, self_type))
+}
+
+/// The text of the literal after `const NAME: .. =` in the impl body.
+fn read_const_literal(body: &[TokenTree], name: &str) -> Option<String> {
+    let at = body.windows(2).position(|pair| {
+        ident_text(Some(&pair[0])).is_some_and(|text| text == "const") && ident_text(Some(&pair[1])).is_some_and(|text| text == name)
+    })?;
+    let equals = (at + 2..body.len()).find(|&index| is_punct(body.get(index), '='))?;
+    match body.get(equals + 1) {
+        Some(TokenTree::Literal(literal)) => Some(literal.to_string().trim_matches('"').to_owned()),
+        _ => None,
+    }
+}
+
+/// The name of the first parameter of the function, the group of its parameters and the group of its body.
+fn read_body_function(items: &[TokenTree], function: &str) -> Option<(Option<String>, proc_macro2::Group)> {
+    let at = items.windows(2).position(|pair| {
+        ident_text(Some(&pair[0])).is_some_and(|text| text == "fn") && ident_text(Some(&pair[1])).is_some_and(|text| text == function)
+    })?;
+    let parameters = items[at + 2..].iter().find_map(|token| match token {
+        TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => Some(group.clone()),
+        _ => None,
+    })?;
+    let body = items[at + 2..].iter().find_map(|token| match token {
+        TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => Some(group.clone()),
+        _ => None,
+    })?;
+    let parameter_tokens: Vec<TokenTree> = parameters.stream().into_iter().collect();
+    let context_name = parameter_tokens
+        .iter()
+        .take_while(|token| !is_punct(Some(token), ':'))
+        .filter_map(|token| ident_text(Some(token)))
+        .find(|text| text != "mut");
+    Some((context_name, body))
+}
+
+fn read_impl(head: &[TokenTree], items: &[TokenTree]) -> Result<ImplParts, &'static str> {
+    let (kind, self_type) = read_head(head).ok_or(
+        "#[horsies::workflow] goes on `impl DurableFunction`, `impl BlockingDurableFunction` or `impl Graph`",
+    )?;
+    let (context_name, body_function) = read_body_function(items, kind.body_function())
+        .ok_or("the impl has no body function `run` (durable functions) or `build` (graphs)")?;
+    Ok(ImplParts {
+        kind,
+        self_type,
+        name: read_const_literal(items, "NAME"),
+        version: read_const_literal(items, "VERSION"),
+        context_name,
+        body_function: body_function.stream(),
+    })
+}
+
+fn finding_message(parts: &ImplParts, finding: &Finding) -> String {
+    let workflow = parts.name.as_deref().unwrap_or("(unnamed)");
+    match parts.version.as_deref() {
+        Some(version) => format!("{}: workflow {workflow} version {version}: {}", finding.code, finding.detail),
+        None => format!("{}: workflow {workflow}: {}", finding.code, finding.detail),
+    }
+}
+
+/// The items that follow the impl: one `compile_error!` per finding, and one assertion per `new_segment` target.
+fn items_after_impl(parts: &ImplParts, scan: &BodyScan) -> TokenStream {
+    let mut items = TokenStream::new();
+    for finding in &scan.findings {
+        items.extend(compile_error(finding.span, &finding_message(parts, finding)));
+    }
+    let trait_ident = proc_macro2::Ident::new(parts.kind.trait_name(), Span::call_site());
+    for segment in &scan.segment_targets {
+        let Some(self_type) = &parts.self_type else {
+            continue;
+        };
+        let target = &segment.target;
+        items.extend(quote::quote_spanned!(segment.span=>
+            const _: () = ::horsies::BodyFacts::assert_same_workflow(
+                <#target as ::horsies::DurableFunction>::NAME,
+                <#self_type as ::horsies::#trait_ident>::NAME,
+            );
+        ));
+    }
+    items
+}
+
+/// The expansion of `#[horsies::workflow]`: the impl with `BODY_FACTS`, and the compile errors of the scan.
+pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream {
+    if !arguments.is_empty() {
+        return compile_error(Span::call_site(), "#[horsies::workflow] takes no arguments");
+    }
+    let tokens: Vec<TokenTree> = item.into_iter().collect();
+    let Some((TokenTree::Group(body), head)) = tokens.split_last() else {
+        return compile_error(Span::call_site(), "#[horsies::workflow] goes on an impl block");
+    };
+    if body.delimiter() != Delimiter::Brace {
+        return compile_error(Span::call_site(), "#[horsies::workflow] goes on an impl block");
+    }
+    let items: Vec<TokenTree> = body.stream().into_iter().collect();
+    let parts = match read_impl(head, &items) {
+        Ok(parts) => parts,
+        Err(message) => return compile_error(body.span(), message),
+    };
+    let scan = match scan_body(parts.body_function.clone(), parts.kind, parts.context_name.as_deref()) {
+        Ok(scan) => scan,
+        Err(ScanFailure::NestedTooDeep { span }) => {
+            return compile_error(span, "the body nests groups deeper than the scan of #[horsies::workflow] walks");
+        }
+    };
+    let patches = &scan.patches;
+    let targets = &scan.step_targets;
+    let facts = quote::quote!(
+        #[doc(hidden)]
+        const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
+            &[ #(#patches),* ],
+            &[ #(#targets::NAME),* ],
+        );
+    );
+    let mut inner = body.stream();
+    inner.extend(facts);
+    let mut output: TokenStream = head.iter().cloned().collect();
+    output.extend([TokenTree::Group(proc_macro2::Group::new(Delimiter::Brace, inner))]);
+    output.extend(items_after_impl(&parts, &scan));
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn scan(kind: ImplKind, body: &str) -> BodyScan {
+        let tokens = TokenStream::from_str(body).expect("the body parses");
+        scan_body(tokens, kind, Some("ctx")).expect("the scan finishes")
+    }
+
+    fn codes(scan: &BodyScan) -> Vec<&'static str> {
+        scan.findings.iter().map(|finding| finding.code).collect()
+    }
+
+    #[test]
+    fn a_clock_call_is_found_by_its_last_two_segments() {
+        let found = scan(ImplKind::DurableFunction, "{ let now = chrono::Utc::now(); }");
+        assert_eq!(codes(&found), ["DURABLE_BODY_READS_CLOCK"]);
+    }
+
+    #[test]
+    fn a_name_that_only_looks_like_an_entry_is_not_found() {
+        let found = scan(ImplKind::DurableFunction, "{ let a = ctx.now().await; let b = now(); let c = Utc::nowhere(); }");
+        assert!(found.findings.is_empty(), "{:?}", found.findings);
+    }
+
+    #[test]
+    fn each_list_gives_its_own_code() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let a = Uuid::new_v4(); let b = reqwest::get(u); let c = sqlx::query(q); let d = env::var(k); \
+             let e = std::fs::read(p); let f = tokio::spawn(g); let h = tokio::join!(x, y); }",
+        );
+        assert_eq!(
+            codes(&found),
+            [
+                "DURABLE_BODY_READS_RANDOMNESS",
+                "DURABLE_BODY_CALLS_NETWORK",
+                "DURABLE_BODY_CALLS_DATABASE",
+                "DURABLE_BODY_READS_ENVIRONMENT",
+                "DURABLE_BODY_READS_FILE",
+                "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+                "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_graph_builder_is_scanned_for_the_clock_only() {
+        let found = scan(ImplKind::Graph, "{ let a = Utc::now(); let b = Uuid::new_v4(); let c = reqwest::get(u); }");
+        assert_eq!(codes(&found), ["GRAPH_BUILDER_READS_CLOCK"]);
+    }
+
+    #[test]
+    fn a_finding_inside_a_nested_group_is_found() {
+        let found = scan(ImplKind::DurableFunction, "{ if x { for i in 0..3 { let t = Instant::now(); } } }");
+        assert_eq!(codes(&found), ["DURABLE_BODY_READS_CLOCK"]);
+    }
+
+    #[test]
+    fn io_inside_a_record_compute_gives_the_record_code_and_the_context_call_gives_another() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.record(|| { let a = reqwest::get(u); let b = ctx.now(); horsies::Thing::new() }) }",
+        );
+        assert_eq!(
+            codes(&found),
+            ["RECORD_FUNCTION_DOES_IO", "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_CALLS_HORSIES"]
+        );
+    }
+
+    #[test]
+    fn unordered_iteration_is_found_in_the_written_forms_only() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ for a in HashSet::from([1]) {} for b in xs.iter().collect::<HashSet<_>>() {} for c in sorted {} }",
+        );
+        assert_eq!(codes(&found), ["DURABLE_BODY_UNORDERED_ITERATION", "DURABLE_BODY_UNORDERED_ITERATION"]);
+    }
+
+    #[test]
+    fn catch_unwind_is_found_in_a_blocking_body_only() {
+        let body = "{ let r = std::panic::catch_unwind(f); }";
+        assert_eq!(codes(&scan(ImplKind::BlockingDurableFunction, body)), ["DURABLE_BODY_SWALLOWS_SUSPEND"]);
+        assert!(scan(ImplKind::DurableFunction, body).findings.is_empty());
+    }
+
+    #[test]
+    fn a_patch_written_as_a_constant_or_patch_new_is_a_fact_and_a_computed_one_is_not() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.patch_applies(NEW_FLOW).await; ctx.patch_applies(Patch::new(\"a\")).await; ctx.patch_applies(chosen).await; ctx.patch_applies(pick(x)).await; }",
+        );
+        let texts: Vec<String> = found.patches.iter().map(ToString::to_string).collect();
+        assert_eq!(texts, ["NEW_FLOW", "Patch :: new (\"a\")"]);
+    }
+
+    #[test]
+    fn a_step_target_is_a_fact_only_as_the_call_of_a_step_method() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.run_step(Charge::call(i)).await; ctx.start_child(Settle::call(i)).await; other.run(Charge::call(i)); let x = Foo::call(1); ctx.run_step(helper::call(i)); }",
+        );
+        let texts: Vec<String> = found.step_targets.iter().map(ToString::to_string).collect();
+        assert_eq!(texts, ["Charge", "Settle"]);
+    }
+
+    #[test]
+    fn a_new_segment_target_is_a_fact() {
+        let found = scan(ImplKind::DurableFunction, "{ ctx.new_segment::<Next<A>>(input) }");
+        let texts: Vec<String> = found.segment_targets.iter().map(|segment| segment.target.to_string()).collect();
+        assert_eq!(texts, ["Next < A >"]);
+    }
+
+    #[test]
+    fn a_body_nested_deeper_than_the_bound_is_refused() {
+        let body = format!("{}{}", "{".repeat(NESTING_BOUND + 2), "}".repeat(NESTING_BOUND + 2));
+        let tokens = TokenStream::from_str(&body).expect("parses");
+        assert!(matches!(scan_body(tokens, ImplKind::DurableFunction, None), Err(ScanFailure::NestedTooDeep { .. })));
+    }
+}

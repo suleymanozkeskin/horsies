@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::durable_calls::StartCallRunTypes;
 use crate::*;
 
 /// The runtime that runs the async call of each blocking call. One runtime serves every blocking type of the process.
@@ -186,11 +187,38 @@ pub struct Attempt {
     app: NoWaitApp,
 }
 
+impl Attempt {
+    /// The blocking attempt of an async attempt: its output writer and its no-wait app run on the shared runtime.
+    pub(crate) fn of(inner: crate::Attempt) -> Attempt {
+        let runtime = BlockingRuntime::shared();
+        Attempt {
+            output: OutputWriter { inner: inner.output().clone(), runtime: runtime.clone() },
+            app: NoWaitApp { inner: inner.app().clone(), runtime: runtime.clone() },
+            inner,
+            runtime,
+        }
+    }
+}
+
 /// The context of a blocking durable body: the same recorded calls as the async form.
 #[derive(Debug)]
 pub struct WorkflowContext {
     inner: crate::WorkflowContext,
     runtime: BlockingRuntime,
+}
+
+impl WorkflowContext {
+    /// The blocking context of an async context.
+    pub(crate) fn of(inner: crate::WorkflowContext) -> WorkflowContext {
+        WorkflowContext { inner, runtime: BlockingRuntime::shared() }
+    }
+
+    /// The slot that holds the end request that the body accepted.
+    pub(crate) fn end_run_cancelled_slot(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>> {
+        self.inner.end_run_cancelled_slot()
+    }
 }
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
@@ -828,6 +856,9 @@ impl Client {
 }
 
 impl OutputWriter {
+    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A refused write gives
+    /// no outcome and the attempt goes on (decision of 2026-12-16). WAITS FOR A CORE PACKAGE: the core has no call
+    /// that records a refused progress write, so the refusal is discarded here.
     pub fn write(&self, chunk: &[u8]) {
         self.runtime.run(self.inner.write(chunk));
     }
@@ -1020,7 +1051,8 @@ impl Attempt {
         self.inner.stop_request()
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
-    /// goes on.
+    /// goes on. A value that does not encode, or a name the core refuses, is a defect of the body. WAITS FOR A CORE
+    /// PACKAGE: the core has no call that records a refused progress write, so the refusal is discarded here.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime.run(self.inner.publish(value, current));
     }
@@ -1094,7 +1126,9 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
+    pub fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run>
+    where
+        S::Run: StartCallRunTypes, {
         self.runtime.run(self.inner.run_child(call))
     }
     /// As `run_child`, with 1 to 8 end hooks.
@@ -1102,7 +1136,9 @@ impl WorkflowContext {
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> ChildOutcome<S::Run> {
+    ) -> ChildOutcome<S::Run>
+    where
+        S::Run: StartCallRunTypes, {
         self.runtime.run(self.inner.run_child_with_end_hooks(call, hooks))
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
@@ -1111,7 +1147,9 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<ChildOutcome<S::Run>> {
+    ) -> Pending<ChildOutcome<S::Run>>
+    where
+        S::Run: StartCallRunTypes, {
         self.runtime.run(self.inner.start_child(call, when_parent_ends))
     }
     /// As `start_child`, with 1 to 8 end hooks.
@@ -1120,7 +1158,9 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<ChildOutcome<S::Run>> {
+    ) -> Pending<ChildOutcome<S::Run>>
+    where
+        S::Run: StartCallRunTypes, {
         self.runtime.run(self.inner.start_child_with_end_hooks(call, when_parent_ends, hooks))
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded, so no lost reply: one

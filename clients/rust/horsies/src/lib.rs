@@ -181,6 +181,7 @@ mod code_sets;
 mod config_data;
 mod context;
 mod definitions;
+mod durable_calls;
 mod error_codec;
 mod events_map;
 mod graph;
@@ -200,6 +201,10 @@ mod run_ops;
 mod runs;
 mod testing;
 mod wire;
+#[cfg(test)]
+extern crate self as horsies;
+#[cfg(test)]
+mod workflow_attribute_tests;
 
 pub(crate) mod sealed {
     pub trait Sealed {}
