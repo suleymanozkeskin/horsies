@@ -13,7 +13,7 @@
 //! that the codec gives, byte for byte. The members, in this order:
 //!
 //! - Run end: `end_hook_input` (the format version, 2), `subject`
-//!   (`"RUN_END"`), `run_id`, `workflow_name`, `workflow_version`, `input`
+//!   (`"RUN_END"`), `run_id`, `workflow_name`, `workflow_version`, `form` (`DURABLE_FUNCTION` or `GRAPH`), `input`
 //!   (the run's input; for a run that is itself a hook run, its own end hook
 //!   input text, nested), `end_kind` (`COMPLETED`, `FAILED`, `CANCELLED`,
 //!   `DEADLINE_PASSED`),
@@ -166,6 +166,7 @@ fn run_end_text(
         "workflow_version",
         end.workflow_version.to_string().as_bytes(),
     );
+    text.text_member("form", end.form.as_text());
     text.raw_member("input", input);
     text.text_member("end_kind", end.end.as_str());
     text.raw_member("end_cause", end_cause_json(&end.end_cause).as_bytes());

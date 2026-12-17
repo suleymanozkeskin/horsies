@@ -44,6 +44,15 @@ pub enum RunForm {
 }
 
 impl RunForm {
+    /// The text of the form in the end hook input and on the wire. Pure.
+    pub const fn as_text(self) -> &'static str {
+        match self {
+            Self::Task => "TASK",
+            Self::DurableFunction => "DURABLE_FUNCTION",
+            Self::Graph => "GRAPH",
+        }
+    }
+
     /// The form of a run of a workflow of form `form`. Pure.
     pub const fn of_workflow(form: WorkflowForm) -> Self {
         match form {
