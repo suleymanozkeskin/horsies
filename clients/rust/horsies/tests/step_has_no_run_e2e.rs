@@ -216,7 +216,7 @@ async fn a_task_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run(
             assert_eq!(step.state(), StepStateCode::Failed);
             match step {
                 StepFacts::Ended(ended) => {
-                    assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}")
+                    assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}");
                 }
                 other => panic!("the step ended: {other:?}"),
             }
@@ -255,7 +255,7 @@ async fn a_child_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run
                 .expect("the run completes")
             {
                 WaitAnswer::Completed(output) => {
-                    assert_eq!(output, -1, "the child step was refused")
+                    assert_eq!(output, -1, "the child step was refused");
                 }
                 WaitAnswer::StillOpen(open) => {
                     let state = app.state(&started.run).await;
@@ -267,7 +267,7 @@ async fn a_child_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run
             assert_eq!(step.state(), StepStateCode::Failed);
             match step {
                 StepFacts::Ended(ended) => {
-                    assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}")
+                    assert!(matches!(ended.run, StepRun::StepHasNoRun), "{ended:?}");
                 }
                 other => panic!("the step ended: {other:?}"),
             }

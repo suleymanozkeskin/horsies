@@ -262,7 +262,7 @@ fn parse_variants(body: TokenStream) -> Result<Vec<CodedVariant>, String> {
     for token in body {
         match &token {
             TokenTree::Punct(punct) if punct.as_char() == ',' => {
-                segments.push(std::mem::take(&mut segment))
+                segments.push(std::mem::take(&mut segment));
             }
             _ => segment.push(token),
         }

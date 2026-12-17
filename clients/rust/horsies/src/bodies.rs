@@ -905,7 +905,7 @@ mod durable_body_tests {
             RunStop::<NoError>::StepNotCompleted(StepNotCompleted::Step(NotCompleted { reason }));
         match durable_result_of::<u32, NoError>(Err(stop), &slot()).expect("a result") {
             DurableBodyResult::Failed { error_code, .. } => {
-                assert_eq!(error_code, "FAILED_OUTCOME_RETURNED")
+                assert_eq!(error_code, "FAILED_OUTCOME_RETURNED");
             }
             other => panic!("another result: {other:?}"),
         }

@@ -449,10 +449,10 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             let mut pg_tx = pg_client.transaction().await.expect("begin tx");
             let (inline_run, deferred_keyed, deferred_wf, batch_inline) = {
                 let mut htx = runtime.app().transaction(&mut pg_tx);
-                let inline = sent(
-                    htx.send(EchoTask::call("tp-inline".to_owned())).await,
-                    "inline send in tx",
-                );
+                let inline = htx
+                    .send(EchoTask::call("tp-inline".to_owned()))
+                    .await
+                    .expect("inline send in tx");
                 let keyed = htx
                     .send_keyed(
                         EchoTask::call("tp-keyed".to_owned()),
@@ -460,10 +460,10 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                     )
                     .await
                     .expect("keyed send in tx");
-                let wf = started(
-                    htx.start(SimpleWf::call("tp-wf".to_owned())).await,
-                    "start workflow in tx",
-                );
+                let wf = htx
+                    .start(SimpleWf::call("tp-wf".to_owned()))
+                    .await
+                    .expect("start workflow in tx");
                 let batch = htx
                     .send_batch(vec![
                         EchoTask::call("tp-b1".to_owned()),
@@ -477,9 +477,12 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
 
             // The text of a held call reads back as the same text.
             let text = deferred_keyed.call.to_string();
-            let parsed: horsies::DeferredSendKeyed<horsies::TaskRunRef<String, String, SampleErr>> =
-                text.parse().expect("the text of a held call reads back");
-            assert_eq!(parsed.to_string(), text);
+            let parsed =
+                horsies::DeferredCall::parse(&text).expect("the text of a held call reads back");
+            match parsed {
+                horsies::DeferredCall::SendKeyed(held) => assert_eq!(held.to_string(), text),
+                other => panic!("the text names a keyed send, got {other:?}"),
+            }
 
             // The unkeyed batch is written at once.
             assert_eq!(batch_inline.runs.len(), 2);
@@ -496,7 +499,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 .await
                 .expect("call_answer keyed")
             {
-                CallAnswer::Answered(sent) => {
+                CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
                     assert_eq!(completed(runtime, &sent.run).await, "echo:tp-keyed");
                 }
                 other => panic!("expected an answer for the keyed send, got {other:?}"),
@@ -507,7 +510,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 .await
                 .expect("call_answer wf")
             {
-                CallAnswer::Answered(started) => {
+                CallAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
                     assert_eq!(completed(runtime, &started.run).await, "echo:tp-wf");
                 }
                 other => panic!("expected an answer for the start, got {other:?}"),
@@ -537,10 +540,10 @@ async fn caller_transaction_works_with_sqlx_adapter() {
 
             let (inline_run, deferred_wf) = {
                 let mut htx = runtime.app().transaction(&mut sqlx_tx);
-                let inline = sent(
-                    htx.send(EchoTask::call("sqlx-inline".to_owned())).await,
-                    "inline send in sqlx tx",
-                );
+                let inline = htx
+                    .send(EchoTask::call("sqlx-inline".to_owned()))
+                    .await
+                    .expect("inline send in sqlx tx");
                 let wf = htx
                     .start_keyed(
                         SimpleWf::call("sqlx-wf".to_owned()),
@@ -564,7 +567,7 @@ async fn caller_transaction_works_with_sqlx_adapter() {
                 .await
                 .expect("call_answer sqlx wf")
             {
-                CallAnswer::Answered(started) => {
+                CallAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
                     assert_eq!(completed(runtime, &started.run).await, "echo:sqlx-wf");
                 }
                 other => panic!("expected an answer for the sqlx start, got {other:?}"),

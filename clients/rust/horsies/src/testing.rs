@@ -701,7 +701,7 @@ mod tests {
             TestSettings::new(database.url.clone()),
             async |rt| {
                 let serve = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rt.lose_next_reply(CallName::Serve)
+                    rt.lose_next_reply(CallName::Serve);
                 }));
                 let defect = serve
                     .expect_err("a defect")
@@ -709,7 +709,7 @@ mod tests {
                     .expect("a HorsiesDefect");
                 assert!(!defect.cause.is_empty());
                 let until = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rt.lose_reply_until_give_up(CallName::Send)
+                    rt.lose_reply_until_give_up(CallName::Send);
                 }));
                 let defect = until
                     .expect_err("a defect")
@@ -800,7 +800,7 @@ mod stand_in_mapping_tests {
     fn a_stand_in_that_returns_a_failed_outcome_ends_with_failed_outcome_returned() {
         match stand_in_result_of::<u32, NoError>(Err(AttemptStop::CallFailed(failure()))) {
             StandInResult::Failed(failed) => {
-                assert_eq!(failed.error_code, "FAILED_OUTCOME_RETURNED")
+                assert_eq!(failed.error_code, "FAILED_OUTCOME_RETURNED");
             }
             other => panic!("not a failure: {other:?}"),
         }

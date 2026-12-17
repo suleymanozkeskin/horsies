@@ -2006,10 +2006,10 @@ impl Definitions {
         for defaulted in &self.defaulted {
             match *defaulted {
                 DefaultedRetention::Task(index) => {
-                    self.registry.tasks[index].spec.retention = retention
+                    self.registry.tasks[index].spec.retention = retention;
                 }
                 DefaultedRetention::Workflow(index) => {
-                    self.registry.workflows[index].set_retention(retention)
+                    self.registry.workflows[index].set_retention(retention);
                 }
             }
         }

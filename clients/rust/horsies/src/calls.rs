@@ -1396,7 +1396,7 @@ mod tests {
             Err(split),
         ) {
             SendOutcome::MaybeSent(maybe) => {
-                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat)
+                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
             }
             other => panic!("a lost reply of a send is MaybeSent, got {other:?}"),
         }
