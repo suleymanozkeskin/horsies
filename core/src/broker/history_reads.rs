@@ -2084,28 +2084,26 @@ pub async fn read_task_run_attempts(
         }
     }
 
-    let drains =
-        match drain_release_rows_in(&mut tx, log, task_run_id, class_id, meta, deadline).await? {
-            None => {
-                missing_leaf_classes.insert(class_id);
-                roll_back(tx, deadline).await?;
-                let reason = classify_absent_task_run_on(
-                    &mut conn,
-                    log,
-                    family,
-                    task_run_id,
-                    Some(class_id),
-                    &missing_leaf_classes,
-                    deadline,
-                )
-                .await?;
-                return Ok(TaskReadOutcome::Absent {
-                    task_run_id,
-                    reason,
-                });
-            }
-            Some(rows) => rows,
-        };
+    let Some(drains) =
+        drain_release_rows_in(&mut tx, log, task_run_id, class_id, meta, deadline).await?
+    else {
+        missing_leaf_classes.insert(class_id);
+        roll_back(tx, deadline).await?;
+        let reason = classify_absent_task_run_on(
+            &mut conn,
+            log,
+            family,
+            task_run_id,
+            Some(class_id),
+            &missing_leaf_classes,
+            deadline,
+        )
+        .await?;
+        return Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        });
+    };
     let attempts = place_drain_releases(drains, attempts);
 
     roll_back(tx, deadline).await?;
