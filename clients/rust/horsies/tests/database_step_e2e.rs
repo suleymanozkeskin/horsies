@@ -2,7 +2,7 @@
 //! body, a send inside the step's transaction, the refusal of transaction control, the blocking form, and the
 //! stand-in.
 //!
-//! Each test makes its own database with the prefix `horsies_l3i_` and drops it at the end.
+//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
 
 use std::time::Duration;
 
@@ -11,6 +11,14 @@ use horsies::{
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Retry, RunStop, Task,
     TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
 };
+
+/// The start that committed; any other outcome fails the test with its facts.
+fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::StartOutcome<R, N, M>, what: &str) -> horsies::Started<R> {
+    match outcome {
+        horsies::StartOutcome::Started(started) => started,
+        other => panic!("{what}: {other:?}"),
+    }
+}
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 
@@ -24,7 +32,7 @@ struct ScratchDatabase {
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3i_{suffix}");
+        let name = format!("horsies_l3m_{suffix}");
         let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
         let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
@@ -174,7 +182,7 @@ async fn a_step_body_runs_statements_and_sends_in_its_transaction() {
     let database = ScratchDatabase::create("step_runs");
     let output: Result<String, TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
-            let started = runtime.app().start(Flow::call("hi".to_owned())).await.expect("start");
+            let started = started(runtime.app().start(Flow::call("hi".to_owned())).await, "start");
             Ok(output_of_flow(runtime, &started.run).await)
         })
         .await;
@@ -187,7 +195,7 @@ async fn a_stand_in_runs_in_place_of_a_step_body() {
     let output: Result<String, TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
             runtime.with_database_step_body::<Ledger, _>(|_tx, input| Box::pin(async move { Ok(format!("stand-in:{input}")) }));
-            let started = runtime.app().start(Flow::call("x".to_owned())).await.expect("start");
+            let started = started(runtime.app().start(Flow::call("x".to_owned())).await, "start");
             Ok(output_of_flow(runtime, &started.run).await)
         })
         .await;
@@ -199,7 +207,7 @@ async fn a_blocking_step_body_runs_statements_and_sends_in_its_transaction() {
     let database = ScratchDatabase::create("step_blocking");
     let output: Result<String, TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(database.url.clone()), async |runtime| {
-            let started = runtime.app().start(BlockingFlow::call("hi".to_owned())).await.expect("start");
+            let started = started(runtime.app().start(BlockingFlow::call("hi".to_owned())).await, "start");
             Ok(output_of_flow(runtime, &started.run).await)
         })
         .await;

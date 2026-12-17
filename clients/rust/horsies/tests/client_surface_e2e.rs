@@ -2,7 +2,7 @@
 //! history, feed, ops/health/replay_test/web_ui, the blocking client with its async-context defect guard, and the
 //! feature-gated `tokio-postgres` / `sqlx` caller transaction adapters.
 //!
-//! Each test makes its own database with the prefix `horsies_l3j_` and drops it at the end.
+//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -16,6 +16,30 @@ use horsies::{
 #[cfg(any(feature = "tokio-postgres", feature = "sqlx"))]
 use horsies::{CallAnswer, Once};
 use serde::{Deserialize, Serialize};
+
+/// The send that committed; any other outcome fails the test with its facts.
+fn sent<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::SendOutcome<R, N, M>, what: &str) -> horsies::Sent<R> {
+    match outcome {
+        horsies::SendOutcome::Sent(sent) => sent,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// The start that committed; any other outcome fails the test with its facts.
+fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::StartOutcome<R, N, M>, what: &str) -> horsies::Started<R> {
+    match outcome {
+        horsies::StartOutcome::Started(started) => started,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// The rerun that committed; any other outcome fails the test with its facts.
+fn rerun<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::RerunOutcome<R, N, M>, what: &str) -> horsies::Rerun<R> {
+    match outcome {
+        horsies::RerunOutcome::Rerun(rerun) => rerun,
+        other => panic!("{what}: {other:?}"),
+    }
+}
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const Q: Queue = Queue::new("e2e_q", 1);
@@ -31,7 +55,7 @@ struct ScratchDatabase {
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3j_{suffix}");
+        let name = format!("horsies_l3m_{suffix}");
         let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
         let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
@@ -146,13 +170,9 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
 
             // 1. Feed register + current position.
             let pos0 = app.feed().current_position().await.expect("current_position should succeed");
-            let reg = app
-                .feed()
-                .register("e2e-reader", FeedStart::Now, Duration::from_secs(120))
-                .await
-                .expect("feed register should succeed");
+            let reg = app.feed().register("e2e-reader", FeedStart::Now, Duration::from_secs(120)).await;
             match reg {
-                horsies::RegisterAnswer::ReaderRegistered { position } => {
+                horsies::RegisterOutcome::ReaderRegistered { position } => {
                     let _ = (pos0, position);
                 }
                 other => panic!("expected a new reader, got {other:?}"),
@@ -160,7 +180,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
 
             // 2. Task failure -> rerun -> attempts + output + published reads.
             FAIL_ONCE.store(true, Ordering::SeqCst);
-            let first = app.send(EchoTask::call("hello".to_owned())).await.expect("send EchoTask");
+            let first = sent(app.send(EchoTask::call("hello".to_owned())).await, "send EchoTask");
             runtime.run_until_idle(100).await.expect("run failed task");
             match app.wait(&first.run, Duration::from_secs(5)).await {
                 Err(WaitError::Failed(SampleErr::Boom { detail })) => assert_eq!(detail, "hello"),
@@ -178,7 +198,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
                 other => panic!("expected output chunks, got {other:?}"),
             }
 
-            let rerun = app.rerun(&first.run, "retry after transient boom").await.expect("rerun failed task");
+            let rerun = rerun(app.rerun(&first.run, "retry after transient boom").await, "rerun failed task");
             runtime.run_until_idle(100).await.expect("run rerun task");
             assert_eq!(completed(runtime, &rerun.run).await, "echo:hello");
 
@@ -188,7 +208,7 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
             }
 
             // 3. Workflow -> steps, history, end_hooks.
-            let wf = app.start(SimpleWf::call("world".to_owned())).await.expect("start SimpleWf");
+            let wf = started(app.start(SimpleWf::call("world".to_owned())).await, "start SimpleWf");
             runtime.run_until_idle(100).await.expect("run SimpleWf");
             assert_eq!(completed(runtime, &wf.run).await, "echo:world");
 
@@ -213,8 +233,8 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
             assert!(body.contains("DISABLED"), "expected actions DISABLED: {body}");
 
             // 5. Feed unregister.
-            let removed = app.feed().unregister("e2e-reader").await.expect("feed unregister");
-            assert!(matches!(removed, horsies::UnregisterAnswer::ReaderRemoved), "{removed:?}");
+            let removed = app.feed().unregister("e2e-reader").await;
+            assert!(matches!(removed, horsies::UnregisterOutcome::ReaderRemoved), "{removed:?}");
             Ok(())
         })
         .await;
@@ -243,7 +263,7 @@ async fn blocking_client_works_off_runtime_and_defects_on_runtime_thread() {
             let handle = std::thread::spawn(move || {
                 let client = blocking::Client::create(defs(), Config::new(Database::new(url_for_thread)))
                     .expect("blocking client should create");
-                let sent = client.send(EchoTask::call("from-blocking".to_owned())).expect("blocking send should succeed");
+                let sent = sent(client.send(EchoTask::call("from-blocking".to_owned())), "blocking send should succeed");
                 client.close();
                 sent.run
             });
@@ -282,8 +302,8 @@ async fn a_registered_body_runs_in_the_test_runtime_and_its_progress_write_is_a_
         Definitions::new().task::<PlainTask>().task::<EchoTask>(),
         TestSettings::new(database.url.clone()),
         async |runtime| {
-            let plain = runtime.app().send(PlainTask::call("x".to_owned())).await.expect("send PlainTask");
-            let echo = runtime.app().send(EchoTask::call("y".to_owned())).await.expect("send EchoTask");
+            let plain = sent(runtime.app().send(PlainTask::call("x".to_owned())).await, "send PlainTask");
+            let echo = sent(runtime.app().send(EchoTask::call("y".to_owned())).await, "send EchoTask");
             runtime.run_until_idle(100).await.expect("run both");
             assert_eq!(completed(runtime, &plain.run).await, "plain:x");
             match runtime.app().wait(&echo.run, Duration::from_secs(5)).await {
@@ -315,12 +335,12 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             let mut pg_tx = pg_client.transaction().await.expect("begin tx");
             let (inline_run, deferred_keyed, deferred_wf, batch_inline) = {
                 let mut htx = runtime.app().transaction(&mut pg_tx);
-                let inline = htx.send(EchoTask::call("tp-inline".to_owned())).await.expect("inline send in tx");
+                let inline = sent(htx.send(EchoTask::call("tp-inline".to_owned())).await, "inline send in tx");
                 let keyed = htx
                     .send_keyed(EchoTask::call("tp-keyed".to_owned()), Once::keep("tp-k1", Duration::from_secs(3600)))
                     .await
                     .expect("keyed send in tx");
-                let wf = htx.start(SimpleWf::call("tp-wf".to_owned())).await.expect("start workflow in tx");
+                let wf = started(htx.start(SimpleWf::call("tp-wf".to_owned())).await, "start workflow in tx");
                 let batch = htx
                     .send_batch(vec![EchoTask::call("tp-b1".to_owned()), EchoTask::call("tp-b2".to_owned())])
                     .await
@@ -376,7 +396,7 @@ async fn caller_transaction_works_with_sqlx_adapter() {
 
             let (inline_run, deferred_wf) = {
                 let mut htx = runtime.app().transaction(&mut sqlx_tx);
-                let inline = htx.send(EchoTask::call("sqlx-inline".to_owned())).await.expect("inline send in sqlx tx");
+                let inline = sent(htx.send(EchoTask::call("sqlx-inline".to_owned())).await, "inline send in sqlx tx");
                 let wf = htx
                     .start_keyed(SimpleWf::call("sqlx-wf".to_owned()), Once::keep("sqlx-wf-1", Duration::from_secs(3600)))
                     .await

@@ -2,7 +2,7 @@
 //! `ChangeOf::state`, `ChangeOf::state_after` and the ended facts (`ended_at`, cancel cause, deadline cause) of
 //! `ChangeOf::end`.
 //!
-//! Each test makes its own database with the prefix `horsies_l3j_` and drops it at the end.
+//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
 
 use std::time::Duration;
 
@@ -11,6 +11,14 @@ use horsies::{
     RunStop, RunningSteps, StepError, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
     WorkflowContext, WorkflowRunId,
 };
+
+/// The start that committed; any other outcome fails the test with its facts.
+fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::StartOutcome<R, N, M>, what: &str) -> horsies::Started<R> {
+    match outcome {
+        horsies::StartOutcome::Started(started) => started,
+        other => panic!("{what}: {other:?}"),
+    }
+}
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const DAY: Duration = Duration::from_secs(86_400);
@@ -25,7 +33,7 @@ struct ScratchDatabase {
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3j_{suffix}");
+        let name = format!("horsies_l3m_{suffix}");
         let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
         let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
@@ -124,13 +132,13 @@ async fn a_durable_function_reads_the_state_and_the_cancelled_end_of_another_run
     let summary: Result<String, TestRuntimeReason> =
         TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
             let app = runtime.app();
-            let target = app.start(Sleeper::call(1)).await.expect("start the sleeper");
-            let watcher = app.start(Watcher::call(target.run.id().to_string())).await.expect("start the watcher");
+            let target = started(app.start(Sleeper::call(1)).await, "start the sleeper");
+            let watcher = started(app.start(Watcher::call(target.run.id().to_string())).await, "start the watcher");
             runtime.run_until_idle(100).await.expect("idle after start");
 
             let cancelled = app.cancel(&target.run, RunningSteps::StopRunningSteps, "cancel for the read").await;
-            if let Err(failure) = cancelled {
-                panic!("cancel failed: {failure:?}");
+            if !matches!(cancelled, horsies::CommandOutcome::Applied { .. } | horsies::CommandOutcome::AlreadyInTargetState) {
+                panic!("cancel failed: {cancelled:?}");
             }
             runtime.run_until_idle(100).await.expect("idle after cancel");
 
@@ -155,11 +163,11 @@ async fn a_durable_function_reads_the_deadline_end_of_another_run() {
     let summary: Result<String, TestRuntimeReason> =
         TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
             let app = runtime.app();
-            let target = app
-                .start(Sleeper::call(2).deadline(horsies::RunDeadline::After(Duration::from_secs(600))))
-                .await
-                .expect("start the sleeper");
-            let watcher = app.start(Watcher::call(target.run.id().to_string())).await.expect("start the watcher");
+            let target = started(
+                app.start(Sleeper::call(2).deadline(horsies::RunDeadline::After(Duration::from_secs(600)))).await,
+                "start the sleeper",
+            );
+            let watcher = started(app.start(Watcher::call(target.run.id().to_string())).await, "start the watcher");
             runtime.run_until_idle(100).await.expect("idle after start");
 
             runtime.clock().advance(Duration::from_secs(601)).await.expect("advance past the deadline");

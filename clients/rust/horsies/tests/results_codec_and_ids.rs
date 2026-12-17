@@ -110,8 +110,6 @@ fn failure_and_refusal_types_implement_std_error() {
     assert_is_error::<horsies::InvalidCall>();
     assert_is_error::<horsies::InvalidCall<ParseInvalid>>();
     assert_is_error::<horsies::ReadReason>();
-    assert_is_error::<horsies::SendError<horsies::TaskRunId>>();
-    assert_is_error::<horsies::LostReply>();
 
     // Verify `?` into Box<dyn Error> works ergonomically
     let err: Result<(), Box<dyn Error>> = (|| -> Result<(), Box<dyn Error>> {

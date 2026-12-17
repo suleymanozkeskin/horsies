@@ -2,7 +2,7 @@
 //! commands (`pause`, `resume`, `fail`, `cancel`, `request_end`, `move_to_version`), `signal`, `signal_or_start`,
 //! `reply`, `state`, `published`, and the waits of `ChangeOf` (`published`, `published_after`, `reply`, `end`).
 //!
-//! Each test makes its own database with the prefix `horsies_l3j_` and drops it at the end.
+//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
 
 use std::time::Duration;
 
@@ -11,6 +11,17 @@ use horsies::{
     PublishedValue, ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, TestRuntime,
     TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
+
+/// The started run of a start that must have started: any other outcome fails the test with its facts.
+fn started<R, N: std::fmt::Debug, M: std::fmt::Debug>(outcome: horsies::StartOutcome<R, N, M>, what: &str) -> horsies::Started<R>
+where
+    R: std::fmt::Debug,
+{
+    match outcome {
+        horsies::StartOutcome::Started(started) => started,
+        other => panic!("{what}: {other:?}"),
+    }
+}
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const DAY: Duration = Duration::from_secs(86_400);
@@ -27,7 +38,7 @@ struct ScratchDatabase {
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3j_{suffix}");
+        let name = format!("horsies_l3m_{suffix}");
         let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
         let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
@@ -270,10 +281,10 @@ async fn a_durable_function_commands_another_run() {
     let summary: Result<String, TestRuntimeReason> =
         TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
             let app = runtime.app();
-            let target = app.start(Sleeper::call("t".to_owned())).await.expect("start the sleeper");
+            let target = started(app.start(Sleeper::call("t".to_owned())).await, "start the sleeper");
             runtime.run_until_idle(100).await.expect("idle after start");
             let commander =
-                app.start(Commander::call(target.run.id().to_string())).await.expect("start the commander");
+                started(app.start(Commander::call(target.run.id().to_string())).await, "start the commander");
             Ok(text_of(runtime, &commander.run).await)
         })
         .await;
@@ -295,9 +306,9 @@ async fn a_durable_function_reads_the_state_and_the_published_value_of_another_r
     let summary: Result<String, TestRuntimeReason> =
         TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
             let app = runtime.app();
-            let target = app.start(Sleeper::call("t".to_owned())).await.expect("start the sleeper");
+            let target = started(app.start(Sleeper::call("t".to_owned())).await, "start the sleeper");
             runtime.run_until_idle(100).await.expect("idle after start");
-            let reader = app.start(Reader::call(target.run.id().to_string())).await.expect("start the reader");
+            let reader = started(app.start(Reader::call(target.run.id().to_string())).await, "start the reader");
             runtime.run_until_idle(100).await.expect("idle with the reader waiting");
             runtime.clock().advance(Duration::from_secs(3_601)).await.expect("advance past the sleep");
             Ok(text_of(runtime, &reader.run).await)
@@ -315,12 +326,12 @@ async fn a_durable_function_signals_another_run_and_waits_for_the_reply() {
     let summary: Result<(String, String), TestRuntimeReason> =
         TestRuntime::run(definitions(), TestSettings::new(database.url.clone()), async |runtime| {
             let app = runtime.app();
-            let greeter = app.start(Greeter::call("g".to_owned())).await.expect("start the greeter");
+            let greeter = started(app.start(Greeter::call("g".to_owned())).await, "start the greeter");
             let by_key = text_of(runtime, &greeter.run).await;
 
-            let receiver = app.start(Receiver::call("r".to_owned())).await.expect("start the receiver");
+            let receiver = started(app.start(Receiver::call("r".to_owned())).await, "start the receiver");
             runtime.run_until_idle(100).await.expect("idle with the receiver waiting");
-            let pinger = app.start(Pinger::call(receiver.run.id().to_string())).await.expect("start the pinger");
+            let pinger = started(app.start(Pinger::call(receiver.run.id().to_string())).await, "start the pinger");
             let by_run = text_of(runtime, &pinger.run).await;
             Ok((by_key, by_run))
         })

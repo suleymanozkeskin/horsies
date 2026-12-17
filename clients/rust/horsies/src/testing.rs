@@ -444,7 +444,7 @@ fn crash_point_to_core(point: CrashPoint) -> horsies_core::testing::CrashPoint {
 #[cfg(test)]
 mod tests {
     //! Tests on a live test database (`HORSIES_TEST_DATABASE_URL`, a server of the test PostgreSQL). Each test makes
-    //! its own database with the prefix `horsies_l3g_` and drops it at the end.
+    //! its own database with the prefix `horsies_l3m_` and drops it at the end.
 
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -480,7 +480,7 @@ mod tests {
         fn create(suffix: &str) -> ScratchDatabase {
             let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
                 .expect("HORSIES_TEST_DATABASE_URL names the test PostgreSQL server (the tests fail closed without it)");
-            let name = format!("horsies_l3g_{suffix}");
+            let name = format!("horsies_l3m_{suffix}");
             let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
             let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
             scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
@@ -536,7 +536,10 @@ mod tests {
                         Ok(input + 1)
                     }
                 });
-                let sent = rt.app().send(Echo::call(1)).await.expect("the send commits");
+                let sent = match rt.app().send(Echo::call(1)).await {
+                    crate::SendOutcome::Sent(sent) => sent,
+                    other => panic!("the send commits: {other:?}"),
+                };
                 assert!(!sent.already_sent);
                 let steps = rt.run_until_idle(100).await.expect("the engine goes idle");
                 Ok(steps)
@@ -563,7 +566,7 @@ mod tests {
                 assert_eq!(rt.runtime.lost_reply_armed(), Some(horsies_core::operations::CallName::Send));
                 // The reply is lost after the commit: the answer is a sent run or a `MaybeSent`, never `NotSent`.
                 let answer = rt.app().send(Echo::call(7)).await;
-                assert!(!matches!(answer, Err(crate::SendError::NotSent(_))), "{answer:?}");
+                assert!(!matches!(answer, crate::SendOutcome::NotSent(_)), "{answer:?}");
                 assert_eq!(rt.runtime.lost_reply_armed(), None, "the next call of the name used the fault");
                 rt.run_until_idle(100).await.expect("the engine goes idle");
                 Ok(())

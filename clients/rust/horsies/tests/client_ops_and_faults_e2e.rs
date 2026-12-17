@@ -3,16 +3,16 @@
 //! `refuse_sends_and_starts`, the use-after-close defect guard, `TestRuntime` fault injection (`crash_at`,
 //! `lose_next_reply`, `with_body`), and `Task::parse_lost_send` repair.
 //!
-//! Each test makes its own database with the prefix `horsies_l3j_` and drops it at the end.
+//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
 
 use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Attempt, AttemptStop, CallName, CommandApplied, Config, CrashPoint, Database, Definitions,
+    Attempt, AttemptStop, CallName, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, LimitKey, NoError, Once, PageRequest, Queue,
     QueueStateCode, Retention, Retry, RunFilter, RunLimit, RunStop, Schedule, ScheduleStateCode, SchedulePattern,
-    SendError, StartError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WhenFull,
+    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WhenFull,
     WorkflowContext,
 };
 
@@ -30,7 +30,7 @@ struct ScratchDatabase {
 impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3j_{suffix}");
+        let name = format!("horsies_l3m_{suffix}");
         let (server, _) = admin_url.rsplit_once('/').expect("the URL ends with a database name");
         let scratch = ScratchDatabase { url: format!("{server}/{name}"), admin_url, name };
         scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
@@ -109,10 +109,32 @@ where
 }
 
 /// The command was applied (not found in its target state already).
-fn assert_applied(answer: CommandApplied) {
+fn assert_applied<N: std::fmt::Debug>(answer: horsies::CommandOutcome<N>) {
     match answer {
-        CommandApplied::Applied { .. } => (),
+        horsies::CommandOutcome::Applied { .. } => (),
         other => panic!("expected Applied, got {other:?}"),
+    }
+}
+
+/// The batch send that committed; any other outcome fails the test with its facts.
+fn batch_sent<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::BatchSendOutcome<R, N, M>,
+    what: &str,
+) -> horsies::BatchSent<R> {
+    match outcome {
+        horsies::BatchSendOutcome::BatchSent(sent) => sent,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// The batch start that committed; any other outcome fails the test with its facts.
+fn batch_started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::BatchStartOutcome<R, N, M>,
+    what: &str,
+) -> horsies::BatchStarted<R> {
+    match outcome {
+        horsies::BatchStartOutcome::BatchStarted(started) => started,
+        other => panic!("{what}: {other:?}"),
     }
 }
 
@@ -124,10 +146,10 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             let app = rt.app();
 
             // Queues: pause -> state -> resume -> state
-            assert_applied(app.queues().pause("ops_q", "ops test pause").await.expect("pause queue"));
+            assert_applied(app.queues().pause("ops_q", "ops test pause").await);
             let q_paused = app.queues().state("ops_q").await.expect("queue state");
             assert_eq!(q_paused.state, QueueStateCode::Paused);
-            assert_applied(app.queues().resume("ops_q", "ops test resume").await.expect("resume queue"));
+            assert_applied(app.queues().resume("ops_q", "ops test resume").await);
             let q_active = app.queues().state("ops_q").await.expect("queue state");
             assert_eq!(q_active.state, QueueStateCode::Claiming);
 
@@ -135,7 +157,10 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
             let lim_before = app.limits().state("ops_limit").await.expect("limit state");
             assert_eq!(lim_before.max_open, 2);
             assert_eq!(lim_before.initial_max_open, 2);
-            let changed = app.limits().set_max_open("ops_limit", 5, "raise cap").await.expect("set_max_open");
+            let changed = match app.limits().set_max_open("ops_limit", 5, "raise cap").await {
+                horsies::SetMaxOpenOutcome::MaxOpenChanged(changed) => changed,
+                other => panic!("set_max_open: {other:?}"),
+            };
             assert_eq!(changed.max_open, 5);
             let lim_after = app.limits().state("ops_limit").await.expect("limit state");
             assert_eq!(lim_after.max_open, 5);
@@ -152,9 +177,8 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                     Schedule::new("dyn_sched", DoubleTask::call(10), SchedulePattern::interval(Duration::from_secs(3600)), Tz::UTC, 1),
                     "create runtime schedule",
                 )
-                .await
-                .expect("create runtime schedule");
-            assert!(matches!(created, horsies::ScheduleCreateAnswer::Created { .. }), "{created:?}");
+                .await;
+            assert!(matches!(created, horsies::ScheduleCreateOutcome::Created { .. }), "{created:?}");
             let s_state = app.schedules().state("dyn_sched").await.expect("sched state");
             assert_eq!(s_state.state, ScheduleStateCode::Firing);
 
@@ -165,38 +189,34 @@ async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
                         Schedule::new("dyn_sched", DoubleTask::call(20), changed_pattern.clone(), Tz::UTC, 2),
                         "update runtime schedule",
                     )
-                    .await
-                    .expect("change runtime schedule"),
+                    .await,
             );
-            assert_applied(app.schedules().pause("dyn_sched", "pause sched").await.expect("pause sched"));
+            assert_applied(app.schedules().pause("dyn_sched", "pause sched").await);
             assert_eq!(app.schedules().state("dyn_sched").await.expect("state").state, ScheduleStateCode::Paused);
-            assert_applied(app.schedules().resume("dyn_sched", "resume sched").await.expect("resume sched"));
+            assert_applied(app.schedules().resume("dyn_sched", "resume sched").await);
             let now = app.ops().database_time().await.expect("db time");
             let valid_fire_time =
                 changed_pattern.fire_times(Tz::UTC, now, now + chrono::Duration::hours(2), 1).expect("fire_times")[0];
-            let fired = app.schedules().fire("dyn_sched", valid_fire_time, "manual fire").await.expect("manual fire");
-            assert!(matches!(fired, horsies::FireAnswer::Fired { .. }), "{fired:?}");
+            let fired = app.schedules().fire("dyn_sched", valid_fire_time, "manual fire").await;
+            assert!(matches!(fired, horsies::FireOutcome::Fired { .. }), "{fired:?}");
             let fires = app
                 .schedules()
                 .fires("dyn_sched", None, None, PageRequest::first(10))
                 .await
                 .expect("read fires");
             assert_eq!(fires.items.len(), 1);
-            assert_applied(app.schedules().remove("dyn_sched", "cleanup sched").await.expect("remove sched"));
+            assert_applied(app.schedules().remove("dyn_sched", "cleanup sched").await);
 
             // send_batch & start_batch + ops().list_runs
-            let unkeyed_batch = app.send_batch(vec![DoubleTask::call(3)]).await.expect("send_batch");
+            let unkeyed_batch = batch_sent(app.send_batch(vec![DoubleTask::call(3)]).await, "send_batch");
             assert_eq!(unkeyed_batch.answers.len(), 1);
-            let keyed_batch = app
-                .send_batch_keyed(vec![(DoubleTask::call(4), Once::keep("b4", Duration::from_secs(3600)))])
-                .await
-                .expect("send_batch_keyed");
+            let keyed_batch = batch_sent(
+                app.send_batch_keyed(vec![(DoubleTask::call(4), Once::keep("b4", Duration::from_secs(3600)))]).await,
+                "send_batch_keyed",
+            );
             assert_eq!(keyed_batch.answers.len(), 1);
 
-            let wf_batch = app
-                .start_batch(vec![SimpleWf::call(5), SimpleWf::call(6)])
-                .await
-                .expect("start_batch");
+            let wf_batch = batch_started(app.start_batch(vec![SimpleWf::call(5), SimpleWf::call(6)]).await, "start_batch");
             assert_eq!(wf_batch.answers.len(), 2);
 
             rt.run_until_idle(200).await.expect("run_until_idle");
@@ -232,13 +252,16 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
             // The call repairs a lost reply inside `give_up_after` (core package: in-call repair). Until then it answers
             // the lost reply as `MaybeSent`; either way the run of the call is repaired, and runs once.
             let run = match rt.app().send(DoubleTask::call(7)).await {
-                Ok(sent) => sent.run,
-                Err(SendError::MaybeSent(lost)) => {
+                horsies::SendOutcome::Sent(sent) => sent.run,
+                horsies::SendOutcome::MaybeSent(lost) => {
                     let lost_text = lost.to_text();
                     let parsed = DoubleTask::parse_lost_send(&lost_text).expect("parse_lost_send round-trips");
-                    rt.app().repeat(parsed).await.expect("repeat repairs lost send").run
+                    match rt.app().repeat(parsed).await {
+                        horsies::SendOutcome::Sent(sent) => sent.run,
+                        other => panic!("repeat repairs lost send: {other:?}"),
+                    }
                 }
-                Err(other) => panic!("expected a send or a lost reply, got {other:?}"),
+                other => panic!("expected a send or a lost reply, got {other:?}"),
             };
 
             rt.run_until_idle(100).await.expect("run_until_idle");
@@ -260,15 +283,15 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
                 .expect("create refused_client");
             assert!(matches!(
                 refused_client.send(DoubleTask::call(1)).await,
-                Err(SendError::NotSent(horsies::SendReason::DeployError(ref d))) if matches!(d.code, horsies::SendDeploy::SendsAndStartsTurnedOff)
+                horsies::SendOutcome::NotSent(horsies::SendReason::DeployError(ref d)) if matches!(d.code, horsies::SendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.send_keyed(DoubleTask::call(1), Once::keep("k1", Duration::from_secs(60))).await,
-                Err(SendError::NotSent(horsies::KeyedSendReason::DeployError(ref d))) if matches!(d.code, horsies::SendKeyedDeploy::SendsAndStartsTurnedOff)
+                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::SendKeyedDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.start(SimpleWf::call(1)).await,
-                Err(StartError::NotStarted(horsies::StartReason::DeployError(ref d))) if matches!(d.code, horsies::StartDeploy::SendsAndStartsTurnedOff)
+                horsies::StartOutcome::NotStarted(horsies::StartReason::DeployError(ref d)) if matches!(d.code, horsies::StartDeploy::SendsAndStartsTurnedOff)
             ));
             // `close` takes the client by value, so only a client made from it can be used after the close.
             let client_for_close = refused_client.with_give_up_after(Duration::from_secs(1));
