@@ -1,0 +1,341 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Live-worker tests of task processes: shared loops, sends from a body, timeouts, crashes, kills, recycling."""
+
+from __future__ import annotations
+
+import asyncio
+import pathlib
+import time
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any
+
+import psutil
+import pytest
+
+import horsies
+from tests.e2e import task_behaviour_apps as apps
+from tests.e2e.test_six_programs_live_worker import (
+    _producer,
+    _running_worker,
+    _send_ready,
+    _start_ready,
+    _wait_for_live_worker,
+)
+
+WAIT = timedelta(seconds=30)
+
+
+def _locator(name: str) -> str:
+    return f'tests.e2e.task_behaviour_apps:{name}'
+
+
+def _pids(path: pathlib.Path) -> list[int]:
+    if not path.exists():
+        return []
+    return [int(line.split(':')[0]) for line in path.read_text(encoding='utf-8').split() if line.strip()]
+
+
+def _alive(pid: int) -> bool:
+    if not psutil.pid_exists(pid):
+        return False
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+async def _until(condition: Callable[[], bool], *, seconds: float, what: str) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f'not reached within {seconds}s: {what}')
+
+
+async def _sent(app: horsies.AsyncHorsies, task: Any, value: object, **kwargs: Any) -> Any:
+    sent = await _send_ready(app, task, value, **kwargs)
+    assert isinstance(sent, horsies.Sent), sent
+    return sent.run
+
+
+async def _end(app: horsies.AsyncHorsies, run: Any, *, seconds: float = 30) -> Any:
+    return await app.wait(run, max_wait=timedelta(seconds=seconds))
+
+
+def _failure_code(out: object) -> horsies.BuiltInCode:
+    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
+    return out.reason.code
+
+
+async def _attempt_count(app: horsies.AsyncHorsies, run: Any) -> int:
+    found = await app.attempts(run)
+    assert isinstance(found, horsies.Found), found
+    return len(found.value)
+
+
+# --- loops and sends from a body
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_async_tasks_of_one_child_share_one_loop_and_a_def_task_sees_no_loop(db_url: str) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            first = await _sent(app, apps.loop_report, 0.5)
+            between = await _sent(app, apps.thread_probe, 5)
+            second = await _sent(app, apps.loop_report, 0.5)
+            out_first, out_between, out_second = await asyncio.gather(
+                _end(app, first), _end(app, between), _end(app, second)
+            )
+    assert isinstance(out_first, horsies.Completed) and isinstance(out_second, horsies.Completed)
+    assert out_first.value.pid == out_second.value.pid
+    assert out_first.value.loop_id == out_second.value.loop_id
+    assert isinstance(out_between, horsies.Completed)
+    assert out_between.value.no_loop_running is True and out_between.value.asyncio_run_result == 15
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sender', ['isolated_sends', 'shared_sends'])
+async def test_an_async_task_body_sends_a_task_and_that_task_returns_the_value_it_was_sent(
+    db_url: str, sender: str
+) -> None:
+    task = getattr(apps, sender)
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, task, 21)
+            out = await _end(app, run)
+            assert isinstance(out, horsies.Completed), out
+            parsed = horsies.TaskRunId.parse(out.value)
+            assert isinstance(parsed, horsies.Ok), out.value
+            child_out = await _end(app, apps.double.ref(parsed.value))
+    assert child_out == horsies.Completed(42)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_graph_runs_a_def_task_then_an_async_task_then_a_def_task_and_completes_with_the_value(
+    db_url: str,
+) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            started = await _start_ready(app, apps.chain_graph, 5)
+            assert isinstance(started, horsies.Started), started
+            out = await _end(app, started.run)
+    assert out == horsies.Completed(15)  # ((5 + 1) * 2) + 3
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='an async attempt ends only after the asyncio tasks it started ended, and a graph successor starts after that: the run completes at the return of the body, the successor reads the marker as absent, and the left task ends 0.6 s later',
+)
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_graph_successor_starts_only_after_the_work_its_upstream_left_has_ended(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    marker = apps.PathOnly(path=str(tmp_path / 'left_work_marker'))
+    async with _running_worker(_locator('live_main_app'), db_url):  # two isolated children: the successor could start at once
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            started = await _start_ready(app, apps.left_work_graph, marker)
+            assert isinstance(started, horsies.Started), started
+            out = await _end(app, started.run)
+    assert out == horsies.Completed('ended')
+
+
+# --- timeouts, crashes and kills
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_an_async_task_past_its_timeout_ends_timed_out_its_child_is_killed_and_a_later_task_runs_on_a_new_child(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    pid_file = tmp_path / 'pids'
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.hold_isolated_timeout_1s, apps.Hold(seconds=60, path=str(pid_file)))
+            out = await _end(app, run)
+            assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
+            (killed_pid,) = _pids(pid_file)
+            await _until(lambda: not _alive(killed_pid), seconds=5, what='the timed-out child is gone')
+            later = await _end(app, await _sent(app, apps.report_pid, 1))
+    assert isinstance(later, horsies.Completed) and later.value != killed_pid
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_timeout_leaves_the_healthy_sibling_children_running(db_url: str, tmp_path: pathlib.Path) -> None:
+    sibling_file, timeout_file = tmp_path / 'sibling', tmp_path / 'timeout'
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sibling = await _sent(app, apps.hold_long, apps.Hold(seconds=6, path=str(sibling_file)))
+            await _until(lambda: bool(_pids(sibling_file)), seconds=10, what='the sibling runs')
+            slow = await _sent(app, apps.hold_isolated_timeout_1s, apps.Hold(seconds=60, path=str(timeout_file)))
+            assert _failure_code(await _end(app, slow)) is horsies.BuiltInCode.TASK_TIMEOUT
+            (sibling_pid,) = _pids(sibling_file)
+            assert _alive(sibling_pid), 'the sibling child was killed by the timeout of another child'
+            sibling_out = await _end(app, sibling)
+    assert sibling_out == horsies.Completed(sibling_pid)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    start_file = tmp_path / 'starts'
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.crash_body, apps.PathOnly(path=str(start_file)))
+            out = await _end(app, run)
+            await asyncio.sleep(1.5)
+            attempts = await _attempt_count(app, run)
+    assert _failure_code(out) is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+    assert attempts == 1
+    assert len(start_file.read_text(encoding='utf-8').splitlines()) == 1
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_task_that_ends_near_its_deadline_does_not_cost_the_next_task_its_run(db_url: str) -> None:
+    async with _running_worker(_locator('live_one_child_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            for round_index in range(8):
+                body_seconds = 0.90 + 0.095 * round_index / 7
+                edge = await _sent(app, apps.edge_of_deadline, body_seconds)
+                following = await _sent(app, apps.ok_after, 1.0)
+                following_out = await _end(app, following)
+                assert isinstance(following_out, horsies.Completed), (round_index, following_out)
+                edge_out = await _end(app, edge)
+                assert isinstance(edge_out, horsies.Completed) or (
+                    _failure_code(edge_out) is horsies.BuiltInCode.TASK_TIMEOUT
+                )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_timeout_kill_reaches_the_subprocesses_of_the_task(db_url: str, tmp_path: pathlib.Path) -> None:
+    pid_file = tmp_path / 'subprocess_pid'
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.spawn_then_hang, apps.PathOnly(path=str(pid_file)))
+            out = await _end(app, run)
+            assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
+            (subprocess_pid,) = _pids(pid_file)
+            await _until(lambda: not _alive(subprocess_pid), seconds=5, what='the subprocess of the task is gone')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_task_may_start_its_own_processes_with_the_spawn_and_forkserver_methods(db_url: str) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            spawn = await _sent(app, apps.use_multiprocessing, 'spawn')
+            forkserver = await _sent(app, apps.use_multiprocessing, 'forkserver')
+            out_spawn, out_forkserver = await asyncio.gather(_end(app, spawn), _end(app, forkserver))
+    assert out_spawn == horsies.Completed('spawn:49')
+    assert out_forkserver == horsies.Completed('forkserver:49')
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a send from a fork-pool worker that a task opens raises ForkedAfterCoreStart: it raises RuntimeStartFailed (its text names the pids and says to start with exec)',
+)
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_send_from_a_fork_pool_in_a_task_raises_forked_after_core_start_and_names_the_pids(db_url: str) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            out = await _end(app, await _sent(app, apps.fork_pool_send, 1))
+    assert isinstance(out, horsies.Completed), out
+    task_pid, pool_worker_pid, error_class, text = out.value.split('|', 3)
+    assert pool_worker_pid != task_pid
+    assert error_class == 'ForkedAfterCoreStart', (error_class, text)
+    assert task_pid in text and pool_worker_pid in text, text
+    assert 'exec' in text, text
+
+
+# --- recycling, survival, storms
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_task_that_fails_after_using_memory_is_a_failed_task_and_later_tasks_run_on_more_children_than_the_pool(
+    db_url: str,
+) -> None:
+    async with _running_worker(_locator('live_recycle_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            pids: list[int] = []
+            for _ in range(3):
+                failed = await _end(app, await _sent(app, apps.raises_after_memory, 200))
+                assert _failure_code(failed) is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+                later = await _end(app, await _sent(app, apps.report_pid, 1))
+                assert isinstance(later, horsies.Completed), later
+                pids.append(later.value)
+    assert len(set(pids)) > 1, f'every later task ran on one child (pool size 1): {pids}'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_timeout_fails_the_task_without_a_retry_and_the_worker_then_completes_another_task(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            run = await _sent(app, apps.hold_isolated_timeout_1s, apps.Hold(seconds=60, path=str(tmp_path / 'p')))
+            assert _failure_code(await _end(app, run)) is horsies.BuiltInCode.TASK_TIMEOUT
+            assert await _attempt_count(app, run) == 1
+            later = await _end(app, await _sent(app, apps.double, 4))
+    assert later == horsies.Completed(8)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_backlog_of_timeouts_drains_and_the_worker_then_completes_another_task(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            runs = [
+                await _sent(app, apps.hold_isolated_timeout_1s, apps.Hold(seconds=60, path=str(tmp_path / f'p{i}')))
+                for i in range(6)
+            ]
+            codes = [_failure_code(await _end(app, run, seconds=60)) for run in runs]
+            later = await _end(app, await _sent(app, apps.double, 4))
+    allowed = {horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS}
+    assert set(codes) <= allowed, codes
+    assert horsies.BuiltInCode.TASK_TIMEOUT in codes
+    assert later == horsies.Completed(8)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_and_the_worker_survives(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _running_worker(_locator('live_main_app'), db_url):
+        async with _producer(apps.LIVE_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            runs = [await _sent(app, apps.crash_body, apps.PathOnly(path=str(tmp_path / f'c{i}'))) for i in range(8)]
+            codes = [_failure_code(await _end(app, run, seconds=60)) for run in runs]
+            later = await _end(app, await _sent(app, apps.double, 4))
+    assert set(codes) == {horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS}, codes
+    assert later == horsies.Completed(8)
+
