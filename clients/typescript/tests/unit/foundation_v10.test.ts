@@ -9,7 +9,7 @@ import { DEFAULT_QUEUE, Definitions, defineError, defineTask, Queue, Retention }
 import { DurableRunRef, GraphRunRef, TaskRunId } from "../../horsies/src/v9/ids.ts";
 import { err, HorsiesDefect, ok } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
+import { Duration, DurationNotWholeMicroseconds, durationToMicros } from "../../horsies/src/v9/units.ts";
 import type { DefinitionsInternal } from "../../horsies/src/v9/definitions.ts";
 import { lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } from "../../horsies/src/v9/results.ts";
 import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../horsies/src/v9/schema.ts";
@@ -85,8 +85,10 @@ describe("Duration holds microseconds", () => {
     assert.equal(Duration.days(1).microseconds, 86_400_000_000);
   });
 
-  it("a fraction of a microsecond is refused", () => {
-    assert.throws(() => Duration.microseconds(0.5), RangeError);
+  it("a fraction of a microsecond is built, and the call that takes it refuses it", () => {
+    const fraction = Duration.microseconds(0.5);
+
+    assert.throws(() => durationToMicros(fraction), DurationNotWholeMicroseconds);
   });
 });
 

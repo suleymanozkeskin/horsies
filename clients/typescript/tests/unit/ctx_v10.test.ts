@@ -249,9 +249,9 @@ describe("calls that give no outcome", () => {
     await assert.rejects(ctx.reply(received, wire("ok")), HorsiesDefect);
   });
 
-  it("a published value over its limit is a defect, not an outcome", async () => {
+  it("a published value that the core refuses as too large is a defect, not an outcome", async () => {
     const published = wire({ name: "progress", _schema: h.string() });
-    const ctx = contextAnswering({ answer: { kind: "value_too_large", step_seq: 1, stored_bytes: 10, limit_bytes: 5 } });
+    const ctx = contextAnswering(invalidCall("VALUE_TOO_LARGE", "value"));
 
     await assert.rejects(ctx.publish(published, wire("x")), HorsiesDefect);
   });
