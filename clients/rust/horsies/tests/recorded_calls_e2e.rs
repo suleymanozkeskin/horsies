@@ -113,10 +113,13 @@ impl DurableFunction for Commander {
         let requested_again = ctx.request_end(&target, Duration::from_secs(60), "end again").await;
         let moved = ctx.move_to_version(&target, 2, "move for the test").await;
         let failed = ctx.fail(&target, RunningSteps::StopRunningSteps, "fail for the test").await;
+        let paused_late = ctx.pause(&target, "pause late").await;
         let cancelled_late = ctx.cancel(&target, RunningSteps::StopRunningSteps, "cancel late").await;
+        let empty_reason = ctx.pause(&target, "").await;
         Ok(format!(
             "paused={paused:?}|paused_again={paused_again:?}|resumed={resumed:?}|requested={requested:?}|\
-             requested_again={requested_again:?}|moved={moved:?}|failed={failed:?}|cancelled_late={cancelled_late:?}"
+             requested_again={requested_again:?}|moved={moved:?}|failed={failed:?}|paused_late={paused_late:?}|\
+             cancelled_late={cancelled_late:?}|empty_reason={empty_reason:?}"
         ))
     }
 }
@@ -290,7 +293,8 @@ async fn a_durable_function_commands_another_run() {
     assert!(summary.contains("requested_again=Ok(EarlierEndRequestKept"), "{summary}");
     assert!(summary.contains("moved=Ok(VersionMoveRecorded"), "{summary}");
     assert!(summary.contains("failed=Ok(Applied"), "{summary}");
-    assert!(summary.contains("cancelled_late=Err("), "{summary}");
+    assert!(summary.contains("paused_late=Err("), "{summary}");
+    assert!(summary.contains("empty_reason=Err(InvalidCall("), "{summary}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

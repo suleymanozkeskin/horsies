@@ -174,6 +174,10 @@ fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> Invalid
             (InvalidCallCode::PublishedValueNotDeclared, "value".to_owned())
         }
         InvalidDurableCall::RunLimitKeyMissingAtRun { .. } => (InvalidCallCode::InputRefused, "input".to_owned()),
+        InvalidDurableCall::SignalRefused(refused) => {
+            let (code, field) = refused.invalid_call();
+            (crate::link::invalid_call_code_of_core(code), field.text(horsies_core::client::ClientFamily::Rust))
+        }
         _ => (InvalidCallCode::InputRefused, "call".to_owned()),
     };
     InvalidCall { code, field, subject: subject_none(call), detail }

@@ -524,6 +524,9 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
     let location = target.workflow_location(&inner.specs, call).map_err(invalid)?;
     let retention = location.retention;
     let signal = wire::signal_wire(call, signal).map_err(invalid)?;
+    // The core needs a client UUIDv7 as the request id; a recorded new id repeats on replay, so a replay of the call
+    // finds its recorded step by the digest of the call (which holds no request id) and mints nothing.
+    let request_id = inner.answer(call, inner.handle.new_id().await).await;
     let wire_call = WireSignalCall {
         target: location,
         expected_workflow_name: wire::text(call, "run", &target.name).map_err(invalid)?,
@@ -537,7 +540,7 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
             Some(key) => DedupWire::ByKey { key },
             None => DedupWire::ByRequestId {},
         },
-        request_id: Uuid::nil(),
+        request_id,
     };
     match inner.dispatch_named(call, WireContextCall::Signal(wire_call)).await.map_err(invalid)? {
         ContextAnswer::Signalled(RecordedSignal::Accepted { answer, .. }) => {
@@ -858,7 +861,7 @@ async fn command_workflow_run<N: FromAnyRefusal>(
     let wire_call = CommandCall {
         target: target.workflow_location(&inner.specs, call).map_err(reason_of_invalid::<N>)?,
         action,
-        reason: wire::text(call, "reason", reason).map_err(reason_of_invalid::<N>)?,
+        reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     match inner.dispatch_named(call, WireContextCall::CommandWorkflowRun(wire_call)).await.map_err(reason_of_invalid::<N>)? {
         ContextAnswer::Commanded(RecordedWorkflowCommand::Answered(answer)) => Ok(answer),
@@ -957,6 +960,20 @@ pub(crate) async fn fail<N: FromAnyRefusal>(
     command_workflow_run::<N>(inner, call, target, action, reason).await.map(|answer| applied_of(call, answer))
 }
 
+/// The operator reason of a command: 1 to the maximum of the core (the same check as the commands of the app).
+fn operator_reason_text(call: CallName, reason: &str) -> Result<horsies_core::operations::wire::context::members::ReasonText, InvalidCall> {
+    wire::operator_reason(call, reason)?;
+    wire::text(call, "reason", reason)
+}
+
+/// The window of an end request: above 0, in whole microseconds.
+fn window_wire(call: CallName, window: Duration) -> Result<horsies_core::operations::wire::context::request_members::DurationMicros, InvalidCall> {
+    if window.is_zero() {
+        return Err(wire::invalid_call(call, InvalidCallCode::DurationOutOfRange, "window", "the window is above 0"));
+    }
+    wire::wire_span(call, "window", window)
+}
+
 /// `WorkflowContext::move_to_version`. A move to the version that the run holds (or has pending) answers the version
 /// that the caller named.
 pub(crate) async fn move_to_version<N: FromAnyRefusal>(
@@ -966,6 +983,9 @@ pub(crate) async fn move_to_version<N: FromAnyRefusal>(
     reason: &str,
 ) -> Result<VersionMoveRecorded, N> {
     let call = CallName::MoveWorkflowToVersion;
+    if version == 0 {
+        return Err(reason_of_invalid(wire::invalid_call(call, InvalidCallCode::CountOutOfRange, "version", "a version is 1 or more")));
+    }
     let wire_version = Small(crate::link::narrowed::<u16, i16>("version", version));
     let action = CommandActionWire::MoveToVersion { version: wire_version };
     match command_workflow_run::<N>(inner, call, target, action, reason).await? {
@@ -988,8 +1008,8 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
     let call = CallName::RequestWorkflowEnd;
     let wire_call = RequestEndCall {
         target: target.workflow_location(&inner.specs, call).map_err(reason_of_invalid::<N>)?,
-        window: wire::wire_span(call, "window", window).map_err(reason_of_invalid::<N>)?,
-        reason: wire::text(call, "reason", reason).map_err(reason_of_invalid::<N>)?,
+        window: window_wire(call, window).map_err(reason_of_invalid::<N>)?,
+        reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     match inner.dispatch_named(call, WireContextCall::RequestEnd(wire_call)).await.map_err(reason_of_invalid::<N>)? {
         ContextAnswer::EndRequested(RecordedEndRequest::Answered(answer)) => Ok(match answer {
@@ -1041,7 +1061,7 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
     let wire_call = CancelTaskCall {
         target: target.task_location(&inner.specs, call).map_err(reason_of_invalid::<N>)?,
         scope,
-        reason: wire::text(call, "reason", reason).map_err(reason_of_invalid::<N>)?,
+        reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     let subject = target.subject(call);
     match inner.dispatch_named(call, WireContextCall::CancelTaskRun(wire_call)).await.map_err(reason_of_invalid::<N>)? {
@@ -1227,6 +1247,19 @@ mod tests {
             RecordedRunRefusal::InputRefused { cause: "not json".to_owned() },
         );
         assert!(matches!(reason, RecordedNewRunReason::InvalidCall(ref invalid) if invalid.detail == "not json"));
+    }
+
+    #[test]
+    fn a_zero_window_and_an_empty_reason_are_refused_before_the_core_with_their_own_codes() {
+        let window = window_wire(CallName::RequestWorkflowEnd, Duration::ZERO).expect_err("a zero window");
+        assert_eq!(window.code, InvalidCallCode::DurationOutOfRange);
+        assert_eq!(window.field, "window");
+        assert!(window_wire(CallName::RequestWorkflowEnd, Duration::from_secs(60)).is_ok());
+        let reason = operator_reason_text(CallName::PauseWorkflowRun, "").expect_err("an empty reason");
+        assert_eq!(reason.field, "reason");
+        assert!(operator_reason_text(CallName::PauseWorkflowRun, "for the test").is_ok());
+        let as_reason: RecordedRequestEndReason = reason_of_invalid(window);
+        assert!(matches!(as_reason, RecordedRequestEndReason::InvalidCall(ref invalid) if invalid.code == RecordedRequestEndInvalid::DurationOutOfRange));
     }
 
     #[test]

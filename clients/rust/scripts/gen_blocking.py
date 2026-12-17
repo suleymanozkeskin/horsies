@@ -74,9 +74,18 @@ impl BlockingRuntime {
         }
     }
 
-    /// Runs `future` to its end on the calling thread. A body that runs inside a runtime thread is a defect of the
-    /// body: a blocking body runs on a thread seat.
+    /// Runs `future` to its end on the calling thread. A call from inside an async task (a thread that a runtime
+    /// drives) is a defect of the caller: it panics with a [`HorsiesDefect`] that names the call. A blocking body
+    /// runs on a thread seat, which no async task drives, so it is allowed.
     pub(crate) fn run<F: Future>(&self, future: F) -> F::Output {
+        if tokio::task::try_id().is_some() {
+            std::panic::panic_any(HorsiesDefect {
+                subject: "blocking call".to_owned(),
+                cause: "a blocking call ran inside an async task; call the async form of the call, or call it from a \
+                        thread that no async runtime drives"
+                    .to_owned(),
+            });
+        }
         self.runtime.block_on(future)
     }
 }

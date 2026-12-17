@@ -708,7 +708,7 @@ mod tests {
             ended_at: instant(),
             cancel_cause: None,
             deadline_cause: None,
-            failure: Some(EndFailure { code: "WORKER_CRASHED".to_owned(), message: FailureMessage::Given("gone".to_owned()) }),
+            failure: Some(EndFailure { code: "UNHANDLED_EXCEPTION".to_owned(), message: FailureMessage::Given("gone".to_owned()) }),
             stored_result: None,
         });
         let outcome = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(&kind, failed, &ErasedCodec)
