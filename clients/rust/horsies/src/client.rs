@@ -17,7 +17,7 @@ use crate::definitions::{
     Cap, DefinitionRef, Definitions, HorsiesError, Once, PublishedValue, Schedule, SignalCall, StartCall, TaskCall,
     Value,
 };
-use crate::run_ops::{RepeatOps, RunOps};
+use crate::run_ops::{IntoStepAddress, RepeatOps, RunOps};
 use crate::outcomes::{
     EncodedWorkflowRunRef, DeferredSendKeyed, DeferredSendBatchKeyed, DeferredStartKeyed, DeferredStartBatchKeyed,
     DeferredRerunKeyed, HeldCall,
@@ -762,7 +762,21 @@ pub enum CheckProblemCode {
 impl CheckProblemCode {
     /// The stable UPPER_SNAKE_CASE code text.
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        match crate::mirror::check_problem_code_to_core(self) {
+            Some(core) => core.as_text(),
+            // The five codes that only the client lists. The text is the member name in SCREAMING_SNAKE_CASE.
+            None => match self {
+                CheckProblemCode::PanicStrategyIsAbort => "PANIC_STRATEGY_IS_ABORT",
+                CheckProblemCode::BodySourceNotAvailable => "BODY_SOURCE_NOT_AVAILABLE",
+                CheckProblemCode::BodyScanBoundReached => "BODY_SCAN_BOUND_REACHED",
+                CheckProblemCode::GraphCheckInputDoesNotEncode => "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
+                CheckProblemCode::CancelGraceOnBlockingSharedTask => "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK",
+                other => crate::link::defect(
+                    "CheckProblemCode::text".to_owned(),
+                    format!("the core has no text for the check code {other:?}"),
+                ),
+            },
+        }
     }
 }
 
@@ -815,14 +829,20 @@ pub struct CheckPassed {
 
 impl std::fmt::Display for CheckPassed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        unimplemented!("API v10 design crate")
+        write!(f, "check passed: {} definition(s), {} graph builder(s) run", self.definitions, self.builders_run)?;
+        for finding in &self.findings {
+            write!(f, "\n  finding {} [{}]: {}", finding.code.text(), finding.subject, finding.detail)?;
+        }
+        // NOT BUILT: the list of the defaults that a definition uses. The registry keeps the resolved value of each
+        // setting and not whether the definition chose it, so a default cannot be told from a choice yet.
+        Ok(())
     }
 }
 
 /// The checks of `horsies check`, from code, with no worker and no database. A Rust registry is code, so this runs
 /// as a test of the app (`definitions_pass_the_check`).
 pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
-    unimplemented!("API v10 design crate")
+    crate::checks::check_definitions_only(definitions.registry())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1090,80 +1110,108 @@ pub struct PageRequest {
 }
 
 impl PageRequest {
+    /// The size that the page asks for.
+    pub(crate) fn size(&self) -> u32 {
+        self.size
+    }
+    /// The cursor that the page starts after; `None` for the first page.
+    pub(crate) fn after_cursor(&self) -> Option<&PageCursor> {
+        self.after.as_ref()
+    }
     pub fn first(size: u32) -> PageRequest {
-        unimplemented!("API v10 design crate")
+        PageRequest { size, after: None }
     }
     pub fn after(cursor: PageCursor, size: u32) -> PageRequest {
-        unimplemented!("API v10 design crate")
+        PageRequest { size, after: Some(cursor) }
     }
 }
 
 /// A filter of `ops().list_runs`: one named list, narrowed by its builders.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct RunFilter {
-    list: u8,
+    pub(crate) list: crate::registry::ListKind,
+    pub(crate) name: Option<String>,
+    pub(crate) definition: Option<(&'static str, Option<u16>)>,
+    pub(crate) task_state: Option<TaskRunStateCode>,
+    pub(crate) workflow_state: Option<WorkflowRunStateCode>,
+    pub(crate) end: Option<RunEndKind>,
+    pub(crate) reasons: Vec<QuarantineReason>,
+    pub(crate) before: Option<Timestamp>,
 }
 
 impl RunFilter {
+    fn of(list: crate::registry::ListKind) -> RunFilter {
+        RunFilter {
+            list,
+            name: None,
+            definition: None,
+            task_state: None,
+            workflow_state: None,
+            end: None,
+            reasons: Vec::new(),
+            before: None,
+        }
+    }
     /// Open and non-completed task runs. Takes `definition`, `name`, `task_state` (open states), `end` and `before`.
     pub fn task_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::TaskRuns)
     }
     /// Workflow runs. Takes `definition`, `name`, `workflow_state`, `end` and `before`.
     pub fn workflow_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::WorkflowRuns)
     }
     /// Quarantined workflow runs of every version. Takes `definition`, `name`, `reasons` and `before`.
     pub fn quarantined() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::Quarantined)
     }
     /// Non-completed task runs that are not steps.
     pub fn not_completed_task_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::NotCompletedTaskRuns)
     }
     /// Non-completed workflow runs.
     pub fn not_completed_workflow_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns)
     }
     /// Claimed and running task runs (a bounded scan of at most 10,000 open entries per page: see
     /// `RunPage::scan_limit_reached`).
     pub fn live_task_runs() -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::LiveTaskRuns)
     }
     pub fn children_of<W: WorkflowRef>(run: &W) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::ChildrenOf(run.id().clone()))
     }
     pub fn steps_of<W: WorkflowRef>(run: &W) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::StepsOf(run.id().clone()))
     }
     pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter::of(crate::registry::ListKind::RerunsOf(run.to_run_id()))
     }
     /// Only runs of this definition (a workflow: this version only).
     pub fn definition<R>(self, definition: DefinitionRef<R>) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { definition: Some((definition.name(), definition.version())), ..self }
     }
     /// Only runs of this registered task or workflow name (every version of a workflow).
     pub fn name(self, name: &str) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { name: Some(name.to_owned()), ..self }
     }
     pub fn task_state(self, state: TaskRunStateCode) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { task_state: Some(state), ..self }
     }
     pub fn workflow_state(self, state: WorkflowRunStateCode) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { workflow_state: Some(state), ..self }
     }
     pub fn end(self, end: RunEndKind) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { end: Some(end), ..self }
     }
     pub fn reasons(self, reasons: &[QuarantineReason]) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { reasons: reasons.to_vec(), ..self }
     }
     /// Only runs whose ordered time is before `at` (a stable cutoff for a page loop). The ordered time of a list: the
     /// id time of the run (task runs, workflow runs, live task runs, reruns), the end time (the not-completed lists),
     /// or the time the quarantine began (quarantined runs).
     pub fn before(self, at: Timestamp) -> RunFilter {
-        unimplemented!("API v10 design crate")
+        RunFilter { before: Some(at), ..self }
     }
 }
 
@@ -1177,7 +1225,7 @@ pub struct Schedules {
 impl Schedules {
     /// Creates a schedule that data owns. The schedule value is the same as a code schedule.
     pub async fn create(&self, schedule: Schedule, reason: &str) -> Result<ScheduleCreateAnswer, ScheduleCreateError> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_create(&self.shared, schedule, reason).await
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // v10 decision: `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
@@ -1186,27 +1234,27 @@ impl Schedules {
         schedule: Schedule,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_change(&self.shared, schedule, reason).await
     }
     pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<ScheduleRemoveReason>> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_remove(&self.shared, name, reason).await
     }
     /// Pauses the schedule: it fires no run until `resume`.
     pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_pause(&self.shared, name, reason).await
     }
     /// Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`: the
     /// newest `catch_up` of them fire once each, oldest first; the older ones are skipped and counted
     /// (`skipped_before` of the next fire).
     pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_resume(&self.shared, name, reason).await
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
     pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> Result<FireAnswer, FireError> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_fire(&self.shared, name, fire_time, reason).await
     }
     pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_state(&self.shared, name).await
     }
     /// The fire history of a schedule, bounded to `[from, to]` when given.
     pub async fn fires(
@@ -1216,7 +1264,7 @@ impl Schedules {
         to: Option<Timestamp>,
         page: PageRequest,
     ) -> Result<Page<Fire>, ScheduleFiresReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::schedule_fires(&self.shared, name, from, to, page).await
     }
 }
 
@@ -1228,13 +1276,13 @@ pub struct Queues {
 
 impl Queues {
     pub async fn state(&self, name: &str) -> Result<QueueState, QueueReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::commands::queue_state(&self.shared, name).await
     }
     pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::queue_pause(&self.shared, name, reason).await
     }
     pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::queue_resume(&self.shared, name, reason).await
     }
 }
 
@@ -1266,10 +1314,10 @@ impl Limits {
         max_open: u32,
         reason: &str,
     ) -> Result<MaxOpenChanged, CommandError<LimitCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::limit_set_max_open(&self.shared, name, max_open, reason).await
     }
     pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::commands::limit_state(&self.shared, name).await
     }
     /// The runs that hold or wait for places of `name`, by `key`, and by `role` (`None`: both roles). A key of the
     /// wrong kind for the limit gives `InvalidCall` (`RunLimitHasNoKeyField`, `RunLimitNotKeyedByCreatingRun`).
@@ -1280,7 +1328,7 @@ impl Limits {
         role: Option<LimitRole>,
         page: PageRequest,
     ) -> Result<RunPage, LimitRunsReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::commands::limit_list_runs(&self.shared, name, key, role, page).await
     }
 }
 
@@ -1294,33 +1342,39 @@ impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
     pub async fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> Result<RegisterAnswer, RegisterError> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::feed_register(&self.shared, name, start, max_lag).await
     }
     pub async fn unregister(&self, name: &str) -> Result<UnregisterAnswer, UnregisterError> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::feed_unregister(&self.shared, name).await
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
     /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
     /// as `after` and goes on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
     pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> Result<FeedReadAnswer, FeedReadError> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::feed_read(&self.shared, name, after, max_wait).await
     }
     pub async fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::feed_current_position(&self.shared).await
     }
 }
 
 /// A mountable web UI: live state and history, and the commands when `allow_commands` is true.
-#[derive(Debug)]
 pub struct WebUi {
     allow_commands: bool,
+    handler: horsies_core::web::WebHandler,
+}
+
+impl std::fmt::Debug for WebUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebUi").field("allow_commands", &self.allow_commands).finish()
+    }
 }
 
 impl WebUi {
     /// Handles one HTTP request (`method`, `path`) and answers `(status_code, body)`.
     pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::web_ui_handle(&self.handler, self.allow_commands, method, path).await
     }
 }
 
@@ -1332,15 +1386,15 @@ pub struct Ops {
 
 impl Ops {
     pub async fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, ListRunsReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::list_runs(&self.shared, filter, page).await
     }
     /// The health checks of the cluster and the live worker snapshots.
     pub async fn health(&self) -> Result<HealthReport, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::health(&self.shared).await
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
     pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, CommandError<DrainReason>> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::drain_worker(&self.shared, worker, reason).await
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
     pub async fn registered_workflow(
@@ -1348,28 +1402,28 @@ impl Ops {
         name: &str,
         version: Option<u16>,
     ) -> Result<RegisteredWorkflow, RegisteredWorkflowReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::registered_workflow(&self.shared, name, version).await
     }
     pub async fn database_time(&self) -> Result<Timestamp, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::database_time(&self.shared).await
     }
     /// The checks of `horsies check --live`: this build against the live database.
     pub async fn check_live(&self) -> Result<LiveCheckAnswer, OpsReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::check_live(&self.shared).await
     }
     /// Runs this build's durable-function code against the records of its open runs, with no side effect.
     /// `max_runs`: 1 to 1,000,000.
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::replay_test(&self.shared, max_runs).await
     }
     /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
     /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
     /// is a defect (a panic with `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        unimplemented!("API v10 design crate")
+        crate::surfaces::on_notice(&self.shared, handler)
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        unimplemented!("API v10 design crate")
+        WebUi { allow_commands, handler: crate::surfaces::web_ui_handler(&self.shared, allow_commands) }
     }
 }
 
@@ -1394,7 +1448,7 @@ pub struct Client {
 }
 
 /// What a client and its sub-surfaces share: the link to the core, the definitions and the host state.
-pub(crate) struct ClientShared {
+pub struct ClientShared {
     pub(crate) link: Link,
     pub(crate) registry: Arc<Registry>,
     pub(crate) specs: Arc<CallSpecs>,
@@ -1411,7 +1465,7 @@ impl std::fmt::Debug for ClientShared {
 }
 
 /// The state of the host that all clients made by `with_give_up_after` share.
-pub(crate) struct HostState {
+pub struct HostState {
     pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
     notice_handlers: std::sync::Mutex<horsies_core::host::EventHandlerSet>,
     pending_child: std::sync::Mutex<Option<crate::child::PendingChild>>,
@@ -1604,7 +1658,7 @@ impl Client {
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::workflow_run(&self.shared, id).await
     }
     /// The run that an idempotency key of `definition` names now.
     pub async fn run_for_key<R>(
@@ -1612,7 +1666,7 @@ impl Client {
         definition: DefinitionRef<R>,
         key: &str,
     ) -> Result<RunForKeyAnswer<R>, RunForKeyReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::run_for_key(&self.shared, definition, key).await
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
     pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
@@ -1652,7 +1706,7 @@ impl Client {
         run: &R,
         max_wait: Duration,
     ) -> Result<WaitAnswer<R::Output, R::StateCode>, WaitError<R::Error, R::EndReason>> {
-        unimplemented!("API v10 design crate")
+        R::wait(&self.shared, run, max_wait).await
     }
     /// Answers a workflow run's state at once, with its change token (for a later `wait_change_after`). A task run
     /// has no state wait: wait for its end, a published value or its output.
@@ -1661,7 +1715,7 @@ impl Client {
         run: &W,
         max_wait: Duration,
     ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::wait_change(&self.shared, run.id(), run.definition_name(), max_wait).await
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
     pub async fn wait_change_after<W: WorkflowRef>(
@@ -1670,7 +1724,7 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::wait_change_after(&self.shared, run.id(), run.definition_name(), after, max_wait).await
     }
     /// Answers the latest published value at once if one exists, else waits up to `max_wait` for the first one.
     pub async fn wait_published<R: RunRef, V: Value>(
@@ -1679,7 +1733,7 @@ impl Client {
         value: PublishedValue<V>,
         max_wait: Duration,
     ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitReason> {
-        unimplemented!("API v10 design crate")
+        R::wait_published(&self.shared, run, value, max_wait).await
     }
     /// Waits up to `max_wait` for the next published value after `after`.
     pub async fn wait_published_after<R: RunRef, V: Value>(
@@ -1689,7 +1743,7 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<PublishedWaitAnswer<V, R::StateCode>, PublishedWaitAfterReason> {
-        unimplemented!("API v10 design crate")
+        R::wait_published_after(&self.shared, run, value, after, max_wait).await
     }
     /// Waits up to `max_wait` for the reply to a signal whose reply type crosses the wire.
     pub async fn wait_reply<R: Value>(
@@ -1697,7 +1751,7 @@ impl Client {
         signaled: &Signaled<R>,
         max_wait: Duration,
     ) -> Result<ReplyWaitAnswer<R>, ReplyWaitReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::wait_reply(&self.shared, signaled, max_wait).await
     }
     /// Waits for live output chunks after `after` (`None`: chunk 1 of the newest attempt). Chunk numbers start again
     /// at 1 in every attempt; a position of an earlier attempt starts the newest attempt at chunk 1.
@@ -1707,14 +1761,14 @@ impl Client {
         after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputWaitAnswer, OutputWaitReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::wait_output(&self.shared, run.id(), run.task_name(), after, max_wait).await
     }
     /// Reads the state of a run. One failed fact: `Err(reason)`.
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        unimplemented!("API v10 design crate")
+        R::state(&self.shared, run).await
     }
     pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadReason> {
-        unimplemented!("API v10 design crate")
+        R::input(&self.shared, run).await
     }
     /// Reads the latest value that the run published under this name.
     pub async fn published<R: RunRef, V: Value>(
@@ -1722,14 +1776,14 @@ impl Client {
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
-        unimplemented!("API v10 design crate")
+        R::published(&self.shared, run, value).await
     }
     /// The attempts of a task run, in attempt order.
     pub async fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::attempts(&self.shared, run.id(), run.task_name()).await
     }
     pub async fn steps<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<StepFacts>, W::StepsReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::steps::<W::StepsReadReason>(&self.shared, run.id(), run.definition_name(), page).await
     }
     /// One step read with the definition that it ran.
     pub async fn step<W: WorkflowRef, R: RunRef>(
@@ -1738,11 +1792,11 @@ impl Client {
         step: impl Into<W::Step>,
         definition: DefinitionRef<R>,
     ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::step(&self.shared, run, step.into().into_address(), definition).await
     }
     /// The runs that the run end hooks started.
     pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::end_hooks(&self.shared, run.id(), run.definition_name()).await
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
     pub async fn step_end_hooks<W: WorkflowRef>(
@@ -1750,11 +1804,11 @@ impl Client {
         run: &W,
         step: impl Into<W::Step>,
     ) -> Result<EndHooksAnswer, W::StepEndHooksReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::step_end_hooks::<W::StepEndHooksReadReason>(&self.shared, run.id(), run.definition_name(), step.into().into_address()).await
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
     pub async fn history<W: WorkflowRef>(&self, run: &W, page: PageRequest) -> Result<Page<HistoryRow>, PageReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::history(&self.shared, run.id(), run.definition_name(), page).await
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
     /// ending lifts the quarantine and keeps the run's intended end.
@@ -1764,13 +1818,13 @@ impl Client {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<R::CancelReason>> {
-        unimplemented!("API v10 design crate")
+        R::cancel(&self.shared, run, how, reason).await
     }
     pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::pause_workflow(&self.shared, run.id(), run.definition_name(), reason).await
     }
     pub async fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::resume_workflow(&self.shared, run.id(), run.definition_name(), reason).await
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
     pub async fn unblock<W: WorkflowRef>(
@@ -1779,7 +1833,7 @@ impl Client {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<UnblockReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::unblock_workflow(&self.shared, run.id(), run.definition_name(), quarantine, reason).await
     }
     /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -1788,7 +1842,7 @@ impl Client {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::fail_workflow(&self.shared, run.id(), run.definition_name(), running_steps, reason).await
     }
     /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
     /// takes only a `DurableRunRef`, so a graph run here fails the build.
@@ -1798,7 +1852,7 @@ impl Client {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestAnswer, CommandError<RequestEndReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::request_end(&self.shared, run.id(), run.workflow_name(), window, reason).await
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
     pub async fn move_to_version<In, T, E>(
@@ -1807,7 +1861,7 @@ impl Client {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, CommandError<VersionMoveReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::move_to_version(&self.shared, run.id(), run.workflow_name(), version, reason).await
     }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a

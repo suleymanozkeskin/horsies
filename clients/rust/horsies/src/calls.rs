@@ -79,7 +79,7 @@ fn unexpected_split(call: &str, what: &str) -> ! {
 
 fn task_ref_of<In: Value, T: Value, E: HorsiesError>(name: &str, id: &RunId) -> TaskRunRef<In, T, E> {
     match id {
-        RunId::Task(id) => TaskRunRef::of_parts(id.clone(), name.to_owned()).with_codec(RefCodec::typed()),
+        RunId::Task(id) => TaskRunRef::of_parts(id.clone(), name.to_owned()),
         RunId::Workflow(id) => crate::link::defect(
             "send".to_owned(),
             format!("the core named the workflow run {id} as the run of a task call"),

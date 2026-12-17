@@ -14,7 +14,9 @@ use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
 use crate::outcomes::StepError;
 use crate::code_sets::*;
 use crate::reasons::*;
+use crate::run_ops::StoredError;
 use crate::sealed::Sealed;
+use serde::de::DeserializeOwned;
 
 /// An instant (UTC).
 pub type Timestamp = chrono::DateTime<chrono::Utc>;
@@ -152,6 +154,10 @@ impl ChangeToken {
 }
 
 impl PageCursor {
+    /// The cursor of the text that a list of the core gave.
+    pub(crate) fn of_text(text: String) -> PageCursor {
+        PageCursor { text }
+    }
     pub(crate) fn of_core(core: &PageCursorText) -> PageCursor {
         PageCursor::of_text_form(core.clone())
     }
@@ -190,14 +196,19 @@ pub struct EncodedValue {
     pub size_bytes: u64,
 }
 
+/// The wire form of an encoded value is its JSON text, as stored (the form of `serde_json`).
 impl serde::Serialize for EncodedValue {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        let raw = serde_json::value::RawValue::from_string(self.text.clone()).map_err(serde::ser::Error::custom)?;
+        raw.serialize(serializer)
     }
 }
 impl<'de> serde::Deserialize<'de> for EncodedValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let text = raw.get().to_owned();
+        let size_bytes = text.len() as u64;
+        Ok(EncodedValue { text, size_bytes })
     }
 }
 
@@ -208,14 +219,25 @@ pub struct EncodedError {
     pub data: EncodedValue,
 }
 
+/// The wire form of an encoded error: `{"code": .., "data": ..}`.
 impl serde::Serialize for EncodedError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("EncodedError", 2)?;
+        state.serialize_field("code", &self.code)?;
+        state.serialize_field("data", &self.data)?;
+        state.end()
     }
 }
 impl<'de> serde::Deserialize<'de> for EncodedError {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        #[derive(serde::Deserialize)]
+        struct Parts {
+            code: String,
+            data: EncodedValue,
+        }
+        let parts = Parts::deserialize(deserializer)?;
+        Ok(EncodedError { code: parts.code, data: parts.data })
     }
 }
 
@@ -223,9 +245,37 @@ impl<'de> serde::Deserialize<'de> for EncodedError {
 // Run refs
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// `CamelCase` as `SCREAMING_SNAKE_CASE`: the text of a code word.
+pub(crate) fn screaming(camel: &str) -> String {
+    let mut text = String::with_capacity(camel.len() + 4);
+    for (index, letter) in camel.chars().enumerate() {
+        if letter.is_ascii_uppercase() && index > 0 {
+            text.push('_');
+        }
+        text.push(letter.to_ascii_uppercase());
+    }
+    text
+}
+
 /// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`],
 /// [`DurableRunRef`] and [`GraphRunRef`] only.
-pub trait RunRef: Sealed + crate::run_ops::RunOps + Clone + fmt::Debug + Send + Sync {
+pub trait RunRef:
+    Sealed
+    + crate::run_ops::RunOps<
+        OpsIn = <Self as RunRef>::Input,
+        OpsOut = <Self as RunRef>::Output,
+        OpsFail = <Self as RunRef>::Error,
+        OpsEnd = <Self as RunRef>::EndReason,
+        OpsCode = <Self as RunRef>::StateCode,
+        OpsState = <Self as RunRef>::State,
+        OpsHow = <Self as RunRef>::CancelHow,
+        OpsCancel = <Self as RunRef>::CancelReason,
+        OpsStep = <Self as RunRef>::StepOutcome,
+    > + Clone
+    + fmt::Debug
+    + Send
+    + Sync
+{
     type Id: fmt::Display + fmt::Debug + Clone;
     type Input;
     type Output;
@@ -240,9 +290,9 @@ pub trait RunRef: Sealed + crate::run_ops::RunOps + Clone + fmt::Debug + Send + 
     type StateCode: Copy + fmt::Debug;
     type State;
     /// How a cancel treats running work: [`CancelScope`] for a task run, [`RunningSteps`] for a workflow run.
-    type CancelHow;
+    type CancelHow: Send;
     /// The reasons of a `cancel` of the client.
-    type CancelReason: Reason;
+    type CancelReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of a `cancel` of a task body's no-wait app.
     type NoWaitCancelReason: Reason;
     /// The reasons of a `cancel` of a durable body (recorded).
@@ -266,23 +316,22 @@ pub trait RunRef: Sealed + crate::run_ops::RunOps + Clone + fmt::Debug + Send + 
 /// state waits and the step reads take both.
 pub trait WorkflowRef: RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState> {
     /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
-    type StepsReadReason: Reason;
+    type StepsReadReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `step`: a step number of a durable function, a node of a graph.
-    type StepReadReason: Reason;
+    type StepReadReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `step_end_hooks`.
-    type StepEndHooksReadReason: Reason;
+    type StepEndHooksReadReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// How a step read names a step: a 1-based step number (a durable function, at most 2,147,483,647) or a node id
     /// (a graph).
     // v10 decision (lead 2026-12-16 (10)): a step read takes the address of its form, so a node id on a
     // durable-function run (v9: `NodeIdOnDurableFunctionRun`) does not compile.
-    type Step;
+    type Step: crate::run_ops::IntoStepAddress;
 }
 
 /// A task run of one task: its id and the types of its input, value and declared errors.
 pub struct TaskRunRef<In, T, E> {
     id: TaskRunId,
     task_name: String,
-    codec: RefCodec<In, T, E>,
     types: PhantomData<fn() -> (In, T, E)>,
 }
 
@@ -291,7 +340,6 @@ pub struct DurableRunRef<In, T, E> {
     id: WorkflowRunId,
     workflow_name: String,
     workflow_version: u16,
-    codec: RefCodec<In, T, E>,
     types: PhantomData<fn() -> (In, T, E)>,
 }
 
@@ -300,7 +348,6 @@ pub struct GraphRunRef<In, T> {
     id: WorkflowRunId,
     workflow_name: String,
     workflow_version: u16,
-    codec: RefCodec<In, T, NoError>,
     types: PhantomData<fn() -> (In, T)>,
 }
 
@@ -321,103 +368,6 @@ macro_rules! ref_common {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The readers of a ref
-// ---------------------------------------------------------------------------------------------------------------------
-
-/// How a ref reads the stored values of its run: the readers that were known where the ref was made (a typed `send`,
-/// `start` or `ref_of`), so that a call on a ref needs no bound on `In`, `T` and `E`.
-pub(crate) struct RefCodec<In, T, E> {
-    pub(crate) input: fn(&[u8]) -> Result<In, String>,
-    pub(crate) value: fn(&[u8]) -> Result<T, String>,
-    pub(crate) error: fn(&str) -> Result<E, String>,
-}
-
-impl<In, T, E> Clone for RefCodec<In, T, E> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<In, T, E> Copy for RefCodec<In, T, E> {}
-
-impl<In, T, E> fmt::Debug for RefCodec<In, T, E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RefCodec")
-    }
-}
-
-fn read_json<V: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
-    serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
-}
-
-fn read_json_str<V: serde::de::DeserializeOwned>(text: &str) -> Result<V, String> {
-    serde_json::from_str(text).map_err(|cause| cause.to_string())
-}
-
-fn unbound_bytes<V>(_: &[u8]) -> Result<V, String> {
-    Err("this ref was built from its wire form and has no readers for its types; make the ref with `ref_of` or `of_id`".to_owned())
-}
-
-fn unbound_text<V>(_: &str) -> Result<V, String> {
-    Err("this ref was built from its wire form and has no readers for its types; make the ref with `ref_of` or `of_id`".to_owned())
-}
-
-impl<In, T, E> RefCodec<In, T, E> {
-    /// A ref that was built with no knowledge of its types (its wire form): a read through it is a defect.
-    pub(crate) fn unbound() -> RefCodec<In, T, E> {
-        RefCodec { input: unbound_bytes::<In>, value: unbound_bytes::<T>, error: unbound_text::<E> }
-    }
-}
-
-impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: crate::definitions::HorsiesError>
-    RefCodec<In, T, E>
-{
-    /// The readers of the typed run.
-    pub(crate) fn typed() -> RefCodec<In, T, E> {
-        RefCodec { input: read_json::<In>, value: read_json::<T>, error: read_json_str::<E> }
-    }
-}
-
-impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static> RefCodec<In, T, E> {
-    /// Readers for a run ref rebuilt from an end hook input, where `E` is read through the error codec table.
-    pub(crate) fn for_hook() -> RefCodec<In, T, E> {
-        RefCodec { input: read_json::<In>, value: read_json::<T>, error: crate::error_codec::decode_any_error_str::<E> }
-    }
-}
-
-fn keep_encoded_value(bytes: &[u8]) -> Result<EncodedValue, String> {
-    Ok(EncodedValue { text: String::from_utf8_lossy(bytes).into_owned(), size_bytes: bytes.len() as u64 })
-}
-
-fn keep_encoded_error(text: &str) -> Result<EncodedError, String> {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(_) => Ok(EncodedError {
-            code: String::new(),
-            data: EncodedValue { text: text.to_owned(), size_bytes: text.len() as u64 },
-        }),
-        Err(cause) => Err(cause.to_string()),
-    }
-}
-
-fn graph_has_no_error(_: &str) -> Result<NoError, String> {
-    Err("a graph run declares no error".to_owned())
-}
-
-impl RefCodec<EncodedValue, EncodedValue, EncodedError> {
-    /// The readers of a ref that leaves its values encoded.
-    pub(crate) fn encoded() -> RefCodec<EncodedValue, EncodedValue, EncodedError> {
-        RefCodec { input: keep_encoded_value, value: keep_encoded_value, error: keep_encoded_error }
-    }
-}
-
-impl RefCodec<EncodedValue, EncodedValue, NoError> {
-    /// The readers of a graph ref that leaves its values encoded.
-    pub(crate) fn encoded_graph() -> RefCodec<EncodedValue, EncodedValue, NoError> {
-        RefCodec { input: keep_encoded_value, value: keep_encoded_value, error: graph_has_no_error }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // Clone and the wire form of the refs
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -432,7 +382,7 @@ struct RefWire {
 
 impl<In, T, E> Clone for TaskRunRef<In, T, E> {
     fn clone(&self) -> Self {
-        TaskRunRef { id: self.id.clone(), task_name: self.task_name.clone(), codec: self.codec, types: PhantomData }
+        TaskRunRef { id: self.id.clone(), task_name: self.task_name.clone(), types: PhantomData }
     }
 }
 
@@ -442,7 +392,6 @@ impl<In, T, E> Clone for DurableRunRef<In, T, E> {
             id: self.id.clone(),
             workflow_name: self.workflow_name.clone(),
             workflow_version: self.workflow_version,
-            codec: self.codec,
             types: PhantomData,
         }
     }
@@ -454,7 +403,6 @@ impl<In, T> Clone for GraphRunRef<In, T> {
             id: self.id.clone(),
             workflow_name: self.workflow_name.clone(),
             workflow_version: self.workflow_version,
-            codec: self.codec,
             types: PhantomData,
         }
     }
@@ -517,16 +465,7 @@ ref_common!(GraphRunRef<In, T>, WorkflowRunId);
 impl<In, T, E> TaskRunRef<In, T, E> {
     /// A ref of the task `task_name` for the run `id`.
     pub(crate) fn of_parts(id: TaskRunId, task_name: String) -> TaskRunRef<In, T, E> {
-        TaskRunRef { id, task_name, codec: RefCodec::unbound(), types: PhantomData }
-    }
-
-    /// The same ref, with the readers of its stored values.
-    pub(crate) fn with_codec(self, codec: RefCodec<In, T, E>) -> TaskRunRef<In, T, E> {
-        TaskRunRef { codec, ..self }
-    }
-
-    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
-        self.codec
+        TaskRunRef { id, task_name, types: PhantomData }
     }
 
     pub(crate) fn run_id(&self) -> RunId {
@@ -536,7 +475,7 @@ impl<In, T, E> TaskRunRef<In, T, E> {
     /// A ref of the same task, with the same readers, for the task run `id`. A workflow run id is a defect.
     pub(crate) fn with_run_id(&self, id: &RunId) -> TaskRunRef<In, T, E> {
         match id {
-            RunId::Task(id) => TaskRunRef { id: id.clone(), task_name: self.task_name.clone(), codec: self.codec, types: PhantomData },
+            RunId::Task(id) => TaskRunRef { id: id.clone(), task_name: self.task_name.clone(), types: PhantomData },
             RunId::Workflow(id) => crate::link::defect(
                 "run ref".to_owned(),
                 format!("the workflow run {id} was given to a ref of the task {}", self.task_name),
@@ -554,23 +493,14 @@ impl<In, T, E> TaskRunRef<In, T, E> {
 impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone: no definition check, values left encoded.
     pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
-        TaskRunRef::of_parts(id, String::new()).with_codec(RefCodec::encoded())
+        TaskRunRef::of_parts(id, String::new())
     }
 }
 
 impl<In, T, E> DurableRunRef<In, T, E> {
     /// A ref of the durable function `workflow_name` version `workflow_version` for the run `id`.
     pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> DurableRunRef<In, T, E> {
-        DurableRunRef { id, workflow_name, workflow_version, codec: RefCodec::unbound(), types: PhantomData }
-    }
-
-    /// The same ref, with the readers of its stored values.
-    pub(crate) fn with_codec(self, codec: RefCodec<In, T, E>) -> DurableRunRef<In, T, E> {
-        DurableRunRef { codec, ..self }
-    }
-
-    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
-        self.codec
+        DurableRunRef { id, workflow_name, workflow_version, types: PhantomData }
     }
 
     pub(crate) fn run_id(&self) -> RunId {
@@ -584,8 +514,7 @@ impl<In, T, E> DurableRunRef<In, T, E> {
                 id: id.clone(),
                 workflow_name: self.workflow_name.clone(),
                 workflow_version: self.workflow_version,
-                codec: self.codec,
-                types: PhantomData,
+                    types: PhantomData,
             },
             RunId::Task(id) => crate::link::defect(
                 "run ref".to_owned(),
@@ -607,16 +536,7 @@ impl<In, T, E> DurableRunRef<In, T, E> {
 impl<In, T> GraphRunRef<In, T> {
     /// A ref of the graph `workflow_name` version `workflow_version` for the run `id`.
     pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> GraphRunRef<In, T> {
-        GraphRunRef { id, workflow_name, workflow_version, codec: RefCodec::unbound(), types: PhantomData }
-    }
-
-    /// The same ref, with the readers of its stored values.
-    pub(crate) fn with_codec(self, codec: RefCodec<In, T, NoError>) -> GraphRunRef<In, T> {
-        GraphRunRef { codec, ..self }
-    }
-
-    pub(crate) fn codec(&self) -> RefCodec<In, T, NoError> {
-        self.codec
+        GraphRunRef { id, workflow_name, workflow_version, types: PhantomData }
     }
 
     pub(crate) fn run_id(&self) -> RunId {
@@ -630,8 +550,7 @@ impl<In, T> GraphRunRef<In, T> {
                 id: id.clone(),
                 workflow_name: self.workflow_name.clone(),
                 workflow_version: self.workflow_version,
-                codec: self.codec,
-                types: PhantomData,
+                    types: PhantomData,
             },
             RunId::Task(id) => crate::link::defect(
                 "run ref".to_owned(),
@@ -655,18 +574,18 @@ impl<In, T> GraphRunRef<In, T> {
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
     pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
-        DurableRunRef::of_parts(id, String::new(), 0).with_codec(RefCodec::encoded())
+        DurableRunRef::of_parts(id, String::new(), 0)
     }
 }
 
 impl GraphRunRef<EncodedValue, EncodedValue> {
     /// A ref from the id alone, for a graph run: no definition check, values left encoded.
     pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
-        GraphRunRef::of_parts(id, String::new(), 0).with_codec(RefCodec::encoded_graph())
+        GraphRunRef::of_parts(id, String::new(), 0)
     }
 }
 
-impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
+impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> RunRef for TaskRunRef<In, T, E> {
     type Id = TaskRunId;
     type Input = In;
     type Output = T;
@@ -691,7 +610,7 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     }
 }
 
-impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
+impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> RunRef for DurableRunRef<In, T, E> {
     type Id = WorkflowRunId;
     type Input = In;
     type Output = T;
@@ -716,7 +635,7 @@ impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
     }
 }
 
-impl<In, T> RunRef for GraphRunRef<In, T> {
+impl<In: DeserializeOwned, T: DeserializeOwned> RunRef for GraphRunRef<In, T> {
     type Id = WorkflowRunId;
     type Input = In;
     type Output = T;
@@ -741,13 +660,13 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
     }
 }
 
-impl<In, T, E> WorkflowRef for DurableRunRef<In, T, E> {
+impl<In: DeserializeOwned, T: DeserializeOwned, E: StoredError> WorkflowRef for DurableRunRef<In, T, E> {
     type StepsReadReason = PageReadReason;
     type StepReadReason = DurableStepReadReason;
     type StepEndHooksReadReason = DurableStepEndHooksReadReason;
     type Step = u32;
 }
-impl<In, T> WorkflowRef for GraphRunRef<In, T> {
+impl<In: DeserializeOwned, T: DeserializeOwned> WorkflowRef for GraphRunRef<In, T> {
     type StepsReadReason = GraphStepsReadReason;
     type StepReadReason = GraphStepReadReason;
     type StepEndHooksReadReason = GraphStepEndHooksReadReason;
@@ -776,14 +695,22 @@ pub enum RunEndKind {
     DeadlinePassed,
 }
 
+/// The wire form of a run end is its code text (`"COMPLETED"`, `"FAILED"`, `"CANCELLED"`, `"DEADLINE_PASSED"`).
 impl serde::Serialize for RunEndKind {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
+        serializer.serialize_str(&screaming(&format!("{self:?}")))
     }
 }
 impl<'de> serde::Deserialize<'de> for RunEndKind {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
+        let text = String::deserialize(deserializer)?;
+        match text.as_str() {
+            "COMPLETED" => Ok(RunEndKind::Completed),
+            "FAILED" => Ok(RunEndKind::Failed),
+            "CANCELLED" => Ok(RunEndKind::Cancelled),
+            "DEADLINE_PASSED" => Ok(RunEndKind::DeadlinePassed),
+            other => Err(serde::de::Error::custom(format!("`{other}` is not a run end kind"))),
+        }
     }
 }
 
@@ -947,7 +874,10 @@ pub enum TaskRunStatus {
 impl fmt::Display for TaskRunStatus {
     /// The text form: `OPEN <code>` or `ENDED <end>` (`OPEN RUNNING`, `ENDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        match self {
+            Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.code))),
+            Self::Ended(ended) => write!(f, "ENDED {}", screaming(&format!("{:?}", ended.end))),
+        }
     }
 }
 
@@ -1006,7 +936,23 @@ impl fmt::Display for WorkflowRunStatus {
     /// The text form: `OPEN <code>`, `PAUSED <reason>`, `<code> <quarantine reason>`, `QUARANTINED_WHILE_PAUSED
     /// <quarantine reason> <pause reason>` or `ENDED <end>` (`OPEN ACTIVE`, `QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        match self {
+            Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.code))),
+            Self::Paused(paused) => write!(f, "PAUSED {}", screaming(&format!("{:?}", paused.pause_reason))),
+            Self::Quarantined(quarantined) => write!(
+                f,
+                "{} {}",
+                screaming(&format!("{:?}", quarantined.code)),
+                screaming(&format!("{:?}", quarantined.quarantine.reason)),
+            ),
+            Self::QuarantinedWhilePaused(both) => write!(
+                f,
+                "QUARANTINED_WHILE_PAUSED {} {}",
+                screaming(&format!("{:?}", both.quarantine.reason)),
+                screaming(&format!("{:?}", both.pause_reason)),
+            ),
+            Self::Ended(ended) => write!(f, "ENDED {}", screaming(&format!("{:?}", ended.end))),
+        }
     }
 }
 
@@ -1181,7 +1127,15 @@ impl fmt::Display for AttemptFacts {
     /// The text form: `OPEN`, or `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`,
     /// `ENDED CANCELLED <cause>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        match self {
+            Self::Open(_) => f.write_str("OPEN"),
+            Self::Ended(ended) => match &ended.end {
+                AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
+                AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
+                AttemptEnd::EndedByHorsies { code, .. } => write!(f, "ENDED BY_HORSIES {}", code.text()),
+                AttemptEnd::Cancelled { cause, .. } => write!(f, "ENDED CANCELLED {}", cause.text()),
+            },
+        }
     }
 }
 
@@ -1304,7 +1258,17 @@ impl fmt::Display for StepFacts {
     /// The text form: `OPEN <state>`, `ENDED <state> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`, `ENDED SUCCEEDED
     /// COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        match self {
+            Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.state))),
+            Self::Ended(ended) => write!(
+                f,
+                "ENDED {} {}",
+                screaming(&format!("{:?}", ended.state)),
+                screaming(&format!("{:?}", ended.end)),
+            ),
+            Self::Skipped(_) => f.write_str("SKIPPED"),
+            Self::Released(_) => f.write_str("RELEASED"),
+        }
     }
 }
 
