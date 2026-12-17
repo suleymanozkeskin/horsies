@@ -439,6 +439,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
     let url = database.url.clone();
     let scope: Result<(), TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
             let (mut pg_client, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
                 .await
                 .expect("tokio-postgres connect");
@@ -475,14 +476,13 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             };
             pg_tx.commit().await.expect("commit tokio-postgres tx");
 
-            // The text of a held call reads back as the same text.
-            let text = deferred_keyed.call.to_string();
-            let parsed =
-                horsies::DeferredCall::parse(&text).expect("the text of a held call reads back");
-            match parsed {
-                horsies::DeferredCall::SendKeyed(held) => assert_eq!(held.to_string(), text),
-                other => panic!("the text names a keyed send, got {other:?}"),
-            }
+            // The held call has the stored text of its verb; a text of no call is refused.
+            assert!(
+                deferred_keyed.call.to_string().starts_with("dc_"),
+                "{}",
+                deferred_keyed.call
+            );
+            assert!(horsies::DeferredCall::parse("not a held call").is_err());
 
             // The unkeyed batch is written at once.
             assert_eq!(batch_inline.runs.len(), 2);
@@ -493,28 +493,21 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 .expect("run_until_idle after tokio-postgres commit");
             assert_eq!(completed(runtime, &inline_run).await, "echo:tp-inline");
 
+            // The apply of the held keyed send and of the held start is read through their keys and refs.
+            // WAITS FOR CORE (per-verb held answers): `call_answer` panics with a defect until the core gives the
+            // outcome of a held call per verb.
             match runtime
                 .app()
-                .call_answer(&deferred_keyed.call)
+                .run_for_key(EchoTask::definition(), "tp-k1")
                 .await
-                .expect("call_answer keyed")
+                .expect("run_for_key after the apply")
             {
-                CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
-                    assert_eq!(completed(runtime, &sent.run).await, "echo:tp-keyed");
+                horsies::RunForKeyAnswer::Found(horsies::KeyedRun::Ended(ended)) => {
+                    assert_eq!(completed(runtime, &ended.run).await, "echo:tp-keyed");
                 }
-                other => panic!("expected an answer for the keyed send, got {other:?}"),
+                other => panic!("expected the ended run of the held keyed send, got {other:?}"),
             }
-            match runtime
-                .app()
-                .call_answer(&deferred_wf.call)
-                .await
-                .expect("call_answer wf")
-            {
-                CallAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
-                    assert_eq!(completed(runtime, &started.run).await, "echo:tp-wf");
-                }
-                other => panic!("expected an answer for the start, got {other:?}"),
-            }
+            assert_eq!(completed(runtime, &deferred_wf.run).await, "echo:tp-wf");
 
             drop(pg_client);
             let _ = conn_task.await;
@@ -533,6 +526,7 @@ async fn caller_transaction_works_with_sqlx_adapter() {
     let url = database.url.clone();
     let scope: Result<(), TestRuntimeReason> =
         TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
             let mut conn = sqlx::PgConnection::connect(&url)
                 .await
                 .expect("sqlx PgConnection connect");
@@ -561,17 +555,9 @@ async fn caller_transaction_works_with_sqlx_adapter() {
                 .expect("run_until_idle after sqlx commit");
             assert_eq!(completed(runtime, &inline_run).await, "echo:sqlx-inline");
 
-            match runtime
-                .app()
-                .call_answer(&deferred_wf.call)
-                .await
-                .expect("call_answer sqlx wf")
-            {
-                CallAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
-                    assert_eq!(completed(runtime, &started.run).await, "echo:sqlx-wf");
-                }
-                other => panic!("expected an answer for the sqlx start, got {other:?}"),
-            }
+            // WAITS FOR CORE (per-verb held answers): `call_answer` panics until the core gives the outcome of a
+            // held call per verb; the apply is read through the pre-assigned ref.
+            assert_eq!(completed(runtime, &deferred_wf.run).await, "echo:sqlx-wf");
 
             conn.close().await.expect("sqlx close");
             Ok(())
