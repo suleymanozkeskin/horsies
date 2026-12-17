@@ -1264,7 +1264,7 @@ impl fmt::Display for StepFacts {
             Self::Ended(ended) => write!(
                 f,
                 "ENDED {} {}",
-                screaming(&format!("{:?}", ended.state)),
+                screaming(&format!("{:?}", step_state_of_end(ended.end))),
                 screaming(&format!("{:?}", ended.end)),
             ),
             Self::Skipped(_) => f.write_str("SKIPPED"),
@@ -1308,7 +1308,7 @@ impl StepFacts {
     pub fn state(&self) -> StepStateCode {
         match self {
             Self::Open(step) => step.state.into(),
-            Self::Ended(step) => step.state.into(),
+            Self::Ended(step) => step_state_of_end(step.end),
             Self::Skipped(_) => StepStateCode::Skipped,
             Self::Released(_) => StepStateCode::Released,
         }
@@ -1325,7 +1325,18 @@ impl StepFacts {
     }
 }
 
-/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made so far.
+/// The state of a step whose run ended with `end`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other
+/// end is `Failed`. The end is the only stored statement of how a step ended.
+fn step_state_of_end(end: RunEndKind) -> StepStateCode {
+    match end {
+        RunEndKind::Completed => StepStateCode::Succeeded,
+        RunEndKind::Cancelled => StepStateCode::Cancelled,
+        RunEndKind::Failed | RunEndKind::DeadlinePassed => StepStateCode::Failed,
+    }
+}
+
+/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, the
+/// statement that its kind has no run, or the statement that it has not made its run yet.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct StepOpen {
@@ -1333,7 +1344,7 @@ pub struct StepOpen {
     pub state: StepOpenCode,
     pub node: Option<String>,
     pub kind: StepKind,
-    pub run: Option<RunId>,
+    pub run: OpenStepRun,
     pub recorded_at: Timestamp,
 }
 
@@ -1345,25 +1356,41 @@ pub enum StepOpenCode {
     Started,
 }
 
-/// A step whose run ended, with its end. `run`: `None` for a step with no run of its own (for example a sleep).
+/// A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from it
+/// (`StepFacts::state()`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct StepEnded {
     pub number: u32,
-    pub state: StepEndedCode,
     pub node: Option<String>,
     pub kind: StepKind,
-    pub run: Option<RunId>,
+    pub run: StepRun,
     pub recorded_at: Timestamp,
     pub end: RunEndKind,
 }
 
-/// The state code of a step whose run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StepEndedCode {
-    Succeeded,
-    Failed,
-    Cancelled,
+/// The run of an ended step: the run that it made, or the statement that it has no run (a step kind that makes none,
+/// for example a sleep step, or a call that was refused and made none).
+#[derive(Debug, Clone)]
+pub enum StepRun {
+    StepHasRun(StepHasRun),
+    StepHasNoRun,
+}
+
+/// The run of an open step: the run that it made, the statement that its kind has no run, or the statement that the
+/// run is not made yet.
+#[derive(Debug, Clone)]
+pub enum OpenStepRun {
+    StepHasRun(StepHasRun),
+    StepHasNoRun,
+    StepRunNotMadeYet,
+}
+
+/// The run that a step made: its task run or child workflow run.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepHasRun {
+    pub run: RunId,
 }
 
 /// A step that never ran: it has no run and no end. Its state is `StepStateCode::Skipped` (the variant
@@ -1393,7 +1420,6 @@ pub struct StepReleased {
 
 code_into!(
     StepOpenCode => StepStateCode { Pending, Ready, Started };
-    StepEndedCode => StepStateCode { Succeeded, Failed, Cancelled };
 );
 
 /// One step read with its definition: its facts and its typed outcome (`None`: not ended).

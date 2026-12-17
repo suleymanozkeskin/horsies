@@ -475,11 +475,71 @@ fn step_kind_of(kind: WorkflowStepKind) -> StepKind {
     }
 }
 
-fn step_run_of(step: &PublicWorkflowStep) -> Option<RunId> {
+/// Whether a step of this kind can make a run of its own. Decided by the kind alone, never by an absent id.
+enum StepKindRun {
+    /// The kind makes a task run or a workflow run (a task, a child, a send, a start, a signal, a command on a run).
+    MayMakeRun,
+    /// The kind never has a run (a sleep, a wait, a join, a recorded value or read).
+    NeverHasRun,
+}
+
+fn step_kind_run(kind: StepKind) -> StepKindRun {
+    match kind {
+        StepKind::Task
+        | StepKind::InlineTask
+        | StepKind::DatabaseStep
+        | StepKind::Child
+        | StepKind::Send
+        | StepKind::Start
+        | StepKind::Signal
+        | StepKind::SignalOrStart
+        | StepKind::RecordedCommand => StepKindRun::MayMakeRun,
+        StepKind::Sleep
+        | StepKind::SignalWait
+        | StepKind::Join
+        | StepKind::PublishedValue
+        | StepKind::RecordedValue
+        | StepKind::WaitForFirst
+        | StepKind::WaitForAll
+        | StepKind::StopSteps
+        | StepKind::RecordedRead
+        | StepKind::Reply => StepKindRun::NeverHasRun,
+    }
+}
+
+fn step_run_id_of(step: &PublicWorkflowStep) -> Option<RunId> {
     if let Some(id) = step.task_run_id {
         return Some(RunId::Task(task_run_of(id)));
     }
     step.child_workflow_run_id.or(step.target_workflow_run_id).map(|id| RunId::Workflow(workflow_run_of(id)))
+}
+
+/// The run of an open step. A kind that never has a run says so; a kind that may make one has it, or has not made it
+/// yet.
+fn open_step_run_of(step: &PublicWorkflowStep, kind: StepKind) -> OpenStepRun {
+    match (step_kind_run(kind), step_run_id_of(step)) {
+        (StepKindRun::MayMakeRun, Some(run)) => OpenStepRun::StepHasRun(StepHasRun { run }),
+        (StepKindRun::MayMakeRun, None) => OpenStepRun::StepRunNotMadeYet,
+        (StepKindRun::NeverHasRun, None) => OpenStepRun::StepHasNoRun,
+        (StepKindRun::NeverHasRun, Some(run)) => step_kind_has_run_defect(step, kind, &run),
+    }
+}
+
+/// The run of an ended step. A step of a kind that may make a run and holds none ended without making one (a call that
+/// was refused).
+fn ended_step_run_of(step: &PublicWorkflowStep, kind: StepKind) -> StepRun {
+    match (step_kind_run(kind), step_run_id_of(step)) {
+        (StepKindRun::MayMakeRun, Some(run)) => StepRun::StepHasRun(StepHasRun { run }),
+        (StepKindRun::MayMakeRun, None) | (StepKindRun::NeverHasRun, None) => StepRun::StepHasNoRun,
+        (StepKindRun::NeverHasRun, Some(run)) => step_kind_has_run_defect(step, kind, &run),
+    }
+}
+
+fn step_kind_has_run_defect(step: &PublicWorkflowStep, kind: StepKind, run: &RunId) -> ! {
+    defect(
+        "steps".to_owned(),
+        format!("the step {} of the kind {kind:?} never has a run, and the core gave it the run {run:?}", step.step_seq),
+    )
 }
 
 /// The facts of a step as the closed union by state: open, ended, skipped, or released.
@@ -487,30 +547,33 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
     let number = narrowed::<_, u32>("steps", step.step_seq);
     let node = step.node_id.clone();
     let kind = step_kind_of(step.kind);
-    let run = step_run_of(step);
     let recorded_at = step.recorded_at;
-    let ended = |code: StepEndedCode| match step.end {
+    let ended = || match step.end {
         Some(end) => StepFacts::Ended(StepEnded {
             number,
-            state: code,
             node: node.clone(),
             kind,
-            run: run.clone(),
+            run: ended_step_run_of(step, kind),
             recorded_at,
             end: mirror::run_end_kind_of_core(end),
         }),
         None => defect("steps".to_owned(), format!("the step {number} is ended and has no end kind")),
     };
     let open = |code: StepOpenCode| {
-        StepFacts::Open(StepOpen { number, state: code, node: node.clone(), kind, run: run.clone(), recorded_at })
+        StepFacts::Open(StepOpen {
+            number,
+            state: code,
+            node: node.clone(),
+            kind,
+            run: open_step_run_of(step, kind),
+            recorded_at,
+        })
     };
     match step.state {
         WorkflowStepState::Pending => open(StepOpenCode::Pending),
         WorkflowStepState::Ready => open(StepOpenCode::Ready),
         WorkflowStepState::Started => open(StepOpenCode::Started),
-        WorkflowStepState::Succeeded => ended(StepEndedCode::Succeeded),
-        WorkflowStepState::Failed => ended(StepEndedCode::Failed),
-        WorkflowStepState::Cancelled => ended(StepEndedCode::Cancelled),
+        WorkflowStepState::Succeeded | WorkflowStepState::Failed | WorkflowStepState::Cancelled => ended(),
         WorkflowStepState::Skipped => StepFacts::Skipped(StepSkipped { number, node, kind, recorded_at }),
         WorkflowStepState::Released => match &step.outcome {
             Some(PublicStepOutcome::ChildStepReleased { child, released_at }) => StepFacts::Released(StepReleased {
