@@ -116,6 +116,7 @@ def test_v10_negative_cases_are_refused_by_the_real_client(tmp_path: pathlib.Pat
 
 
 _RETURNED_MAYBE_PROBE = """\
+# pyright: reportUnusedImport=false
 from datetime import timedelta
 
 import horsies
