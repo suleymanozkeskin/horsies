@@ -702,8 +702,8 @@ async fn a_run_with_more_drain_releases_than_the_bound_fails_the_attempts_read_c
     .execute(&fx.pool)
     .await
     .unwrap();
-    let past = read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None)
-        .await;
+    let past =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task.task_id, None, None, None).await;
     match past {
         Err(TaskReadError::Broker(cause)) => {
             let text = cause.to_string();

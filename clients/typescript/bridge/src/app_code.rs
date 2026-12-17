@@ -23,8 +23,7 @@ use horsies_core::host::{
     GraphTextBuilder, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
     OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, RunStopRequest, StoredValueOwner,
     StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistry,
-    UnhandledMaybeOutcome,
-    TextGraphBuilder, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    TextGraphBuilder, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -840,9 +839,12 @@ fn maybe_outcome_end(
     call: Option<String>,
     outcome: Option<String>,
 ) -> Result<BodyOutcomeEnd, String> {
-    UnhandledMaybeOutcome::new(call.as_deref().unwrap_or(""), outcome.as_deref().unwrap_or(""))
-        .map(BodyOutcomeEnd::MaybeNeverLookedAt)
-        .map_err(|refused| refused.to_string())
+    UnhandledMaybeOutcome::new(
+        call.as_deref().unwrap_or(""),
+        outcome.as_deref().unwrap_or(""),
+    )
+    .map(BodyOutcomeEnd::MaybeNeverLookedAt)
+    .map_err(|refused| refused.to_string())
 }
 
 fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
