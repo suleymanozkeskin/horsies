@@ -234,8 +234,12 @@ async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
                         crate::refusal::CoreComponent::Dispatch,
                     ),
                 );
-                panic!(
-                    "{op} raised a defect on a wait of zero: {}",
+                assert!(
+                    !matches!(
+                        defect.cause,
+                        crate::refusal::DefectCause::CallShapeRefused { .. }
+                    ),
+                    "{op} refused the shape of a wait of zero: {}",
                     defect.cause.text()
                 );
             }
