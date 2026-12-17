@@ -72,6 +72,9 @@ pub enum CheckProblemCode {
     RetryCodeNotDeclaredByTask,
     /// The check problem `RETRY_CODE_NAMED_TWICE`.
     RetryCodeNamedTwice,
+    /// The check problem `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`: a retry policy
+    /// names `UNHANDLED_MAYBE_OUTCOME`.
+    RetryOnUnhandledMaybeOutcome,
     /// The check problem `VALUE_OUT_OF_BOUND`.
     ValueOutOfBound,
     /// A duration is not a whole number of microseconds.

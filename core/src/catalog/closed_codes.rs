@@ -43,7 +43,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (27 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (28 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -81,6 +81,11 @@ pub enum BuiltInCode {
     /// A client ended a task attempt or a durable run because its code returned
     /// a failed outcome of one of its calls.
     FailedOutcomeReturned,
+    /// A client ended a task attempt or a durable run because its code never
+    /// looked at a Maybe outcome (a call whose effect is not known). A retry
+    /// never names it: the forgotten call may be unkeyed, and a repeat could
+    /// write twice.
+    UnhandledMaybeOutcome,
 }
 
 /// The 8 codes of an attempt that a process loss ended and that the attempt did
@@ -97,7 +102,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -125,6 +130,7 @@ impl BuiltInCode {
         Self::SignalWaitTimedOut,
         Self::UnhandledFailedOutcome,
         Self::FailedOutcomeReturned,
+        Self::UnhandledMaybeOutcome,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -158,6 +164,7 @@ impl BuiltInCode {
             Self::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
             Self::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
+            Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
         }
     }
 
@@ -198,6 +205,7 @@ impl BuiltInCode {
             "SIGNAL_WAIT_TIMED_OUT" => Some(Self::SignalWaitTimedOut),
             "UNHANDLED_FAILED_OUTCOME" => Some(Self::UnhandledFailedOutcome),
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
+            "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
             _ => None,
         }
     }
@@ -3069,7 +3077,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 27);
+        assert_eq!(BuiltInCode::ALL.len(), 28);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);

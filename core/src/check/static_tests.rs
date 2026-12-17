@@ -866,6 +866,15 @@ rule_case!(
 );
 
 rule_case!(
+    a_retry_policy_that_names_the_unhandled_maybe_outcome_is_retry_on_unhandled_maybe_outcome,
+    RetryOnUnhandledMaybeOutcome,
+    |f| {
+        let code = RetryCodeDeclaration::BuiltIn(BuiltInCode::UnhandledMaybeOutcome);
+        f.task_checks = vec![retry_check("t.a", &[], vec![code])];
+    }
+);
+
+rule_case!(
     a_retry_code_named_twice_is_retry_code_named_twice,
     RetryCodeNamedTwice,
     |f| {

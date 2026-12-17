@@ -188,7 +188,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 135] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 136] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_VALUE_USED_OUTSIDE_INPUT",
@@ -217,6 +217,7 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 135] = [
     "TYPE_CANNOT_CROSS_WIRE",
     "RETRY_CODE_NOT_DECLARED_BY_TASK",
     "RETRY_CODE_NAMED_TWICE",
+    "RETRY_ON_UNHANDLED_MAYBE_OUTCOME",
     "VALUE_OUT_OF_BOUND",
     "DURATION_NOT_WHOLE_MICROSECONDS",
     "NAME_INVALID",

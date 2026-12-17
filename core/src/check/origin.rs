@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 135 codes of the closed catalog"
+        reason = "one arm for each of the 136 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -54,6 +54,7 @@ impl CheckProblemCode {
             CheckProblemCode::ErrorCodeReserved => CheckOrigin::CoreStatic,
             CheckProblemCode::RetryCodeNotDeclaredByTask => CheckOrigin::CoreStatic,
             CheckProblemCode::RetryCodeNamedTwice => CheckOrigin::CoreStatic,
+            CheckProblemCode::RetryOnUnhandledMaybeOutcome => CheckOrigin::CoreStatic,
             CheckProblemCode::ValueOutOfBound => CheckOrigin::CoreStatic,
             CheckProblemCode::NameInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::DefinitionReferencedNotListed => CheckOrigin::CoreStatic,
