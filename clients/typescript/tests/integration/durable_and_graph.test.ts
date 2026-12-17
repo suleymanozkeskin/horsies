@@ -1877,7 +1877,7 @@ process.exit(0);
     });
   });
 
-  test("TestRuntime fault injection: crashAt, loseNextReply + repeat, loseWorker, withBody (task & db step), step(), runUntilIdle STEP_LIMIT_REACHED", async () => {
+  test("TestRuntime fault injection: crashAt, loseNextReply (repaired in the call), loseWorker, withBody (task & db step), step(), runUntilIdle STEP_LIMIT_REACHED", async () => {
     await withTempDatabase("test_runtime_faults", async (dbUrl) => {
       const workTask = defineTask({
         name: "fault_work_task",
@@ -1940,22 +1940,15 @@ process.exit(0);
       const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
 
       try {
-        // 1) loseNextReply("SEND") + app.repeat(lost)
+        // 1) loseNextReply("SEND"): the reply is lost once, the in-call repair
+        // repeats the call and the app sees the success.
         rt.loseNextReply("SEND");
-        const lostRes = await rt.app.send(workTask, { n: 7 });
-        assert.equal(lostRes.kind, "OUTCOME_UNKNOWN");
-
-        if (lostRes.kind === "OUTCOME_UNKNOWN") {
-          const repaired = assertOk(await rt.app.repeat(lostRes));
-          assert.equal(repaired.firstCallCommitted, true);
-          await runIdle(rt);
-
-          const out = assertOk(
-            await rt.app.wait(repaired.answer.run, { maxWait: Duration.seconds(5) }),
-          );
-
-          assert.deepEqual(out, { result: 7, source: "original" });
-        }
+        const repairedSend = assertOk(await rt.app.send(workTask, { n: 7 }));
+        await runIdle(rt);
+        const out = assertOk(
+          await rt.app.wait(repairedSend.run, { maxWait: Duration.seconds(5) }),
+        );
+        assert.deepEqual(out, { result: 7, source: "original" });
 
         // 2) crashAt("AFTER_CLAIM_COMMIT") — engine recovers and completes task
         rt.crashAt("AFTER_CLAIM_COMMIT");
