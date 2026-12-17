@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[cfg(any(feature = "tokio-postgres", feature = "sqlx"))]
-use horsies::{CallAnswer, Once};
+use horsies::Once;
 use horsies::{
     Config, Database, Definitions, DurableFunction, DurableFunctionSpec, EndHooksAnswer, Execution,
     FeedStart, HorsiesDefect, HorsiesError, NoError, OutputWaitAnswer, PageRequest,
