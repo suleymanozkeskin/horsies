@@ -1117,10 +1117,15 @@ export interface StartWorkflowReqItemDeadlineAfterDue {
   readonly after: number;
 }
 
+export interface StartWorkflowReqItemDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type StartWorkflowReqItemDeadline =
   | StartWorkflowReqItemDeadlineOfVersion
   | StartWorkflowReqItemDeadlineAt
-  | StartWorkflowReqItemDeadlineAfterDue;
+  | StartWorkflowReqItemDeadlineAfterDue
+  | StartWorkflowReqItemDeadlineNoDeadline;
 
 export interface StartWorkflowReqItemKeyKeepWindow {
   readonly kind: "window";
@@ -1325,10 +1330,15 @@ export interface StartWorkflowBatchReqItemsItemDeadlineAfterDue {
   readonly after: number;
 }
 
+export interface StartWorkflowBatchReqItemsItemDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type StartWorkflowBatchReqItemsItemDeadline =
   | StartWorkflowBatchReqItemsItemDeadlineOfVersion
   | StartWorkflowBatchReqItemsItemDeadlineAt
-  | StartWorkflowBatchReqItemsItemDeadlineAfterDue;
+  | StartWorkflowBatchReqItemsItemDeadlineAfterDue
+  | StartWorkflowBatchReqItemsItemDeadlineNoDeadline;
 
 export interface StartWorkflowBatchReqItemsItemKeyKeepWindow {
   readonly kind: "window";
@@ -1735,10 +1745,15 @@ export interface SignalOrStartWorkflowReqItemDeadlineAfterDue {
   readonly after: number;
 }
 
+export interface SignalOrStartWorkflowReqItemDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type SignalOrStartWorkflowReqItemDeadline =
   | SignalOrStartWorkflowReqItemDeadlineOfVersion
   | SignalOrStartWorkflowReqItemDeadlineAt
-  | SignalOrStartWorkflowReqItemDeadlineAfterDue;
+  | SignalOrStartWorkflowReqItemDeadlineAfterDue
+  | SignalOrStartWorkflowReqItemDeadlineNoDeadline;
 
 export interface SignalOrStartWorkflowReqItemKeyKeepWindow {
   readonly kind: "window";
@@ -3715,10 +3730,15 @@ export interface StartWorkflowInCallerReqCallItemDeadlineAfterDue {
   readonly after: number;
 }
 
+export interface StartWorkflowInCallerReqCallItemDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type StartWorkflowInCallerReqCallItemDeadline =
   | StartWorkflowInCallerReqCallItemDeadlineOfVersion
   | StartWorkflowInCallerReqCallItemDeadlineAt
-  | StartWorkflowInCallerReqCallItemDeadlineAfterDue;
+  | StartWorkflowInCallerReqCallItemDeadlineAfterDue
+  | StartWorkflowInCallerReqCallItemDeadlineNoDeadline;
 
 export interface StartWorkflowInCallerReqCallItemKeyKeepWindow {
   readonly kind: "window";
@@ -4033,10 +4053,15 @@ export interface StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue {
   readonly after: number;
 }
 
+export interface StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type StartWorkflowBatchInCallerReqCallItemsItemDeadline =
   | StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion
   | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt
-  | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue;
+  | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue
+  | StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline;
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow {
   readonly kind: "window";
@@ -4916,10 +4941,15 @@ export interface SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue {
   readonly after: number;
 }
 
+export interface SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type SignalOrStartWorkflowInCallerReqCallItemDeadline =
   | SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion
   | SignalOrStartWorkflowInCallerReqCallItemDeadlineAt
-  | SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue;
+  | SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue
+  | SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline;
 
 export interface SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow {
   readonly kind: "window";
@@ -8913,6 +8943,8 @@ export interface ListLimitRunsAnsRunsItemSummaryQuarantine {
 
 export interface ListLimitRunsAnsRunsItemSummary {
   readonly run: ListLimitRunsAnsRunsItemSummaryRun;
+  readonly form: "TASK" | "DURABLE_FUNCTION" | "GRAPH";
+  readonly pauseReason: "OPERATOR" | "RUN" | "PARENT" | null;
   readonly retentionClassId: number;
   readonly name: string;
   readonly workflowVersion: number | null;
@@ -9236,6 +9268,8 @@ export interface ListRunsAnsItemsItemQuarantine {
 
 export interface ListRunsAnsItemsItem {
   readonly run: ListRunsAnsItemsItemRun;
+  readonly form: "TASK" | "DURABLE_FUNCTION" | "GRAPH";
+  readonly pauseReason: "OPERATOR" | "RUN" | "PARENT" | null;
   readonly retentionClassId: number;
   readonly name: string;
   readonly workflowVersion: number | null;
@@ -11797,6 +11831,10 @@ function encStartWorkflowReqItemDeadlineAfterDue(val: StartWorkflowReqItemDeadli
   return obj;
 }
 
+function encStartWorkflowReqItemDeadlineNoDeadline(_val: StartWorkflowReqItemDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encStartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -11805,6 +11843,8 @@ function encStartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc:
       return { kind: "at", ...encStartWorkflowReqItemDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encStartWorkflowReqItemDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encStartWorkflowReqItemDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -12304,6 +12344,10 @@ function encStartWorkflowBatchReqItemsItemDeadlineAfterDue(val: StartWorkflowBat
   return obj;
 }
 
+function encStartWorkflowBatchReqItemsItemDeadlineNoDeadline(_val: StartWorkflowBatchReqItemsItemDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encStartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqItemsItemDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -12312,6 +12356,8 @@ function encStartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqIte
       return { kind: "at", ...encStartWorkflowBatchReqItemsItemDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encStartWorkflowBatchReqItemsItemDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encStartWorkflowBatchReqItemsItemDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -13462,6 +13508,10 @@ function encSignalOrStartWorkflowReqItemDeadlineAfterDue(val: SignalOrStartWorkf
   return obj;
 }
 
+function encSignalOrStartWorkflowReqItemDeadlineNoDeadline(_val: SignalOrStartWorkflowReqItemDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encSignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqItemDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -13470,6 +13520,8 @@ function encSignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqIt
       return { kind: "at", ...encSignalOrStartWorkflowReqItemDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encSignalOrStartWorkflowReqItemDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encSignalOrStartWorkflowReqItemDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -19095,6 +19147,10 @@ function encStartWorkflowInCallerReqCallItemDeadlineAfterDue(val: StartWorkflowI
   return obj;
 }
 
+function encStartWorkflowInCallerReqCallItemDeadlineNoDeadline(_val: StartWorkflowInCallerReqCallItemDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encStartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -19103,6 +19159,8 @@ function encStartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerR
       return { kind: "at", ...encStartWorkflowInCallerReqCallItemDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encStartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encStartWorkflowInCallerReqCallItemDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -19821,6 +19879,10 @@ function encStartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val: Star
   return obj;
 }
 
+function encStartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline(_val: StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encStartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflowBatchInCallerReqCallItemsItemDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -19829,6 +19891,8 @@ function encStartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflo
       return { kind: "at", ...encStartWorkflowBatchInCallerReqCallItemsItemDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encStartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encStartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -22041,6 +22105,10 @@ function encSignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val: Signal
   return obj;
 }
 
+function encSignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline(_val: SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encSignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -22049,6 +22117,8 @@ function encSignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartW
       return { kind: "at", ...encSignalOrStartWorkflowInCallerReqCallItemDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encSignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encSignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -35395,6 +35465,15 @@ function decListLimitRunsAnsRunsItemSummary(raw: WireJson | undefined, dec: Wire
   const rawRun = obj["run"];
   const fRun = decListLimitRunsAnsRunsItemSummaryRun(rawRun, dec);
 
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member ListLimitRunsAnsRunsItemSummary.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = dec.expectChoice(rawForm, ["TASK", "DURABLE_FUNCTION", "GRAPH"] as const, "ListLimitRunsAnsRunsItemSummary.form");
+  const rawPauseReason = obj["pause_reason"];
+  const fPauseReason = rawPauseReason === undefined || rawPauseReason === null ? null : dec.expectChoice(rawPauseReason, ["OPERATOR", "RUN", "PARENT"] as const, "ListLimitRunsAnsRunsItemSummary.pause_reason");
+
   if (!Object.hasOwn(obj, "retention_class_id")) {
     throw new WireDecodeError("missing member ListLimitRunsAnsRunsItemSummary.retention_class_id");
   }
@@ -35431,6 +35510,8 @@ function decListLimitRunsAnsRunsItemSummary(raw: WireJson | undefined, dec: Wire
 
   return {
     run: fRun,
+    form: fForm,
+    pauseReason: fPauseReason,
     retentionClassId: fRetentionClassId,
     name: fName,
     workflowVersion: fWorkflowVersion,
@@ -36163,6 +36244,15 @@ function decListRunsAnsItemsItem(raw: WireJson | undefined, dec: WireDecoder): L
   const rawRun = obj["run"];
   const fRun = decListRunsAnsItemsItemRun(rawRun, dec);
 
+  if (!Object.hasOwn(obj, "form")) {
+    throw new WireDecodeError("missing member ListRunsAnsItemsItem.form");
+  }
+
+  const rawForm = obj["form"];
+  const fForm = dec.expectChoice(rawForm, ["TASK", "DURABLE_FUNCTION", "GRAPH"] as const, "ListRunsAnsItemsItem.form");
+  const rawPauseReason = obj["pause_reason"];
+  const fPauseReason = rawPauseReason === undefined || rawPauseReason === null ? null : dec.expectChoice(rawPauseReason, ["OPERATOR", "RUN", "PARENT"] as const, "ListRunsAnsItemsItem.pause_reason");
+
   if (!Object.hasOwn(obj, "retention_class_id")) {
     throw new WireDecodeError("missing member ListRunsAnsItemsItem.retention_class_id");
   }
@@ -36199,6 +36289,8 @@ function decListRunsAnsItemsItem(raw: WireJson | undefined, dec: WireDecoder): L
 
   return {
     run: fRun,
+    form: fForm,
+    pauseReason: fPauseReason,
     retentionClassId: fRetentionClassId,
     name: fName,
     workflowVersion: fWorkflowVersion,

@@ -32,7 +32,7 @@ __all__ = [
     'decode_test_lose_worker_answer',
 ]
 
-TEST_RUNTIME_OPERATIONS: Final[tuple[str, ...]] = ('clock_advance', 'clock_now', 'crash_at', 'lose_next_reply', 'step', 'run_until_idle', 'lose_worker',)
+TEST_RUNTIME_OPERATIONS: Final[tuple[str, ...]] = ('clock_advance', 'clock_now', 'crash_at', 'lose_next_reply', 'lose_reply_until_give_up', 'step', 'run_until_idle', 'lose_worker',)
 
 
 def encode_test_clock_advance(by: timedelta) -> tuple[bytes, bytes]:

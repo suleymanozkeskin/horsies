@@ -9,6 +9,7 @@ export const TEST_RUNTIME_OPERATIONS = [
   "clock_now",
   "crash_at",
   "lose_next_reply",
+  "lose_reply_until_give_up",
   "step",
   "run_until_idle",
   "lose_worker",

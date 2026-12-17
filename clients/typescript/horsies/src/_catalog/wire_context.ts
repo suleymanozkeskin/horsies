@@ -609,10 +609,15 @@ export interface CtxRunChildReqDeadlineAfterDue {
   readonly duration: number;
 }
 
+export interface CtxRunChildReqDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type CtxRunChildReqDeadline =
   | CtxRunChildReqDeadlineOfVersion
   | CtxRunChildReqDeadlineAt
-  | CtxRunChildReqDeadlineAfterDue;
+  | CtxRunChildReqDeadlineAfterDue
+  | CtxRunChildReqDeadlineNoDeadline;
 
 export interface CtxRunChildReq {
   readonly workflowName: string;
@@ -701,10 +706,15 @@ export interface CtxStartChildReqDeadlineAfterDue {
   readonly duration: number;
 }
 
+export interface CtxStartChildReqDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type CtxStartChildReqDeadline =
   | CtxStartChildReqDeadlineOfVersion
   | CtxStartChildReqDeadlineAt
-  | CtxStartChildReqDeadlineAfterDue;
+  | CtxStartChildReqDeadlineAfterDue
+  | CtxStartChildReqDeadlineNoDeadline;
 
 export interface CtxStartChildReq {
   readonly workflowName: string;
@@ -1139,10 +1149,15 @@ export interface CtxStartReqDeadlineAfterDue {
   readonly duration: number;
 }
 
+export interface CtxStartReqDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type CtxStartReqDeadline =
   | CtxStartReqDeadlineOfVersion
   | CtxStartReqDeadlineAt
-  | CtxStartReqDeadlineAfterDue;
+  | CtxStartReqDeadlineAfterDue
+  | CtxStartReqDeadlineNoDeadline;
 
 export interface CtxStartReqOnceKeepForever {
   readonly kind: "forever";
@@ -1533,10 +1548,15 @@ export interface CtxSignalOrStartReqStartDeadlineAfterDue {
   readonly duration: number;
 }
 
+export interface CtxSignalOrStartReqStartDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
 export type CtxSignalOrStartReqStartDeadline =
   | CtxSignalOrStartReqStartDeadlineOfVersion
   | CtxSignalOrStartReqStartDeadlineAt
-  | CtxSignalOrStartReqStartDeadlineAfterDue;
+  | CtxSignalOrStartReqStartDeadlineAfterDue
+  | CtxSignalOrStartReqStartDeadlineNoDeadline;
 
 export interface CtxSignalOrStartReqStartOnceKeepForever {
   readonly kind: "forever";
@@ -4769,7 +4789,7 @@ export interface CtxUnansweredReplyFailed {
 export interface CtxUnansweredReplyDefect {
   readonly reply: "defect";
   readonly subject: string;
-  readonly causeCode: "APP_CALL_INSIDE_WORKER_CHILD_PROCESS" | "BLOCKING_CLIENT_ON_EVENT_LOOP" | "CLIENT_CALL_INSIDE_HOST_CALLBACK" | "CLIENT_USED_AFTER_CLOSE" | "CLIENT_CLOSED_DURING_CALL" | "UNRECOGNIZED_SQL_STATE" | "STORED_VALUE_CORRUPT" | "CONTRACT_BROKEN" | "REFUSAL_OUTSIDE_CALL_CONTRACT" | "CALL_SHAPE_REFUSED" | "PROCESS_FORKED_AFTER_RUNTIME_START" | "PROCESS_RUNTIME_START_REFUSED" | "LOST_REPLY_NOT_ARMABLE" | "NOTICE_HANDLER_WITHOUT_WORKER" | "NOTICE_HANDLER_AFTER_SERVE_STARTED" | "NOTICE_HANDLER_LIMIT_REACHED" | "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS" | "SUSPEND_TOKEN_WITHOUT_SUSPEND" | "ATTEMPT_PUBLISH_IN_INLINE_STEP" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "DECLARED_ERROR_NOT_IN_UNION" | "HOST_CALLBACK_TIMED_OUT" | "TEST_RUNTIME_RECOVERY_FAILED" | "CORE_PANICKED";
+  readonly causeCode: "APP_CALL_INSIDE_WORKER_CHILD_PROCESS" | "BLOCKING_CLIENT_ON_EVENT_LOOP" | "CLIENT_CALL_INSIDE_HOST_CALLBACK" | "CLIENT_USED_AFTER_CLOSE" | "CLIENT_CLOSED_DURING_CALL" | "UNRECOGNIZED_SQL_STATE" | "STORED_VALUE_CORRUPT" | "CONTRACT_BROKEN" | "REFUSAL_OUTSIDE_CALL_CONTRACT" | "CALL_SHAPE_REFUSED" | "PROCESS_FORKED_AFTER_RUNTIME_START" | "PROCESS_RUNTIME_START_REFUSED" | "LOST_REPLY_NOT_ARMABLE" | "NOTICE_HANDLER_WITHOUT_WORKER" | "NOTICE_HANDLER_AFTER_SERVE_STARTED" | "NOTICE_HANDLER_LIMIT_REACHED" | "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS" | "SUSPEND_TOKEN_WITHOUT_SUSPEND" | "ATTEMPT_PUBLISH_IN_INLINE_STEP" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "DECLARED_ERROR_NOT_IN_UNION" | "HOST_CALLBACK_TIMED_OUT" | "TEST_RUNTIME_RECOVERY_FAILED" | "CORE_PANICKED" | "CALLER_TRANSACTION_NOT_ABORTED";
   readonly cause: string;
 }
 
@@ -6182,6 +6202,10 @@ function encCtxRunChildReqDeadlineAfterDue(val: CtxRunChildReqDeadlineAfterDue, 
   return obj;
 }
 
+function encCtxRunChildReqDeadlineNoDeadline(_val: CtxRunChildReqDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -6190,6 +6214,8 @@ function encCtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder
       return { kind: "at", ...encCtxRunChildReqDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encCtxRunChildReqDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encCtxRunChildReqDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -6392,6 +6418,10 @@ function encCtxStartChildReqDeadlineAfterDue(val: CtxStartChildReqDeadlineAfterD
   return obj;
 }
 
+function encCtxStartChildReqDeadlineNoDeadline(_val: CtxStartChildReqDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -6400,6 +6430,8 @@ function encCtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEnc
       return { kind: "at", ...encCtxStartChildReqDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encCtxStartChildReqDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encCtxStartChildReqDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -7500,6 +7532,10 @@ function encCtxStartReqDeadlineAfterDue(val: CtxStartReqDeadlineAfterDue, enc: W
   return obj;
 }
 
+function encCtxStartReqDeadlineNoDeadline(_val: CtxStartReqDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -7508,6 +7544,8 @@ function encCtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder): Rec
       return { kind: "at", ...encCtxStartReqDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encCtxStartReqDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encCtxStartReqDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -8563,6 +8601,10 @@ function encCtxSignalOrStartReqStartDeadlineAfterDue(val: CtxSignalOrStartReqSta
   return obj;
 }
 
+function encCtxSignalOrStartReqStartDeadlineNoDeadline(_val: CtxSignalOrStartReqStartDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
 function encCtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadline, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "of_version":
@@ -8571,6 +8613,8 @@ function encCtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadli
       return { kind: "at", ...encCtxSignalOrStartReqStartDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encCtxSignalOrStartReqStartDeadlineAfterDue(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encCtxSignalOrStartReqStartDeadlineNoDeadline(val, enc) };
   }
 }
 
@@ -18531,7 +18575,7 @@ function decCtxUnansweredReplyDefect(raw: WireJson | undefined, dec: WireDecoder
   }
 
   const rawCauseCode = obj["cause_code"];
-  const fCauseCode = dec.expectChoice(rawCauseCode, ["APP_CALL_INSIDE_WORKER_CHILD_PROCESS", "BLOCKING_CLIENT_ON_EVENT_LOOP", "CLIENT_CALL_INSIDE_HOST_CALLBACK", "CLIENT_USED_AFTER_CLOSE", "CLIENT_CLOSED_DURING_CALL", "UNRECOGNIZED_SQL_STATE", "STORED_VALUE_CORRUPT", "CONTRACT_BROKEN", "REFUSAL_OUTSIDE_CALL_CONTRACT", "CALL_SHAPE_REFUSED", "PROCESS_FORKED_AFTER_RUNTIME_START", "PROCESS_RUNTIME_START_REFUSED", "LOST_REPLY_NOT_ARMABLE", "NOTICE_HANDLER_WITHOUT_WORKER", "NOTICE_HANDLER_AFTER_SERVE_STARTED", "NOTICE_HANDLER_LIMIT_REACHED", "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS", "SUSPEND_TOKEN_WITHOUT_SUSPEND", "ATTEMPT_PUBLISH_IN_INLINE_STEP", "NODE_VALUE_USED_OUTSIDE_INPUT", "DECLARED_ERROR_NOT_IN_UNION", "HOST_CALLBACK_TIMED_OUT", "TEST_RUNTIME_RECOVERY_FAILED", "CORE_PANICKED"] as const, "CtxUnansweredReplyDefect.cause_code");
+  const fCauseCode = dec.expectChoice(rawCauseCode, ["APP_CALL_INSIDE_WORKER_CHILD_PROCESS", "BLOCKING_CLIENT_ON_EVENT_LOOP", "CLIENT_CALL_INSIDE_HOST_CALLBACK", "CLIENT_USED_AFTER_CLOSE", "CLIENT_CLOSED_DURING_CALL", "UNRECOGNIZED_SQL_STATE", "STORED_VALUE_CORRUPT", "CONTRACT_BROKEN", "REFUSAL_OUTSIDE_CALL_CONTRACT", "CALL_SHAPE_REFUSED", "PROCESS_FORKED_AFTER_RUNTIME_START", "PROCESS_RUNTIME_START_REFUSED", "LOST_REPLY_NOT_ARMABLE", "NOTICE_HANDLER_WITHOUT_WORKER", "NOTICE_HANDLER_AFTER_SERVE_STARTED", "NOTICE_HANDLER_LIMIT_REACHED", "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS", "SUSPEND_TOKEN_WITHOUT_SUSPEND", "ATTEMPT_PUBLISH_IN_INLINE_STEP", "NODE_VALUE_USED_OUTSIDE_INPUT", "DECLARED_ERROR_NOT_IN_UNION", "HOST_CALLBACK_TIMED_OUT", "TEST_RUNTIME_RECOVERY_FAILED", "CORE_PANICKED", "CALLER_TRANSACTION_NOT_ABORTED"] as const, "CtxUnansweredReplyDefect.cause_code");
 
   if (!Object.hasOwn(obj, "cause")) {
     throw new WireDecodeError("missing member CtxUnansweredReplyDefect.cause");

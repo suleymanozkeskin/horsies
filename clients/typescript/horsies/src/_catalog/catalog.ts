@@ -351,6 +351,7 @@ export const DefectCauseCode = {
   HOST_CALLBACK_TIMED_OUT: "HOST_CALLBACK_TIMED_OUT",
   TEST_RUNTIME_RECOVERY_FAILED: "TEST_RUNTIME_RECOVERY_FAILED",
   CORE_PANICKED: "CORE_PANICKED",
+  CALLER_TRANSACTION_NOT_ABORTED: "CALLER_TRANSACTION_NOT_ABORTED",
 } as const;
 
 export type DefectCauseCode = (typeof DefectCauseCode)[keyof typeof DefectCauseCode];

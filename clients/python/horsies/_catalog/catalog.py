@@ -856,6 +856,11 @@ class DefectCauseCode(Enum):
     CORE_PANICKED = 'CORE_PANICKED'
     """The core panicked with a payload that is not a horsies defect."""
 
+    CALLER_TRANSACTION_NOT_ABORTED = 'CALLER_TRANSACTION_NOT_ABORTED'
+    """A failed call in the caller's transaction could not be made to leave
+    the transaction able only to roll back.
+    """
+
 
 class CheckProblemCode(Enum):
     """A problem or a finding that `check`, `create` or `ops.check_live` reports."""

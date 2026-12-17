@@ -187,6 +187,7 @@ __all__ = [
     'CtxRunChildReqDeadlineOfVersion',
     'CtxRunChildReqDeadlineAt',
     'CtxRunChildReqDeadlineAfterDue',
+    'CtxRunChildReqDeadlineNoDeadline',
     'CtxRunChildReqDeadline',
     'CtxRunChildReq',
     'CtxRunChildAnsSucceeded',
@@ -203,6 +204,7 @@ __all__ = [
     'CtxStartChildReqDeadlineOfVersion',
     'CtxStartChildReqDeadlineAt',
     'CtxStartChildReqDeadlineAfterDue',
+    'CtxStartChildReqDeadlineNoDeadline',
     'CtxStartChildReqDeadline',
     'CtxStartChildReq',
     'CtxStartChildAns',
@@ -289,6 +291,7 @@ __all__ = [
     'CtxStartReqDeadlineOfVersion',
     'CtxStartReqDeadlineAt',
     'CtxStartReqDeadlineAfterDue',
+    'CtxStartReqDeadlineNoDeadline',
     'CtxStartReqDeadline',
     'CtxStartReqOnceKeepForever',
     'CtxStartReqOnceKeepAfterEnd',
@@ -366,6 +369,7 @@ __all__ = [
     'CtxSignalOrStartReqStartDeadlineOfVersion',
     'CtxSignalOrStartReqStartDeadlineAt',
     'CtxSignalOrStartReqStartDeadlineAfterDue',
+    'CtxSignalOrStartReqStartDeadlineNoDeadline',
     'CtxSignalOrStartReqStartDeadline',
     'CtxSignalOrStartReqStartOnceKeepForever',
     'CtxSignalOrStartReqStartOnceKeepAfterEnd',
@@ -1531,7 +1535,12 @@ class CtxRunChildReqDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAt | CtxRunChildReqDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRunChildReqDeadlineNoDeadline:
+    pass
+
+
+type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAt | CtxRunChildReqDeadlineAfterDue | CtxRunChildReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1619,7 +1628,12 @@ class CtxStartChildReqDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAt | CtxStartChildReqDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartChildReqDeadlineNoDeadline:
+    pass
+
+
+type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAt | CtxStartChildReqDeadlineAfterDue | CtxStartChildReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2068,7 +2082,12 @@ class CtxStartReqDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxStartReqDeadline = CtxStartReqDeadlineOfVersion | CtxStartReqDeadlineAt | CtxStartReqDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartReqDeadlineNoDeadline:
+    pass
+
+
+type CtxStartReqDeadline = CtxStartReqDeadlineOfVersion | CtxStartReqDeadlineAt | CtxStartReqDeadlineAfterDue | CtxStartReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2455,7 +2474,12 @@ class CtxSignalOrStartReqStartDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxSignalOrStartReqStartDeadline = CtxSignalOrStartReqStartDeadlineOfVersion | CtxSignalOrStartReqStartDeadlineAt | CtxSignalOrStartReqStartDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxSignalOrStartReqStartDeadlineNoDeadline:
+    pass
+
+
+type CtxSignalOrStartReqStartDeadline = CtxSignalOrStartReqStartDeadlineOfVersion | CtxSignalOrStartReqStartDeadlineAt | CtxSignalOrStartReqStartDeadlineAfterDue | CtxSignalOrStartReqStartDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5577,7 +5601,7 @@ class CtxUnansweredReplyFailed:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyDefect:
     subject: str
-    cause_code: Literal['APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED']
+    cause_code: Literal['APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED']
     cause: str
 
 
@@ -6786,6 +6810,11 @@ def _enc_CtxRunChildReqDeadlineAfterDue(val: CtxRunChildReqDeadlineAfterDue, enc
     return obj
 
 
+def _enc_CtxRunChildReqDeadlineNoDeadline(val: CtxRunChildReqDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxRunChildReqDeadlineOfVersion():
@@ -6799,6 +6828,10 @@ def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -
         case CtxRunChildReqDeadlineAfterDue():
             obj = _enc_CtxRunChildReqDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxRunChildReqDeadlineNoDeadline():
+            obj = _enc_CtxRunChildReqDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxRunChildReqDeadline: {type(val).__name__}')
@@ -6970,6 +7003,11 @@ def _enc_CtxStartChildReqDeadlineAfterDue(val: CtxStartChildReqDeadlineAfterDue,
     return obj
 
 
+def _enc_CtxStartChildReqDeadlineNoDeadline(val: CtxStartChildReqDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxStartChildReqDeadlineOfVersion():
@@ -6983,6 +7021,10 @@ def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncode
         case CtxStartChildReqDeadlineAfterDue():
             obj = _enc_CtxStartChildReqDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxStartChildReqDeadlineNoDeadline():
+            obj = _enc_CtxStartChildReqDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxStartChildReqDeadline: {type(val).__name__}')
@@ -7871,6 +7913,11 @@ def _enc_CtxStartReqDeadlineAfterDue(val: CtxStartReqDeadlineAfterDue, enc: Wire
     return obj
 
 
+def _enc_CtxStartReqDeadlineNoDeadline(val: CtxStartReqDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxStartReqDeadlineOfVersion():
@@ -7884,6 +7931,10 @@ def _enc_CtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder) -> dict
         case CtxStartReqDeadlineAfterDue():
             obj = _enc_CtxStartReqDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxStartReqDeadlineNoDeadline():
+            obj = _enc_CtxStartReqDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxStartReqDeadline: {type(val).__name__}')
@@ -8701,6 +8752,11 @@ def _enc_CtxSignalOrStartReqStartDeadlineAfterDue(val: CtxSignalOrStartReqStartD
     return obj
 
 
+def _enc_CtxSignalOrStartReqStartDeadlineNoDeadline(val: CtxSignalOrStartReqStartDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxSignalOrStartReqStartDeadlineOfVersion():
@@ -8714,6 +8770,10 @@ def _enc_CtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadline,
         case CtxSignalOrStartReqStartDeadlineAfterDue():
             obj = _enc_CtxSignalOrStartReqStartDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxSignalOrStartReqStartDeadlineNoDeadline():
+            obj = _enc_CtxSignalOrStartReqStartDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxSignalOrStartReqStartDeadline: {type(val).__name__}')
@@ -16293,7 +16353,7 @@ def _dec_CtxUnansweredReplyDefect(raw: object, dec: WireDecoder) -> CtxUnanswere
     if 'cause_code' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyDefect.cause_code')
     raw_v = obj['cause_code']
-    f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED',), 'CtxUnansweredReplyDefect.cause_code'))
+    f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\', \'CALLER_TRANSACTION_NOT_ABORTED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED',), 'CtxUnansweredReplyDefect.cause_code'))
     if 'cause' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyDefect.cause')
     raw_v = obj['cause']

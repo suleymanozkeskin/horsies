@@ -264,6 +264,7 @@ __all__ = [
     'StartWorkflowReqItemDeadlineOfVersion',
     'StartWorkflowReqItemDeadlineAt',
     'StartWorkflowReqItemDeadlineAfterDue',
+    'StartWorkflowReqItemDeadlineNoDeadline',
     'StartWorkflowReqItemDeadline',
     'StartWorkflowReqItemKeyKeepWindow',
     'StartWorkflowReqItemKeyKeepForever',
@@ -304,6 +305,7 @@ __all__ = [
     'StartWorkflowBatchReqItemsItemDeadlineOfVersion',
     'StartWorkflowBatchReqItemsItemDeadlineAt',
     'StartWorkflowBatchReqItemsItemDeadlineAfterDue',
+    'StartWorkflowBatchReqItemsItemDeadlineNoDeadline',
     'StartWorkflowBatchReqItemsItemDeadline',
     'StartWorkflowBatchReqItemsItemKeyKeepWindow',
     'StartWorkflowBatchReqItemsItemKeyKeepForever',
@@ -382,6 +384,7 @@ __all__ = [
     'SignalOrStartWorkflowReqItemDeadlineOfVersion',
     'SignalOrStartWorkflowReqItemDeadlineAt',
     'SignalOrStartWorkflowReqItemDeadlineAfterDue',
+    'SignalOrStartWorkflowReqItemDeadlineNoDeadline',
     'SignalOrStartWorkflowReqItemDeadline',
     'SignalOrStartWorkflowReqItemKeyKeepWindow',
     'SignalOrStartWorkflowReqItemKeyKeepForever',
@@ -767,6 +770,7 @@ __all__ = [
     'StartWorkflowInCallerReqCallItemDeadlineOfVersion',
     'StartWorkflowInCallerReqCallItemDeadlineAt',
     'StartWorkflowInCallerReqCallItemDeadlineAfterDue',
+    'StartWorkflowInCallerReqCallItemDeadlineNoDeadline',
     'StartWorkflowInCallerReqCallItemDeadline',
     'StartWorkflowInCallerReqCallItemKeyKeepWindow',
     'StartWorkflowInCallerReqCallItemKeyKeepForever',
@@ -831,6 +835,7 @@ __all__ = [
     'StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion',
     'StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt',
     'StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue',
+    'StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline',
     'StartWorkflowBatchInCallerReqCallItemsItemDeadline',
     'StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow',
     'StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever',
@@ -1008,6 +1013,7 @@ __all__ = [
     'SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion',
     'SignalOrStartWorkflowInCallerReqCallItemDeadlineAt',
     'SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue',
+    'SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline',
     'SignalOrStartWorkflowInCallerReqCallItemDeadline',
     'SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow',
     'SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever',
@@ -3141,7 +3147,12 @@ class StartWorkflowReqItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowReqItemDeadline = StartWorkflowReqItemDeadlineOfVersion | StartWorkflowReqItemDeadlineAt | StartWorkflowReqItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowReqItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowReqItemDeadline = StartWorkflowReqItemDeadlineOfVersion | StartWorkflowReqItemDeadlineAt | StartWorkflowReqItemDeadlineAfterDue | StartWorkflowReqItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3351,7 +3362,12 @@ class StartWorkflowBatchReqItemsItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowBatchReqItemsItemDeadline = StartWorkflowBatchReqItemsItemDeadlineOfVersion | StartWorkflowBatchReqItemsItemDeadlineAt | StartWorkflowBatchReqItemsItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchReqItemsItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowBatchReqItemsItemDeadline = StartWorkflowBatchReqItemsItemDeadlineOfVersion | StartWorkflowBatchReqItemsItemDeadlineAt | StartWorkflowBatchReqItemsItemDeadlineAfterDue | StartWorkflowBatchReqItemsItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3772,7 +3788,12 @@ class SignalOrStartWorkflowReqItemDeadlineAfterDue:
     after: timedelta
 
 
-type SignalOrStartWorkflowReqItemDeadline = SignalOrStartWorkflowReqItemDeadlineOfVersion | SignalOrStartWorkflowReqItemDeadlineAt | SignalOrStartWorkflowReqItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowReqItemDeadlineNoDeadline:
+    pass
+
+
+type SignalOrStartWorkflowReqItemDeadline = SignalOrStartWorkflowReqItemDeadlineOfVersion | SignalOrStartWorkflowReqItemDeadlineAt | SignalOrStartWorkflowReqItemDeadlineAfterDue | SignalOrStartWorkflowReqItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5788,7 +5809,12 @@ class StartWorkflowInCallerReqCallItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowInCallerReqCallItemDeadline = StartWorkflowInCallerReqCallItemDeadlineOfVersion | StartWorkflowInCallerReqCallItemDeadlineAt | StartWorkflowInCallerReqCallItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerReqCallItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowInCallerReqCallItemDeadline = StartWorkflowInCallerReqCallItemDeadlineOfVersion | StartWorkflowInCallerReqCallItemDeadlineAt | StartWorkflowInCallerReqCallItemDeadlineAfterDue | StartWorkflowInCallerReqCallItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6111,7 +6137,12 @@ class StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowBatchInCallerReqCallItemsItemDeadline = StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowBatchInCallerReqCallItemsItemDeadline = StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue | StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7011,7 +7042,12 @@ class SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue:
     after: timedelta
 
 
-type SignalOrStartWorkflowInCallerReqCallItemDeadline = SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion | SignalOrStartWorkflowInCallerReqCallItemDeadlineAt | SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline:
+    pass
+
+
+type SignalOrStartWorkflowInCallerReqCallItemDeadline = SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion | SignalOrStartWorkflowInCallerReqCallItemDeadlineAt | SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue | SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -10931,6 +10967,8 @@ class ListLimitRunsAnsRunsItemSummaryQuarantine:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ListLimitRunsAnsRunsItemSummary:
     run: ListLimitRunsAnsRunsItemSummaryRun
+    form: Literal['TASK', 'DURABLE_FUNCTION', 'GRAPH']
+    pause_reason: Literal['OPERATOR', 'RUN', 'PARENT'] | None = None
     retention_class_id: int
     name: str
     workflow_version: int | None = None
@@ -11255,6 +11293,8 @@ class ListRunsAnsItemsItemQuarantine:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ListRunsAnsItemsItem:
     run: ListRunsAnsItemsItemRun
+    form: Literal['TASK', 'DURABLE_FUNCTION', 'GRAPH']
+    pause_reason: Literal['OPERATOR', 'RUN', 'PARENT'] | None = None
     retention_class_id: int
     name: str
     workflow_version: int | None = None
@@ -13623,6 +13663,11 @@ def _enc_StartWorkflowReqItemDeadlineAfterDue(val: StartWorkflowReqItemDeadlineA
     return obj
 
 
+def _enc_StartWorkflowReqItemDeadlineNoDeadline(val: StartWorkflowReqItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowReqItemDeadlineOfVersion():
@@ -13636,6 +13681,10 @@ def _enc_StartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc: Wi
         case StartWorkflowReqItemDeadlineAfterDue():
             obj = _enc_StartWorkflowReqItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowReqItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowReqItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowReqItemDeadline: {type(val).__name__}')
@@ -14043,6 +14092,11 @@ def _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val: StartWorkflowBatchR
     return obj
 
 
+def _enc_StartWorkflowBatchReqItemsItemDeadlineNoDeadline(val: StartWorkflowBatchReqItemsItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowBatchReqItemsItemDeadlineOfVersion():
@@ -14056,6 +14110,10 @@ def _enc_StartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqItemsI
         case StartWorkflowBatchReqItemsItemDeadlineAfterDue():
             obj = _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowBatchReqItemsItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowBatchReqItemsItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemDeadline: {type(val).__name__}')
@@ -14931,6 +14989,11 @@ def _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val: SignalOrStartWorkflow
     return obj
 
 
+def _enc_SignalOrStartWorkflowReqItemDeadlineNoDeadline(val: SignalOrStartWorkflowReqItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_SignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case SignalOrStartWorkflowReqItemDeadlineOfVersion():
@@ -14944,6 +15007,10 @@ def _enc_SignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqItemD
         case SignalOrStartWorkflowReqItemDeadlineAfterDue():
             obj = _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case SignalOrStartWorkflowReqItemDeadlineNoDeadline():
+            obj = _enc_SignalOrStartWorkflowReqItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemDeadline: {type(val).__name__}')
@@ -19196,6 +19263,11 @@ def _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val: StartWorkflowInCa
     return obj
 
 
+def _enc_StartWorkflowInCallerReqCallItemDeadlineNoDeadline(val: StartWorkflowInCallerReqCallItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowInCallerReqCallItemDeadlineOfVersion():
@@ -19209,6 +19281,10 @@ def _enc_StartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerReqC
         case StartWorkflowInCallerReqCallItemDeadlineAfterDue():
             obj = _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowInCallerReqCallItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowInCallerReqCallItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
@@ -19797,6 +19873,11 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val: StartWo
     return obj
 
 
+def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline(val: StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflowBatchInCallerReqCallItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion():
@@ -19810,6 +19891,10 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflowBa
         case StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue():
             obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemDeadline: {type(val).__name__}')
@@ -21524,6 +21609,11 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val: SignalOrS
     return obj
 
 
+def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline(val: SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion():
@@ -21537,6 +21627,10 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartWork
         case SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue():
             obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
@@ -31148,6 +31242,12 @@ def _dec_ListLimitRunsAnsRunsItemSummary(raw: object, dec: WireDecoder) -> ListL
         raise WireDecodeError(f'missing member ListLimitRunsAnsRunsItemSummary.run')
     raw_v = obj['run']
     f_run = _dec_ListLimitRunsAnsRunsItemSummaryRun(raw_v, dec)
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member ListLimitRunsAnsRunsItemSummary.form')
+    raw_v = obj['form']
+    f_form = cast('Literal[\'TASK\', \'DURABLE_FUNCTION\', \'GRAPH\']', dec.expect_choice(raw_v, ('TASK', 'DURABLE_FUNCTION', 'GRAPH',), 'ListLimitRunsAnsRunsItemSummary.form'))
+    raw_v = obj.get('pause_reason')
+    f_pause_reason = None if raw_v is None else cast('Literal[\'OPERATOR\', \'RUN\', \'PARENT\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN', 'PARENT',), 'ListLimitRunsAnsRunsItemSummary.pause_reason'))
     if 'retention_class_id' not in obj:
         raise WireDecodeError(f'missing member ListLimitRunsAnsRunsItemSummary.retention_class_id')
     raw_v = obj['retention_class_id']
@@ -31172,6 +31272,8 @@ def _dec_ListLimitRunsAnsRunsItemSummary(raw: object, dec: WireDecoder) -> ListL
     f_quarantine = None if raw_v is None else _dec_ListLimitRunsAnsRunsItemSummaryQuarantine(raw_v, dec)
     return ListLimitRunsAnsRunsItemSummary(
         run=f_run,
+        form=f_form,
+        pause_reason=f_pause_reason,
         retention_class_id=f_retention_class_id,
         name=f_name,
         workflow_version=f_workflow_version,
@@ -31826,6 +31928,12 @@ def _dec_ListRunsAnsItemsItem(raw: object, dec: WireDecoder) -> ListRunsAnsItems
         raise WireDecodeError(f'missing member ListRunsAnsItemsItem.run')
     raw_v = obj['run']
     f_run = _dec_ListRunsAnsItemsItemRun(raw_v, dec)
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member ListRunsAnsItemsItem.form')
+    raw_v = obj['form']
+    f_form = cast('Literal[\'TASK\', \'DURABLE_FUNCTION\', \'GRAPH\']', dec.expect_choice(raw_v, ('TASK', 'DURABLE_FUNCTION', 'GRAPH',), 'ListRunsAnsItemsItem.form'))
+    raw_v = obj.get('pause_reason')
+    f_pause_reason = None if raw_v is None else cast('Literal[\'OPERATOR\', \'RUN\', \'PARENT\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN', 'PARENT',), 'ListRunsAnsItemsItem.pause_reason'))
     if 'retention_class_id' not in obj:
         raise WireDecodeError(f'missing member ListRunsAnsItemsItem.retention_class_id')
     raw_v = obj['retention_class_id']
@@ -31850,6 +31958,8 @@ def _dec_ListRunsAnsItemsItem(raw: object, dec: WireDecoder) -> ListRunsAnsItems
     f_quarantine = None if raw_v is None else _dec_ListRunsAnsItemsItemQuarantine(raw_v, dec)
     return ListRunsAnsItemsItem(
         run=f_run,
+        form=f_form,
+        pause_reason=f_pause_reason,
         retention_class_id=f_retention_class_id,
         name=f_name,
         workflow_version=f_workflow_version,
