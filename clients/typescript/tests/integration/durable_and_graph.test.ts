@@ -1944,10 +1944,13 @@ process.exit(0);
         // repeats the call and the app sees the success.
         rt.loseNextReply("SEND");
         const repairedSend = assertOk(await rt.app.send(workTask, { n: 7 }));
+
         await runIdle(rt);
+
         const out = assertOk(
           await rt.app.wait(repairedSend.run, { maxWait: Duration.seconds(5) }),
         );
+
         assert.deepEqual(out, { result: 7, source: "original" });
 
         // 2) crashAt("AFTER_CLAIM_COMMIT") — engine recovers and completes task
