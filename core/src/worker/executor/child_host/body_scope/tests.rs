@@ -106,6 +106,7 @@ struct OpenedRun {
 enum ClosedEnd {
     Returned,
     Failed(TaskErrorCode),
+    StoppedAtDrain,
     TimedOut,
     Cancelled,
     ClaimLost,
@@ -189,6 +190,7 @@ impl BodySpans for RecordingSpans {
         let end = match end {
             BodyOutcome::Returned => ClosedEnd::Returned,
             BodyOutcome::Failed { error_code } => ClosedEnd::Failed((*error_code).clone()),
+            BodyOutcome::StoppedAtDrain => ClosedEnd::StoppedAtDrain,
             BodyOutcome::TimedOut => ClosedEnd::TimedOut,
             BodyOutcome::Cancelled => ClosedEnd::Cancelled,
             BodyOutcome::ClaimLost => ClosedEnd::ClaimLost,
@@ -344,7 +346,9 @@ fn carrier_map() -> BTreeMap<String, String> {
 fn declined_code() -> TaskErrorCode {
     match declines() {
         RawTaskResult::Err(error) => error.error_code,
-        RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) => panic!("the body declines"),
+        RawTaskResult::Ok(_) | RawTaskResult::OverBound(_) | RawTaskResult::StopRequested => {
+            panic!("the body declines")
+        }
     }
 }
 

@@ -125,6 +125,91 @@ async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
     stop_pool(pool, spawner).await;
 }
 
+/// The end that the pool answers for a run whose body returned at a worker
+/// drain: the release of the attempt, with the start that the frame reports.
+fn released_at_drain() -> AttemptEnd {
+    AttemptEnd::ReleasedAtDrain {
+        start: crate::events::AttemptStart::Reported {
+            started_at: started_at(),
+        },
+    }
+}
+
+/// A result frame with the end `stopped_at_drain` ends the run as the
+/// release of its begun attempt, and the child serves on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_stopped_at_a_drain_is_the_release_of_its_attempt() {
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
+    let stopped = ChildFrame::Result(ResultFrame {
+        task_id: first.task_id,
+        end: RunEnd::StoppedAtDrain,
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: started_at(),
+        },
+        rss: RssReading::Unreadable,
+        task_loop: NoLeftWork::NoTaskLoop,
+        child: ChildAfterFrame::ServesOn,
+    });
+    let script = format!(
+        "{}{}",
+        boot(&isolated_init()),
+        ordered_runs(&[
+            (&first, vec![stopped]),
+            (&second, vec![result_frame(&second, 2)]),
+        ])
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+
+    assert_eq!(
+        answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await,
+        released_at_drain()
+    );
+    assert_eq!(
+        answer_of(submit_isolated(
+            &pool,
+            &second,
+            IsolatedDeadline::NoDeadline
+        ))
+        .await,
+        reported(2)
+    );
+    stop_pool(pool, spawner).await;
+}
+
+/// A body that returned at a drain and left work on its loop ends the run as
+/// the release of its attempt once the left work ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_stopped_at_a_drain_with_left_work_is_the_release_of_its_attempt() {
+    let dir = TestDir::new();
+    let first = task(1, ExecutionMode::Isolated);
+    let init = isolated_init();
+    let returned = ChildFrame::BodyReturned(BodyReturnedFrame {
+        task_id: first.task_id,
+        returned: BodyEnd::StoppedAtDrain,
+        left: left_tasks(),
+        started_at: started_at(),
+    });
+    let script = format!(
+        "{}{}{}{}{}{}exit 3",
+        ticket(&dir),
+        boot(&init),
+        read_frame(),
+        send(&[returned]),
+        send(&[left_work_ended(&first, LeftWorkEnd::InGrace)]),
+        read_frame(),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+
+    assert_eq!(
+        answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await,
+        released_at_drain()
+    );
+    stop_pool(pool, spawner).await;
+}
+
 /// Python `TestTaskRuns::test_queued_task_is_not_assigned_while_the_slot_is_busy`:
 /// the first child dies with the first task; the second task was not sent
 /// to it while it was busy, so it runs on the next child.

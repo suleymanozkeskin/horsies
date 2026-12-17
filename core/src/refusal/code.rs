@@ -336,6 +336,8 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     BatchItemRefused,
     /// The code of a domain or recovery class of refusal.
+    BatchItemKeyConflict,
+    /// The code of a domain or recovery class of refusal.
     BatchItemRunLimitFull,
     /// The code of a domain or recovery class of refusal.
     NotQuarantined,
@@ -369,6 +371,8 @@ pub enum RefusalCode {
     GraphNotBuiltYet,
     /// The code of a domain or recovery class of refusal.
     FeedReaderNotRegistered,
+    /// The code of a domain or recovery class of refusal.
+    ChildStepReleased,
     /// The code of a domain or recovery class of refusal.
     OutcomeUnknown,
     /// The code of a domain or recovery class of refusal.

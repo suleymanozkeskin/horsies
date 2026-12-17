@@ -22,7 +22,7 @@ use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::result_blocks::OkEnvelopeBlocks;
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
-use super::run_work::{in_blocking_run, RunCancelSignal};
+use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
 use crate::client::AttemptHandle;
 use crate::core::codec::user_value::check_input_text;
 use crate::core::codec::{check_json_text, JsonText};
@@ -244,16 +244,54 @@ pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u6
         RunEnd::Result(envelope) if exceeds_bound(envelope.byte_len(), bound_bytes) => {
             result_over_bound_end(task_name, &RefusedOutcome::Error { code })
         }
-        RunEnd::Result(_) | RunEnd::WorkerFailure(_) => end,
+        RunEnd::Result(_) | RunEnd::WorkerFailure(_) | RunEnd::StoppedAtDrain => end,
     }
 }
 
-/// The end of a body's result of task `task_name`: the envelope.
+/// The end of a body's result of task `task_name`: the envelope, or for a
+/// body that returned at a worker drain ([`checked_stop_return`] has checked
+/// that the drain signal fired), the end that releases its attempt.
 pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
     match result {
         RawTaskResult::Ok(blocks) => ok_value_end(task_name, blocks),
         RawTaskResult::OverBound(_over) => result_over_bound_end(task_name, &RefusedOutcome::Value),
         RawTaskResult::Err(error) => error_end(task_name, error),
+        RawTaskResult::StopRequested => RunEnd::StoppedAtDrain,
+    }
+}
+
+/// `result` of the body of task `task_name`, read against the state of the
+/// cancel signal of its run when the body returned. A body that returns
+/// [`RawTaskResult::StopRequested`] saw a stop request, so the signal has
+/// fired. Pure.
+///
+/// - The signal fired with the cause of a worker drain: the return stands.
+///   The run releases its attempt.
+/// - The signal fired with another cause: the return stands. The run ends by
+///   that cause and drops what the body returned.
+/// - The signal has not fired: no stop request reached the body, so the
+///   return is a defect of the body. It becomes the task error
+///   `UNHANDLED_EXCEPTION` that names the task.
+///
+/// A result that is not a stop request is returned as it came.
+pub(super) fn checked_stop_return(
+    task_name: &str,
+    result: RawTaskResult,
+    signal: SignalState,
+) -> RawTaskResult {
+    match (result, signal) {
+        (RawTaskResult::StopRequested, SignalState::NotFired | SignalState::EndPath) => {
+            RawTaskResult::Err(TaskError::built_in(
+                OperationalCode::UnhandledException,
+                format!(
+                    "the body of task '{task_name}' returned StopRequested, and no stop request \
+                     reached its run"
+                ),
+            ))
+        }
+        (result, SignalState::Fired { .. } | SignalState::NotFired | SignalState::EndPath) => {
+            result
+        }
     }
 }
 

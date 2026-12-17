@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -161,6 +161,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
     "FEED_POSITION_AHEAD_OF_READER",
     "SCHEDULE_OWNED_BY_CODE",
     "BATCH_ITEM_REFUSED",
+    "BATCH_ITEM_KEY_CONFLICT",
     "BATCH_ITEM_RUN_LIMIT_FULL",
     "NOT_QUARANTINED",
     "QUARANTINE_NOT_CURRENT",
@@ -178,6 +179,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
     "STEP_NOT_RECORDED_YET",
     "GRAPH_NOT_BUILT_YET",
     "FEED_READER_NOT_REGISTERED",
+    "CHILD_STEP_RELEASED",
     "OUTCOME_UNKNOWN",
     "OUTCOME_UNKNOWN_CALL_AGAIN",
     "OUTCOME_UNKNOWABLE",
@@ -404,7 +406,7 @@ pub(crate) const V9_RETRY_CONDITIONS: [&str; 9] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
+pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 58] = [
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -443,6 +445,7 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
     ("FEED_POSITION_AHEAD_OF_READER", "AFTER_CALL_CHANGE"),
     ("SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"),
     ("BATCH_ITEM_REFUSED", "AFTER_CALL_CHANGE"),
+    ("BATCH_ITEM_KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("BATCH_ITEM_RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("NOT_QUARANTINED", "NEVER"),
     ("QUARANTINE_NOT_CURRENT", "NEVER"),
@@ -463,6 +466,7 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
     ("STEP_NOT_RECORDED_YET", "AFTER_TARGET_STATE_CHANGE"),
     ("GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"),
     ("FEED_READER_NOT_REGISTERED", "AFTER_TARGET_STATE_CHANGE"),
+    ("CHILD_STEP_RELEASED", "NEVER"),
     ("OUTCOME_UNKNOWN", "ONLY_AS_REPEAT"),
     ("OUTCOME_UNKNOWN_CALL_AGAIN", "SAME_CALL_AGAIN"),
     ("OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"),

@@ -252,7 +252,7 @@ fn a_batch_names_the_item_that_a_key_or_a_limit_or_a_deadline_refused() {
     let batch = site(CallName::StartBatch);
     assert_eq!(
         code_of(key_conflict(2).failure(&batch)),
-        RefusalCode::BatchItemRefused
+        RefusalCode::BatchItemKeyConflict
     );
     assert_eq!(
         code_of(limit_full(2).failure(&batch)),
@@ -757,7 +757,7 @@ async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
     let refusal = dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
         .await
         .expect_err("item 1 names another request");
-    assert_eq!(refusal.code(), RefusalCode::BatchItemRefused);
+    assert_eq!(refusal.code(), RefusalCode::BatchItemKeyConflict);
     assert_eq!(
         super::fixture::row_count(&h, "horsies_workflow_runs").await,
         runs_before

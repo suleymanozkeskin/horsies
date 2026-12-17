@@ -116,6 +116,16 @@ fn envelope_of(end: RunEnd) -> String {
     }
 }
 
+/// A body that returned at a worker drain has no envelope: its end releases
+/// the attempt.
+#[test]
+fn a_stop_request_returned_at_a_drain_is_the_end_that_releases_the_attempt() {
+    assert_eq!(
+        result_end(RESULT_TASK_NAME, RawTaskResult::StopRequested),
+        RunEnd::StoppedAtDrain
+    );
+}
+
 #[test]
 fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
     let envelope = envelope_of(result_end(

@@ -120,6 +120,7 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::ScheduleOwnedByCode
         | RefusalKind::BatchItemRefused { .. }
         | RefusalKind::BatchItemRunLimitFull { .. }
+        | RefusalKind::BatchItemKeyConflict { .. }
         | RefusalKind::RerunRefusedSourceCompleted
         | RefusalKind::StepNotInGraph
         | RefusalKind::IdRangeClosed
@@ -130,7 +131,8 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::KeyRunEndedKeyKeptForever { .. }
         | RefusalKind::StepNotRecordedYet
         | RefusalKind::GraphNotBuiltYet
-        | RefusalKind::FeedReaderNotRegistered => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
+        | RefusalKind::FeedReaderNotRegistered
+        | RefusalKind::ChildStepReleased { .. } => (SERVER_ERROR, ApiCode::UnexpectedRefusal),
     }
 }
 

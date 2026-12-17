@@ -14,7 +14,17 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 15 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 16 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 15, and adds one run end: `stopped_at_drain`. The body of a run
+//! returned at a worker drain (it saw the stop request of the drain and left its
+//! attempt unfinished), so the worker releases the begun attempt to the queue
+//! with no retry used. The end is a member `end` (or `returned`) of the frames
+//! `result`, `shared_result`, `body_returned`, `leftover_cancel` and
+//! `leftover_stuck`, with no other member and no body. The frame reports the
+//! start of the attempt, as every run whose body ran. A peer of version 15 is
+//! refused at boot.
+//!
+//! Version 15 ([`PROTOCOL_VERSION`] before version 16) keeps the framing and the content of
 //! version 14, and writes every length of time in whole microseconds. The
 //! members `timeout_ms`, `cancel_grace_ms`, `remaining_ms`, `max_drain_time_ms`,
 //! `max_ms`, `blocked_ms`, `wake_up_time_limit_ms`, `wake_up_time_slice_ms` and
@@ -268,4 +278,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;

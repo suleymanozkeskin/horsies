@@ -318,6 +318,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
         "SendTaskBatch",
         &[
             "BatchItemRefused",
+            "BatchItemKeyConflict",
             "BatchItemRunLimitFull",
             "OutcomeUnknown",
             "InvalidCall",
@@ -362,6 +363,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
         "StartWorkflowBatch",
         &[
             "BatchItemRefused",
+            "BatchItemKeyConflict",
             "BatchItemRunLimitFull",
             "OutcomeUnknown",
             "InvalidCall",
@@ -456,6 +458,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
             "RerunRefusedSourceNotEnded",
             "RerunSourceIsChild",
             "BatchItemRefused",
+            "BatchItemKeyConflict",
             "BatchItemRunLimitFull",
             "ApplyRefused",
             "OutcomeUnknowable",
@@ -477,6 +480,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
         "SendTaskBatchInCaller",
         &[
             "BatchItemRefused",
+            "BatchItemKeyConflict",
             "CallerTransactionFailed",
             "InvalidCall",
             "DeployError",
@@ -513,6 +517,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
         "StartWorkflowBatchInCaller",
         &[
             "BatchItemRefused",
+            "BatchItemKeyConflict",
             "CallerTransactionFailed",
             "InvalidCall",
             "DeployError",
@@ -887,12 +892,20 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     ("RepeatOfSendTask", &["KeyConflict", "RunLimitFull"]),
     (
         "RepeatOfSendTaskBatch",
-        &["BatchItemRefused", "BatchItemRunLimitFull"],
+        &[
+            "BatchItemRefused",
+            "BatchItemKeyConflict",
+            "BatchItemRunLimitFull",
+        ],
     ),
     ("RepeatOfStartWorkflow", &["KeyConflict", "RunLimitFull"]),
     (
         "RepeatOfStartWorkflowBatch",
-        &["BatchItemRefused", "BatchItemRunLimitFull"],
+        &[
+            "BatchItemRefused",
+            "BatchItemKeyConflict",
+            "BatchItemRunLimitFull",
+        ],
     ),
     (
         "RepeatOfSignalWorkflow",

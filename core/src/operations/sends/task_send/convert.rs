@@ -180,13 +180,9 @@ fn key_conflict(site: &CallSite, item_index: usize, existing: uuid::Uuid, detail
     let existing = RunId::Task(TaskRunId::new(existing));
     match site.call == CallName::SendBatch {
         true => match batch_index(item_index) {
-            Ok(item) => Failure::refused(
-                RefusalKind::BatchItemRefused {
-                    item,
-                    cause: BatchItemCause::KeyConflict { existing },
-                },
-                detail,
-            ),
+            Ok(item) => {
+                Failure::refused(RefusalKind::BatchItemKeyConflict { item, existing }, detail)
+            }
             Err(failure) => failure,
         },
         false => Failure::refused(RefusalKind::KeyConflict { existing }, detail),

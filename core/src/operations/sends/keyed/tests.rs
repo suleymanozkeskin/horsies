@@ -31,8 +31,8 @@ use crate::operations::{
     dispatch, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess,
 };
 use crate::refusal::{
-    ApplyRefusedCause, BatchItemCause, CallField, Failure, KeyText, NameKind, RefusalCode,
-    RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
+    ApplyRefusedCause, CallField, Failure, KeyText, NameKind, RefusalCode, RefusalKind,
+    RegisteredName, RunId, SubjectTarget, TaskRunId,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -251,16 +251,15 @@ async fn a_stored_key_conflict_is_a_key_conflict_of_a_single_call_and_an_item_of
     let batch = stored(&fx, CallerCommandKind::TaskSendBatch, refusal())
         .await
         .expect("a refusal");
-    let RefusalKind::BatchItemRefused { item, cause } = batch else {
+    let RefusalKind::BatchItemKeyConflict {
+        item,
+        existing: held,
+    } = batch
+    else {
         panic!("a batch names the item");
     };
     assert_eq!(item.get(), 3);
-    assert_eq!(
-        cause,
-        BatchItemCause::KeyConflict {
-            existing: RunId::Task(TaskRunId::new(existing)),
-        }
-    );
+    assert_eq!(held, RunId::Task(TaskRunId::new(existing)));
 }
 
 #[tokio::test]

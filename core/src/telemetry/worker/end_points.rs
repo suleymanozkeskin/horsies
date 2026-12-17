@@ -195,7 +195,7 @@ impl TelemetryOn {
                     .add((release_reason_of(*cause),), 1);
                 EndNoted::NothingToRecord
             }
-            (ReadEnd::ClaimLost, _) => EndNoted::NothingToRecord,
+            (ReadEnd::ClaimLost | ReadEnd::ReleasedAtDrain, _) => EndNoted::NothingToRecord,
             (ReadEnd::EndUnknown, _) => {
                 let _recorded = self.metrics.end_not_known.add(
                     (
@@ -244,7 +244,10 @@ impl TelemetryOn {
                 (outcome, code)
             }
             ReadEnd::Cancelled => (TaskAttemptOutcome::Cancelled, ErrorCodeValue::NO_ERROR_CODE),
-            ReadEnd::NotDispatched(_) | ReadEnd::EndUnknown | ReadEnd::ClaimLost => {
+            ReadEnd::NotDispatched(_)
+            | ReadEnd::EndUnknown
+            | ReadEnd::ClaimLost
+            | ReadEnd::ReleasedAtDrain => {
                 unreachable!("an end that ran carries an outcome: {end:?}")
             }
         }

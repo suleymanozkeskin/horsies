@@ -305,6 +305,11 @@ pub enum AttemptEnd {
     /// The child was killed and its exit was not seen. Nothing is written:
     /// stale recovery or the claim lease decides the row.
     EndUnknown { pid: ProcessId },
+    /// The body returned at a worker drain: it saw the stop request of the
+    /// drain and left its attempt unfinished. The worker releases the begun
+    /// attempt to the queue (`horsies_release_begun_attempt`): the attempt
+    /// number and the retry count stay, and no retry is used.
+    ReleasedAtDrain { start: AttemptStart },
     /// An operator cancelled the task while it ran (`cancel_task` with the
     /// policy `INCLUDE_RUNNING`). The cancel statement wrote the `CANCELLED`
     /// attempt and moved the row; nothing is written.
@@ -372,6 +377,7 @@ impl AttemptEnd {
         match end {
             RunEnd::Result(envelope) => ReportedEnd::Attempt(Self::Result { envelope, start }),
             RunEnd::WorkerFailure(detail) => ReportedEnd::SeatDefect(detail),
+            RunEnd::StoppedAtDrain => ReportedEnd::Attempt(Self::ReleasedAtDrain { start }),
         }
     }
 
@@ -384,6 +390,7 @@ impl AttemptEnd {
         match returned.end {
             BodyEnd::Result(envelope) => ReportedEnd::Attempt(Self::Result { envelope, start }),
             BodyEnd::WorkerFailure(detail) => ReportedEnd::SeatDefect(detail),
+            BodyEnd::StoppedAtDrain => ReportedEnd::Attempt(Self::ReleasedAtDrain { start }),
         }
     }
 }

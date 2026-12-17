@@ -164,9 +164,9 @@ fn key_conflict(
     existing: RunId,
 ) -> Result<RefusalKind, Failure> {
     match is_batch(kind) {
-        true => Ok(RefusalKind::BatchItemRefused {
+        true => Ok(RefusalKind::BatchItemKeyConflict {
             item: batch_item(item_index)?,
-            cause: BatchItemCause::KeyConflict { existing },
+            existing,
         }),
         false => Ok(RefusalKind::KeyConflict { existing }),
     }
@@ -432,6 +432,7 @@ impl CoreOperation for CallAnswer {
             RefusalCode::KeyRunEndedInsideWindow,
             RefusalCode::KeyRunEndedKeyKeptForever,
             RefusalCode::BatchItemRefused,
+            RefusalCode::BatchItemKeyConflict,
             RefusalCode::BatchItemRunLimitFull,
             RefusalCode::RerunRefusedSourceCompleted,
             RefusalCode::RerunRefusedSourceNotEnded,
