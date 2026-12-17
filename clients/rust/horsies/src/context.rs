@@ -1455,7 +1455,7 @@ impl WorkflowContext {
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
     /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
-        durable_calls::publish(&self.inner, value, current).await
+        durable_calls::publish(&self.inner, value, current).await;
     }
     /// Sends the reply to a received signal. A second reply to one signal is a defect (a panic with
     /// `HorsiesDefect`).
@@ -1557,16 +1557,16 @@ impl WorkflowContext {
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.
     pub async fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        durable_calls::stop_steps(&self.inner, pending.handles()).await
+        durable_calls::stop_steps(&self.inner, pending.handles()).await;
     }
     /// As `stop_steps`, for a list (1 to 1,000).
     pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
         let handles = items.iter().map(Pending::core_handle).collect();
-        durable_calls::stop_steps(&self.inner, handles).await
+        durable_calls::stop_steps(&self.inner, handles).await;
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).
     pub async fn sleep(&self, until: impl TimeBound) {
-        durable_calls::sleep(&self.inner, crate::sealed::BoundSource::to_bound(&until)).await
+        durable_calls::sleep(&self.inner, crate::sealed::BoundSource::to_bound(&until)).await;
     }
     /// Runs `compute` once and records its value; a replay gives the recorded value. For a local computation that
     /// differs between runs (a random value). `compute` does no I/O and calls no horsies (a step does I/O). Over the

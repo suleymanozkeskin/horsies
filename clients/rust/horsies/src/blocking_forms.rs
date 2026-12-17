@@ -10,9 +10,8 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::durable_calls::{DurableInner, StartCallRunTypes, SuspendMode};
+use crate::durable_calls::StartCallRunTypes;
 use crate::*;
-use horsies_core::values::ValueCodec as CoreValueCodec;
 
 /// The runtime that runs the async call of each blocking call. One runtime serves every blocking type of the process.
 #[derive(Debug, Clone)]
