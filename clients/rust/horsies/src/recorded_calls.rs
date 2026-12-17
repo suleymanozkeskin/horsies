@@ -145,17 +145,13 @@ fn start_call_of<S: StartCall>(
         priority_override: item.priority.map(|priority| StepPriority(crate::link::narrowed::<i64, i16>("priority", priority.get()))),
         retention: item.retention,
         plain_input: item.input,
-        due: due_of(item_due(&item.due)),
+        due: due_of(item.due.0),
         deadline,
         once: key.map(|key| once_of(name, key)).transpose()?,
         declared_run_limit: declared_limit_of(name, item.run_limit.as_ref(), inner.handle.workflow_run_id())?,
         trace: None,
         started_at: None,
     })
-}
-
-fn item_due(due: &horsies_core::operations::wire::families::sends::values::DueWire) -> TaskSendDue {
-    due.0.clone()
 }
 
 /// The refusal of a recorded send or start as the reason of the recorded call. A key conflict is not here: it is an
