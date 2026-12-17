@@ -144,3 +144,41 @@ fn a_record_without_its_detail_is_unreadable() {
     assert_eq!(shape.cause, ShapeCause::MemberMissing);
     assert!(shape.path.ends_with(".detail"), "{}", shape.path);
 }
+
+/// A caller transaction that is aborted already, written in every client
+/// family, reads back as the refusal that was written, and its cause names
+/// the code of the flat catalog.
+#[test]
+fn the_cause_transaction_already_aborted_reads_back_as_written() {
+    use crate::refusal::CallerStatementCause;
+    let kind = RefusalKind::CallerTransactionFailed {
+        cause: CallerStatementCause::TransactionAlreadyAborted,
+    };
+    for family in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        let refusal = Refusal::new(kind.clone(), subject(), RefusalDetail::new("the detail"));
+        let record = refusal_record(&refusal, family);
+        assert_eq!(
+            record["cause"],
+            json!({"class": "CallerTransaction", "code": "TRANSACTION_ALREADY_ABORTED"})
+        );
+        assert_eq!(read_refusal(&record), Ok(refusal), "{family:?}");
+    }
+}
+
+/// A cause of the class `CallerTransaction` with a code that is not
+/// `TRANSACTION_ALREADY_ABORTED` is unreadable.
+#[test]
+fn a_caller_transaction_cause_with_another_code_is_unreadable() {
+    use crate::refusal::CallerStatementCause;
+    let kind = RefusalKind::CallerTransactionFailed {
+        cause: CallerStatementCause::TransactionAlreadyAborted,
+    };
+    let refusal = Refusal::new(kind, subject(), RefusalDetail::new("the detail"));
+    let mut record = refusal_record(&refusal, ClientFamily::Python);
+    record["cause"]["code"] = json!("DATABASE_UNREACHABLE");
+    assert!(read_refusal(&record).is_err());
+}

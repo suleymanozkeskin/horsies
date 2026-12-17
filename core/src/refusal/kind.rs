@@ -77,8 +77,27 @@ pub enum ApplyRefusedCause {
 /// The code of the statement that failed on the caller connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallerStatementCause {
+    /// A statement of the call failed on the caller connection with a
+    /// transient fault. The same call cannot succeed in the aborted
+    /// transaction, so this is not a `Transient` refusal.
     Transient(TransientCode),
+    /// A statement of the call failed on the caller connection with a
+    /// deploy fault.
     Deploy(DeployCode),
+    /// The caller's transaction was aborted before this call: by an earlier
+    /// failed call, or by a failed statement of the caller (SQLSTATE `25P02`).
+    TransactionAlreadyAborted,
+}
+
+impl CallerStatementCause {
+    /// The code of the cause in the flat catalog. Pure.
+    pub fn code(self) -> RefusalCode {
+        match self {
+            Self::Transient(code) => RefusalCode::from(code),
+            Self::Deploy(code) => RefusalCode::from(code),
+            Self::TransactionAlreadyAborted => RefusalCode::TransactionAlreadyAborted,
+        }
+    }
 }
 
 /// The class of a refusal, with the data of the class.

@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 176] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -188,6 +188,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
     "OUTCOME_UNKNOWN_CALL_AGAIN",
     "OUTCOME_UNKNOWABLE",
     "CALLER_TRANSACTION_FAILED",
+    "TRANSACTION_ALREADY_ABORTED",
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.

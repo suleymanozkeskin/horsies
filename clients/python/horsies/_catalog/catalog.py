@@ -775,6 +775,12 @@ class RefusalCode(Enum):
     CALLER_TRANSACTION_FAILED = 'CALLER_TRANSACTION_FAILED'
     """The code of a domain or recovery class of refusal."""
 
+    TRANSACTION_ALREADY_ABORTED = 'TRANSACTION_ALREADY_ABORTED'
+    """The cause of a `CallerTransactionFailed` refusal: the caller's
+    transaction was aborted before this call, by an earlier failed call or
+    by a failed statement of the caller.
+    """
+
 
 class DefectCauseCode(Enum):
     """The catalog of the defect causes, as the variant names of [`DefectCause`].

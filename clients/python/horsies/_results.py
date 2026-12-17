@@ -165,6 +165,10 @@ type _DeployCode = Literal[
     RefusalCode.APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED,
     RefusalCode.LISTENER_SUBSCRIPTION_LIMIT_REACHED,
 ]
+
+type _CallerStatementCause = (
+    _TransientCode | _DeployCode | Literal[RefusalCode.TRANSACTION_ALREADY_ABORTED]
+)
 type _InvalidCallCode = Literal[
     RefusalCode.INPUT_REFUSED,
     RefusalCode.PAYLOAD_REFUSED,
@@ -1102,10 +1106,10 @@ class CallerTransactionFailed(_RetryAfterCallerTransactionRestart):
     """A statement failed on the caller's connection, aborting the caller's transaction."""
 
     __slots__ = ('_cause',)
-    _cause: _TransientCode | _DeployCode
+    _cause: _CallerStatementCause
 
     def __init__(
-        self, *, cause: _TransientCode | _DeployCode, subject: RefusalSubject, detail: str
+        self, *, cause: _CallerStatementCause, subject: RefusalSubject, detail: str
     ) -> None:
         super().__init__(
             code=RefusalCode.CALLER_TRANSACTION_FAILED,
@@ -1116,7 +1120,7 @@ class CallerTransactionFailed(_RetryAfterCallerTransactionRestart):
         self._cause = cause
 
     @property
-    def cause(self) -> _TransientCode | _DeployCode:
+    def cause(self) -> _CallerStatementCause:
         return self._cause
 
     @property

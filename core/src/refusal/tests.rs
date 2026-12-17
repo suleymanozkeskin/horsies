@@ -456,6 +456,11 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
             .map(|code| RefusalCode::from(*code).wire_value()),
     );
     every_code.extend(domain_codes);
+    every_code.push(
+        CallerStatementCause::TransactionAlreadyAborted
+            .code()
+            .wire_value(),
+    );
     let mut expected = V9_REFUSAL_CODES.to_vec();
     every_code.sort_unstable();
     expected.sort_unstable();
@@ -722,4 +727,22 @@ fn raising_a_defect_panics_with_the_defect_as_the_payload() {
     let caught =
         std::panic::catch_unwind(|| raised.clone().raise()).expect_err("raise never returns");
     assert_eq!(defect_of_panic(caught, subject()), raised);
+}
+
+#[test]
+fn each_cause_of_a_failed_caller_transaction_has_its_own_code() {
+    for code in TransientCode::ALL {
+        let cause = CallerStatementCause::Transient(code);
+        assert_eq!(cause.code().wire_value(), code.as_str());
+    }
+    for code in DeployCode::ALL {
+        let cause = CallerStatementCause::Deploy(code);
+        assert_eq!(cause.code().wire_value(), code.as_str());
+    }
+    assert_eq!(
+        CallerStatementCause::TransactionAlreadyAborted
+            .code()
+            .wire_value(),
+        "TRANSACTION_ALREADY_ABORTED"
+    );
 }
