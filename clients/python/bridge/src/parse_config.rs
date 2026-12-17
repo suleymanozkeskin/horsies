@@ -56,7 +56,10 @@ pub fn parse_client_config(
         codec,
         sends_and_starts,
         process_exit: ProcessExit::Standard,
-        give_up_after: horsies_core::client::GiveUpAfter::default(),
+        give_up_after: match opt_u64(config, "give_up_after_micros")? {
+            Some(microseconds) => horsies_core::client::GiveUpAfter::from_micros(microseconds),
+            None => horsies_core::client::GiveUpAfter::default(),
+        },
     })
 }
 

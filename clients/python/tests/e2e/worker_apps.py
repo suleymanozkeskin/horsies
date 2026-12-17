@@ -4,17 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import importlib
 import os
 import pathlib
-import sys
 import time
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 import horsies
-from tests.v9_programs_support import install_all_fake_clients
+from tests.v10_programs_support import install_all_fake_clients
 
 _CTX_TAG: contextvars.ContextVar[str] = contextvars.ContextVar('horsies_e2e_ctx_tag', default='unset')
 
@@ -27,7 +25,9 @@ PROGRESS = horsies.PublishedValue('e2e_progress', int)
 
 @horsies.task(
     'ctx_isolation_task',
-    execution=horsies.Execution.shared_async(Q_ASYNC, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=Q_ASYNC,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=15),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -40,38 +40,41 @@ async def ctx_isolation_task(attempt: horsies.AsyncAttempt, tag: str) -> horsies
     return horsies.Ok(f'pid={os.getpid()}:before={before}:after={after}:att={attempt.number}')
 
 
+@dataclass(frozen=True)
+class ThreadGilResult:
+    label: str
+    pid: int
+    start: float
+    end: float
+    fencing_token: int
+
+
 @horsies.task(
     'thread_gil_task',
-    execution=horsies.Execution.shared_thread(Q_THREAD),
+    execution=horsies.Execution.SHARED,
+    queue=Q_THREAD,
     timeout=timedelta(seconds=15),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
     published=(PROGRESS,),
 )
-def thread_gil_task(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[dict[str, object]]:
+def thread_gil_task(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[ThreadGilResult]:
     start = time.monotonic()
-    _ = attempt.publish(PROGRESS, 50)
+    attempt.publish(PROGRESS, 50)
     time.sleep(0.25)
-    _ = attempt.publish(PROGRESS, 100)
+    attempt.publish(PROGRESS, 100)
     end = time.monotonic()
     return horsies.Ok(
-        {
-            'label': label,
-            'pid': os.getpid(),
-            'start': start,
-            'end': end,
-            'fencing_token': attempt.fencing_token,
-        }
+        ThreadGilResult(label=label, pid=os.getpid(), start=start, end=end, fencing_token=attempt.fencing_token)
     )
 
 
 @horsies.task(
     'isolated_sleep_task',
-    execution=horsies.Execution.isolated(
-        Q_ISO,
-        cancel_grace=timedelta(seconds=1),
-        on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
-    ),
+    execution=horsies.Execution.ISOLATED,
+    queue=Q_ISO,
+    cancel_grace=timedelta(seconds=1),
+    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
     timeout=timedelta(seconds=30),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -80,7 +83,7 @@ async def isolated_sleep_task(attempt: horsies.AsyncAttempt, marker_path: str) -
     if marker_path:
         pathlib.Path(marker_path).write_text(f'{os.getpid()}\n', encoding='utf-8')
     for _ in range(200):
-        if attempt.stop_request() is not None:
+        if isinstance(attempt.stop_request(), horsies.StopRequested):
             await asyncio.sleep(0.05)
             break
         await asyncio.sleep(0.05)
@@ -93,7 +96,8 @@ _REPAIR_FIXED: bool = os.environ.get('HORSIES_REPAIR_FIXED') == '1'
 @horsies.durable_function(
     'repair_live_flow',
     version=1,
-    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    execution=horsies.Execution.SHARED,
+    queue=Q_WF,
     deadline=timedelta(minutes=10),
     retention=horsies.Retention.days(7),
 )
@@ -170,7 +174,7 @@ def _build_repair_app() -> horsies.AsyncHorsies:
     return _unwrap_app(horsies.AsyncHorsies.create(REPAIR_DEFS, database=_db(), worker=worker))
 
 
-def _build_v9_program_app(name: str) -> horsies.AsyncHorsies:
+def _build_v10_program_app(name: str) -> horsies.AsyncHorsies:
     db_url = os.environ['DATABASE_URL']
     install_all_fake_clients(database_url=db_url)
     if name == 'quick_start_app':
@@ -259,15 +263,15 @@ def _build_v9_program_app(name: str) -> horsies.AsyncHorsies:
     raise AttributeError(name)
 
 
-@horsies.error('E2E_RETRYABLE')
-@dataclass(frozen=True)
-class E2eRetryableErr:
+class E2eRetryableErr(horsies.Error, code='E2E_RETRYABLE'):
     attempt: int
 
 
 @horsies.task(
     'fencing_retry_task',
-    execution=horsies.Execution.shared_async(Q_ASYNC, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=Q_ASYNC,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.fixed(
         max_attempts=3,
@@ -290,11 +294,10 @@ async def fencing_retry_task(attempt: horsies.AsyncAttempt, log_path: str) -> ho
 
 @horsies.task(
     'timeout_e2e_task',
-    execution=horsies.Execution.isolated(
-        Q_ISO,
-        cancel_grace=timedelta(milliseconds=250),
-        on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
-    ),
+    execution=horsies.Execution.ISOLATED,
+    queue=Q_ISO,
+    cancel_grace=timedelta(milliseconds=250),
+    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
     timeout=timedelta(seconds=1),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -307,7 +310,9 @@ async def timeout_e2e_task(attempt: horsies.AsyncAttempt, seconds: float) -> hor
 
 @horsies.task(
     'e2e_db_target_task',
-    execution=horsies.Execution.shared_async(Q_ASYNC, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=Q_ASYNC,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -323,25 +328,26 @@ async def e2e_db_target_task(attempt: horsies.AsyncAttempt, val: int) -> horsies
     retry=horsies.Retry.none(),
 )
 async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[dict[str, object]]:
-    rows = await tx.connection.execute('SELECT $1::int + 7', x)
+    rows = await tx.connection.execute('SELECT $1::int + 7', (x,))
     assert isinstance(rows, list) and len(rows) == 1
     computed = int(rows[0][0])  # type: ignore[arg-type]
     sent = await tx.send(e2e_db_target_task, computed)
-    assert isinstance(sent, horsies.Ok), sent
-    sent_text = sent.value.run.id.to_text() if isinstance(sent.value, horsies.Sent) else sent.value.to_text()
+    assert isinstance(sent, horsies.SentOnCommit), sent
+    sent_text = sent.run.id.to_text()
     return horsies.Ok({'computed': computed, 'sent_task_id': sent_text})
 
 
 @horsies.durable_function(
     'e2e_db_step_flow',
     version=1,
-    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    execution=horsies.Execution.SHARED,
+    queue=Q_WF,
     deadline=timedelta(minutes=5),
     retention=horsies.Retention.days(7),
 )
 async def e2e_db_step_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[dict[str, object]]:
     res = await ctx.run_database_step(e2e_db_step_task, x)
-    assert isinstance(res, horsies.Ok), res
+    assert isinstance(res, horsies.Completed), res
     return horsies.Ok(res.value)
 
 
@@ -376,87 +382,6 @@ def _build_extra_runtime_app(*, with_notice_file: bool = False) -> horsies.Async
     return app
 
 
-_V9_PY_TESTS_DIR = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/tests/python'
-)
-
-
-def build_v9_context_live_definitions() -> tuple[horsies.Definitions, Any, Any, Any, Any]:
-    """Build runtime-valid v9 `test_context` definitions with tasks invoking frozen `attempt_calls` and `blocking_attempt`."""
-    sys.dont_write_bytecode = True
-    path_str = str(_V9_PY_TESTS_DIR)
-    if path_str not in sys.path:
-        sys.path.insert(0, path_str)
-    fixtures = importlib.import_module('fixtures')
-    ctx_mod = importlib.import_module('test_context')
-    from tests.integration.test_v9_mechanism_tests_runtime import _build_runnable_definitions
-
-    valid_defs, order_valid, batch_valid, notify_valid = _build_runnable_definitions(fixtures)
-    ctx_mod.order = order_valid
-    ctx_mod.batch = batch_valid
-
-    @horsies.task(
-        'v9_live_attempt_calls',
-        execution=fixtures.SHARED,
-        timeout=timedelta(seconds=15),
-        retry=horsies.Retry.none(),
-        retention=fixtures.DAYS_7,
-        published=(fixtures.PROGRESS,),
-    )
-    async def v9_live_attempt_calls(attempt: horsies.AsyncAttempt, order_run_id_text: str) -> horsies.TaskResult[str]:
-        parsed = horsies.WorkflowRunId.parse(order_run_id_text)
-        assert isinstance(parsed, horsies.Ok), parsed
-        order_ref = order_valid.ref(parsed.value)
-        await ctx_mod.attempt_calls(attempt, fixtures.In(customer='live-async', amount=10), order_ref)
-        return horsies.Ok('attempt_calls_ok')
-
-    @horsies.task(
-        'v9_live_blocking_attempt',
-        execution=fixtures.THREADS,
-        timeout=timedelta(seconds=15),
-        retry=horsies.Retry.none(),
-        retention=fixtures.DAYS_7,
-        published=(fixtures.PROGRESS,),
-    )
-    def v9_live_blocking_attempt(attempt: horsies.Attempt, pay_run_id_text: str) -> horsies.TaskResult[str]:
-        parsed = horsies.TaskRunId.parse(pay_run_id_text)
-        assert isinstance(parsed, horsies.Ok), parsed
-        pay_ref = fixtures.pay.ref(parsed.value)
-        ctx_mod.blocking_attempt(attempt, fixtures.In(customer='live-blocking', amount=20), pay_ref)
-        return horsies.Ok('blocking_attempt_ok')
-
-    defs = horsies.Definitions(
-        tasks=(
-            fixtures.pay,
-            fixtures.report,
-            fixtures.convert,
-            notify_valid,
-            fixtures.record_payment,
-            v9_live_attempt_calls,
-            v9_live_blocking_attempt,
-        ),
-        workflows=(order_valid, fixtures.order_sync, batch_valid),
-        schedules=valid_defs._schedules,  # type: ignore[attr-defined]
-    )
-    return defs, fixtures, order_valid, v9_live_attempt_calls, v9_live_blocking_attempt
-
-
-def _build_v9_context_worker_app() -> horsies.AsyncHorsies:
-    defs, _, _, _, _ = build_v9_context_live_definitions()
-    worker = horsies.Worker(
-        'v9-ctx-live',
-        shared_async=horsies.SharedAsyncProcesses(
-            count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
-        ),
-        shared_thread=horsies.SharedThreadProcesses(
-            count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)
-        ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
-        shutdown_wait_limit=timedelta(seconds=10),
-    )
-    return _unwrap_app(horsies.AsyncHorsies.create(defs, database=_db(), worker=worker))
-
-
 def __getattr__(name: str) -> Any:
     if name == 'runtime_modes_app':
         return _build_runtime_modes_app(with_hook=False)
@@ -468,8 +393,6 @@ def __getattr__(name: str) -> Any:
         return _build_extra_runtime_app(with_notice_file=False)
     if name == 'notice_app':
         return _build_extra_runtime_app(with_notice_file=True)
-    if name == 'v9_context_worker_app':
-        return _build_v9_context_worker_app()
     if name in (
         'quick_start_app',
         'keyed_send_app',
@@ -477,5 +400,5 @@ def __getattr__(name: str) -> Any:
         'graph_fanout_app',
         'acme_billing_app',
     ):
-        return _build_v9_program_app(name)
+        return _build_v10_program_app(name)
     raise AttributeError(name)

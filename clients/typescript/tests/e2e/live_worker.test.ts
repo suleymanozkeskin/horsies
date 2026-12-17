@@ -10,14 +10,12 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Execution,
   Horsies,
   Queue,
   Retention,
   Retry,
   SUPPORTED_EXECUTION_KINDS,
   TaskRunId,
-  WorkflowExecution,
   check,
   defineDurableFunction,
   defineGraph,
@@ -28,6 +26,7 @@ import {
 } from "horsies";
 import type { WorkerId } from "horsies";
 
+import { assertOk, assertDone } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const HORSIES_INDEX_URL = pathToFileURL(
@@ -38,12 +37,27 @@ const CHILD_HOST_URL = pathToFileURL(
   path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts"),
 ).href;
 
-function assertOk<T>(
-  result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly kind: string },
-): T {
-  assert.equal(result.ok, true, `expected ok, got ${result.ok ? "OK" : JSON.stringify(result)}`);
+const WRITE_RETRY_LIMIT = 40;
+const WRITE_RETRY_PAUSE_MS = 250;
 
-  return result.value;
+/**
+ * Repeats a call whose outcome is `NOT_…` with a `LATER` reason (a worker that has just become live may not have opened
+ * the partitions of the run yet). The in-call repair of the core (`giveUpAfter`) will do this inside the call.
+ */
+async function untilWritten<O extends { readonly kind: string }>(call: () => Promise<O>): Promise<O> {
+  for (let attempt = 1; attempt < WRITE_RETRY_LIMIT; attempt += 1) {
+    const outcome = await call();
+    // SAFETY: the test narrows the type of this value by the kind checked next to it.
+    const reason = (outcome as { readonly reason?: { readonly retry?: string } }).reason;
+
+    if (reason?.retry !== "LATER") {
+      return outcome;
+    }
+
+    await new Promise<void>((resolve) => setTimeout(resolve, WRITE_RETRY_PAUSE_MS));
+  }
+
+  return call();
 }
 
 interface SpawnedWorkerHandle {
@@ -156,7 +170,7 @@ async function waitForLiveWorker(
 
     const healthRes = await client.ops.health();
 
-    if (healthRes.ok) {
+    if (healthRes.kind === "FOUND") {
       const live = healthRes.value.workers.find((w) => w.state === "LIVE");
 
       if (live !== undefined) {
@@ -178,11 +192,9 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
 
       const doubleTask = defineTask({
         name: "e2e_double",
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ doubled: h.int() }),
-        },
-        execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: workQueue,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -190,14 +202,12 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
 
       const combineTask = defineTask({
         name: "e2e_combine",
-        signature: {
-          input: h.object({
+        input: h.object({
             left: h.object({ doubled: h.int() }),
             right: h.object({ doubled: h.int() }),
           }),
           output: h.object({ total: h.int() }),
-        },
-        execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: workQueue,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -205,11 +215,9 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
 
       const attemptSendTask = defineTask({
         name: "e2e_attempt_send",
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ sentTaskRunId: h.string() }),
-        },
-        execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: workQueue,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -218,11 +226,9 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
       const durableWf = defineDurableFunction({
         name: "e2e_durable_wf",
         version: 1,
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ result: h.int() }),
-        },
-        execution: WorkflowExecution.sharedAsync(wfQueue),
+        execution: "SHARED_ASYNC", queue: wfQueue,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -230,11 +236,9 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
       const graphWf = defineGraph({
         name: "e2e_graph_wf",
         version: 1,
-        signature: {
-          input: h.object({ a: h.int(), b: h.int() }),
+        input: h.object({ a: h.int(), b: h.int() }),
           output: h.object({ total: h.int() }),
-        },
-        execution: WorkflowExecution.sharedAsync(wfQueue),
+        execution: "SHARED_ASYNC", queue: wfQueue,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -246,20 +250,20 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
           implement(attemptSendTask, async (attempt, i) => {
             const sent = await attempt.app.send(doubleTask, { n: i.n });
 
-            if (!sent.ok) {
+            if (sent.kind !== "SENT") {
               throw new Error(`attempt.app.send failed: ${sent.kind}`);
             }
 
-            return ok({ sentTaskRunId: sent.value.run.id.toText() });
+            return ok({ sentTaskRunId: sent.run.id.toText() });
           }),
         ],
         workflows: [
           implement(durableWf, async (ctx, input) => {
             const s1 = await ctx.runStep(doubleTask, { n: input.n });
-            const first = s1.ok ? s1.value.doubled : -1;
+            const first = s1.kind === "COMPLETED" ? s1.value.doubled : -1;
             const s2 = await ctx.runStep(doubleTask, { n: first });
 
-            return ok({ result: s2.ok ? s2.value.doubled : -1 });
+            return ok({ result: s2.kind === "COMPLETED" ? s2.value.doubled : -1 });
           }),
           implement(graphWf, {
             checkInputs: [{ a: 2, b: 3 }],
@@ -290,12 +294,10 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Execution,
   Horsies,
   Queue,
   Retention,
   Retry,
-  WorkflowExecution,
   defineDurableFunction,
   defineGraph,
   defineTask,
@@ -310,11 +312,9 @@ const wfQueue = Queue("e2e_async_wf", { priority: 20 });
 
 const doubleTask = defineTask({
   name: "e2e_double",
-  signature: {
-    input: h.object({ n: h.int() }),
+  input: h.object({ n: h.int() }),
     output: h.object({ doubled: h.int() }),
-  },
-  execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: workQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -322,14 +322,12 @@ const doubleTask = defineTask({
 
 const combineTask = defineTask({
   name: "e2e_combine",
-  signature: {
-    input: h.object({
+  input: h.object({
       left: h.object({ doubled: h.int() }),
       right: h.object({ doubled: h.int() }),
     }),
     output: h.object({ total: h.int() }),
-  },
-  execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: workQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -337,11 +335,9 @@ const combineTask = defineTask({
 
 const attemptSendTask = defineTask({
   name: "e2e_attempt_send",
-  signature: {
-    input: h.object({ n: h.int() }),
+  input: h.object({ n: h.int() }),
     output: h.object({ sentTaskRunId: h.string() }),
-  },
-  execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: workQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -350,11 +346,9 @@ const attemptSendTask = defineTask({
 const durableWf = defineDurableFunction({
   name: "e2e_durable_wf",
   version: 1,
-  signature: {
-    input: h.object({ n: h.int() }),
+  input: h.object({ n: h.int() }),
     output: h.object({ result: h.int() }),
-  },
-  execution: WorkflowExecution.sharedAsync(wfQueue),
+  execution: "SHARED_ASYNC", queue: wfQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
 });
@@ -362,11 +356,9 @@ const durableWf = defineDurableFunction({
 const graphWf = defineGraph({
   name: "e2e_graph_wf",
   version: 1,
-  signature: {
-    input: h.object({ a: h.int(), b: h.int() }),
+  input: h.object({ a: h.int(), b: h.int() }),
     output: h.object({ total: h.int() }),
-  },
-  execution: WorkflowExecution.sharedAsync(wfQueue),
+  execution: "SHARED_ASYNC", queue: wfQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
 });
@@ -377,18 +369,18 @@ const defs = Definitions({
     implement(combineTask, async (_a, i) => ok({ total: i.left.doubled + i.right.doubled })),
     implement(attemptSendTask, async (attempt, i) => {
       const sent = await attempt.app.send(doubleTask, { n: i.n });
-      if (!sent.ok) {
+      if (sent.kind !== "SENT") {
         throw new Error("attempt.app.send failed: " + sent.kind);
       }
-      return ok({ sentTaskRunId: sent.value.run.id.toText() });
+      return ok({ sentTaskRunId: sent.run.id.toText() });
     }),
   ],
   workflows: [
     implement(durableWf, async (ctx, input) => {
       const s1 = await ctx.runStep(doubleTask, { n: input.n });
-      const first = s1.ok ? s1.value.doubled : -1;
+      const first = s1.kind === "COMPLETED" ? s1.value.doubled : -1;
       const s2 = await ctx.runStep(doubleTask, { n: first });
-      return ok({ result: s2.ok ? s2.value.doubled : -1 });
+      return ok({ result: s2.kind === "COMPLETED" ? s2.value.doubled : -1 });
     }),
     implement(graphWf, {
       checkInputs: [{ a: 2, b: 3 }],
@@ -439,7 +431,7 @@ const created = Horsies.create(defs, {
 });
 
 if (!created.ok) {
-  process.stderr.write("create failed: " + JSON.stringify(created.problems) + "\\n");
+  process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
 
@@ -476,12 +468,12 @@ process.exit(0);
         const workerId = await waitForLiveWorker(client, handle);
 
         // 1) Task end-to-end
-        const sentTask = assertOk(await client.send(doubleTask, { n: 21 }));
+        const sentTask = assertOk(await untilWritten(() => client.send(doubleTask, { n: 21 })));
         const taskOut = assertOk(await client.wait(sentTask.run, { maxWait: Duration.seconds(15) }));
         assert.deepEqual(taskOut, { doubled: 42 });
 
         // 1b) Attempt.app.send end-to-end inside a live worker
-        const sentDispatch = assertOk(await client.send(attemptSendTask, { n: 17 }));
+        const sentDispatch = assertOk(await untilWritten(() => client.send(attemptSendTask, { n: 17 })));
 
         const dispatchOut = assertOk(
           await client.wait(sentDispatch.run, { maxWait: Duration.seconds(15) }),
@@ -498,7 +490,7 @@ process.exit(0);
         assert.deepEqual(dispatchedOut, { doubled: 34 });
 
         // 2) Durable workflow end-to-end
-        const startedDurable = assertOk(await client.start(durableWf, { n: 5 }));
+        const startedDurable = assertOk(await untilWritten(() => client.start(durableWf, { n: 5 })));
 
         const durableOut = assertOk(
           await client.wait(startedDurable.run, { maxWait: Duration.seconds(15) }),
@@ -507,7 +499,7 @@ process.exit(0);
         assert.deepEqual(durableOut, { result: 20 });
 
         // 3) Graph workflow end-to-end
-        const startedGraph = assertOk(await client.start(graphWf, { a: 7, b: 8 }));
+        const startedGraph = assertOk(await untilWritten(() => client.start(graphWf, { a: 7, b: 8 })));
 
         const graphOut = assertOk(
           await client.wait(startedGraph.run, { maxWait: Duration.seconds(15) }),
@@ -520,7 +512,7 @@ process.exit(0);
           await client.ops.drainWorker(workerId, { reason: "e2e_shared_async_complete" }),
         );
 
-        assert.equal(drained.kind, "COMMAND_COMMITTED");
+        assert.equal(drained.kind, "APPLIED");
 
         const exitCode = await handle.waitForExit();
         assert.equal(exitCode, 0, `worker exited with ${String(exitCode)}; stderr=${handle.getStderr()}`);
@@ -557,8 +549,8 @@ process.exit(0);
 
     const threadTask = defineTask({
       name: "e2e_thread_task",
-      signature: { input: h.object({ n: h.int() }), output: h.object({ n: h.int() }) },
-      execution: Execution.sharedThread(threadQ),
+      input: h.object({ n: h.int() }), output: h.object({ n: h.int() }),
+      execution: "SHARED_THREAD", queue: threadQ,
       timeout: Duration.seconds(30),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -567,8 +559,8 @@ process.exit(0);
     const threadWf = defineDurableFunction({
       name: "e2e_thread_wf",
       version: 1,
-      signature: { input: h.object({ n: h.int() }), output: h.object({ n: h.int() }) },
-      execution: WorkflowExecution.sharedThread(threadQ),
+      input: h.object({ n: h.int() }), output: h.object({ n: h.int() }),
+      execution: "SHARED_THREAD", queue: threadQ,
       deadline: Duration.minutes(5),
       retention: Retention.days(7),
     });
@@ -577,12 +569,12 @@ process.exit(0);
       Definitions({ tasks: [implement(threadTask, async (_a, i) => ok({ n: i.n }))] }),
     );
 
-    assert.equal(threadTaskCheck.kind, "INVALID_CONFIG");
+    assert.equal(threadTaskCheck.kind, "ERR");
 
-    if (threadTaskCheck.kind === "INVALID_CONFIG") {
+    if (threadTaskCheck.kind === "ERR") {
       assert.ok(
-        threadTaskCheck.problems.some((p) => p.code === "EXECUTION_MODE_BODY_KIND_MISMATCH"),
-        `expected EXECUTION_MODE_BODY_KIND_MISMATCH, got ${JSON.stringify(threadTaskCheck.problems)}`,
+        threadTaskCheck.error.problems.some((p) => p.code === "EXECUTION_MODE_BODY_KIND_MISMATCH"),
+        `expected EXECUTION_MODE_BODY_KIND_MISMATCH, got ${JSON.stringify(threadTaskCheck.error.problems)}`,
       );
     }
 
@@ -590,20 +582,20 @@ process.exit(0);
       Definitions({ workflows: [implement(threadWf, async (_c, i) => ok({ n: i.n }))] }),
     );
 
-    assert.equal(threadWfCheck.kind, "INVALID_CONFIG");
+    assert.equal(threadWfCheck.kind, "ERR");
 
-    if (threadWfCheck.kind === "INVALID_CONFIG") {
+    if (threadWfCheck.kind === "ERR") {
       assert.ok(
-        threadWfCheck.problems.some((p) => p.code === "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"),
-        `expected EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT, got ${JSON.stringify(threadWfCheck.problems)}`,
+        threadWfCheck.error.problems.some((p) => p.code === "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"),
+        `expected EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT, got ${JSON.stringify(threadWfCheck.error.problems)}`,
       );
     }
 
     // Worker config specifying sharedThread group alongside a supported sharedAsync task passes Horsies.create
     const asyncCheckTask = defineTask({
       name: "e2e_async_with_thread_group",
-      signature: { input: h.object({ n: h.int() }), output: h.object({ n: h.int() }) },
-      execution: Execution.sharedAsync(sharedAsyncQ, { cancelGrace: Duration.seconds(5) }),
+      input: h.object({ n: h.int() }), output: h.object({ n: h.int() }),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: sharedAsyncQ,
       timeout: Duration.seconds(30),
       retry: Retry.none(),
       retention: Retention.days(7),
@@ -633,14 +625,9 @@ process.exit(0);
 
       const isoTask = defineTask({
         name: "e2e_iso_task",
-        signature: {
-          input: h.object({ text: h.string() }),
+        input: h.object({ text: h.string() }),
           output: h.object({ upper: h.string() }),
-        },
-        execution: Execution.isolated(isoWorkQ, {
-          cancelGrace: Duration.seconds(5),
-          onStopRequest: "KILL_AFTER_GRACE",
-        }),
+        execution: "ISOLATED", queue: isoWorkQ, cancelGrace: Duration.seconds(5), onStopRequest: "KILL_AFTER_GRACE",
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -649,11 +636,9 @@ process.exit(0);
       const isoWf = defineDurableFunction({
         name: "e2e_iso_wf",
         version: 1,
-        signature: {
-          input: h.object({ text: h.string() }),
+        input: h.object({ text: h.string() }),
           output: h.object({ upper: h.string() }),
-        },
-        execution: WorkflowExecution.isolated(isoWfQ),
+        execution: "ISOLATED", queue: isoWfQ,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -664,7 +649,7 @@ process.exit(0);
           implement(isoWf, async (ctx, input) => {
             const step = await ctx.runStep(isoTask, { text: input.text });
 
-            return ok({ upper: step.ok ? step.value.upper : step.kind });
+            return ok({ upper: step.kind === "COMPLETED" ? step.value.upper : step.kind });
           }),
         ],
       });
@@ -678,12 +663,10 @@ process.exit(0);
 import {
   Definitions,
   Duration,
-  Execution,
   Horsies,
   Queue,
   Retention,
   Retry,
-  WorkflowExecution,
   defineDurableFunction,
   defineTask,
   h,
@@ -697,14 +680,9 @@ const isoWfQ = Queue("e2e_iso_wf", { priority: 20 });
 
 const isoTask = defineTask({
   name: "e2e_iso_task",
-  signature: {
-    input: h.object({ text: h.string() }),
+  input: h.object({ text: h.string() }),
     output: h.object({ upper: h.string() }),
-  },
-  execution: Execution.isolated(isoWorkQ, {
-    cancelGrace: Duration.seconds(5),
-    onStopRequest: "KILL_AFTER_GRACE",
-  }),
+  execution: "ISOLATED", queue: isoWorkQ, cancelGrace: Duration.seconds(5), onStopRequest: "KILL_AFTER_GRACE",
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -713,11 +691,9 @@ const isoTask = defineTask({
 const isoWf = defineDurableFunction({
   name: "e2e_iso_wf",
   version: 1,
-  signature: {
-    input: h.object({ text: h.string() }),
+  input: h.object({ text: h.string() }),
     output: h.object({ upper: h.string() }),
-  },
-  execution: WorkflowExecution.isolated(isoWfQ),
+  execution: "ISOLATED", queue: isoWfQ,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
 });
@@ -727,7 +703,7 @@ const isoDefs = Definitions({
   workflows: [
     implement(isoWf, async (ctx, input) => {
       const step = await ctx.runStep(isoTask, { text: input.text });
-      return ok({ upper: step.ok ? step.value.upper : step.kind });
+      return ok({ upper: step.kind === "COMPLETED" ? step.value.upper : step.kind });
     }),
   ],
 });
@@ -755,7 +731,7 @@ const created = Horsies.create(isoDefs, {
 });
 
 if (!created.ok) {
-  process.stderr.write("create failed: " + JSON.stringify(created.problems) + "\\n");
+  process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
 
@@ -789,7 +765,7 @@ process.exit(0);
       try {
         const workerId = await waitForLiveWorker(client, handle);
 
-        const sentIso = assertOk(await client.send(isoTask, { text: "isolated" }));
+        const sentIso = assertOk(await untilWritten(() => client.send(isoTask, { text: "isolated" })));
 
         const isoTaskOut = assertOk(
           await client.wait(sentIso.run, { maxWait: Duration.seconds(20) }),
@@ -797,7 +773,7 @@ process.exit(0);
 
         assert.deepEqual(isoTaskOut, { upper: "ISOLATED" });
 
-        const startedIsoWf = assertOk(await client.start(isoWf, { text: "workflow" }));
+        const startedIsoWf = assertOk(await untilWritten(() => client.start(isoWf, { text: "workflow" })));
 
         const isoWfOut = assertOk(
           await client.wait(startedIsoWf.run, { maxWait: Duration.seconds(20) }),
@@ -805,7 +781,7 @@ process.exit(0);
 
         assert.deepEqual(isoWfOut, { upper: "WORKFLOW" });
 
-        assertOk(await client.ops.drainWorker(workerId, { reason: "e2e_isolated_done" }));
+        assertDone(await client.ops.drainWorker(workerId, { reason: "e2e_isolated_done" }));
         const exitCode = await handle.waitForExit();
         assert.equal(exitCode, 0, `isolated worker exited with ${String(exitCode)}; stderr=${handle.getStderr()}`);
 

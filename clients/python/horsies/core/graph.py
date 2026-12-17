@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
-from horsies._results import HorsiesDefect
+from horsies._reasons import HorsiesDefect
+from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
@@ -21,7 +22,7 @@ from horsies.core.codec import (
 )
 
 if TYPE_CHECKING:
-    from horsies._context import GraphEnd, Join, Node, WorkNode
+    from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
     from horsies._definitions import (
         AnyPublishedValue,
         Deadline,
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
         KeyedRunLimit,
         RunLimit,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -153,9 +154,10 @@ class GraphBuildState:
 
     def _check_node_owner(self, node: Node) -> int:
         if node._builder_id != self.builder_id:
-            raise HorsiesDefect(
+            raise GraphBuildMistake(
                 'GraphBuilder',
-                f'NODE_OF_ANOTHER_BUILDER: node {node.id!r} belongs to another GraphBuilder',
+                GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER,
+                f'node {node.id!r} belongs to another GraphBuilder',
             )
         return node._step_seq
 
@@ -211,9 +213,10 @@ class GraphBuildState:
             )
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
-                raise HorsiesDefect(
+                raise GraphBuildMistake(
                     'GraphBuilder',
-                    'NODE_VALUE_USED_OUTSIDE_INPUT: node placeholder must be placed in a field of a structured input',
+                    GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+                    'node placeholder must be placed in a field of a structured input',
                 )
             static_json = encode_value(input_val).decode('utf-8')
 
@@ -228,9 +231,10 @@ class GraphBuildState:
 
     def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> dict[str, object]:
         if ph.builder_id != self.builder_id:
-            raise HorsiesDefect(
+            raise GraphBuildMistake(
                 'GraphBuilder',
-                f'NODE_OF_ANOTHER_BUILDER: binding for field {field!r} references another GraphBuilder',
+                GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER,
+                f'binding for field {field!r} references another GraphBuilder',
             )
         if ph.kind == 'NODE_VALUE':
             seq = self.step_by_node_id[ph.node_id or '']
@@ -293,7 +297,7 @@ class GraphBuildState:
     def add_child(
         self,
         node_id: str,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         *,
         waits_for: Join | None,
@@ -403,7 +407,7 @@ class GraphBuildState:
         )
         return seq
 
-    def set_end(self, *, output: WorkNode[Any, Any], completes_when: Join) -> None:
+    def set_end(self, *, output: WorkNode[Any, Any] | GraphChildNode[Any], completes_when: Join) -> None:
         out_seq = self._check_node_owner(output)
         self.final_end = {
             'output_step_seq': out_seq,

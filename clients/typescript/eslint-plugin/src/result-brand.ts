@@ -1,6 +1,6 @@
 // The brand of the horsies `Result` type, read from the type checker.
 //
-// horsies marks each member of its `Result` union (`Ok`, `Err`) with an optional property whose key is a
+// horsies v10 marks each outcome type (`Ok`, `Err`, and every outcome type) with an optional property whose key is a
 // `unique symbol` and whose type is the text literal `"horsies.Result"` (`horsies/src/wire/result.ts`). This module
 // reads that structure. It does not read the name of a type, of a method or of an import, so it finds the brand in
 // every copy of horsies that a project installs.
@@ -51,96 +51,9 @@ function isBrandProperty(checker: ts.TypeChecker, property: ts.Symbol): boolean 
 /** The deepest nesting of arrays and tuples that the rule reads for a `Result` (`Result[][]` is depth 2). */
 const MAX_COLLECTION_DEPTH = 3;
 
-/** The text literal of the `kind` property on a horsies v9 `Ok<T>`. */
-const V9_OK_KIND = "OK";
-
-/** The text literals of `kind` on horsies v9 configuration problem results. */
-const V9_CONFIG_PROBLEM_KINDS = new Set(["INVALID_CONFIG", "LIVE_CHECK_PROBLEMS"]);
-
-/** Whether a property has boolean literal type `expected`. Pure. */
-function hasBooleanLiteralProperty(checker: ts.TypeChecker, type: ts.Type, name: string, expected: boolean): boolean {
-  const symbol = type.getProperty(name);
-
-  if (symbol === undefined) {
-    return false;
-  }
-
-  const propType = checker.getTypeOfSymbol(symbol);
-
-  return (propType.flags & ts.TypeFlags.BooleanLiteral) !== 0 && checker.typeToString(propType) === String(expected);
-}
-
-/** Whether `type` matches the structural shape of horsies v9 `Ok<T>`: `{ ok: true; kind: "OK"; value: T }`. Pure. */
-function isV9OkType(checker: ts.TypeChecker, type: ts.Type): boolean {
-  if (!hasBooleanLiteralProperty(checker, type, "ok", true)) {
-    return false;
-  }
-
-  const kindSymbol = type.getProperty("kind");
-  const valueSymbol = type.getProperty("value");
-
-  if (kindSymbol === undefined || valueSymbol === undefined) {
-    return false;
-  }
-
-  const kindType = checker.getTypeOfSymbol(kindSymbol);
-
-  return kindType.isStringLiteral() && kindType.value === V9_OK_KIND;
-}
-
-/** Whether `type` matches the structural shape of a horsies v9 `Refusal` member. Pure. */
-function isV9RefusalType(checker: ts.TypeChecker, type: ts.Type): boolean {
-  if (!hasBooleanLiteralProperty(checker, type, "ok", false)) {
-    return false;
-  }
-
-  const kindSymbol = type.getProperty("kind");
-  const codeSymbol = type.getProperty("code");
-  const retrySymbol = type.getProperty("retry");
-  const subjectSymbol = type.getProperty("subject");
-  const detailSymbol = type.getProperty("detail");
-
-  if (
-    kindSymbol === undefined ||
-    codeSymbol === undefined ||
-    retrySymbol === undefined ||
-    subjectSymbol === undefined ||
-    detailSymbol === undefined
-  ) {
-    return false;
-  }
-
-  const kindType = checker.getTypeOfSymbol(kindSymbol);
-
-  return kindType.isStringLiteral();
-}
-
-/** Whether `type` matches the structural shape of horsies v9 `InvalidConfig` / `LiveCheckProblems`. Pure. */
-function isV9ConfigProblemType(checker: ts.TypeChecker, type: ts.Type): boolean {
-  if (!hasBooleanLiteralProperty(checker, type, "ok", false)) {
-    return false;
-  }
-
-  const kindSymbol = type.getProperty("kind");
-  const problemsSymbol = type.getProperty("problems");
-
-  if (kindSymbol === undefined || problemsSymbol === undefined) {
-    return false;
-  }
-
-  const kindType = checker.getTypeOfSymbol(kindSymbol);
-
-  return kindType.isStringLiteral() && V9_CONFIG_PROBLEM_KINDS.has(kindType.value);
-}
-
-/** The type has the brand property or a horsies v9 result marker. Pure. */
+/** The type has the brand property. Pure. */
 function hasBrandProperty(checker: ts.TypeChecker, type: ts.Type): boolean {
-  return (
-    checker.getPropertiesOfType(type).some((property) => isBrandProperty(checker, property)) ||
-    isV9OkType(checker, type) ||
-    isV9RefusalType(checker, type) ||
-    isV9ConfigProblemType(checker, type)
-  );
+  return checker.getPropertiesOfType(type).some((property) => isBrandProperty(checker, property));
 }
 
 /** The text type of the `status` property that marks a fulfilled member of `Promise.allSettled`. */

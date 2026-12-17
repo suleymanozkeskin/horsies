@@ -39,7 +39,10 @@ import {
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
+import { notCompleted, completed } from "./schema.ts";
+import type { OutcomeLedger } from "../api/outcomes.ts";
 import { durationToMicros } from "./units.ts";
+import { HorsiesDefect } from "./results.ts";
 import type {
   DeadlineInternal,
   OnceInternal,
@@ -55,18 +58,28 @@ import type {
   DeadlineCause,
   DeclaredErrorCode,
   DroppedByRetention,
+  Completed,
   Duration,
   FeedEvent,
+  NotCompleted,
+  ReasonSubject,
+  RunEndReason,
   LimitPlace,
   Origin,
-  RunEnd,
   RunEndKind,
   Schema,
   StepKind,
   StoppedAtStopRequest,
   SuspectGroup,
+  PauseReason,
+  Quarantine,
   TaskRunId,
+  TaskRunQueue,
   TaskRunState,
+  TaskRunStateCode,
+  TaskRunStatus,
+  WorkflowRunStateCode,
+  WorkflowRunStatus,
   ValueCodec,
   ValueErased,
   WorkflowFailureCause,
@@ -317,7 +330,7 @@ export function encodeOnceWire(
     key: once._key,
     keep: {
       tag: "WINDOW",
-      window: once._window !== undefined ? durationToMicros(once._window) : 0,
+      window: once._window !== undefined ? durationToMicros(once._window, "key.window") : 0,
     },
   };
 }
@@ -336,7 +349,7 @@ export function encodeDueWire(
     return { tag: "AT", at: dateToMicros(due) };
   }
 
-  return { tag: "AFTER", after: durationToMicros(due) };
+  return { tag: "AFTER", after: durationToMicros(due, "delay") };
 }
 
 export function encodeTaskDeadlineWire(
@@ -362,7 +375,7 @@ export function encodeTaskDeadlineWire(
   }
 
   if (deadline._kind === "AFTER" && deadline._duration !== undefined) {
-    return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline._duration), scope: deadline._scope };
+    return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline._duration, "deadline"), scope: deadline._scope };
   }
 
   return null;
@@ -382,7 +395,7 @@ export function encodeWorkflowDeadlineWire(
     return { tag: "AT", at: dateToMicros(deadline) };
   }
 
-  return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline) };
+  return { tag: "AFTER_DUE", afterDue: durationToMicros(deadline, "deadline") };
 }
 
 export function encodeRunLimitWire(
@@ -431,7 +444,15 @@ export function decodeSlotValue<T>(
   return { ok: true, value: decodeSchemaBytes(schema, unwrapped.bytes) };
 }
 
-/** Decode a wire RunEnd object (from wait/read/step answers) into v9 `RunEnd<O, E>`. */
+/** How a run ended: its value, a declared error, or an end with no output. */
+export type RunEnd<O, E> = Completed<O> | E | NotCompleted<RunEndReason>;
+
+function endSubject(): ReasonSubject {
+  return { call: "WAIT" };
+}
+
+/** Decode a wire RunEnd object (from wait/read/step answers) into `RunEnd<O, E>`. `ledger`: the ledger of the body
+ * that made the call, so that a run end with no output is tracked. */
 export function decodeRunEndFromWire<O, E>(
   raw: Record<string, unknown>,
   outputSchema: Schema<O> | undefined,
@@ -439,6 +460,7 @@ export function decodeRunEndFromWire<O, E>(
   codec: ValueCodec | undefined,
   root: CodecRoot,
   isUntyped = false,
+  ledger?: OutcomeLedger,
 ): RunEnd<O, E> {
   const tag = String(raw["tag"] ?? raw["kind"] ?? raw["end"] ?? "");
   const endedAtRaw = raw["endedAt"] ?? raw["ended_at"] ?? raw["deadline"];
@@ -452,42 +474,50 @@ export function decodeRunEndFromWire<O, E>(
       const decoded = decodeSlotValue(outBytes, isUntyped ? undefined : outputSchema, codec, "OUTPUT", root);
 
       if (decoded.ok) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return { ok: true, kind: "OK", value: decoded.value } as RunEnd<O, E>;
+        return completed(decoded.value);
       }
     }
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: true, kind: "OK", value: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ null as O } as RunEnd<O, E>;
+    // SAFETY: a run with no output slot completed with `null`.
+    return completed(null as O);
   }
 
   if (tag === "CANCELLED" || tag === "cancelled") {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const cause = String(raw["cause"] ?? "CANCELLED_BY_OPERATOR") as CancelCause;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: false, kind: "CANCELLED", cause, endedAt } as RunEnd<O, E>;
+    return notCompleted({ kind: "CANCELLED", code: cause, retry: "NEVER", subject: endSubject(), detail: "the run was cancelled", endedAt }, ledger);
   }
 
   if (tag === "DEADLINE_PASSED" || tag === "deadline_passed") {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const cause = String(raw["cause"] ?? "DEADLINE_PASSED_BEFORE_ATTEMPT") as DeadlineCause;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: false, kind: "DEADLINE_PASSED", cause, endedAt } as RunEnd<O, E>;
+    return notCompleted({ kind: "DEADLINE_PASSED", code: cause, retry: "NEVER", subject: endSubject(), detail: "the deadline of the run passed", endedAt }, ledger);
   }
 
   if (tag === "END_JOIN_NOT_MET" || tag === "end_join_not_met") {
-    const notCompleted = Array.isArray(raw["notCompleted"])
+    const unmetNodes = Array.isArray(raw["notCompleted"])
       ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw["notCompleted"] as string[])
       : Array.isArray(raw["failedMembers"])
         ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw["failedMembers"] as string[])
         : [];
 
-    const total = typeof raw["total"] === "number" ? raw["total"] : notCompleted.length;
+    const total = typeof raw["total"] === "number" ? raw["total"] : unmetNodes.length;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: false, kind: "END_JOIN_NOT_MET", notCompleted, total, endedAt } as RunEnd<O, E>;
+    return notCompleted(
+      {
+        kind: "END_JOIN_NOT_MET",
+        code: "END_JOIN_NOT_MET",
+        retry: "NEVER",
+        subject: endSubject(),
+        detail: "every node ended and the completion join did not hold",
+        notCompleted: unmetNodes,
+        total,
+        endedAt,
+      },
+      ledger,
+    );
   }
 
   // FAILED (declared error or built-in system failure)
@@ -502,7 +532,7 @@ export function decodeRunEndFromWire<O, E>(
     if (unwrapped.ok && unwrapped.bytes.byteLength > 0) {
       if (isUntyped) {
         // SAFETY: declared/system error union matches the validated error payload.
-        return { ok: false, ...makeEncodedError(code, message, unwrapped.bytes) } as unknown as RunEnd<
+        return { ...makeEncodedError(code, message, unwrapped.bytes) } as unknown as RunEnd<
           O,
           E
         >;
@@ -519,12 +549,12 @@ export function decodeRunEndFromWire<O, E>(
 
     if (!isBuiltIn) {
       // SAFETY: declared/system error union matches the validated error payload.
-      return { ok: false, ...makeEncodedError(code, message) } as unknown as RunEnd<O, E>;
+      return { ...makeEncodedError(code, message) } as unknown as RunEnd<O, E>;
     }
   }
 
   // SAFETY: declared/system error union matches the validated error payload.
-  return reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors) as RunEnd<O, E>;
+  return reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors, endedAt, ledger) as RunEnd<O, E>;
 }
 
 const KNOWN_WF_FAILURE_CODES: ReadonlySet<string> = new Set([
@@ -565,7 +595,6 @@ function isKnownBuiltInOrWfFailureCode(code: string): boolean {
 
 function erasedIdempotencyKey(): ValueErased {
   return {
-    ok: false,
     kind: "VALUE_ERASED",
     code: "VALUE_ERASED",
     retry: "NEVER",
@@ -614,12 +643,81 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
   }
 }
 
+/** The state of a task run as a status: open with its state code, or ended with its end. */
+export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefined, subject: string): TaskRunStatus {
+  if (code !== "ENDED") {
+    return { kind: "OPEN", code, text: `OPEN ${code}` };
+  }
+
+  if (end === undefined) {
+    throw new HorsiesDefect(subject, "the core read an ended task run and named no end");
+  }
+
+  return { kind: "ENDED", end, text: `ENDED ${end}` };
+}
+
+/** Where a task run waits. A run that is not queued is an inline step run: the core's answer does not tell it from a
+ * database step run (waits for the core to name which). */
+export function taskRunQueue(queue: { readonly kind: "named"; readonly name: string } | { readonly kind: "not_queued" }): TaskRunQueue {
+  return queue.kind === "named" ? { kind: "ON_QUEUE", name: queue.name } : { kind: "INLINE_STEP_RUN" };
+}
+
+/** The state of a workflow run as a status. `pauseReason` and `quarantine` are the facts that the states
+ * `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED` carry; a missing fact is a defect of the core answer. */
+export function workflowRunStatus(
+  code: WorkflowRunStateCode,
+  facts: {
+    readonly end: RunEndKind | undefined;
+    readonly pauseReason: PauseReason | undefined;
+    readonly quarantine: Quarantine | undefined;
+  },
+  subject: string,
+): WorkflowRunStatus {
+  const missing = (what: string): HorsiesDefect =>
+    new HorsiesDefect(subject, `the core read a workflow run in ${code} and named no ${what}`);
+
+  switch (code) {
+    case "ACTIVE":
+    case "ENDING":
+      return { kind: "OPEN", code, text: `OPEN ${code}` };
+    case "PAUSED":
+      if (facts.pauseReason === undefined) {
+        throw missing("pause reason");
+      }
+
+      return { kind: "PAUSED", pauseReason: facts.pauseReason, text: `PAUSED ${facts.pauseReason}` };
+    case "QUARANTINED":
+    case "QUARANTINED_WHILE_ENDING":
+      if (facts.quarantine === undefined) {
+        throw missing("quarantine");
+      }
+
+      return { kind: "QUARANTINED", code, quarantine: facts.quarantine, text: `${code} ${facts.quarantine.reason}` };
+    case "QUARANTINED_WHILE_PAUSED":
+      if (facts.quarantine === undefined || facts.pauseReason === undefined) {
+        throw missing("quarantine and pause reason");
+      }
+
+      return {
+        kind: "QUARANTINED_WHILE_PAUSED",
+        quarantine: facts.quarantine,
+        pauseReason: facts.pauseReason,
+        text: `QUARANTINED_WHILE_PAUSED ${facts.quarantine.reason} ${facts.pauseReason}`,
+      };
+    case "ENDED":
+      if (facts.end === undefined) {
+        throw missing("end");
+      }
+
+      return { kind: "ENDED", end: facts.end, text: `ENDED ${facts.end}` };
+  }
+}
+
 /** Decode a task run state wire answer (plain read or durable read) into the public state. */
 export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
   const run = ans.run;
   const state = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
   const end = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
-  const queue = run.queue.kind === "named" ? run.queue.name : undefined;
 
   const idempotencyKey =
     run.idempotencyKey === null
@@ -629,9 +727,9 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
         : erasedIdempotencyKey();
 
   return {
-    state,
+    state: taskRunStatus(state, end, "state"),
     taskName: run.taskName,
-    ...(queue !== undefined ? { queue } : {}),
+    queue: taskRunQueue(run.queue),
     origin: convertOpsOrigin(run.origin),
     sentAt: microsToDate(run.sentAt),
     dueAt: microsToDate(run.dueAt),
@@ -641,7 +739,6 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
     priority: run.priority,
     limitPlace: ans.limitPlace,
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(end !== undefined ? { end } : {}),
   };
 }
 
@@ -667,7 +764,11 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunSt
       : undefined;
 
   return {
-    state: run.stateCode,
+    state: workflowRunStatus(
+      run.stateCode,
+      { end: run.endKind ?? undefined, pauseReason: run.pauseReason ?? undefined, quarantine },
+      "state",
+    ),
     allowedCommands: new Set(run.allowedCommands),
     workflowName: run.workflowName,
     workflowVersion: run.version,
@@ -678,13 +779,10 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunSt
     ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
     limitPlace: run.limitPlace,
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(run.pauseReason !== null ? { pauseReason: run.pauseReason } : {}),
-    ...(quarantine !== undefined ? { quarantine } : {}),
     ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
     ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
     ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(run.endKind !== null ? { end: run.endKind } : {}),
   };
 }
 

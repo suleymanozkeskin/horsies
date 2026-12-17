@@ -1,9 +1,9 @@
-// Duration value object and unit conversions matching the frozen v9 API. A Duration holds microseconds.
+// Duration value object and unit conversions of API v10. A `Duration` holds microseconds.
 
 import { brand } from "./types.ts";
-import type { Duration as DurationType, DurationNamespace } from "./types.ts";
+import type { Duration as DurationType, DurationApi } from "./types.ts";
 
-const MICROS_PER_MS = 1_000;
+const MICROS_PER_MILLISECOND = 1_000;
 const MICROS_PER_SECOND = 1_000_000;
 const MICROS_PER_MINUTE = 60_000_000;
 const MICROS_PER_HOUR = 3_600_000_000;
@@ -12,27 +12,27 @@ const MICROS_PER_DAY = 86_400_000_000;
 /** The part below one microsecond that a floating-point product may carry: `0.1 * 1000` is `100.00000000000001`. */
 const WHOLE_MICROS_TOLERANCE = 1e-6;
 
-interface DurationInternal extends DurationType {
-  /** The length in microseconds. A value with a part below one microsecond is kept as it is: the call that takes the
-   * `Duration` refuses it (`DURATION_NOT_WHOLE_MICROSECONDS`). */
-  readonly _micros: number;
-}
-
 /** A length with a part below one microsecond, as a call refuses it: the code `DURATION_NOT_WHOLE_MICROSECONDS`. */
 export class DurationNotWholeMicroseconds extends Error {
   readonly code = "DURATION_NOT_WHOLE_MICROSECONDS" as const;
   readonly micros: number;
+  /** The name of the input that held the length: `delay`, `deadline`, `maxWait`, `giveUpAfter`, ... */
+  readonly field: string;
 
-  constructor(micros: number) {
-    super(`a length of ${micros} microseconds has a part below one microsecond`);
+  constructor(micros: number, field: string) {
+    super(`${field}: a length of ${micros} microseconds has a part below one microsecond`);
     this.name = "DurationNotWholeMicroseconds";
     this.micros = micros;
+    this.field = field;
   }
 }
 
+/** Builds the frozen value. A product within `WHOLE_MICROS_TOLERANCE` of a whole number is rounded; a value with a
+ * larger part below one microsecond is kept as it is, and the call that takes the `Duration` refuses it
+ * (`DURATION_NOT_WHOLE_MICROSECONDS`, see `durationToMicros`). */
 function makeDuration(micros: number): DurationType {
   if (!Number.isFinite(micros)) {
-    throw new RangeError(`Duration must be a finite length of time, got ${micros} microseconds`);
+    throw new RangeError(`Duration must be a finite number of microseconds, got ${micros}`);
   }
 
   const nearest = Math.round(micros);
@@ -43,53 +43,81 @@ function makeDuration(micros: number): DurationType {
     throw new RangeError(`Duration microseconds ${kept} outside safe integer range`);
   }
 
-  const obj: DurationInternal = {
-    [brand]: "Duration",
-    milliseconds: kept / MICROS_PER_MS,
-    _micros: kept,
-  };
+  const value: DurationType = { [brand]: "Duration", microseconds: kept };
 
-  return Object.freeze(obj);
+  return Object.freeze(value);
 }
 
 export type Duration = DurationType;
 
-/** Extract whole microseconds from a branded `Duration`.
+/** Whole microseconds of a `Duration`. Defect when the value was not built by `Duration`.
+ * `field` names the input that held the value; the refusal carries it.
  * @throws DurationNotWholeMicroseconds for a length with a part below one microsecond. */
-export function durationToMicros(value: DurationType): number {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const internal = value as unknown as Partial<DurationInternal>;
+export function durationToMicros(value: DurationType, field: string): number {
+  const micros: unknown = value.microseconds;
 
-  if (typeof internal._micros !== "number" || !Number.isFinite(internal._micros)) {
-    throw new TypeError("expected a Duration built with Duration.milliseconds / seconds / minutes / hours / days");
+  if (typeof micros !== "number" || !Number.isFinite(micros)) {
+    throw new TypeError("expected a Duration built with Duration.microseconds / milliseconds / seconds / minutes / hours / days");
   }
 
-  if (!Number.isInteger(internal._micros)) {
-    throw new DurationNotWholeMicroseconds(internal._micros);
+  if (!Number.isInteger(micros)) {
+    throw new DurationNotWholeMicroseconds(micros, field);
   }
 
-  return internal._micros;
+  return micros;
 }
 
-/** Build a branded `Duration` from microseconds. */
+/** A `Duration` of `micros` microseconds. */
 export function durationFromMicros(micros: number): DurationType {
   return makeDuration(micros);
 }
 
-export const Duration: DurationNamespace = Object.freeze({
-  milliseconds(n: number): DurationType {
-    return makeDuration(n * MICROS_PER_MS);
+export const Duration: DurationApi = Object.freeze({
+  microseconds(count: number): DurationType {
+    return makeDuration(count);
   },
-  seconds(n: number): DurationType {
-    return makeDuration(n * MICROS_PER_SECOND);
+  milliseconds(count: number): DurationType {
+    return makeDuration(count * MICROS_PER_MILLISECOND);
   },
-  minutes(n: number): DurationType {
-    return makeDuration(n * MICROS_PER_MINUTE);
+  seconds(count: number): DurationType {
+    return makeDuration(count * MICROS_PER_SECOND);
   },
-  hours(n: number): DurationType {
-    return makeDuration(n * MICROS_PER_HOUR);
+  minutes(count: number): DurationType {
+    return makeDuration(count * MICROS_PER_MINUTE);
   },
-  days(n: number): DurationType {
-    return makeDuration(n * MICROS_PER_DAY);
+  hours(count: number): DurationType {
+    return makeDuration(count * MICROS_PER_HOUR);
+  },
+  days(count: number): DurationType {
+    return makeDuration(count * MICROS_PER_DAY);
   },
 });
+
+/** Whole microseconds of a `Duration`, or the refusal for a length with a part below one microsecond. Never throws for
+ * that length. Defect (TypeError) when the value was not built by `Duration`. */
+export function wholeMicrosOrRefusal(value: DurationType, field: string): number | DurationNotWholeMicroseconds {
+  try {
+    return durationToMicros(value, field);
+  } catch (error) {
+    if (error instanceof DurationNotWholeMicroseconds) {
+      return error;
+    }
+
+    throw error;
+  }
+}
+
+/** The result of `encode`, or the refusal for a length with a part below one microsecond that `encode` met. This is the
+ * one chokepoint of a call: the wire encoder of the call runs inside it, and the caller answers the refusal as the
+ * `InvalidCall` outcome of the call with the code `DURATION_NOT_WHOLE_MICROSECONDS`. */
+export function encodingDurations<T>(encode: () => T): T | DurationNotWholeMicroseconds {
+  try {
+    return encode();
+  } catch (error) {
+    if (error instanceof DurationNotWholeMicroseconds) {
+      return error;
+    }
+
+    throw error;
+  }
+}

@@ -8,13 +8,14 @@ import asyncio
 import os
 import sys
 import uuid
-from typing import Any, Final
+from typing import Final, assert_never
 
 import horsies._core as _core
-from horsies._app import AsyncHorsies, CheckPassed, InvalidConfig, LiveCheckProblems, WorkerStopped, check
+from horsies._app import AsyncHorsies, CheckPassed, ConfigProblem, InvalidConfig, WorkerStopped, check
 from horsies._blocking import Horsies
 from horsies._definitions import Definitions
-from horsies._results import DeployError, InvalidCall, Ok, TransientError
+from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
+from horsies._reasons import DeployError, InvalidCall, TransientError
 from horsies.core.compile import compile_database_config
 from horsies.core.worker import load_app_object
 
@@ -26,9 +27,44 @@ EXIT_BAD_ARGS: Final[int] = 4
 EXIT_IMPORT_ERROR: Final[int] = 5
 
 
-def _print_problems(problems: tuple[Any, ...]) -> None:
+type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | TransientError]
+
+
+def _print_problems(problems: tuple[ConfigProblem, ...]) -> None:
     for p in problems:
-        sys.stderr.write(f'[{p.severity}] {p.code.value} ({p.subject}): {p.detail}\n')
+        sys.stderr.write(f'[{p.severity}] {p.code.value} ({p.subject.text}): {p.detail}\n')
+
+
+def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig]) -> int:
+    """Prints the result of the static check; the exit code says problems (2), findings only (1) or none (0)."""
+    match res:
+        case Err(error):
+            _print_problems(error.problems)
+            return EXIT_REFUSED
+        case Ok(passed):
+            _print_problems(passed.findings)
+            sys.stdout.write(f'check passed: {passed.definitions} definitions, {passed.builders_run} builders\n')
+            return EXIT_FINDINGS if passed.findings else EXIT_OK
+
+
+def _report_live_check(res: LiveCheckOutcome) -> int:
+    """Prints the result of the live check; the exit code says problems (2), findings only (1), none (0) or a transient
+    fault (3)."""
+    match res:
+        case LiveCheckPassed():
+            sys.stdout.write('live check passed\n')
+            return EXIT_OK
+        case LiveCheckFoundProblems(problems=problems):
+            _print_problems(problems)
+            return EXIT_REFUSED if any(p.severity == 'PROBLEM' for p in problems) else EXIT_FINDINGS
+        case NotChecked(reason=TransientError() as reason):
+            sys.stderr.write(f'transient error ({reason.code.value}): {reason.detail}\n')
+            return EXIT_TRANSIENT
+        case NotChecked(reason=reason):
+            sys.stderr.write(f'deploy error ({reason.code.value}): {reason.detail}\n')
+            return EXIT_REFUSED
+        case _:
+            assert_never(res)
 
 
 def _cmd_check(locator: str, *, live: bool) -> int:
@@ -42,57 +78,27 @@ def _cmd_check(locator: str, *, live: bool) -> int:
         if live:
             sys.stderr.write('live check requires an AsyncHorsies or Horsies app, not Definitions\n')
             return EXIT_BAD_ARGS
-        res = check(obj)
-        if isinstance(res, Ok):
-            sys.stdout.write(
-                f'check passed: {res.value.definitions} definitions, {res.value.builders_run} builders\n'
-            )
-            return EXIT_OK
-        _print_problems(res.problems)
-        return EXIT_REFUSED
+        return _report_static_check(check(obj))
 
     if not isinstance(obj, (AsyncHorsies, Horsies)):
         sys.stderr.write(f'expected AsyncHorsies, Horsies, or Definitions; got {type(obj).__name__}\n')
         return EXIT_BAD_ARGS
 
     static_res = check(obj._definitions)
-    if isinstance(static_res, InvalidConfig):
-        _print_problems(static_res.problems)
-        return EXIT_REFUSED
-
-    if not live:
-        sys.stdout.write(
-            f'check passed: {static_res.value.definitions} definitions, '
-            f'{static_res.value.builders_run} builders\n'
-        )
-        return EXIT_OK
+    if not live or isinstance(static_res, Err):
+        return _report_static_check(static_res)
 
     if isinstance(obj, Horsies):
         with obj:
             live_res = obj.ops.check_live()
     else:
 
-        async def _run_live(app: AsyncHorsies) -> Ok[CheckPassed] | LiveCheckProblems | DeployError | TransientError:
+        async def _run_live(app: AsyncHorsies) -> LiveCheckOutcome:
             async with app:
                 return await app.ops.check_live()
 
         live_res = asyncio.run(_run_live(obj))
-
-    if isinstance(live_res, Ok):
-        sys.stdout.write(
-            f'live check passed: {live_res.value.definitions} definitions, '
-            f'{live_res.value.builders_run} builders\n'
-        )
-        return EXIT_OK
-    if isinstance(live_res, LiveCheckProblems):
-        _print_problems(live_res.problems)
-        has_problem = any(p.severity == 'PROBLEM' for p in live_res.problems)
-        return EXIT_REFUSED if has_problem else EXIT_FINDINGS
-    if isinstance(live_res, TransientError):
-        sys.stderr.write(f'transient error ({live_res.code.value}): {live_res.detail}\n')
-        return EXIT_TRANSIENT
-    sys.stderr.write(f'deploy error ({live_res.code.value}): {live_res.detail}\n')
-    return EXIT_REFUSED
+    return _report_live_check(live_res)
 
 
 def _cmd_worker(locator: str) -> int:
@@ -108,7 +114,7 @@ def _cmd_worker(locator: str) -> int:
             res = obj.serve()
     elif isinstance(obj, AsyncHorsies):
 
-        async def _serve(app: AsyncHorsies) -> Ok[WorkerStopped] | InvalidCall | DeployError | TransientError:
+        async def _serve(app: AsyncHorsies) -> ServeResult:
             async with app:
                 return await app.serve()
 
@@ -117,14 +123,18 @@ def _cmd_worker(locator: str) -> int:
         sys.stderr.write(f'worker requires AsyncHorsies or Horsies app, got {type(obj).__name__}\n')
         return EXIT_BAD_ARGS
 
-    if isinstance(res, Ok):
-        sys.stdout.write(f'worker stopped ({res.value.cause.value}) at {res.value.stopped_at.isoformat()}\n')
-        return EXIT_OK
-    if isinstance(res, TransientError):
-        sys.stderr.write(f'worker transient error ({res.code.value}): {res.detail}\n')
-        return EXIT_TRANSIENT
-    sys.stderr.write(f'worker refused ({res.code.value}): {res.detail}\n')
-    return EXIT_REFUSED
+    match res:
+        case Ok(stopped):
+            sys.stdout.write(f'worker stopped ({stopped.cause.value}) at {stopped.stopped_at.isoformat()}\n')
+            return EXIT_OK
+        case Err(TransientError() as reason):
+            sys.stderr.write(f'worker transient error ({reason.code.value}): {reason.detail}\n')
+            return EXIT_TRANSIENT
+        case Err(reason):
+            sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
+            return EXIT_REFUSED
+        case _:
+            assert_never(res)
 
 
 def _cmd_installation_reset(locator: str, current_text: str) -> int:

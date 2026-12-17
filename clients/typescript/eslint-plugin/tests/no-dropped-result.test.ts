@@ -30,13 +30,13 @@ const header = `
 import {
   defineTask,
   Duration,
-  Execution,
   h,
+  ignore,
   Queue,
   Retention,
   Retry,
   type Horsies,
-  type InvalidCall,
+  type NotSent,
   type Ok,
   type TaskRunRef,
 } from "horsies";
@@ -44,14 +44,16 @@ import {
 const queue = Queue("default", { priority: 50 });
 const report = defineTask({
   name: "report",
-  signature: { input: h.object({ n: h.int() }), output: h.int() },
-  execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+  input: h.object({ n: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
   timeout: Duration.seconds(30),
+  queue,
   retry: Retry.none(),
   retention: Retention.days(7),
 });
 
-type CountResult = Ok<number> | InvalidCall;
+type CountResult = Ok<number> | NotSent;
 declare const app: Horsies;
 declare const ref: TaskRunRef<{ readonly n: number }, number, never>;
 declare function parseCount(text: string): CountResult;
@@ -60,27 +62,27 @@ declare const flag: boolean;
 
 ruleTester.run("no-dropped-result", noDroppedResult, {
   valid: [
-    { name: "void discards a Result", code: `${header}void parseCount("1");` },
-    { name: "void discards an awaited Result", code: `${header}void (await app.send(report, { n: 1 }));` },
+    { name: "ignore discards a Result", code: `${header}ignore(parseCount("1"));` },
+    { name: "ignore discards an awaited outcome", code: `${header}ignore(await app.send(report, { n: 1 }));` },
     {
       name: "an awaited Result that is used",
-      code: `${header}const sent = await app.send(report, { n: 1 });\nif (!sent.ok) { throw new Error("the send was refused"); }`,
+      code: `${header}const sent = await app.send(report, { n: 1 });\nif (sent.kind !== "SENT") { throw new Error("the send was refused"); }`,
     },
     { name: "a returned Result", code: `${header}export function send() { return app.send(report, { n: 1 }); }` },
     { name: "an assigned Result", code: `${header}let outcome; outcome = await app.wait(ref, { maxWait: Duration.seconds(5) });\nexport { outcome };` },
-    { name: "void discards a Promise.all of sends", code: `${header}void (await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]));` },
+    { name: "ignore discards a Promise.all of sends", code: `${header}ignore((await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]))[0]);` },
     {
       name: "an array of Results that is used",
       code: `${header}const reads = await Promise.all([app.wait(ref, { maxWait: Duration.seconds(5) }), app.wait(ref, { maxWait: Duration.seconds(5) })]);\nconsole.log(reads.length);`,
     },
-    { name: "void discards a Promise.allSettled of sends", code: `${header}void (await Promise.allSettled([app.send(report, { n: 1 })]));` },
+    { name: "void of a value that is not an outcome", code: `${header}void flag;` },
     { name: "a settled array of values that are not Results", code: `await Promise.allSettled([Promise.resolve(1)]);` },
     { name: "an array of values that are not Results", code: `declare const numbers: number[];\nnumbers.map((n) => n + 1);` },
     { name: "a tuple of values that are not Results", code: `declare function pair(): [number, string];\npair();` },
     { name: "a value that is not a Result", code: `${header}console.log(parseCount("1"));` },
     {
-      name: "the shape of a Result without the brand",
-      code: `declare function parseLike(): { ok: true; value: number } | { ok: false; error: string };\nparseLike();`,
+      name: "the shape of an outcome without the brand",
+      code: `declare function parseLike(): { kind: "OK"; ok: true; value: number } | { ok: false; kind: "ERR"; error: string };\nparseLike();`,
     },
     {
       name: "a method named send that gives no Result",
@@ -100,6 +102,16 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
   ],
   invalid: [
+    {
+      name: "void hides an outcome from the rule",
+      code: `${header}void parseCount("1");`,
+      errors: [{ messageId: "voidedResult" }],
+    },
+    {
+      name: "void hides an awaited outcome",
+      code: `${header}void (await app.send(report, { n: 1 }));`,
+      errors: [{ messageId: "voidedResult" }],
+    },
     {
       name: "a dropped Result",
       code: `${header}parseCount("1");`,
@@ -127,7 +139,7 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
     {
       name: "a dropped tuple of Results",
-      code: `${header}declare const pair: [CountResult, Ok<string> | InvalidCall];\npair;`,
+      code: `${header}declare const pair: [CountResult, Ok<string> | NotSent];\npair;`,
       errors: [{ messageId: "droppedResult" }],
     },
     {

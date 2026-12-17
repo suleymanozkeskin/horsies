@@ -11,5 +11,7 @@
     }
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules"]
+  // `native-declarations` imports the `index.d.ts` that a native build writes; it is checked by
+  // `bun run --cwd bridge check:declarations`.
+  "exclude": ["native-declarations", "node_modules"]
 }

@@ -308,7 +308,7 @@ class AsyncStepConnection:
     def __init__(self, tx: _core.CoreStepTx) -> None:
         self._tx = tx
 
-    async def execute(self, query: str, *params: object) -> list[tuple[object, ...]]:
+    async def execute(self, query: str, params: Sequence[object], /) -> list[tuple[object, ...]]:
         encoded = [_encode_step_param(p) for p in params]
         outcome = await self._tx.execute_statement_async(query, encoded)
         return _unwrap_step_outcome(outcome)
@@ -323,7 +323,7 @@ class BlockingStepConnection:
     def __init__(self, tx: _core.CoreStepTx) -> None:
         self._tx = tx
 
-    def execute(self, query: str, *params: object) -> list[tuple[object, ...]]:
+    def execute(self, query: str, params: Sequence[object], /) -> list[tuple[object, ...]]:
         encoded = [_encode_step_param(p) for p in params]
         outcome = self._tx.execute_statement_blocking(query, encoded)
         return _unwrap_step_outcome(outcome)

@@ -6,24 +6,44 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
-from typing import Any, Self, cast, final, overload
+from typing import TYPE_CHECKING, Any, Self, cast, final, overload
 
 import horsies._core as _core
 from horsies._app import AsyncCallerTransaction, AsyncHorsies, InvalidConfig
-from horsies._blocking import CallerTransaction
+from horsies._blocking import Attempt, CallerTransaction
 from horsies._catalog import defaults as _defaults
 from horsies._catalog import wire_test_runtime as wt
 from horsies._catalog.catalog import CrashPoint as CrashPoint
-from horsies._context import AsyncAttempt, Attempt
-from horsies._definitions import DatabaseStepTask, Definitions, Task
-from horsies._results import CallName, DeployError, InvalidCall, Ok, StepLimitReached, TaskResult, TransientError
+from horsies._context import AsyncAttempt
+from horsies._definitions import DatabaseStepTask, Definitions, Error, Task
+from horsies._outcomes import Err, Ok, TaskResult
+from horsies._reasons import CallName, DeployError, HorsiesDefect, InvalidCall, StepLimitReached, TransientError
 from horsies.core.compile import (
     compile_test_runtime_inputs,
+    client_refusal,
     decode_invalid_config,
     wrap_database_step_body,
     wrap_task_body,
 )
+from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
+
+if TYPE_CHECKING:
+    from horsies._codes import (
+        TestClockAdvanceDeploy,
+        TestClockAdvanceInvalid,
+        TestClockAdvanceTransient,
+        TestClockNowDeploy,
+        TestClockNowTransient,
+        TestCreateDeploy,
+        TestCreateInvalid,
+        TestCreateTransient,
+        TestRunDeploy,
+        TestRunTransient,
+        TestRunUntilIdleDeploy,
+        TestRunUntilIdleInvalid,
+        TestRunUntilIdleTransient,
+    )
 
 
 @final
@@ -36,18 +56,34 @@ class TestClock:
     def __init__(self, core_runtime: _core.CoreTestRuntime) -> None:
         self._core = core_runtime
 
-    async def advance(self, by: timedelta) -> Ok[datetime] | InvalidCall | DeployError | TransientError:
+    async def advance(
+        self, by: timedelta
+    ) -> Ok[datetime] | Err[
+        InvalidCall[TestClockAdvanceInvalid]
+        | DeployError[TestClockAdvanceDeploy]
+        | TransientError[TestClockAdvanceTransient]
+    ]:
         meta, values = wt.encode_test_clock_advance(by)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
-            return cast('InvalidCall | DeployError | TransientError', decode_refusal(ans_meta))
+            return Err(
+                cast(
+                    'InvalidCall[TestClockAdvanceInvalid] | DeployError[TestClockAdvanceDeploy] | TransientError[TestClockAdvanceTransient]',
+                    reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
+                )
+            )
         return Ok(wt.decode_test_clock_advance_answer(ans_meta, ans_values))
 
-    async def now(self) -> Ok[datetime] | DeployError | TransientError:
+    async def now(self) -> Ok[datetime] | Err[DeployError[TestClockNowDeploy] | TransientError[TestClockNowTransient]]:
         meta, values = wt.encode_test_clock_now()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
-            return cast('DeployError | TransientError', decode_refusal(ans_meta))
+            return Err(
+                cast(
+                    'DeployError[TestClockNowDeploy] | TransientError[TestClockNowTransient]',
+                    reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
+                )
+            )
         return Ok(wt.decode_test_clock_now_answer(ans_meta, ans_values))
 
 
@@ -71,16 +107,26 @@ class TestRuntime:
         *,
         url: str,
         wake_up_crash_limit: int = _defaults.DEFAULT_WAKE_UP_CRASH_LIMIT,
-    ) -> Ok[TestRuntime] | InvalidConfig | InvalidCall | DeployError | TransientError:
+    ) -> Ok[TestRuntime] | Err[
+        InvalidConfig | InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]
+    ]:
+        refusal = client_refusal(definitions, CallName.CREATE)
+        if refusal is not None:
+            return Err(refusal)
         inputs = compile_test_runtime_inputs(definitions)
         raw = await _core.CoreTestRuntime.create_async(inputs, url, wake_up_crash_limit)
         if raw.get('ok'):
             core_rt = cast('_core.CoreTestRuntime', raw['runtime'])
             return Ok(TestRuntime(core_rt, definitions, url))
         if raw.get('kind') == 'invalid_config':
-            return decode_invalid_config(raw.get('problems', []))
+            return Err(decode_invalid_config(raw.get('problems', []), CallName.CREATE))
         meta = cast('bytes', raw['refusal_meta'])
-        return cast('InvalidCall | DeployError | TransientError', decode_refusal(meta))
+        return Err(
+            cast(
+                'InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]',
+                reason_of(decode_refusal(meta), CallName.TEST_RUNTIME),
+            )
+        )
 
     async def __aenter__(self) -> Self:
         return self
@@ -89,6 +135,11 @@ class TestRuntime:
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None:
         _ = (kind, error, trace)
+        await self.close()
+
+    async def close(self) -> None:
+        """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
+        at the end of the block."""
         await self._core.close_async()
 
     @property
@@ -104,32 +155,57 @@ class TestRuntime:
         self._core.crash_at(point.value)
 
     def lose_next_reply(self, call: CallName) -> None:
-        """Commits the next call of `call` and returns `OutcomeUnknown`."""
+        """Commits the next call of `call` and loses its reply. The library repeats it inside the call with the same run id,
+        so the caller sees the committed answer. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one
+        is a test-setup defect."""
         self._core.lose_next_reply(call.value)
 
-    async def step(self) -> Ok[bool] | DeployError | TransientError:
+    def lose_reply_until_give_up(self, call: CallName) -> None:
+        """Commits the next call of `call` and loses the reply of every try until the bound of `give_up_after` passes:
+        the app sees the Maybe outcome of the call (with `LostReply`). `lose_next_reply` loses one reply, which the
+        in-call repair repairs, so the app sees the success. Naming `SERVE`, `PARSE` or `TEST_RUNTIME` is a test-setup
+        defect.
+
+        WAITS FOR the core package C4a: the test runtime of the core has no such arming yet, so the call raises a
+        defect that says so (it never arms a lost reply that the repair would repair)."""
+        raise HorsiesDefect(
+            'test_runtime.lose_reply_until_give_up',
+            f'core fact missing: the test runtime cannot lose every reply of {call.value} until `give_up_after` yet',
+        )
+
+    async def step(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
         meta, values = wt.encode_test_step()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
-            return cast('DeployError | TransientError', decode_refusal(ans_meta))
+            return Err(
+                cast(
+                    'DeployError[TestRunDeploy] | TransientError[TestRunTransient]',
+                    reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
+                )
+            )
         return Ok(wt.decode_test_step_answer(ans_meta, ans_values))
 
-    async def lose_worker(self) -> Ok[None] | DeployError | TransientError:
+    async def lose_worker(self) -> Ok[None] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
         meta, values = wt.encode_test_lose_worker()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
-            return cast('DeployError | TransientError', decode_refusal(ans_meta))
+            return Err(
+                cast(
+                    'DeployError[TestRunDeploy] | TransientError[TestRunTransient]',
+                    reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
+                )
+            )
         wt.decode_test_lose_worker_answer(ans_meta, ans_values)
         return Ok(None)
 
     @overload
-    def with_body[In, T, E](
+    def with_body[In, T, E: Error](
         self,
         task: Task[In, T, E],
         stand_in: Callable[[AsyncAttempt, In], Awaitable[TaskResult[T, E]]] | Callable[[Attempt, In], TaskResult[T, E]],
     ) -> None: ...
     @overload
-    def with_body[In, T, E](
+    def with_body[In, T, E: Error](
         self,
         task: DatabaseStepTask[In, T, E],
         stand_in: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
@@ -150,11 +226,23 @@ class TestRuntime:
         else:
             self._core.with_body(task.name, runner)
 
-    async def run_until_idle(self, *, max_steps: int) -> Ok[int] | StepLimitReached | DeployError | TransientError:
+    async def run_until_idle(
+        self, *, max_steps: int
+    ) -> Ok[int] | Err[
+        StepLimitReached
+        | InvalidCall[TestRunUntilIdleInvalid]
+        | DeployError[TestRunUntilIdleDeploy]
+        | TransientError[TestRunUntilIdleTransient]
+    ]:
         meta, values = wt.encode_test_run_until_idle(max_steps)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
-            return cast('StepLimitReached | DeployError | TransientError', decode_refusal(ans_meta))
+            return Err(
+                cast(
+                    'StepLimitReached | InvalidCall[TestRunUntilIdleInvalid] | DeployError[TestRunUntilIdleDeploy] | TransientError[TestRunUntilIdleTransient]',
+                    reason_of(decode_refusal(ans_meta), CallName.TEST_RUNTIME),
+                )
+            )
         return Ok(wt.decode_test_run_until_idle_answer(ans_meta, ans_values))
 
 

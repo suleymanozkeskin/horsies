@@ -1,0 +1,179 @@
+// The outcomes of the write calls of `app` (send, start, batches, signal, signal-or-start, rerun, commands) and of
+// `app.repeat` / `app.callAnswer`.
+//
+// A write has three facts: it happened (`SENT`), it did not happen (`NOT_SENT`), it may have happened
+// (`MAYBE_SENT`). The engine gives a reply (an answer) or a wire refusal; this module turns them into the outcome
+// of the verb. A lost reply keeps the facts that `app.repeat` needs: the run ids and the text form of the lost call.
+
+import { HorsiesDefect, isWireReason, lostCallOf, lostCallText, makeLostReply } from "../v9/results.ts";
+import type { WireRefusal } from "../v9/results.ts";
+import { makeOutcome } from "./outcomes.ts";
+import type { LedgerSlot } from "./outcomes.ts";
+import type { LostReply, OutcomeUnknowable, Reason, TaskRunId, WorkflowRunId } from "./types.ts";
+
+/** The outcome kinds of one write verb: what a failed write is called. */
+export interface WriteVerbKinds {
+  /** For example `"NOT_SENT"`. */
+  readonly not: string;
+  /** For example `"MAYBE_SENT"`. */
+  readonly maybe: string;
+}
+
+/** What `app.repeat` does with the lost call of an outcome: the verb, and the decode of the repaired answer. */
+export interface RepeatPlan {
+  /** Turns the answer of the repeat (the first call, or the same request applied now) into the outcome of the verb. */
+  readonly decode: (repaired: unknown) => object;
+  /** Turns a failed repeat into the failed outcome of the verb. `lostText`: the text form of the lost call. */
+  readonly failed: (wire: WireRefusal, lostText: string) => object;
+}
+
+const PLANS: WeakMap<object, RepeatPlan> = new WeakMap();
+
+/** The repeat plan of a `MAYBE_...` outcome that this client made, or `undefined` for one that it parsed from text. */
+export function repeatPlanOf(maybe: object): RepeatPlan | undefined {
+  return PLANS.get(maybe);
+}
+
+/** How a failed write becomes an outcome. */
+export interface FailedWriteSpec {
+  readonly kinds: WriteVerbKinds;
+  /** The call has a key (a key, a dedup key, a command): a lost reply is repaired by the same call again. */
+  readonly keyed: boolean;
+  /** The call name for the failure text and the ledger (for example `"app.send"`). */
+  readonly subject: string;
+  readonly ledger: LedgerSlot;
+  /** The data of the `MAYBE_...` outcome besides `reason` and `toText`: its run or runs. */
+  readonly maybeFields: (runs: readonly (TaskRunId | WorkflowRunId)[]) => object;
+  /** `KEY_CONFLICT` of the verb, built from the run that the key names; absent: the verb has no key conflict. */
+  readonly keyConflict?: ((run: TaskRunId | WorkflowRunId) => object) | undefined;
+  /** The plan that `app.repeat` follows for the outcome. */
+  readonly plan?: RepeatPlan | undefined;
+  /** The text form of the lost call, when the failure comes from `app.repeat` (a second loss keeps the first text). */
+  readonly lostText?: string | undefined;
+}
+
+function isLostReply(wire: WireRefusal): wire is LostReply {
+  return wire.kind === "LOST_REPLY";
+}
+
+function isUnknowable(wire: WireRefusal): wire is OutcomeUnknowable {
+  return wire.kind === "OUTCOME_UNKNOWABLE";
+}
+
+/** `wire` as a reason of a `NOT_...` outcome. A wire fact that is not a reason of a write is a defect. */
+function notWrittenReason(wire: WireRefusal, subject: string): Reason {
+  if (isWireReason(wire)) {
+    return wire;
+  }
+
+  switch (wire.kind) {
+    case "KEY_CONFLICT":
+    case "SCHEDULE_NAME_TAKEN":
+      throw new HorsiesDefect(subject, `the core answered ${wire.kind} to a call that has no such outcome: ${wire.detail}`);
+    case "DEFECT":
+      throw new HorsiesDefect(subject, `${wire.wireCode}: ${wire.detail}`);
+  }
+}
+
+/**
+ * The failed outcome of a write: `KEY_CONFLICT` of a keyed verb, `MAYBE_...` for a lost reply, else `NOT_...` with
+ * the reason. Registers the outcome in the ledger of the body (when the call ran in a body) and keeps its repeat plan.
+ */
+export function failedWrite(wire: WireRefusal, spec: FailedWriteSpec): object {
+  if (wire.kind === "KEY_CONFLICT") {
+    if (spec.keyConflict === undefined) {
+      throw new HorsiesDefect(spec.subject, `the core answered KEY_CONFLICT to a call with no key: ${wire.detail}`);
+    }
+
+    return makeOutcome("KEY_CONFLICT", spec.keyConflict(wire.run), spec.ledger, spec.subject);
+  }
+
+  if (isLostReply(wire)) {
+    const facts = lostCallOf(wire);
+    const text = spec.lostText ?? facts.text;
+
+    const reason: LostReply = spec.keyed
+      ? makeLostReply(wire.subject, wire.detail, { keyed: true, text, runs: facts.runs })
+      : makeLostReply(wire.subject, wire.detail, { keyed: false, text, runs: facts.runs });
+
+    const outcome = makeOutcome(
+      spec.kinds.maybe,
+      { ...spec.maybeFields(facts.runs), reason, toText: (): string => lostCallText(reason) },
+      spec.ledger,
+      spec.subject,
+    );
+
+    if (spec.plan !== undefined) {
+      PLANS.set(outcome, spec.plan);
+    }
+
+    return outcome;
+  }
+
+  if (isUnknowable(wire)) {
+    const text = spec.lostText;
+
+    return makeOutcome(
+      spec.kinds.maybe,
+      {
+        ...spec.maybeFields(wire.runIds),
+        reason: wire,
+        toText: (): string => {
+          if (text === undefined) {
+            throw new HorsiesDefect(spec.subject, "this outcome has no text form of the lost call");
+          }
+
+          return text;
+        },
+      },
+      spec.ledger,
+      spec.subject,
+    );
+  }
+
+  return makeOutcome(spec.kinds.not, { reason: notWrittenReason(wire, spec.subject) }, spec.ledger, spec.subject);
+}
+
+/** The first run id of a lost write, or a defect when the core named none (a send always names its run). */
+export function onlyRun(runs: readonly (TaskRunId | WorkflowRunId)[], subject: string): TaskRunId | WorkflowRunId {
+  const first = runs[0];
+
+  if (first === undefined) {
+    throw new HorsiesDefect(subject, "a lost write names no run id");
+  }
+
+  return first;
+}
+
+/** `Applied`, `AlreadyInTargetState` of a command, or the failed outcome of the command. */
+export function failedCommand(wire: WireRefusal, subject: string, ledger: LedgerSlot): object {
+  if (isLostReply(wire)) {
+    const facts = lostCallOf(wire);
+    const reason = makeLostReply(wire.subject, wire.detail, { keyed: true, text: facts.text, runs: facts.runs });
+
+    return makeOutcome("MAYBE_APPLIED", { reason }, ledger, subject);
+  }
+
+  if (isUnknowable(wire)) {
+    return makeOutcome("MAYBE_APPLIED", { reason: wire }, ledger, subject);
+  }
+
+  return makeOutcome("NOT_APPLIED", { reason: notWrittenReason(wire, subject) }, ledger, subject);
+}
+
+/** A `FailedWriteSpec` whose repeat plan decodes with `decode` and keeps its own spec for a second loss. */
+export function specWithPlan(
+  spec: Omit<FailedWriteSpec, "plan" | "lostText">,
+  decode: (repaired: unknown) => object,
+): FailedWriteSpec {
+  const full: FailedWriteSpec = {
+    ...spec,
+    plan: {
+      decode,
+      failed: (wire: WireRefusal, lostText: string): object =>
+        failedWrite(wire, { ...full, keyed: false, lostText }),
+    },
+  };
+
+  return full;
+}

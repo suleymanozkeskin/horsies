@@ -3,14 +3,12 @@ import {
   defineDurableFunction,
   defineTask,
   Duration,
-  Execution,
   h,
   implement,
   ok,
   Queue,
   Retention,
   Retry,
-  WorkflowExecution,
 } from "horsies";
 
 const workQueue = Queue("showcase_work", { priority: 50 });
@@ -18,11 +16,10 @@ const workflowQueue = Queue("showcase_workflows", { priority: 10 });
 
 export const echoTask = defineTask({
   name: "showcase_echo",
-  signature: {
-    input: h.object({ text: h.string() }),
-    output: h.object({ echoed: h.string() }),
-  },
-  execution: Execution.sharedAsync(workQueue, { cancelGrace: Duration.seconds(5) }),
+  input: h.object({ text: h.string() }),
+  output: h.object({ echoed: h.string() }),
+  execution: "SHARED_ASYNC",
+  queue: workQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -35,11 +32,10 @@ export const echoTaskBody = implement(echoTask, async (_attempt, input) => {
 export const showcaseWorkflow = defineDurableFunction({
   name: "showcase_flow",
   version: 1,
-  signature: {
-    input: h.object({ text: h.string() }),
-    output: h.object({ echoed: h.string() }),
-  },
-  execution: WorkflowExecution.sharedAsync(workflowQueue),
+  input: h.object({ text: h.string() }),
+  output: h.object({ echoed: h.string() }),
+  execution: "SHARED_ASYNC",
+  queue: workflowQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
 });
@@ -47,7 +43,7 @@ export const showcaseWorkflow = defineDurableFunction({
 export const showcaseWorkflowBody = implement(showcaseWorkflow, async (ctx, input) => {
   const step = await ctx.runStep(echoTask, { text: input.text });
 
-  if (!step.ok) {
+  if (step.kind !== "COMPLETED") {
     return ok({ echoed: "" });
   }
 
