@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
 
-from horsies._outcome_support import FailedOutcomeKind, record_looked_at
+from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, record_looked_at
 from horsies._reasons import HorsiesDefect
 
 
@@ -94,7 +94,7 @@ class NotSent[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
+class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The send may have committed. `run` is the run it has if it exists. `reason.retry` says the repair: the same
     call again with a key, `app.repeat(maybe)` without one. `to_text()` stores it (it holds the input: private data)."""
     __match_args__ = ('reason',)
@@ -130,7 +130,7 @@ class BatchSent[R = AnyTaskRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
+class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
     reason: M
@@ -167,7 +167,7 @@ class NotStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
+class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The start may have committed. `run` is the run it has if it exists."""
     __match_args__ = ('reason',)
     reason: M
@@ -193,7 +193,7 @@ class BatchStarted[R = AnyWorkflowRunRef]:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
+class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
     reason: M
@@ -228,7 +228,7 @@ class NotSignaled[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
+class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The signal may have committed. `retry` is `SAME_CALL_AGAIN` with a dedup key, else `ONLY_AS_REPEAT`."""
     __match_args__ = ('reason',)
     reason: M
@@ -276,7 +276,7 @@ class NotSignaledOrStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
+class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason](metaclass=MaybeOutcomeKind):
     """The call may have committed. The key makes the same call again safe. `run` is the run a start would make."""
     __match_args__ = ('reason',)
     reason: M
@@ -589,7 +589,7 @@ class NotApplied[R: Reason = Reason](metaclass=FailedOutcomeKind):
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
-class MaybeApplied(metaclass=FailedOutcomeKind):
+class MaybeApplied(metaclass=MaybeOutcomeKind):
     """The command may have been applied. The same command again is safe (`retry` is `SAME_CALL_AGAIN`)."""
     __match_args__ = ('reason',)
     reason: LostReplyCallAgain
@@ -1386,9 +1386,9 @@ type PublishedChange[V] = Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTar
 
 type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
 
-type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeSent | MaybeBatchSent | MaybeStarted | MaybeBatchStarted | MaybeSignaled | MaybeSignaledOrStarted | MaybeApplied
+type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeBatchSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeBatchStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeSignaled[SignalSent, LostReplyCallAgain] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, LostReplyCallAgain] | MaybeApplied
 
-'A failed outcome (`Not...` or `Maybe...`) of an `attempt` call. A task body may return it: the attempt fails with\nthat cause (`FAILED_OUTCOME_RETURNED`), and the retry policy decides.'
+'A failed outcome of an `attempt` call that the next attempt can safely repeat: a `Not...` outcome (nothing was\nwritten), or the `Maybe...` of a KEYED call (`LostReplyCallAgain`: the same call again is safe). A task body may\nreturn it: the attempt fails with that cause (`FAILED_OUTCOME_RETURNED`), and the retry policy decides. The `Maybe...`\nof an unkeyed call (`LostReplyOnlyAsRepeat`: a repeat would write twice) and `OutcomeUnknowable` are not in it, so\nreturning one is a type error. A body that never looks at one ends with `UNHANDLED_MAYBE_OUTCOME`.'
 
 type WorkflowCallFailure = NotCompleted | NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead
 
