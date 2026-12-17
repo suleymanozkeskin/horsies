@@ -12,6 +12,7 @@ import functools
 import inspect
 import signal as _signal_mod
 from types import FrameType
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from types import TracebackType
@@ -350,24 +351,25 @@ class NoWaitApp:
     @overload
     def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> StartOutcome[GraphRunRef[In, T]]: ...
 
-    def start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-        give_up_after: timedelta | None = None,
-    ) -> Any:
-        _ = give_up_after
-        return _run_sync(
-            self._core,
-            build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
-            NotStarted,
-            _decoder(decode_start_workflow_reply, workflow, keyed=False),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+            give_up_after: timedelta | None = None,
+        ) -> Any:
+            _ = give_up_after
+            return _run_sync(
+                self._core,
+                build_start_workflow_call(workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+                NotStarted,
+                _decoder(decode_start_workflow_reply, workflow, keyed=False),
+            )
 
     @overload
     def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> KeyedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -375,24 +377,25 @@ class NoWaitApp:
     @overload
     def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, give_up_after: timedelta | None=None) -> KeyedStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start_keyed(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        key: Once, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-        give_up_after: timedelta | None = None,
-    ) -> Any:
-        _ = give_up_after
-        return _run_sync(
-            self._core,
-            build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
-            NotStarted,
-            _decoder(decode_start_workflow_reply, workflow, keyed=True),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_keyed(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            *,
+            key: Once, deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+            give_up_after: timedelta | None = None,
+        ) -> Any:
+            _ = give_up_after
+            return _run_sync(
+                self._core,
+                build_start_workflow_call(workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+                NotStarted,
+                _decoder(decode_start_workflow_reply, workflow, keyed=True),
+            )
 
     @overload
     def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]], *, give_up_after: timedelta | None=None) -> BatchStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -400,16 +403,17 @@ class NoWaitApp:
     @overload
     def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]], *, give_up_after: timedelta | None=None) -> BatchStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start_batch(
-        self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]], *, give_up_after: timedelta | None = None
-    ) -> Any:
-        _ = give_up_after
-        return _run_sync(
-            self._core,
-            build_start_batch_call(workflow, items),
-            NotStarted,
-            _decoder(decode_start_batch_reply, workflow, keyed=False),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_batch(
+            self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]], *, give_up_after: timedelta | None = None
+        ) -> Any:
+            _ = give_up_after
+            return _run_sync(
+                self._core,
+                build_start_batch_call(workflow, items),
+                NotStarted,
+                _decoder(decode_start_batch_reply, workflow, keyed=False),
+            )
 
     @overload
     def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]], *, give_up_after: timedelta | None=None) -> KeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -417,16 +421,17 @@ class NoWaitApp:
     @overload
     def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]], *, give_up_after: timedelta | None=None) -> KeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start_batch_keyed(
-        self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]], *, give_up_after: timedelta | None = None
-    ) -> Any:
-        _ = give_up_after
-        return _run_sync(
-            self._core,
-            build_start_batch_call(workflow, items),
-            NotStarted,
-            _decoder(decode_start_batch_reply, workflow, keyed=True),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_batch_keyed(
+            self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]], *, give_up_after: timedelta | None = None
+        ) -> Any:
+            _ = give_up_after
+            return _run_sync(
+                self._core,
+                build_start_batch_call(workflow, items),
+                NotStarted,
+                _decoder(decode_start_batch_reply, workflow, keyed=True),
+            )
 
     @overload
     def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -440,22 +445,23 @@ class NoWaitApp:
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
 
-    def signal(
-        self,
-        run: AnyWorkflowRunRef,
-        payload: Signal[Any],
-        *,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-        give_up_after: timedelta | None = None,
-    ) -> Any:
-        _ = give_up_after
-        return _run_sync(
-            self._core,
-            build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
-            NotSignaled,
-            _decoder(decode_signal_reply, run, payload, keyed=dedup_key is not None),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal(
+            self,
+            run: AnyWorkflowRunRef,
+            payload: Signal[Any],
+            *,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+            give_up_after: timedelta | None = None,
+        ) -> Any:
+            _ = give_up_after
+            return _run_sync(
+                self._core,
+                build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
+                NotSignaled,
+                _decoder(decode_signal_reply, run, payload, keyed=dedup_key is not None),
+            )
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -466,24 +472,25 @@ class NoWaitApp:
     @overload
     def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
-    def signal_or_start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        payload: Signal[Any],
-        *,
-        key: Once,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-        give_up_after: timedelta | None = None,
-    ) -> Any:
-        _ = give_up_after
-        return _run_sync(
-            self._core,
-            build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
-            NotSignaledOrStarted,
-            _decoder(decode_signal_or_start_reply, workflow, payload),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal_or_start(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            payload: Signal[Any],
+            *,
+            key: Once,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+            give_up_after: timedelta | None = None,
+        ) -> Any:
+            _ = give_up_after
+            return _run_sync(
+                self._core,
+                build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
+                NotSignaledOrStarted,
+                _decoder(decode_signal_or_start_reply, workflow, payload),
+            )
 
     @overload
     def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSendOutcome[R]: ...
@@ -500,11 +507,12 @@ class NoWaitApp:
     @overload
     def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSignalOutcome[S]: ...
 
-    def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
-        meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
+            _ = give_up_after
+            meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
 
     @overload
     def state(self, run: AnyTaskRunRef) -> StateReadOutcome[TaskRunState]: ...
@@ -512,8 +520,9 @@ class NoWaitApp:
     @overload
     def state(self, run: AnyWorkflowRunRef) -> StateReadOutcome[WorkflowRunState]: ...
 
-    def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
-        return _run_sync(self._core, build_state_call(run), NotRead, _decoder(decode_state_reply, run))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
+            return _run_sync(self._core, build_state_call(run), NotRead, _decoder(decode_state_reply, run))
 
     def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> PublishedReadOutcome[V]:
         """The latest value published under this name."""
@@ -537,35 +546,36 @@ class NoWaitApp:
     @overload
     def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str, give_up_after: timedelta | None=None) -> NoWaitWorkflowCommandOutcome: ...
 
-    def cancel(
-        self,
-        run: AnyTaskRunRef | AnyWorkflowRunRef,
-        *,
-        scope: CancelScope | None = None,
-        running_steps: RunningSteps | None = None,
-        reason: str,
-        give_up_after: timedelta | None = None,
-    ) -> Any:
-        _ = give_up_after
-        if isinstance(run, TaskRunRef):
-            task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def cancel(
+            self,
+            run: AnyTaskRunRef | AnyWorkflowRunRef,
+            *,
+            scope: CancelScope | None = None,
+            running_steps: RunningSteps | None = None,
+            reason: str,
+            give_up_after: timedelta | None = None,
+        ) -> Any:
+            _ = give_up_after
+            if isinstance(run, TaskRunRef):
+                task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
+                    'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
+                )
+                meta, values = wo.encode_cancel_task_run(
+                    wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+                )
+                answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+                return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
+            steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
+                'LET_RUNNING_STEPS_FINISH'
+                if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
+                else 'STOP_RUNNING_STEPS'
             )
-            meta, values = wo.encode_cancel_task_run(
-                wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+            meta, values = wo.encode_cancel_workflow_run(
+                wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
             )
             answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-            return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
-        steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
-            'LET_RUNNING_STEPS_FINISH'
-            if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
-            else 'STOP_RUNNING_STEPS'
-        )
-        meta, values = wo.encode_cancel_workflow_run(
-            wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
-        )
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
+            return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     def pause(self, run: AnyWorkflowRunRef, *, reason: str, give_up_after: timedelta | None=None) -> NoWaitWorkflowCommandOutcome:
         _ = give_up_after
@@ -738,11 +748,12 @@ class Horsies(NoWaitApp):
     @overload
     def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str, give_up_after: timedelta | None=None) -> WorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
-        meta, values = build_rerun_call(source, reason=reason, key=None)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=False)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | None = None) -> Any:
+            _ = give_up_after
+            meta, values = build_rerun_call(source, reason=reason, key=None)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=False)
 
     @overload
     def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once, give_up_after: timedelta | None=None) -> KeyedTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
@@ -753,11 +764,12 @@ class Horsies(NoWaitApp):
     @overload
     def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once, give_up_after: timedelta | None=None) -> KeyedWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
-        meta, values = build_rerun_call(source, reason=reason, key=key)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=True)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
+            _ = give_up_after
+            meta, values = build_rerun_call(source, reason=reason, key=key)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_rerun_reply(answered, ans_meta, ans_values, source, keyed=True)
 
     @overload
     def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatSendOutcome[R]: ...
@@ -783,11 +795,12 @@ class Horsies(NoWaitApp):
     @overload
     def repeat[In, T](self, maybe: MaybeRerun[GraphRunRef[In, T], LostReplyOnlyAsRepeat], *, give_up_after: timedelta | None=None) -> RepeatWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
-        _ = give_up_after
-        meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def repeat(self, maybe: Any, *, give_up_after: timedelta | None = None) -> Any:
+            _ = give_up_after
+            meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
 
     @overload
     def run_for_key[In, T, E](self, definition: Task[In, T, E], key: str) -> RunForKeyOutcome[TaskRunRef[In, T, E]]: ...
@@ -798,10 +811,11 @@ class Horsies(NoWaitApp):
     @overload
     def run_for_key[In, T](self, definition: Graph[In, T], key: str) -> RunForKeyOutcome[GraphRunRef[In, T]]: ...
 
-    def run_for_key(self, definition: Any, key: str) -> Any:
-        meta, values = build_run_for_key_call(definition, key)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def run_for_key(self, definition: Any, key: str) -> Any:
+            meta, values = build_run_for_key_call(definition, key)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)
 
     @overload
     def transaction[C: DbConnection](self, connection: C, *, database: None=None) -> CallerTransaction[C]: ...
@@ -809,12 +823,13 @@ class Horsies(NoWaitApp):
     @overload
     def transaction[C: DbConnection](self, connection: C, *, database: str) -> OutboxTransaction[C]: ...
 
-    def transaction(self, connection: Any, *, database: str | None = None) -> Any:
-        from horsies._blocking_calls import CallerTransaction, OutboxTransaction
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def transaction(self, connection: Any, *, database: str | None = None) -> Any:
+            from horsies._blocking_calls import CallerTransaction, OutboxTransaction
 
-        if database is None:
-            return CallerTransaction(self._core, connection, database=None)
-        return OutboxTransaction(self._core, connection, database=database)
+            if database is None:
+                return CallerTransaction(self._core, connection, database=None)
+            return OutboxTransaction(self._core, connection, database=database)
 
     @overload
     def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]: ...
@@ -852,10 +867,11 @@ class Horsies(NoWaitApp):
     @overload
     def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
 
-    def call_answer(self, call: DeferredCall) -> Any:
-        meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_call_answer_reply(answered, ans_meta, ans_values, call)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def call_answer(self, call: DeferredCall) -> Any:
+            meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_call_answer_reply(answered, ans_meta, ans_values, call)
 
     @overload
     def wait[In, T, E](self, run: TaskRunRef[In, T, E], *, max_wait: timedelta) -> TaskWaitOutcome[T, E]: ...
@@ -866,8 +882,9 @@ class Horsies(NoWaitApp):
     @overload
     def wait[In, T](self, run: GraphRunRef[In, T], *, max_wait: timedelta) -> GraphWaitOutcome[T]: ...
 
-    def wait(self, run: Any, *, max_wait: timedelta) -> Any:
-        return _run_sync(self._core, build_wait_call(run, max_wait), NotRead, _decoder(decode_wait_reply_run, run))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def wait(self, run: Any, *, max_wait: timedelta) -> Any:
+            return _run_sync(self._core, build_wait_call(run, max_wait), NotRead, _decoder(decode_wait_reply_run, run))
 
     @overload
     def wait_change(self, run: AnyWorkflowRunRef, *, after: None=None, max_wait: timedelta) -> ChangeWaitOutcome: ...
@@ -875,15 +892,16 @@ class Horsies(NoWaitApp):
     @overload
     def wait_change(self, run: AnyWorkflowRunRef, *, after: ChangeToken, max_wait: timedelta) -> TokenChangeWaitOutcome: ...
 
-    def wait_change(
-        self, run: AnyWorkflowRunRef, *, after: ChangeToken | None = None, max_wait: timedelta
-    ) -> Any:
-        return _run_sync(
-            self._core,
-            build_wait_change_call(run, after=after, max_wait=max_wait),
-            NotRead,
-            _decoder(decode_wait_change_reply, after is not None),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def wait_change(
+            self, run: AnyWorkflowRunRef, *, after: ChangeToken | None = None, max_wait: timedelta
+        ) -> Any:
+            return _run_sync(
+                self._core,
+                build_wait_change_call(run, after=after, max_wait=max_wait),
+                NotRead,
+                _decoder(decode_wait_change_reply, after is not None),
+            )
 
     @overload
     def wait_published[V](self, run: AnyTaskRunRef, published: PublishedValue[V], *, after: None=None, max_wait: timedelta) -> PublishedWaitOutcome[V, TaskRunStateCode]: ...
@@ -897,15 +915,16 @@ class Horsies(NoWaitApp):
     @overload
     def wait_published[V](self, run: AnyWorkflowRunRef, published: PublishedValue[V], *, after: ChangeToken, max_wait: timedelta) -> TokenPublishedWaitOutcome[V, WorkflowRunStateCode]: ...
 
-    def wait_published(
-        self, run: AnyRunRef, published: PublishedValue[Any], *, after: ChangeToken | None = None, max_wait: timedelta
-    ) -> Any:
-        return _run_sync(
-            self._core,
-            build_wait_published_call(run, published, after=after, max_wait=max_wait),
-            NotRead,
-            _decoder(decode_wait_published_reply, run, published, after is not None),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def wait_published(
+            self, run: AnyRunRef, published: PublishedValue[Any], *, after: ChangeToken | None = None, max_wait: timedelta
+        ) -> Any:
+            return _run_sync(
+                self._core,
+                build_wait_published_call(run, published, after=after, max_wait=max_wait),
+                NotRead,
+                _decoder(decode_wait_published_reply, run, published, after is not None),
+            )
 
     def wait_reply[R](self, sent: SignalAwaitingReply[R], *, max_wait: timedelta) -> ReplyWaitOutcome[R]:
         """Waits for the reply of the run to `sent`."""
@@ -935,8 +954,9 @@ class Horsies(NoWaitApp):
     @overload
     def input[In](self, run: GraphRunRef[In, object]) -> InputReadOutcome[In]: ...
 
-    def input(self, run: Any) -> Any:
-        return _run_sync(self._core, build_input_call(run), NotRead, _decoder(decode_input_reply, run))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def input(self, run: Any) -> Any:
+            return _run_sync(self._core, build_input_call(run), NotRead, _decoder(decode_input_reply, run))
 
     def attempts(self, run: AnyTaskRunRef) -> AttemptsReadOutcome:
         """The attempts of the run, in attempt order (1 to 32,767)."""
@@ -950,39 +970,41 @@ class Horsies(NoWaitApp):
     @overload
     def steps(self, run: GraphRunRef[object, object], *, page_size: int, after: PageCursor | None=None) -> GraphStepsReadOutcome: ...
 
-    def steps(self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None) -> Any:
-        meta, values = wo.encode_read_steps(
-            wo.ReadStepsReq(
-                run=run.id._uuid,
-                expected=run.workflow_name or None,
-                page=wo.ReadStepsReqPage(size=page_size, after=None if after is None else after.to_text()),
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def steps(self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None) -> Any:
+            meta, values = wo.encode_read_steps(
+                wo.ReadStepsReq(
+                    run=run.id._uuid,
+                    expected=run.workflow_name or None,
+                    page=wo.ReadStepsReqPage(size=page_size, after=None if after is None else after.to_text()),
+                )
             )
-        )
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_steps_reply(answered, ans_meta, ans_values)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_steps_reply(answered, ans_meta, ans_values)
 
     @overload
     def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]: ...
 
     @overload
-    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> StepReadOutcome[StepState[T, E, NotCompleted[ChildStepReleased]]]: ...
+    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
 
     @overload
-    def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> StepReadOutcome[StepState[T, Never, NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]]]: ...
+    def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
     def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]: ...
 
     @overload
-    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> NodeReadOutcome[StepState[T, E, NotCompleted[ChildStepReleased]]]: ...
+    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
 
     @overload
-    def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]]]: ...
+    def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
-    def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
-        meta, values = build_step_call(run, step, definition)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_step_reply(answered, ans_meta, ans_values, definition)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
+            meta, values = build_step_call(run, step, definition)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_step_reply(answered, ans_meta, ans_values, definition)
 
     @overload
     def end_hooks(self, run: AnyWorkflowRunRef, *, step: None=None) -> EndHooksReadOutcome: ...
@@ -993,10 +1015,11 @@ class Horsies(NoWaitApp):
     @overload
     def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome: ...
 
-    def end_hooks(self, run: AnyWorkflowRunRef, step: str | int | None = None) -> Any:
-        meta, values = build_end_hooks_call(run, step)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_end_hooks_reply(answered, ans_meta, ans_values, step is not None)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def end_hooks(self, run: AnyWorkflowRunRef, step: str | int | None = None) -> Any:
+            meta, values = build_end_hooks_call(run, step)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            return decode_end_hooks_reply(answered, ans_meta, ans_values, step is not None)
 
     def history(self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None=None) -> HistoryReadOutcome:
         """The events of the run with their UTC times, in order (`page_size` 1 to 1,000)."""
@@ -1016,35 +1039,36 @@ class Horsies(NoWaitApp):
     @overload
     def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str, give_up_after: timedelta | None=None) -> WorkflowCommandOutcome: ...
 
-    def cancel(
-        self,
-        run: AnyTaskRunRef | AnyWorkflowRunRef,
-        *,
-        scope: CancelScope | None = None,
-        running_steps: RunningSteps | None = None,
-        reason: str,
-        give_up_after: timedelta | None = None,
-    ) -> Any:
-        _ = give_up_after
-        if isinstance(run, TaskRunRef):
-            task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def cancel(
+            self,
+            run: AnyTaskRunRef | AnyWorkflowRunRef,
+            *,
+            scope: CancelScope | None = None,
+            running_steps: RunningSteps | None = None,
+            reason: str,
+            give_up_after: timedelta | None = None,
+        ) -> Any:
+            _ = give_up_after
+            if isinstance(run, TaskRunRef):
+                task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
+                    'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
+                )
+                meta, values = wo.encode_cancel_task_run(
+                    wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+                )
+                answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+                return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
+            steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
+                'LET_RUNNING_STEPS_FINISH'
+                if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
+                else 'STOP_RUNNING_STEPS'
             )
-            meta, values = wo.encode_cancel_task_run(
-                wo.CancelTaskRunReq(run=run.id._uuid, expected=run.task_name or None, scope=task_scope, reason=reason)
+            meta, values = wo.encode_cancel_workflow_run(
+                wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
             )
             answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-            return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
-        steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
-            'LET_RUNNING_STEPS_FINISH'
-            if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
-            else 'STOP_RUNNING_STEPS'
-        )
-        meta, values = wo.encode_cancel_workflow_run(
-            wo.CancelWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, running_steps=steps, reason=reason)
-        )
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
+            return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     def pause(self, run: AnyWorkflowRunRef, *, reason: str, give_up_after: timedelta | None=None) -> WorkflowCommandOutcome:
         """Nothing new starts; running work finishes."""
@@ -1224,21 +1248,22 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        return self._tx_run_sync(
-            build_start_in_caller_call(self._database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
-            NotStarted,
-            _decoder(decode_start_in_caller_reply, workflow),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            return self._tx_run_sync(
+                build_start_in_caller_call(self._database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+                NotStarted,
+                _decoder(decode_start_in_caller_reply, workflow),
+            )
 
     @overload
     def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
@@ -1246,21 +1271,22 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> TxStartKeyedOutcome[GraphRunRef[In, T]]: ...
 
-    def start_keyed(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        key: Once, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        return self._tx_run_sync(
-            build_start_in_caller_call(self._database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
-            NotStarted,
-            _decoder(decode_start_in_caller_reply, workflow),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_keyed(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            *,
+            key: Once, deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            return self._tx_run_sync(
+                build_start_in_caller_call(self._database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+                NotStarted,
+                _decoder(decode_start_in_caller_reply, workflow),
+            )
 
     @overload
     def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
@@ -1268,12 +1294,13 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
 
-    def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
-        return self._tx_run_sync(
-            build_start_batch_in_caller_call(self._database, workflow, items),
-            NotStarted,
-            _decoder(decode_start_batch_in_caller_reply, workflow),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
+            return self._tx_run_sync(
+                build_start_batch_in_caller_call(self._database, workflow, items),
+                NotStarted,
+                _decoder(decode_start_batch_in_caller_reply, workflow),
+            )
 
     @overload
     def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
@@ -1281,12 +1308,13 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
 
-    def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
-        return self._tx_run_sync(
-            build_start_batch_in_caller_call(self._database, workflow, items),
-            NotStarted,
-            _decoder(decode_start_batch_in_caller_reply, workflow),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
+            return self._tx_run_sync(
+                build_start_batch_in_caller_call(self._database, workflow, items),
+                NotStarted,
+                _decoder(decode_start_batch_in_caller_reply, workflow),
+            )
 
     @overload
     def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -1294,14 +1322,15 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalAwaitingReply[R]]: ...
 
-    def signal(
-        self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
-    ) -> Any:
-        return self._tx_run_sync(
-            build_signal_in_caller_call(self._database, run, payload, match_key=match_key, dedup_key=dedup_key),
-            NotSignaled,
-            _decoder(decode_signal_in_caller_reply, run, payload),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal(
+            self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
+        ) -> Any:
+            return self._tx_run_sync(
+                build_signal_in_caller_call(self._database, run, payload, match_key=match_key, dedup_key=dedup_key),
+                NotSignaled,
+                _decoder(decode_signal_in_caller_reply, run, payload),
+            )
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -1312,23 +1341,24 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
-    def signal_or_start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        payload: Any,
-        *,
-        key: Once,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-    ) -> Any:
-        return self._tx_run_sync(
-            build_signal_or_start_in_caller_call(
-                self._database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
-            ),
-            NotSignaledOrStarted,
-            _decoder(decode_signal_or_start_in_caller_reply, workflow, payload),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal_or_start(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            payload: Any,
+            *,
+            key: Once,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+        ) -> Any:
+            return self._tx_run_sync(
+                build_signal_or_start_in_caller_call(
+                    self._database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
+                ),
+                NotSignaledOrStarted,
+                _decoder(decode_signal_or_start_in_caller_reply, workflow, payload),
+            )
 
     @overload
     def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
@@ -1339,12 +1369,13 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
-    def rerun(self, source: Any, *, reason: str) -> Any:
-        return self._tx_run_sync(
-            build_rerun_in_caller_call(self._database, source, reason=reason, key=None),
-            NotRerun,
-            _decoder(decode_rerun_in_caller_reply, source, keyed=False),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def rerun(self, source: Any, *, reason: str) -> Any:
+            return self._tx_run_sync(
+                build_rerun_in_caller_call(self._database, source, reason=reason, key=None),
+                NotRerun,
+                _decoder(decode_rerun_in_caller_reply, source, keyed=False),
+            )
 
     @overload
     def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> TxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
@@ -1355,12 +1386,13 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
-    def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
-        return self._tx_run_sync(
-            build_rerun_in_caller_call(self._database, source, reason=reason, key=key),
-            NotRerun,
-            _decoder(decode_rerun_in_caller_reply, source, keyed=True),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
+            return self._tx_run_sync(
+                build_rerun_in_caller_call(self._database, source, reason=reason, key=key),
+                NotRerun,
+                _decoder(decode_rerun_in_caller_reply, source, keyed=True),
+            )
 
 
 @final
@@ -1403,19 +1435,20 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        return cast("Any", self._inner.start(
-            workflow, input, deadline=deadline, delay=delay, priority=priority, retention=retention
-        ))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            return cast("Any", self._inner.start(
+                workflow, input, deadline=deadline, delay=delay, priority=priority, retention=retention
+            ))
 
     @overload
     def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
@@ -1423,20 +1456,21 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[GraphRunRef[In, T]]: ...
 
-    def start_keyed(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        *,
-        key: Once,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        return cast("Any", self._inner.start_keyed(
-            workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention
-        ))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_keyed(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            *,
+            key: Once,
+            deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            return cast("Any", self._inner.start_keyed(
+                workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention
+            ))
 
     @overload
     def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
@@ -1444,8 +1478,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[GraphRunRef[In, T]]: ...
 
-    def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
-        return cast("Any", self._inner.start_batch(workflow, items))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
+            return cast("Any", self._inner.start_batch(workflow, items))
 
     @overload
     def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
@@ -1453,8 +1488,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
 
-    def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
-        return cast("Any", self._inner.start_batch_keyed(workflow, items))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
+            return cast("Any", self._inner.start_batch_keyed(workflow, items))
 
     @overload
     def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -1462,10 +1498,11 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalAwaitingReply[R]]: ...
 
-    def signal(
-        self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
-    ) -> Any:
-        return cast("Any", self._inner.signal(run, payload, match_key=match_key, dedup_key=dedup_key))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal(
+            self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
+        ) -> Any:
+            return cast("Any", self._inner.signal(run, payload, match_key=match_key, dedup_key=dedup_key))
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -1476,19 +1513,20 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
-    def signal_or_start(
-        self,
-        workflow: WorkflowDefinition,
-        input: Any,
-        payload: Any,
-        *,
-        key: Once,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-    ) -> Any:
-        return cast("Any", self._inner.signal_or_start(
-            workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
-        ))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal_or_start(
+            self,
+            workflow: WorkflowDefinition,
+            input: Any,
+            payload: Any,
+            *,
+            key: Once,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+        ) -> Any:
+            return cast("Any", self._inner.signal_or_start(
+                workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
+            ))
 
     @overload
     def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> OutboxRerunOutcome[TaskRunRef[In, T, E]]: ...
@@ -1499,8 +1537,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> OutboxRerunOutcome[GraphRunRef[In, T]]: ...
 
-    def rerun(self, source: Any, *, reason: str) -> Any:
-        return cast("Any", self._inner.rerun(source, reason=reason))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def rerun(self, source: Any, *, reason: str) -> Any:
+            return cast("Any", self._inner.rerun(source, reason=reason))
 
     @overload
     def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
@@ -1511,8 +1550,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
-    def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
-        return cast("Any", self._inner.rerun_keyed(source, reason=reason, key=key))
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
+            return cast("Any", self._inner.rerun_keyed(source, reason=reason, key=key))
 
 
 @final
@@ -1537,38 +1577,39 @@ class Schedules:
     @overload
     def create[In, T](self, name: str, target: Graph[In, T], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None) -> ScheduleCreateOutcome: ...
 
-    def create(
-        self,
-        name: str,
-        target: Any,
-        input: Any,
-        *,
-        pattern: SchedulePattern,
-        timezone: ZoneInfo,
-        catch_up: int,
-        reason: str,
-        retention: Retention | None = None,
-        priority: int | None = None,
-        deadline_after: timedelta | None = None,
-    ) -> Any:
-        return _run_sync(
-            self._core,
-            build_schedule_create_or_change_call(
-                is_change=False,
-                name=name,
-                target=target,
-                input_val=input,
-                pattern=pattern,
-                timezone_val=timezone,
-                catch_up=catch_up,
-                reason=reason,
-                retention=retention,
-                priority=priority,
-                deadline_after=deadline_after,
-            ),
-            NotCreated,
-            _decoder(decode_create_schedule_reply, name),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def create(
+            self,
+            name: str,
+            target: Any,
+            input: Any,
+            *,
+            pattern: SchedulePattern,
+            timezone: ZoneInfo,
+            catch_up: int,
+            reason: str,
+            retention: Retention | None = None,
+            priority: int | None = None,
+            deadline_after: timedelta | None = None,
+        ) -> Any:
+            return _run_sync(
+                self._core,
+                build_schedule_create_or_change_call(
+                    is_change=False,
+                    name=name,
+                    target=target,
+                    input_val=input,
+                    pattern=pattern,
+                    timezone_val=timezone,
+                    catch_up=catch_up,
+                    reason=reason,
+                    retention=retention,
+                    priority=priority,
+                    deadline_after=deadline_after,
+                ),
+                NotCreated,
+                _decoder(decode_create_schedule_reply, name),
+            )
 
     @overload
     def change[In, T, E](self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None, priority: int | None=None, deadline_after: timedelta | None=None) -> ScheduleChangeOutcome: ...
@@ -1579,38 +1620,39 @@ class Schedules:
     @overload
     def change[In, T](self, name: str, target: Graph[In, T], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo, catch_up: int, reason: str, retention: Retention | None=None) -> ScheduleChangeOutcome: ...
 
-    def change(
-        self,
-        name: str,
-        target: Any,
-        input: Any,
-        *,
-        pattern: SchedulePattern,
-        timezone: ZoneInfo,
-        catch_up: int,
-        reason: str,
-        retention: Retention | None = None,
-        priority: int | None = None,
-        deadline_after: timedelta | None = None,
-    ) -> Any:
-        return _run_sync(
-            self._core,
-            build_schedule_create_or_change_call(
-                is_change=True,
-                name=name,
-                target=target,
-                input_val=input,
-                pattern=pattern,
-                timezone_val=timezone,
-                catch_up=catch_up,
-                reason=reason,
-                retention=retention,
-                priority=priority,
-                deadline_after=deadline_after,
-            ),
-            NotApplied,
-            _decoder(decode_command_applied_reply, wo.decode_change_schedule_answer),
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def change(
+            self,
+            name: str,
+            target: Any,
+            input: Any,
+            *,
+            pattern: SchedulePattern,
+            timezone: ZoneInfo,
+            catch_up: int,
+            reason: str,
+            retention: Retention | None = None,
+            priority: int | None = None,
+            deadline_after: timedelta | None = None,
+        ) -> Any:
+            return _run_sync(
+                self._core,
+                build_schedule_create_or_change_call(
+                    is_change=True,
+                    name=name,
+                    target=target,
+                    input_val=input,
+                    pattern=pattern,
+                    timezone_val=timezone,
+                    catch_up=catch_up,
+                    reason=reason,
+                    retention=retention,
+                    priority=priority,
+                    deadline_after=deadline_after,
+                ),
+                NotApplied,
+                _decoder(decode_command_applied_reply, wo.decode_change_schedule_answer),
+            )
 
     def remove(self, name: str, *, reason: str) -> ScheduleRemoveOutcome:
         meta, values = wo.encode_remove_schedule(wo.RemoveScheduleReq(name=name, reason=reason))

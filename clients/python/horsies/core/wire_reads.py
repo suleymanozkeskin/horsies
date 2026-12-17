@@ -102,7 +102,9 @@ from horsies._runs import (
     GraphRunRef,
     AttemptCompleted,
     AttemptEndedByHorsies,
+    AttemptEnded,
     AttemptFacts,
+    AttemptOpen,
     AttemptFailed,
     ChangeToken,
     ChildProcessFacts,
@@ -147,7 +149,9 @@ from horsies._runs import (
     SentByCaller,
     SentByRun,
     SignalAwaitingReply,
+    StepEnded,
     StepFacts,
+    StepOpen,
     StepKind,
     StepState,
     StepStateCode,
@@ -459,11 +463,18 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Any:
         end_obj: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | None = None
         if item.ended_at is not None and not isinstance(item.status, wo.ReadAttemptsAnsAttemptsItemStatusLive):
             end_obj = _decode_attempt_end(item, item.ended_at)
+        worker = WorkerId._from_int(item.worker_id if item.worker_id is not None else 0)
+        claimed_at = item.claimed_at if item.claimed_at is not None else _EPOCH
+        if end_obj is None:
+            out.append(
+                AttemptOpen(number=item.attempt, worker=worker, claimed_at=claimed_at, began_at=item.began_at, claims=item.claims)
+            )
+            continue
         out.append(
-            AttemptFacts(
+            AttemptEnded(
                 number=item.attempt,
-                worker=WorkerId._from_int(item.worker_id if item.worker_id is not None else 0),
-                claimed_at=item.claimed_at if item.claimed_at is not None else _EPOCH,
+                worker=worker,
+                claimed_at=claimed_at,
                 began_at=item.began_at,
                 claims=item.claims,
                 end=end_obj,
@@ -505,15 +516,48 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
         run_id = WorkflowRunId._from_uuid(item.child_workflow_run_id)
     elif item.target_workflow_run_id is not None:
         run_id = WorkflowRunId._from_uuid(item.target_workflow_run_id)
-    return StepFacts(
+    state = StepStateCode(item.state)
+    if item.end is None:
+        return StepOpen(
+            number=item.step_seq,
+            node=item.node_id,
+            kind=StepKind(item.kind),
+            state=_open_step_state(state),
+            run=run_id,
+            recorded_at=item.recorded_at,
+        )
+    return StepEnded(
         number=item.step_seq,
         node=item.node_id,
         kind=StepKind(item.kind),
-        state=StepStateCode(item.state),
+        state=_ended_step_state(state),
         run=run_id,
         recorded_at=item.recorded_at,
-        end=None if item.end is None else RunEndKind(item.end),
+        end=RunEndKind(item.end),
     )
+
+
+def _open_step_state(state: StepStateCode) -> Literal[StepStateCode.PENDING, StepStateCode.READY, StepStateCode.STARTED]:
+    match state:
+        case StepStateCode.PENDING | StepStateCode.READY | StepStateCode.STARTED:
+            return state
+        case StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.SKIPPED | StepStateCode.CANCELLED | StepStateCode.RELEASED:
+            raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
+
+
+def _ended_step_state(
+    state: StepStateCode,
+) -> Literal[
+    StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.SKIPPED, StepStateCode.CANCELLED, StepStateCode.RELEASED
+]:
+    match state:
+        case (
+            StepStateCode.SUCCEEDED | StepStateCode.FAILED | StepStateCode.SKIPPED | StepStateCode.CANCELLED
+            | StepStateCode.RELEASED
+        ):
+            return state
+        case StepStateCode.PENDING | StepStateCode.READY | StepStateCode.STARTED:
+            raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has an end')
 
 
 def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> Any:

@@ -22,6 +22,7 @@ import asyncio
 import functools
 import inspect
 import signal as _signal_mod
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from types import TracebackType

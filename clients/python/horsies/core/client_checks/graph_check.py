@@ -14,7 +14,7 @@ from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
-from horsies.core.client_checks.subject import CheckSubject, host_problem, workflow_subject
+from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
 from horsies.core.codec import encode_value
 from horsies.core.graph import GraphBuildState
 from horsies.core.graph_mistake import GraphBuildMistake
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 _MAX_NESTING_WALK_DEPTH: Final[int] = CHILD_NESTING_WALK_DEPTH_MAXIMUM
 
 
-def _clock_reads_in_builder(wf: Graph[Any, Any], subject: CheckSubject) -> list[dict[str, object]]:
+def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[dict[str, object]]:
     """`GRAPH_BUILDER_READS_CLOCK`: a call of a clock function in the builder (found by identity of its head name)."""
     tree = parse_function_tree(wf._builder)
     if tree is None:
@@ -60,7 +60,7 @@ def check_graph_workflow(
     for idx, check_in in enumerate(wf._check_inputs):
         state = GraphBuildState()
         builder = GraphBuilder(state)
-        input_subject = CheckSubject('CHECK_INPUT', name=wf.name, version=wf.version, index=idx)
+        input_subject = HostSubject('CHECK_INPUT', name=wf.name, version=wf.version, index=idx)
         try:
             in_bytes = encode_value(check_in)
         except Exception as exc:
@@ -128,7 +128,7 @@ def _walk_child_nesting(
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
     visited: set[tuple[str, int, bytes]],
     depth: int,
-    subject: CheckSubject,
+    subject: HostSubject,
     problems: list[dict[str, object]],
 ) -> None:
     from horsies._context import GraphBuilder

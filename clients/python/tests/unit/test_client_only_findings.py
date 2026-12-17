@@ -14,7 +14,7 @@ from horsies.core.client_checks import (
     BodyParsed,
     BodyScanBoundReached,
     BodySourceNotAvailable,
-    CheckSubject,
+    HostSubject,
     body_unreadable_problems,
     client_only_problems,
     read_body,
@@ -110,7 +110,7 @@ def _codes(findings: list[Any]) -> set[str]:
     return {item.code if hasattr(item, 'code') else item['code'] for item in findings}
 
 
-_WORKFLOW = CheckSubject('WORKFLOW_VERSION', name='w', version=1)
+_WORKFLOW = HostSubject('WORKFLOW_VERSION', name='w', version=1)
 
 
 def test_a_final_declared_error_is_found_and_an_open_one_is_not() -> None:

@@ -8,6 +8,7 @@ Do not edit.
 
 from __future__ import annotations
 
+import sys
 import typing
 import uuid
 from collections.abc import Callable, Sequence
@@ -506,23 +507,24 @@ class AsyncWorkflowContext:
     @overload
     async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> GraphChildOutcome[T]: ...
 
-    async def run_child(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (),
-    ) -> Any:
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
-            ),
-            call=CallName.START,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def run_child(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            end_hooks: Sequence[EndHook] = (),
+        ) -> Any:
+            meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: decode_step_outcome_fields(
+                    wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
+                ),
+                call=CallName.START,
+            )
 
     @overload
     async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[ChildOutcome[T, E]]: ...
@@ -530,31 +532,32 @@ class AsyncWorkflowContext:
     @overload
     async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[GraphChildOutcome[T]]: ...
 
-    async def start_child(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (),
-    ) -> Any:
-        from horsies._context import Pending
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def start_child(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            when_parent_ends: ChildAtParentEnd,
+            deadline: timedelta | None = None,
+            end_hooks: Sequence[EndHook] = (),
+        ) -> Any:
+            from horsies._context import Pending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
+            meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
-        def decode(m: bytes, v: bytes) -> Pending[Any]:
-            ans = wc.decode_ctx_start_child_answer(m, v)
-            return Pending(
-                step_seq=ans.step_seq,
-                kind=ans.kind,
-                task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
-                ok_type=workflow._ok_type,
-                error_map=workflow._error_map,
-            )
+            def decode(m: bytes, v: bytes) -> Pending[Any]:
+                ans = wc.decode_ctx_start_child_answer(m, v)
+                return Pending(
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=ans.child_workflow_run_id,
+                    ok_type=workflow._ok_type,
+                    error_map=workflow._error_map,
+                )
 
-        return await self._eng._call_async(meta, values, decode, call=CallName.START)
+            return await self._eng._call_async(meta, values, decode, call=CallName.START)
 
     async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
@@ -589,27 +592,28 @@ class AsyncWorkflowContext:
     @overload
     async def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
 
-    async def start(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_start(workflow, input, None, deadline, delay, priority, retention)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def start(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_start(workflow, input, None, deadline, delay, priority, retention)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
 
     @overload
     async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -617,27 +621,28 @@ class AsyncWorkflowContext:
     @overload
     async def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
-    async def start_keyed(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        key: Once, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_start(workflow, input, key, deadline, delay, priority, retention)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def start_keyed(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            key: Once, deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_start(workflow, input, key, deadline, delay, priority, retention)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
 
     @overload
     async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -645,25 +650,26 @@ class AsyncWorkflowContext:
     @overload
     async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
 
-    async def signal(
-        self,
-        run: AnyWorkflowRunRef,
-        payload: Signal[Any],
-        *,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_signal(run, payload, match_key, dedup_key)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotSignaled(_invalid_input(CallName.SIGNAL, 'payload', str(err)))
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
-            call=CallName.SIGNAL,
-            invalid_as=NotSignaled,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def signal(
+            self,
+            run: AnyWorkflowRunRef,
+            payload: Signal[Any],
+            *,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_signal(run, payload, match_key, dedup_key)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotSignaled(_invalid_input(CallName.SIGNAL, 'payload', str(err)))
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
+                call=CallName.SIGNAL,
+                invalid_as=NotSignaled,
+            )
 
     @overload
     async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -674,29 +680,30 @@ class AsyncWorkflowContext:
     @overload
     async def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
-    async def signal_or_start(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        payload: Signal[Any],
-        *,
-        key: Once,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotSignaledOrStarted(_invalid_input(CallName.SIGNAL_OR_START, 'input', str(err)))
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_or_start_answer(
-                wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
-            ),
-            call=CallName.SIGNAL_OR_START,
-            invalid_as=NotSignaledOrStarted,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def signal_or_start(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            payload: Signal[Any],
+            *,
+            key: Once,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotSignaledOrStarted(_invalid_input(CallName.SIGNAL_OR_START, 'input', str(err)))
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_or_start_answer(
+                    wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
+                ),
+                call=CallName.SIGNAL_OR_START,
+                invalid_as=NotSignaledOrStarted,
+            )
 
     @overload
     async def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunState]: ...
@@ -704,15 +711,16 @@ class AsyncWorkflowContext:
     @overload
     async def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunState]: ...
 
-    async def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
-        meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
-            call=CallName.STATE,
-            invalid_as=NotRead,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
+            meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
+                call=CallName.STATE,
+                invalid_as=NotRead,
+            )
 
     async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
@@ -775,15 +783,16 @@ class AsyncWorkflowContext:
     @overload
     async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
-    async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
-        wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
-            call=CallName.WAIT,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+            wire_members = [encode_wait_first_member(m) for m in members]
+            meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
+            return await self._eng._call_async(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
+                call=CallName.WAIT,
+            )
 
     @overload
     async def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A] | S | TimeReached: ...
@@ -809,13 +818,14 @@ class AsyncWorkflowContext:
     @overload
     async def wait_all[A, B, C, D, E, F, G, H, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
 
-    async def wait_all(
-        self,
-        *members: WaitAllMember[Any],
-        on_signal: Sequence[SignalArrival[Any]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> Any:
-        return await self._wait_all(members, on_signal, until)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def wait_all(
+            self,
+            *members: WaitAllMember[Any],
+            on_signal: Sequence[SignalArrival[Any]] | None = None,
+            until: timedelta | datetime | None = None,
+        ) -> Any:
+            return await self._wait_all(members, on_signal, until)
 
     @overload
     async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S: ...
@@ -823,14 +833,15 @@ class AsyncWorkflowContext:
     @overload
     async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, ...] | S | TimeReached: ...
 
-    async def wait_all_list(
-        self,
-        pending: Sequence[WaitAllMember[Any]],
-        *,
-        on_signal: Sequence[SignalArrival[Any]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> Any:
-        return await self._wait_all(tuple(pending), on_signal, until)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def wait_all_list(
+            self,
+            pending: Sequence[WaitAllMember[Any]],
+            *,
+            on_signal: Sequence[SignalArrival[Any]] | None = None,
+            until: timedelta | datetime | None = None,
+        ) -> Any:
+            return await self._wait_all(tuple(pending), on_signal, until)
 
     async def stop_steps(self, *pending: Pending[object]) -> None:
         """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
@@ -932,55 +943,56 @@ class AsyncWorkflowContext:
     @overload
     async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> RecordedWorkflowCommandOutcome: ...
 
-    async def cancel(
-        self,
-        run: AnyTaskRunRef | AnyWorkflowRunRef,
-        *,
-        scope: CancelScope | None = None,
-        running_steps: RunningSteps | None = None,
-        reason: str,
-    ) -> Any:
-        if isinstance(run, TaskRunRef):
-            if scope is None:
-                raise HorsiesDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
-            wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-            )
-            meta, values = wc.encode_ctx_cancel_task_run(
-                wc.CtxCancelTaskRunReq(
-                    target=wc.CtxCancelTaskRunReqTarget(
-                        task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
-                            retention_of_ref(run),
-                            wc.CtxCancelTaskRunReqTargetRetentionDays,
-                            wc.CtxCancelTaskRunReqTargetRetentionForever,
-                        ),
-                    ),
-                    scope=wire_scope,
-                    reason=reason,
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        async def cancel(
+            self,
+            run: AnyTaskRunRef | AnyWorkflowRunRef,
+            *,
+            scope: CancelScope | None = None,
+            running_steps: RunningSteps | None = None,
+            reason: str,
+        ) -> Any:
+            if isinstance(run, TaskRunRef):
+                if scope is None:
+                    raise HorsiesDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+                wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
+                    'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
                 )
+                meta, values = wc.encode_ctx_cancel_task_run(
+                    wc.CtxCancelTaskRunReq(
+                        target=wc.CtxCancelTaskRunReqTarget(
+                            task_run_id=run.id._uuid,
+                            retention=encode_ctx_retention(
+                                retention_of_ref(run),
+                                wc.CtxCancelTaskRunReqTargetRetentionDays,
+                                wc.CtxCancelTaskRunReqTargetRetentionForever,
+                            ),
+                        ),
+                        scope=wire_scope,
+                        reason=reason,
+                    )
+                )
+                return await self._eng._call_async(
+                    meta,
+                    values,
+                    lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                    call=CallName.CANCEL_RUN,
+                    invalid_as=NotApplied,
+                )
+            if running_steps is None:
+                raise HorsiesDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+            meta, values = _encode_cmd_wf(
+                run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
             )
             return await self._eng._call_async(
                 meta,
                 values,
-                lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
+                ),
                 call=CallName.CANCEL_RUN,
                 invalid_as=NotApplied,
             )
-        if running_steps is None:
-            raise HorsiesDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
-        meta, values = _encode_cmd_wf(
-            run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
-        )
-        return await self._eng._call_async(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
-            ),
-            call=CallName.CANCEL_RUN,
-            invalid_as=NotApplied,
-        )
 
     async def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
@@ -1304,23 +1316,24 @@ class WorkflowContext:
     @overload
     def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> GraphChildOutcome[T]: ...
 
-    def run_child(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (),
-    ) -> Any:
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: decode_step_outcome_fields(
-                wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
-            ),
-            call=CallName.START,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def run_child(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            end_hooks: Sequence[EndHook] = (),
+        ) -> Any:
+            meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: decode_step_outcome_fields(
+                    wc.decode_ctx_run_child_answer(m, v), ok_type=workflow._ok_type, error_map=workflow._error_map
+                ),
+                call=CallName.START,
+            )
 
     @overload
     def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[ChildOutcome[T, E]]: ...
@@ -1328,31 +1341,32 @@ class WorkflowContext:
     @overload
     def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[GraphChildOutcome[T]]: ...
 
-    def start_child(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        when_parent_ends: ChildAtParentEnd,
-        deadline: timedelta | None = None,
-        end_hooks: Sequence[EndHook] = (),
-    ) -> Any:
-        from horsies._context import Pending
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_child(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            when_parent_ends: ChildAtParentEnd,
+            deadline: timedelta | None = None,
+            end_hooks: Sequence[EndHook] = (),
+        ) -> Any:
+            from horsies._context import Pending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
+            meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
-        def decode(m: bytes, v: bytes) -> Pending[Any]:
-            ans = wc.decode_ctx_start_child_answer(m, v)
-            return Pending(
-                step_seq=ans.step_seq,
-                kind=ans.kind,
-                task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
-                ok_type=workflow._ok_type,
-                error_map=workflow._error_map,
-            )
+            def decode(m: bytes, v: bytes) -> Pending[Any]:
+                ans = wc.decode_ctx_start_child_answer(m, v)
+                return Pending(
+                    step_seq=ans.step_seq,
+                    kind=ans.kind,
+                    task_run_id=ans.task_run_id,
+                    child_workflow_run_id=ans.child_workflow_run_id,
+                    ok_type=workflow._ok_type,
+                    error_map=workflow._error_map,
+                )
 
-        return self._eng._call_blocking(meta, values, decode, call=CallName.START)
+            return self._eng._call_blocking(meta, values, decode, call=CallName.START)
 
     def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
@@ -1387,27 +1401,28 @@ class WorkflowContext:
     @overload
     def start[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_start(workflow, input, None, deadline, delay, priority, retention)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_start(workflow, input, None, deadline, delay, priority, retention)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
 
     @overload
     def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -1415,27 +1430,28 @@ class WorkflowContext:
     @overload
     def start_keyed[In, T](self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> RecordedKeyedStartOutcome[GraphRunRef[In, T]]: ...
 
-    def start_keyed(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        *,
-        key: Once, deadline: timedelta | None = None,
-        delay: timedelta | datetime | None = None,
-        priority: int | None = None,
-        retention: Retention | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_start(workflow, input, key, deadline, delay, priority, retention)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
-            call=CallName.START,
-            invalid_as=NotStarted,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def start_keyed(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            *,
+            key: Once, deadline: timedelta | None = None,
+            delay: timedelta | datetime | None = None,
+            priority: int | None = None,
+            retention: Retention | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_start(workflow, input, key, deadline, delay, priority, retention)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotStarted(_invalid_input(CallName.START, 'input', str(err)))
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
+                call=CallName.START,
+                invalid_as=NotStarted,
+            )
 
     @overload
     def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -1443,25 +1459,26 @@ class WorkflowContext:
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
 
-    def signal(
-        self,
-        run: AnyWorkflowRunRef,
-        payload: Signal[Any],
-        *,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_signal(run, payload, match_key, dedup_key)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotSignaled(_invalid_input(CallName.SIGNAL, 'payload', str(err)))
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
-            call=CallName.SIGNAL,
-            invalid_as=NotSignaled,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal(
+            self,
+            run: AnyWorkflowRunRef,
+            payload: Signal[Any],
+            *,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_signal(run, payload, match_key, dedup_key)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotSignaled(_invalid_input(CallName.SIGNAL, 'payload', str(err)))
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_answer(wc.decode_ctx_signal_answer(m, v), run, payload),
+                call=CallName.SIGNAL,
+                invalid_as=NotSignaled,
+            )
 
     @overload
     def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
@@ -1472,29 +1489,30 @@ class WorkflowContext:
     @overload
     def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
-    def signal_or_start(
-        self,
-        workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
-        input: Any,
-        payload: Signal[Any],
-        *,
-        key: Once,
-        match_key: str | None = None,
-        dedup_key: str | None = None,
-    ) -> Any:
-        try:
-            meta, values = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
-        except (CodecError, ValueError, TypeError) as err:
-            return NotSignaledOrStarted(_invalid_input(CallName.SIGNAL_OR_START, 'input', str(err)))
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_signal_or_start_answer(
-                wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
-            ),
-            call=CallName.SIGNAL_OR_START,
-            invalid_as=NotSignaledOrStarted,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def signal_or_start(
+            self,
+            workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+            input: Any,
+            payload: Signal[Any],
+            *,
+            key: Once,
+            match_key: str | None = None,
+            dedup_key: str | None = None,
+        ) -> Any:
+            try:
+                meta, values = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
+            except (CodecError, ValueError, TypeError) as err:
+                return NotSignaledOrStarted(_invalid_input(CallName.SIGNAL_OR_START, 'input', str(err)))
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_signal_or_start_answer(
+                    wc.decode_ctx_signal_or_start_answer(m, v), workflow, payload
+                ),
+                call=CallName.SIGNAL_OR_START,
+                invalid_as=NotSignaledOrStarted,
+            )
 
     @overload
     def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunState]: ...
@@ -1502,15 +1520,16 @@ class WorkflowContext:
     @overload
     def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunState]: ...
 
-    def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
-        meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
-            call=CallName.STATE,
-            invalid_as=NotRead,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def state(self, run: AnyTaskRunRef | AnyWorkflowRunRef) -> Any:
+            meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatState())
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_read_state_answer(wc.decode_ctx_read_other_run_answer(m, v), run),
+                call=CallName.STATE,
+                invalid_as=NotRead,
+            )
 
     def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]:
         meta, values = _encode_read_other_target(run, wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name))
@@ -1573,15 +1592,16 @@ class WorkflowContext:
     @overload
     def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
-    def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
-        wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
-            call=CallName.WAIT,
-        )
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+            wire_members = [encode_wait_first_member(m) for m in members]
+            meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
+            return self._eng._call_blocking(
+                meta,
+                values,
+                lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
+                call=CallName.WAIT,
+            )
 
     @overload
     def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A] | S | TimeReached: ...
@@ -1607,13 +1627,14 @@ class WorkflowContext:
     @overload
     def wait_all[A, B, C, D, E, F, G, H, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
 
-    def wait_all(
-        self,
-        *members: WaitAllMember[Any],
-        on_signal: Sequence[SignalArrival[Any]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> Any:
-        return self._wait_all(members, on_signal, until)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def wait_all(
+            self,
+            *members: WaitAllMember[Any],
+            on_signal: Sequence[SignalArrival[Any]] | None = None,
+            until: timedelta | datetime | None = None,
+        ) -> Any:
+            return self._wait_all(members, on_signal, until)
 
     @overload
     def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S: ...
@@ -1621,14 +1642,15 @@ class WorkflowContext:
     @overload
     def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, ...] | S | TimeReached: ...
 
-    def wait_all_list(
-        self,
-        pending: Sequence[WaitAllMember[Any]],
-        *,
-        on_signal: Sequence[SignalArrival[Any]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> Any:
-        return self._wait_all(tuple(pending), on_signal, until)
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def wait_all_list(
+            self,
+            pending: Sequence[WaitAllMember[Any]],
+            *,
+            on_signal: Sequence[SignalArrival[Any]] | None = None,
+            until: timedelta | datetime | None = None,
+        ) -> Any:
+            return self._wait_all(tuple(pending), on_signal, until)
 
     def stop_steps(self, *pending: Pending[object]) -> None:
         """Asks 1 to 1,000 open steps (`STOPPED_BY_WORKFLOW_CODE`) and children (`CANCELLED_BY_PARENT`) to stop; an
@@ -1730,55 +1752,56 @@ class WorkflowContext:
     @overload
     def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> RecordedWorkflowCommandOutcome: ...
 
-    def cancel(
-        self,
-        run: AnyTaskRunRef | AnyWorkflowRunRef,
-        *,
-        scope: CancelScope | None = None,
-        running_steps: RunningSteps | None = None,
-        reason: str,
-    ) -> Any:
-        if isinstance(run, TaskRunRef):
-            if scope is None:
-                raise HorsiesDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
-            wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
-                'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
-            )
-            meta, values = wc.encode_ctx_cancel_task_run(
-                wc.CtxCancelTaskRunReq(
-                    target=wc.CtxCancelTaskRunReqTarget(
-                        task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
-                            retention_of_ref(run),
-                            wc.CtxCancelTaskRunReqTargetRetentionDays,
-                            wc.CtxCancelTaskRunReqTargetRetentionForever,
-                        ),
-                    ),
-                    scope=wire_scope,
-                    reason=reason,
+    if sys.version_info >= (3, 13):  # the client needs Python 3.13; a stub reader sees the overloads only
+        def cancel(
+            self,
+            run: AnyTaskRunRef | AnyWorkflowRunRef,
+            *,
+            scope: CancelScope | None = None,
+            running_steps: RunningSteps | None = None,
+            reason: str,
+        ) -> Any:
+            if isinstance(run, TaskRunRef):
+                if scope is None:
+                    raise HorsiesDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+                wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
+                    'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
                 )
+                meta, values = wc.encode_ctx_cancel_task_run(
+                    wc.CtxCancelTaskRunReq(
+                        target=wc.CtxCancelTaskRunReqTarget(
+                            task_run_id=run.id._uuid,
+                            retention=encode_ctx_retention(
+                                retention_of_ref(run),
+                                wc.CtxCancelTaskRunReqTargetRetentionDays,
+                                wc.CtxCancelTaskRunReqTargetRetentionForever,
+                            ),
+                        ),
+                        scope=wire_scope,
+                        reason=reason,
+                    )
+                )
+                return self._eng._call_blocking(
+                    meta,
+                    values,
+                    lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                    call=CallName.CANCEL_RUN,
+                    invalid_as=NotApplied,
+                )
+            if running_steps is None:
+                raise HorsiesDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+            meta, values = _encode_cmd_wf(
+                run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
             )
             return self._eng._call_blocking(
                 meta,
                 values,
-                lambda m, v: self._eng.decode_cancel_task_answer(wc.decode_ctx_cancel_task_run_answer(m, v)),
+                lambda m, v: self._eng.decode_command_wf_answer(
+                    wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
+                ),
                 call=CallName.CANCEL_RUN,
                 invalid_as=NotApplied,
             )
-        if running_steps is None:
-            raise HorsiesDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
-        meta, values = _encode_cmd_wf(
-            run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
-        )
-        return self._eng._call_blocking(
-            meta,
-            values,
-            lambda m, v: self._eng.decode_command_wf_answer(
-                wc.decode_ctx_command_workflow_run_answer(m, v), CallName.CANCEL_RUN
-            ),
-            call=CallName.CANCEL_RUN,
-            invalid_as=NotApplied,
-        )
 
     def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> RecordedWorkflowCommandOutcome:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)

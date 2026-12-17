@@ -35,7 +35,8 @@ from horsies._runs import (
     AnyWorkflowRunRef,
     DurableRunRef,
     GraphRunRef,
-    KeyedRun,
+    KeyedRunEnded,
+    KeyedRunOpen,
     RunEndKind,
     SignalAwaitingReply,
     SignalDelivery,
@@ -657,6 +658,10 @@ def build_run_for_key_call(definition: Task[Any, Any, Any] | WorkflowDefinition,
     return wo.encode_workflow_run_for_key(wo.WorkflowRunForKeyReq(workflow=definition.name, key=key))
 
 
+def _keyed_run[R](run: R, end: str | None) -> KeyedRunOpen[R] | KeyedRunEnded[R]:
+    return KeyedRunOpen(run) if end is None else KeyedRunEnded(run, RunEndKind(end))
+
+
 def decode_run_for_key_reply(
     answered: bool,
     meta: bytes,
@@ -671,13 +676,11 @@ def decode_run_for_key_reply(
         ans = wo.decode_task_run_for_key_answer(meta, values)
         if isinstance(ans, wo.TaskRunForKeyAnsNoKeyRow):
             return NoRunForKey()
-        return Found(KeyedRun(definition.ref(TaskRunId._from_uuid(ans.run)), None if ans.end is None else RunEndKind(ans.end)))
+        return Found(_keyed_run(definition.ref(TaskRunId._from_uuid(ans.run)), ans.end))
     wf_ans = wo.decode_workflow_run_for_key_answer(meta, values)
     if isinstance(wf_ans, wo.WorkflowRunForKeyAnsNoKeyRow):
         return NoRunForKey()
-    return Found(
-        KeyedRun(definition.ref(WorkflowRunId._from_uuid(wf_ans.run)), None if wf_ans.end is None else RunEndKind(wf_ans.end))
-    )
+    return Found(_keyed_run(definition.ref(WorkflowRunId._from_uuid(wf_ans.run)), wf_ans.end))
 
 
 # --- Caller transactions and DeferredCall / call_answer

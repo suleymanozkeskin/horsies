@@ -26,7 +26,7 @@ from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import (
     HOST_FINDING_CODES,
-    CheckSubject as HostCheckSubject,
+    HostSubject,
     ClientOnlyProblem,
     client_only_problems,
     run_client_checks,
@@ -1047,7 +1047,7 @@ def host_findings(host_problems: object) -> list[ConfigProblem]:
         PublicConfigProblem(
             code=CheckProblemCode(cast('str', item['code'])),
             severity='FINDING',
-            subject=PublicCheckSubject(text=str(HostCheckSubject.of_wire(cast('dict[str, object]', item['subject'])))),
+            subject=PublicCheckSubject(text=str(HostSubject.of_wire(cast('dict[str, object]', item['subject'])))),
             detail=cast('str', item['detail']),
         )
         for item in cast('list[dict[str, object]]', host_problems)

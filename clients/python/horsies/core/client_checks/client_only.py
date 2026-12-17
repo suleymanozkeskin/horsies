@@ -16,13 +16,13 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.names import dotted_name, resolve_name
-from horsies.core.client_checks.subject import CheckSubject, workflow_subject
+from horsies.core.client_checks.subject import HostSubject, workflow_subject
 
 if TYPE_CHECKING:
     from horsies._definitions import Definitions, Task
 
 
-def scan_discarded_outcomes(function: Callable[..., Any], subject: CheckSubject) -> list[ClientOnlyProblem]:
+def scan_discarded_outcomes(function: Callable[..., Any], subject: HostSubject) -> list[ClientOnlyProblem]:
     """`OUTCOME_DISCARDED_WITHOUT_IGNORE`: a statement `_ = <call of horsies>` in the function.
 
     `_ = ...` is not a discard that horsies can see: `ignore(outcome)` is the one deliberate discard. A call is a call of
@@ -82,11 +82,11 @@ class ClientOnlyProblem:
 
     code: str
     severity: ClientOnlySeverity
-    subject: CheckSubject
+    subject: HostSubject
     detail: str
 
 
-def scan_declared_errors_final(error_map: Mapping[str, type], subject: CheckSubject) -> list[ClientOnlyProblem]:
+def scan_declared_errors_final(error_map: Mapping[str, type], subject: HostSubject) -> list[ClientOnlyProblem]:
     """`DECLARED_ERROR_IS_FINAL`: a declared error class marked `@final`. horsies gives the body an instance of a
     hidden subclass, to see whether the code looked at it; a final class has no subclass."""
     return [
@@ -112,7 +112,7 @@ def scan_cancel_grace_on_blocking_shared_task(task: Task[Any, Any, Any]) -> list
             ClientOnlyProblem(
                 code='CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
                 severity='PROBLEM',
-                subject=CheckSubject('TASK', name=task.name),
+                subject=HostSubject('TASK', name=task.name),
                 detail='a shared task with a `def` body runs on a thread seat that cannot be cancelled; remove `cancel_grace`',
             )
         ]
@@ -127,7 +127,7 @@ def client_only_problems(definitions: Definitions) -> list[ClientOnlyProblem]:
 
     found: list[ClientOnlyProblem] = []
     for task in definitions._tasks:
-        subject = CheckSubject('TASK', name=task.name)
+        subject = HostSubject('TASK', name=task.name)
         if isinstance(task, Task):
             typed_task = cast('Task[Any, Any, Any]', task)
             found.extend(scan_discarded_outcomes(typed_task._body, subject))

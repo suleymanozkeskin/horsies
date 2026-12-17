@@ -135,6 +135,11 @@ class TestRuntime:
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None:
         _ = (kind, error, trace)
+        await self.close()
+
+    async def close(self) -> None:
+        """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
+        at the end of the block."""
         await self._core.close_async()
 
     @property

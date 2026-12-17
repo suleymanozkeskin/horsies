@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from horsies._catalog.catalog import CheckProblemCode
-from horsies.core.client_checks.subject import CheckSubject, host_problem
+from horsies.core.client_checks.subject import HostSubject, host_problem
 
 BODY_SCAN_SOURCE_MAXIMUM_BYTES: Final[int] = 1_048_576
 """The largest body source that one scan reads (the memory and time of one scan)."""
@@ -92,7 +92,7 @@ def parse_function_tree(fn: Callable[..., Any]) -> ast.FunctionDef | ast.AsyncFu
 # --- Body that the scan cannot read: a host problem that the core knows (`BODY_SOURCE_NOT_AVAILABLE`, `BODY_SCAN_BOUND_REACHED`)
 
 
-def body_unreadable_problems(function: Callable[..., Any], subject: CheckSubject) -> list[dict[str, object]]:
+def body_unreadable_problems(function: Callable[..., Any], subject: HostSubject) -> list[dict[str, object]]:
     """A body (or a graph builder) that the check cannot read is a host problem. The core gives it the severity
     `FINDING`: `create` goes on, `check` lists what it did not scan."""
     match read_body(function):

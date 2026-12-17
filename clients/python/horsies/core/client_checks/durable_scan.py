@@ -22,7 +22,7 @@ from horsies.core.client_checks.names import (
     names_bound_in,
     resolve_dotted_name,
 )
-from horsies.core.client_checks.subject import CheckSubject, host_problem, workflow_subject
+from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
 
 if TYPE_CHECKING:
     from horsies._definitions import DurableFunction
@@ -135,7 +135,7 @@ class _DurableBodyScanner:
         self,
         *,
         wf: DurableFunction[Any, Any, Any],
-        subject: CheckSubject,
+        subject: HostSubject,
         problems: list[dict[str, object]],
         step_calls: list[dict[str, str]],
         observed_calls: list[dict[str, str]],

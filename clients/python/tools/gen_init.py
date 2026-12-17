@@ -49,6 +49,9 @@ def main(argv: list[str]) -> int:
         '',
         'from __future__ import annotations',
         '',
+        '# The generated catalog repeats public names; a reader of the module tree that lets the last class of a name win',
+        '# must reach it first, so the public classes come after it.',
+        'import horsies._catalog.catalog  # pyright: ignore[reportUnusedImport]',
         'import horsies._core as _core',
         'import horsies._outcomes',
     ]

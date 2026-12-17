@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal, Never, cast, final
+from typing import TYPE_CHECKING, Final, Literal, cast, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -30,7 +30,9 @@ from horsies._reasons import (
     InvalidCall,
     InvalidCallCode,
     Cancelled,
+    ChildStepReleased,
     DeadlinePassed,
+    EndJoinNotMet,
     NodeSkipped,
     SystemFailure,
     QuarantineReason as QuarantineReason,
@@ -42,7 +44,15 @@ from horsies._reasons import (
 
 if TYPE_CHECKING:
     from horsies._definitions import Retention
-    from horsies._codes import ParseInvalid
+    from horsies._codes import (
+        ChildEndCancel,
+        ChildEndDeadline,
+        ChildEndFailure,
+        NodeEndCancel,
+        NodeEndDeadline,
+        NodeEndFailure,
+        ParseInvalid,
+    )
     from horsies._reasons import ValueErased
 
 
@@ -401,6 +411,10 @@ class TaskRunOpen:
         TaskRunStateCode.CANCELLING,
     ]
 
+    def __str__(self) -> str:
+        """The text form: `OPEN` and the code (`OPEN RUNNING`)."""
+        return f'OPEN {self.code.value}'
+
 
 @final
 @dataclass(frozen=True)
@@ -408,6 +422,10 @@ class RunEnded:
     """A run that ended, and how."""
 
     end: RunEndKind
+
+    def __str__(self) -> str:
+        """The text form: `ENDED` and the end (`ENDED COMPLETED`)."""
+        return f'ENDED {self.end.value}'
 
 
 type TaskRunStatus = TaskRunOpen | RunEnded
@@ -517,6 +535,10 @@ class WorkflowRunOpen:
 
     code: Literal[WorkflowRunStateCode.ACTIVE, WorkflowRunStateCode.ENDING]
 
+    def __str__(self) -> str:
+        """The text form: `OPEN` and the code (`OPEN ACTIVE`)."""
+        return f'OPEN {self.code.value}'
+
 
 @final
 @dataclass(frozen=True)
@@ -524,6 +546,10 @@ class WorkflowRunPaused:
     """A paused workflow run: nothing new starts; running work finishes."""
 
     pause_reason: PauseReason
+
+    def __str__(self) -> str:
+        """The text form: `PAUSED` and the reason (`PAUSED OPERATOR`)."""
+        return f'PAUSED {self.pause_reason.value}'
 
 
 @final
@@ -535,6 +561,10 @@ class WorkflowRunQuarantined:
     code: Literal[WorkflowRunStateCode.QUARANTINED, WorkflowRunStateCode.QUARANTINED_WHILE_ENDING]
     quarantine: Quarantine
 
+    def __str__(self) -> str:
+        """The text form: the code and the quarantine reason (`QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`)."""
+        return f'{self.code.value} {self.quarantine.reason.value}'
+
 
 @final
 @dataclass(frozen=True)
@@ -543,6 +573,10 @@ class WorkflowRunQuarantinedWhilePaused:
 
     quarantine: Quarantine
     pause_reason: PauseReason
+
+    def __str__(self) -> str:
+        """The text form: `QUARANTINED_WHILE_PAUSED`, the quarantine reason and the pause reason."""
+        return f'QUARANTINED_WHILE_PAUSED {self.quarantine.reason.value} {self.pause_reason.value}'
 
 
 type WorkflowRunStatus = (
@@ -925,20 +959,55 @@ class AttemptCancelled:
     ended_at: datetime
 
 
+# An attempt, a step and a keyed run are closed unions by state: an open one has no end, an ended one has its end.
+
+
 @final
 @dataclass(frozen=True)
-class AttemptFacts:
-    """Facts of one task attempt (`number` is 1-based, 1 to 32,767; `end` is `None` while running)."""
+class AttemptOpen:
+    """An attempt that has not ended (`number` is 1-based, 1 to 32,767; `began_at` is `None` until the body starts)."""
 
     number: int
     worker: WorkerId
     claimed_at: datetime
     began_at: datetime | None
     claims: int
-    end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | None
+
+    def __str__(self) -> str:
+        """The text form: `OPEN`."""
+        return 'OPEN'
+
+
+@final
+@dataclass(frozen=True)
+class AttemptEnded:
+    """An attempt that ended, how it ended, and the exit facts that the end gave (`None` where it has none)."""
+
+    number: int
+    worker: WorkerId
+    claimed_at: datetime
+    began_at: datetime | None
+    claims: int
+    end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled
     ended_how: BuiltInCode | None
     exit_kind: ChildProcessExitKind | None
     exit_value: int | None
+
+    def __str__(self) -> str:
+        """The text form: `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`."""
+        match self.end:
+            case AttemptCompleted():
+                return 'ENDED COMPLETED'
+            case AttemptFailed():
+                return 'ENDED FAILED'
+            case AttemptEndedByHorsies(code=code):
+                return f'ENDED BY_HORSIES {code.value}'
+            case AttemptCancelled(cause=cause):
+                return f'ENDED CANCELLED {cause.value}'
+
+
+type AttemptFacts = AttemptOpen | AttemptEnded
+"""Facts of one task attempt: open, or ended."""
 
 
 class StepKind(Enum):
@@ -978,31 +1047,69 @@ class StepStateCode(Enum):
 
 @final
 @dataclass(frozen=True)
-class StepFacts:
-    """One step of a workflow run (`number` is 1-based; `node` is set for graph steps; `run` is the step/child run id)."""
+class StepOpen:
+    """A step that has not ended (`number` is 1-based; `node` is set for graph steps; `run` is the step/child run id)."""
 
     number: int
     node: str | None
     kind: StepKind
-    state: StepStateCode
+    state: Literal[StepStateCode.PENDING, StepStateCode.READY, StepStateCode.STARTED]
     run: TaskRunId | WorkflowRunId | None
     recorded_at: datetime
-    end: RunEndKind | None
+
+    def __str__(self) -> str:
+        """The text form: `OPEN` and the state (`OPEN STARTED`)."""
+        return f'OPEN {self.state.value}'
 
 
 @final
-class StepState[T, E, Extra = Never]:
-    """One step read with its definition: its facts and typed outcome (`None` while open)."""
+@dataclass(frozen=True)
+class StepEnded:
+    """A step that ended, with its end."""
+
+    number: int
+    node: str | None
+    kind: StepKind
+    state: Literal[
+        StepStateCode.SUCCEEDED, StepStateCode.FAILED, StepStateCode.SKIPPED, StepStateCode.CANCELLED,
+        StepStateCode.RELEASED,
+    ]
+    run: TaskRunId | WorkflowRunId | None
+    recorded_at: datetime
+    end: RunEndKind
+
+    def __str__(self) -> str:
+        """The text form: `ENDED`, the state and the end (`ENDED SUCCEEDED COMPLETED`)."""
+        return f'ENDED {self.state.value} {self.end.value}'
+
+
+type StepFacts = StepOpen | StepEnded
+"""One step of a workflow run: open, or ended."""
+
+type TaskStepReadEnd = (
+    NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]]
+    | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped]
+)
+"""The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
+type DurableFunctionStepReadEnd = (
+    NotCompleted[SystemFailure[ChildEndFailure]] | NotCompleted[Cancelled[ChildEndCancel]]
+    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
+)
+"""The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
+type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
+"""The ends of a child graph that `app.step` reads (the codes of the profile `child_end`)."""
+
+
+@final
+class StepState[T, E, End = TaskStepReadEnd]:
+    """One step read with its definition: its facts and its outcome (`SubjectNotEnded` while the step is open). `End`
+    holds the `NotCompleted` ends of the definition's kind."""
 
     __slots__ = ('_facts', '_outcome')
     _facts: StepFacts
-    _outcome: Completed[T] | E | NotCompleted[SystemFailure | Cancelled | DeadlinePassed | NodeSkipped] | Extra | SubjectNotEnded
+    _outcome: Completed[T] | E | End | SubjectNotEnded
 
-    def __init__(
-        self,
-        facts: StepFacts,
-        outcome: Completed[T] | E | NotCompleted[SystemFailure | Cancelled | DeadlinePassed | NodeSkipped] | Extra | SubjectNotEnded,
-    ) -> None:
+    def __init__(self, facts: StepFacts, outcome: Completed[T] | E | End | SubjectNotEnded) -> None:
         self._facts = facts
         self._outcome = outcome
 
@@ -1011,7 +1118,7 @@ class StepState[T, E, Extra = Never]:
         return self._facts
 
     @property
-    def outcome(self) -> Completed[T] | E | NotCompleted[SystemFailure | Cancelled | DeadlinePassed | NodeSkipped] | Extra | SubjectNotEnded:
+    def outcome(self) -> Completed[T] | E | End | SubjectNotEnded:
         return self._outcome
 
     def __repr__(self) -> str:
@@ -1104,27 +1211,32 @@ type RunSummary = TaskRunSummary | WorkflowRunSummary
 
 
 @final
-class KeyedRun[R]:
-    """The run named by an idempotency key and its end kind (`None` while open)."""
+@dataclass(frozen=True)
+class KeyedRunOpen[R]:
+    """The run that an idempotency key names, not ended."""
 
-    __slots__ = ('_run', '_end')
-    _run: R
-    _end: RunEndKind | None
+    run: R
 
-    def __init__(self, run: R, end: RunEndKind | None) -> None:
-        self._run = run
-        self._end = end
+    def __str__(self) -> str:
+        """The text form: `OPEN`."""
+        return 'OPEN'
 
-    @property
-    def run(self) -> R:
-        return self._run
 
-    @property
-    def end(self) -> RunEndKind | None:
-        return self._end
+@final
+@dataclass(frozen=True)
+class KeyedRunEnded[R]:
+    """The run that an idempotency key names, ended with `end`."""
 
-    def __repr__(self) -> str:
-        return f'KeyedRun(run={self._run!r}, end={self._end!r})'
+    run: R
+    end: RunEndKind
+
+    def __str__(self) -> str:
+        """The text form: `ENDED` and the end (`ENDED COMPLETED`)."""
+        return f'ENDED {self.end.value}'
+
+
+type KeyedRun[R] = KeyedRunOpen[R] | KeyedRunEnded[R]
+"""The run that an idempotency key names now: open, or ended."""
 
 
 

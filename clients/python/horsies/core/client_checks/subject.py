@@ -10,7 +10,7 @@ from typing import Literal, cast
 from horsies._catalog.catalog import CheckProblemCode
 
 @dataclasses.dataclass(frozen=True)
-class CheckSubject:
+class HostSubject:
     """What a client problem is about. The core renders the subject text, so the three clients print the same one."""
 
     kind: Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']
@@ -30,12 +30,12 @@ class CheckSubject:
         return wire
 
     @staticmethod
-    def of_wire(wire: Mapping[str, object]) -> CheckSubject:
+    def of_wire(wire: Mapping[str, object]) -> HostSubject:
         """The subject of a wire dict (the inverse of `wire`)."""
         kind = cast("Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']", wire['kind'])
         version = wire.get('version')
         index = wire.get('index')
-        return CheckSubject(
+        return HostSubject(
             kind,
             name=str(wire.get('name', '')),
             version=int(cast('int', version)) if version is not None else None,
@@ -58,9 +58,9 @@ class CheckSubject:
                 return 'program'
 
 
-def workflow_subject(name: str, version: int) -> CheckSubject:
-    return CheckSubject('WORKFLOW_VERSION', name=name, version=version)
+def workflow_subject(name: str, version: int) -> HostSubject:
+    return HostSubject('WORKFLOW_VERSION', name=name, version=version)
 
 
-def host_problem(code: CheckProblemCode, subject: CheckSubject, detail: str) -> dict[str, object]:
+def host_problem(code: CheckProblemCode, subject: HostSubject, detail: str) -> dict[str, object]:
     return {'code': code.value, 'subject': subject.wire(), 'detail': detail}

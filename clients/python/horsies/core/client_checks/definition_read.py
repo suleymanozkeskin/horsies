@@ -10,20 +10,20 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from horsies._catalog.catalog import CheckProblemCode
-from horsies.core.client_checks.subject import CheckSubject, host_problem, workflow_subject
+from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
 from horsies.core.codec import CodecError, check_wire_type, decode_bytes, encode_value, unwrap_type
 
 if TYPE_CHECKING:
     from horsies._definitions import DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, Schedule, Task
 
 
-def _check_wire_types_for(subject: CheckSubject, types_list: Sequence[tuple[str, object]], problems: list[dict[str, object]]) -> None:
+def _check_wire_types_for(subject: HostSubject, types_list: Sequence[tuple[str, object]], problems: list[dict[str, object]]) -> None:
     for label, tp in types_list:
         for sub, detail in check_wire_type(tp, subject=f'{subject}.{label}'):
             problems.append(host_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, subject, f'{sub}: {detail}'))
 
 
-def _check_run_limit_key(subject: CheckSubject, run_limit: object, input_type: object, problems: list[dict[str, object]]) -> None:
+def _check_run_limit_key(subject: HostSubject, run_limit: object, input_type: object, problems: list[dict[str, object]]) -> None:
     from horsies._definitions import KeyedRunLimit
 
     if not isinstance(run_limit, KeyedRunLimit) or run_limit._scope != 'INPUT_FIELD':
@@ -65,7 +65,7 @@ def _check_run_limit_key(subject: CheckSubject, run_limit: object, input_type: o
 
 
 def _check_end_hooks_host(
-    subject: CheckSubject, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[dict[str, object]]
+    subject: HostSubject, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[dict[str, object]]
 ) -> None:
     from horsies._context import RunEndHookInput, StepEndHookInput
 
@@ -86,7 +86,7 @@ def _check_end_hooks_host(
 
 
 def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, object]]) -> None:
-    subject = CheckSubject('TASK', name=task.name)
+    subject = HostSubject('TASK', name=task.name)
     _check_wire_types_for(
         subject,
         [
@@ -101,7 +101,7 @@ def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, object]
 
 
 def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[dict[str, object]]) -> None:
-    subject = CheckSubject('TASK', name=task.name)
+    subject = HostSubject('TASK', name=task.name)
     _check_wire_types_for(
         subject,
         [('input', task._input_type), ('output', task._ok_type), ('error', task._err_type)],
@@ -143,7 +143,7 @@ def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, object
 
 
 def _check_schedule_host(sched: Schedule, problems: list[dict[str, object]]) -> None:
-    subject = CheckSubject('SCHEDULE', name=sched._name)
+    subject = HostSubject('SCHEDULE', name=sched._name)
     try:
         raw = encode_value(sched._input)
         decode_bytes(raw, sched._target._input_type)
