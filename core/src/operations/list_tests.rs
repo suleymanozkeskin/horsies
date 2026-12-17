@@ -7,8 +7,7 @@ use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::shape::{WireField, WireType};
 use crate::operations::wire::WIRE_META_MAXIMUM;
 use crate::operations::CallName;
-/// The frame header bound of the metadata of a frame (1 MiB).
-const MAX_META_BYTES: u32 = 1 << 20;
+use crate::worker::executor::protocol::MAX_META_BYTES;
 
 /// The call names that no operation of the wire serves, each with its entry:
 /// `serve` is `ClientCore::serve`; `parse` is a pure text form entry;
@@ -250,44 +249,22 @@ fn a_batch_of_a_thousand_keys_of_the_key_bound_fits_the_metadata_bound() {
     assert!(batch <= WIRE_META_MAXIMUM);
 }
 
-/// The batch operations that an attempt reaches. Their worst case of metadata
-/// (a thousand items, each with every text at its widest) is over the frame
-/// header bound; a relayed call checks its actual metadata against the bound
-/// when its frame is made, so only a batch of that size does not travel.
-const BATCH_OPERATIONS_OVER_THE_WORST_CASE: [&str; 2] = ["send_task_batch", "start_workflow_batch"];
-
+/// The worst case of every operation, a batch of a thousand items at their
+/// widest included, fits the metadata of one frame: a legal call from an
+/// attempt travels over the relay whole, with no item cap and no refusal of
+/// its own. The bound of the frame is the widest call of the list.
 #[test]
-fn the_operations_that_an_attempt_may_run_fit_the_frame_header_bound() {
-    use crate::operations::wire::operation::ReachedFrom;
-    for schema in OPERATION_SCHEMAS {
-        if schema.reached_from == ReachedFrom::AppAndAttempt
-            && !BATCH_OPERATIONS_OVER_THE_WORST_CASE.contains(&schema.name)
-        {
-            let bound = usize::try_from(MAX_META_BYTES).expect("fits");
-            assert!(
-                schema.max_meta_bytes() <= bound,
-                "{} takes {} bytes of metadata, the frame header holds {bound}",
-                schema.name,
-                schema.max_meta_bytes()
-            );
-        }
-    }
-}
-
-/// The exception above names the batch operations that are over the bound, and
-/// no operation that fits.
-#[test]
-fn the_batch_operations_of_an_attempt_are_the_only_ones_over_the_frame_header_bound() {
-    use crate::operations::wire::operation::ReachedFrom;
+fn the_worst_case_of_every_operation_fits_the_frame_metadata_bound() {
     let bound = usize::try_from(MAX_META_BYTES).expect("fits");
-    let mut over: Vec<&str> = OPERATION_SCHEMAS
-        .iter()
-        .filter(|schema| schema.reached_from == ReachedFrom::AppAndAttempt)
-        .filter(|schema| schema.max_meta_bytes() > bound)
-        .map(|schema| schema.name)
-        .collect();
-    over.sort_unstable();
-    assert_eq!(over, BATCH_OPERATIONS_OVER_THE_WORST_CASE.to_vec());
+    assert_eq!(bound, WIRE_META_MAXIMUM);
+    for schema in OPERATION_SCHEMAS {
+        assert!(
+            schema.max_meta_bytes() <= bound,
+            "{} takes {} bytes of metadata, the frame holds {bound}",
+            schema.name,
+            schema.max_meta_bytes()
+        );
+    }
 }
 
 fn screaming(class: &str) -> String {
