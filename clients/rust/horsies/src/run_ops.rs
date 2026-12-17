@@ -9,7 +9,7 @@ use crate::client::ClientShared;
 use crate::link::CallRunner;
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError, PublishedValue, Value};
-use crate::outcomes::{StepError, CommandApplied, CommandError, PublishedAnswer, PublishedWaitAnswer, WaitAnswer, WaitError};
+use crate::outcomes::{StepError, CommandApplied, CommandOutcome, PublishedAnswer, PublishedWaitAnswer, WaitAnswer, WaitError};
 use crate::reasons::*;
 use crate::refusal_map::FromAnyRefusal;
 use crate::runs::*;
@@ -127,7 +127,7 @@ pub trait RunOps: Sized {
         run: &'a Self,
         how: Self::OpsHow,
         reason: &'a str,
-    ) -> BoxedCall<'a, Result<CommandApplied, CommandError<N>>>;
+    ) -> BoxedCall<'a, CommandOutcome<N>>;
     /// The answer of `ChangeOf::end` for this kind of run, read from the answer of the core.
     fn change_end_decode(
         kind: &crate::context::WaitMemberKind,
@@ -218,7 +218,7 @@ macro_rules! run_ops_impl {
                 Box::pin($wait_after(shared, run.id(), run.$name(), value, after, max_wait))
             }
             fn cancel<'a, N: FromAnyRefusal + 'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)
-                -> BoxedCall<'a, Result<CommandApplied, CommandError<N>>> {
+                -> BoxedCall<'a, CommandOutcome<N>> {
                 Box::pin($cancel_fn(shared, run.id(), run.$name(), how, reason))
             }
             fn change_end_decode(

@@ -1,5 +1,5 @@
 //! The commands on one run, on a queue and on a run limit. Each builds its request, runs it through the
-//! [`Link`](crate::link::Link) and maps the answer to the v10 facts: `Ok(applied)`, `NotApplied(reason)` (nothing was
+//! [`Link`](crate::link::Link) and maps the answer to the v10 facts: `Applied`, `NotApplied(reason)` (nothing was
 //! written), or `MaybeApplied` (the reply was lost; the same call again is safe: a command is repeatable). A command
 //! on a run takes `(shared, id, name, ..)` like the reads: the id of the run and the name of its definition.
 
@@ -30,25 +30,77 @@ use crate::runs::*;
 use crate::state_map::command_applied_of;
 use crate::wire::{self, Args};
 
+/// The two facts of a refused command: nothing was written (`NotApplied`), or the reply was lost (`MaybeApplied`; the
+/// same call again repairs it). Each command outcome enum is made from it.
+pub(crate) enum CommandRefused<N> {
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+impl<N> From<CommandRefused<N>> for CommandOutcome<N> {
+    fn from(refused: CommandRefused<N>) -> Self {
+        match refused {
+            CommandRefused::NotApplied(reason) => CommandOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => CommandOutcome::MaybeApplied(maybe),
+        }
+    }
+}
+
+impl<N> From<CommandRefused<N>> for EndRequestOutcome<N> {
+    fn from(refused: CommandRefused<N>) -> Self {
+        match refused {
+            CommandRefused::NotApplied(reason) => EndRequestOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => EndRequestOutcome::MaybeApplied(maybe),
+        }
+    }
+}
+
+impl<N> From<CommandRefused<N>> for VersionMoveOutcome<N> {
+    fn from(refused: CommandRefused<N>) -> Self {
+        match refused {
+            CommandRefused::NotApplied(reason) => VersionMoveOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => VersionMoveOutcome::MaybeApplied(maybe),
+        }
+    }
+}
+
+impl From<CommandRefused<LimitCommandReason>> for SetMaxOpenOutcome {
+    fn from(refused: CommandRefused<LimitCommandReason>) -> Self {
+        match refused {
+            CommandRefused::NotApplied(reason) => SetMaxOpenOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => SetMaxOpenOutcome::MaybeApplied(maybe),
+        }
+    }
+}
+
+impl<N> From<CommandApplied> for CommandOutcome<N> {
+    fn from(applied: CommandApplied) -> Self {
+        match applied {
+            CommandApplied::Applied { applied_at } => CommandOutcome::Applied { applied_at },
+            CommandApplied::AlreadyInTargetState => CommandOutcome::AlreadyInTargetState,
+        }
+    }
+}
+
 /// The refusal of a command as its two facts. A lost reply is `MaybeApplied`: the same call again repairs it. Any
 /// other refusal is a reason of the command's own set.
-pub(crate) fn command_error<N: FromAnyRefusal>(refusal: horsies_core::refusal::Refusal) -> CommandError<N> {
+pub(crate) fn command_error<N: FromAnyRefusal>(refusal: horsies_core::refusal::Refusal) -> CommandRefused<N> {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => CommandError::MaybeApplied(MaybeApplied { reason: reply }),
+        AnyRefusal::LostReplySameCall(reply) => CommandRefused::MaybeApplied(MaybeApplied { reason: reply }),
         AnyRefusal::LostReplyRepeatable { .. } => crate::link::defect(
             "command".to_owned(),
             "the core gave a lost reply that only repeat repairs for a command".to_owned(),
         ),
-        other => CommandError::NotApplied(from_any(other)),
+        other => CommandRefused::NotApplied(from_any(other)),
     }
 }
 
 /// A request that failed its checks: nothing was written.
-fn not_applied<N: FromAnyRefusal>(invalid: InvalidCall) -> CommandError<N> {
-    CommandError::NotApplied(reason_of_invalid(invalid))
+pub(crate) fn not_applied<N: FromAnyRefusal>(invalid: InvalidCall) -> CommandRefused<N> {
+    CommandRefused::NotApplied(reason_of_invalid(invalid))
 }
 
-fn request_of<R, N: FromAnyRefusal>(read: Result<R, InvalidCall>) -> Result<R, CommandError<N>> {
+fn request_of<R, N: FromAnyRefusal>(read: Result<R, InvalidCall>) -> Result<R, CommandRefused<N>> {
     read.map_err(not_applied)
 }
 
@@ -78,18 +130,24 @@ async fn queue_command<O>(
     call: CallName,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<QueueCommandReason>>
+) -> CommandOutcome<QueueCommandReason>
 where
     O: horsies_core::operations::wire::operation::WireOperation<
         Request = NamedCommandArgs,
         Answer = CoreCommandApplied,
     >,
 {
-    let name = wire::registered_name(call, "name", name).map_err(not_applied::<QueueCommandReason>)?;
-    let reason = wire::operator_reason(call, reason).map_err(not_applied::<QueueCommandReason>)?;
+    let name = match wire::registered_name(call, "name", name) {
+        Ok(value) => value,
+        Err(invalid) => return not_applied::<QueueCommandReason>(invalid).into(),
+    };
+    let reason = match wire::operator_reason(call, reason) {
+        Ok(value) => value,
+        Err(invalid) => return not_applied::<QueueCommandReason>(invalid).into(),
+    };
     match shared.link.run::<O>(NamedCommandArgs { name, reason }).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -98,7 +156,7 @@ pub(crate) async fn queue_pause(
     shared: &ClientShared,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
+) -> CommandOutcome<QueueCommandReason> {
     queue_command::<PauseQueue>(shared, CallName::PauseQueue, name, reason).await
 }
 
@@ -107,7 +165,7 @@ pub(crate) async fn queue_resume(
     shared: &ClientShared,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
+) -> CommandOutcome<QueueCommandReason> {
     queue_command::<ResumeQueue>(shared, CallName::ResumeQueue, name, reason).await
 }
 
@@ -121,17 +179,20 @@ pub(crate) async fn limit_set_max_open(
     name: &str,
     max_open: u32,
     reason: &str,
-) -> Result<MaxOpenChanged, CommandError<LimitCommandReason>> {
+) -> SetMaxOpenOutcome {
     let call = CallName::SetMaxOpen;
     let read = Args::new()
         .plain("name", json!(name))
         .plain("max_open", json!(max_open))
         .plain("reason", json!(reason))
         .read::<SetMaxOpenArgs>(call);
-    let request = request_of::<_, LimitCommandReason>(read)?;
+    let request = match request_of::<_, LimitCommandReason>(read) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match shared.link.run::<SetMaxOpen>(request).await {
-        Ok(changed) => Ok(MaxOpenChanged { max_open: changed.max_open.get(), holders_above: changed.holders_above }),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(changed) => SetMaxOpenOutcome::MaxOpenChanged(MaxOpenChanged { max_open: changed.max_open.get(), holders_above: changed.holders_above }),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -209,7 +270,7 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
     name: &str,
     how: CancelScope,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>> {
+) -> CommandOutcome<N> {
     let call = CallName::CancelRun;
     let scope = match how {
         CancelScope::StopIfRunning => "STOP_IF_RUNNING",
@@ -221,10 +282,13 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
         .plain("scope", json!(scope))
         .plain("reason", json!(reason))
         .read::<CancelTaskRunArgs>(call);
-    let request = request_of::<_, N>(read)?;
+    let request = match request_of::<_, N>(read) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<CancelTaskRun>(request).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -249,12 +313,15 @@ pub(crate) async fn cancel_workflow<N: FromAnyRefusal>(
     name: &str,
     how: RunningSteps,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>> {
+) -> CommandOutcome<N> {
     let args = workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(how)));
-    let request = request_of::<_, N>(args.read::<EndingArgs>(CallName::CancelRun))?;
+    let request = match request_of::<_, N>(args.read::<EndingArgs>(CallName::CancelRun)) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<CancelWorkflowRun>(request).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -265,12 +332,15 @@ pub(crate) async fn fail_workflow<N: FromAnyRefusal>(
     name: &str,
     running_steps: RunningSteps,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>> {
+) -> CommandOutcome<N> {
     let args = workflow_args(id, name, reason).plain("running_steps", json!(running_steps_text(running_steps)));
-    let request = request_of::<_, N>(args.read::<EndingArgs>(CallName::FailWorkflowRun))?;
+    let request = match request_of::<_, N>(args.read::<EndingArgs>(CallName::FailWorkflowRun)) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<FailWorkflowRun>(request).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -280,12 +350,15 @@ pub(crate) async fn pause_workflow<N: FromAnyRefusal>(
     id: &WorkflowRunId,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>> {
+) -> CommandOutcome<N> {
     let read = workflow_args(id, name, reason).read::<WorkflowRunArgs>(CallName::PauseWorkflowRun);
-    let request = request_of::<_, N>(read)?;
+    let request = match request_of::<_, N>(read) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<PauseWorkflowRun>(request).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -295,12 +368,15 @@ pub(crate) async fn resume_workflow<N: FromAnyRefusal>(
     id: &WorkflowRunId,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>> {
+) -> CommandOutcome<N> {
     let read = workflow_args(id, name, reason).read::<WorkflowRunArgs>(CallName::ResumeWorkflowRun);
-    let request = request_of::<_, N>(read)?;
+    let request = match request_of::<_, N>(read) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<ResumeWorkflowRun>(request).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -311,12 +387,15 @@ pub(crate) async fn unblock_workflow<N: FromAnyRefusal>(
     name: &str,
     quarantine: &QuarantineId,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>> {
+) -> CommandOutcome<N> {
     let args = workflow_args(id, name, reason).typed("quarantine", &quarantine.to_core());
-    let request = request_of::<_, N>(args.read::<UnblockArgs>(CallName::UnblockWorkflowRun))?;
+    let request = match request_of::<_, N>(args.read::<UnblockArgs>(CallName::UnblockWorkflowRun)) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<UnblockWorkflowRun>(request).await {
-        Ok(answer) => Ok(command_applied_of(answer)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(answer) => command_applied_of(answer).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -327,17 +406,23 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
     name: &str,
     window: Duration,
     reason: &str,
-) -> Result<EndRequestAnswer, CommandError<N>> {
+) -> EndRequestOutcome<N> {
     let call = CallName::RequestWorkflowEnd;
-    let window = wire::duration_micros(call, "window", window).map_err(not_applied::<N>)?;
+    let window = match wire::duration_micros(call, "window", window) {
+        Ok(value) => value,
+        Err(invalid) => return not_applied::<N>(invalid).into(),
+    };
     let args = workflow_args(id, name, reason).plain("window", window);
-    let request = request_of::<_, N>(args.read::<RequestEndArgs>(call))?;
+    let request = match request_of::<_, N>(args.read::<RequestEndArgs>(call)) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<RequestWorkflowEnd>(request).await {
-        Ok(CoreEndRequestRecorded { window_ends_at, earlier_request_kept, .. }) => Ok(match earlier_request_kept {
-            true => EndRequestAnswer::EarlierEndRequestKept { window_ends_at },
-            false => EndRequestAnswer::EndRequestRecorded { window_ends_at },
-        }),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(CoreEndRequestRecorded { window_ends_at, earlier_request_kept, .. }) => match earlier_request_kept {
+            true => EndRequestOutcome::EarlierEndRequestKept { window_ends_at },
+            false => EndRequestOutcome::EndRequestRecorded { window_ends_at },
+        },
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -348,11 +433,16 @@ pub(crate) async fn move_to_version<N: FromAnyRefusal>(
     name: &str,
     version: u16,
     reason: &str,
-) -> Result<VersionMoveRecorded, CommandError<N>> {
+) -> VersionMoveOutcome<N> {
     let args = workflow_args(id, name, reason).plain("version", json!(version));
-    let request = request_of::<_, N>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion))?;
+    let request = match request_of::<_, N>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion)) {
+        Ok(request) => request,
+        Err(refused) => return refused.into(),
+    };
     match runner.run::<MoveWorkflowToVersion>(request).await {
-        Ok(CoreVersionMoveRecorded { version, .. }) => Ok(VersionMoveRecorded { version: version.get() }),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(CoreVersionMoveRecorded { version, .. }) => {
+            VersionMoveOutcome::VersionMoveRecorded(VersionMoveRecorded { version: version.get() })
+        }
+        Err(refusal) => command_error(refusal).into(),
     }
 }

@@ -1994,17 +1994,6 @@ pub struct EventAtPosition<E> {
     pub at: Timestamp,
 }
 
-/// The answer of `feed().read`: events after the reader's position, in feed order (at most 1,000), or no event
-/// within `max_wait`. A reader that saves the position of an event and crashes passes it as `after` and goes on at
-/// the next event.
-#[derive(Debug, Clone)]
-#[must_use = "a feed read answers FeedWindow or FeedEmpty"]
-pub enum FeedReadAnswer {
-    FeedWindow { events: Vec<EventAtPosition<FeedEvent>>, last_position: FeedPosition },
-    FeedEmpty { position: FeedPosition },
-}
-
-
 #[cfg(test)]
 mod id_tests {
     use super::*;

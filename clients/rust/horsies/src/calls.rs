@@ -108,11 +108,11 @@ pub(crate) async fn send<In: Value, T: Value, E: HorsiesError>(
     runner: &CallRunner,
     specs: &CallSpecs,
     call: TaskCall<In, T, E>,
-) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
+) -> SendOutcome<TaskRunRef<In, T, E>> {
     let name = call.task_name();
     let request = match wire::send_task_request(specs, &call, None, CallName::Send) {
         Ok(request) => request,
-        Err(invalid) => return Err(SendError::NotSent(reason_of_invalid(invalid))),
+        Err(invalid) => return SendOutcome::NotSent(reason_of_invalid(invalid)),
     };
     send_result(name, runner.run::<SendTask>(request).await.map(|answer| answer.item).map_err(split::<SendReason>))
 }
@@ -130,11 +130,11 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
     specs: &CallSpecs,
     call: TaskCall<In, T, E>,
     key: Once,
-) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
+) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
     let name = call.task_name();
     let request = match wire::send_task_request(specs, &call, Some(&key), CallName::Send) {
         Ok(request) => request,
-        Err(invalid) => return Err(SendError::NotSent(reason_of_invalid(invalid))),
+        Err(invalid) => return KeyedSendOutcome::NotSent(reason_of_invalid(invalid)),
     };
     send_keyed_result(name, runner.run::<SendTask>(request).await.map(|answer| answer.item).map_err(split::<KeyedSendReason>))
 }
@@ -143,21 +143,18 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
 pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
     client: &Client,
     calls: Vec<TaskCall<In, T, E>>,
-) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
+) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
     let items: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
-    send_batch_of(client, &items).await.map_err(batch_send_failure)
+    batch_send_outcome(send_batch_of(client, &items).await)
 }
 
 /// `Client::send_batch_keyed`.
 pub(crate) async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
     client: &Client,
     items: Vec<(TaskCall<In, T, E>, Once)>,
-) -> Result<
-    BatchSent<TaskRunRef<In, T, E>>,
-    BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>,
-> {
+) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
     let refs: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = items.iter().map(|(call, key)| (call, Some(key))).collect();
-    send_batch_of(client, &refs).await.map_err(batch_send_keyed_failure)
+    batch_send_keyed_outcome(send_batch_of(client, &refs).await)
 }
 
 /// How a batch was refused.
@@ -221,10 +218,10 @@ pub(crate) async fn start<S: StartCall>(
     runner: &CallRunner,
     specs: &CallSpecs,
     call: S,
-) -> Result<Started<S::Run>, StartError<S::Run>> {
+) -> StartOutcome<S::Run> {
     let request = match wire::start_workflow_request(specs, &call, None, CallName::Start) {
         Ok(request) => request,
-        Err(invalid) => return Err(StartError::NotStarted(reason_of_invalid(invalid))),
+        Err(invalid) => return StartOutcome::NotStarted(reason_of_invalid(invalid)),
     };
     start_result(&call, runner.run::<StartWorkflow>(request).await.map(|answered| answered.answer.item).map_err(split::<StartReason>))
 }
@@ -235,10 +232,10 @@ pub(crate) async fn start_keyed<S: StartCall>(
     specs: &CallSpecs,
     call: S,
     key: Once,
-) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
+) -> KeyedStartOutcome<S::Run> {
     let request = match wire::start_workflow_request(specs, &call, Some(&key), CallName::Start) {
         Ok(request) => request,
-        Err(invalid) => return Err(StartError::NotStarted(reason_of_invalid(invalid))),
+        Err(invalid) => return KeyedStartOutcome::NotStarted(reason_of_invalid(invalid)),
     };
     start_keyed_result(&call, runner.run::<StartWorkflow>(request).await.map(|answered| answered.answer.item).map_err(split::<KeyedStartReason>))
 }
@@ -247,18 +244,18 @@ pub(crate) async fn start_keyed<S: StartCall>(
 pub(crate) async fn start_batch<S: StartCall>(
     client: &Client,
     calls: Vec<S>,
-) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
+) -> BatchStartOutcome<S::Run> {
     let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
-    start_batch_of(client, &items).await.map_err(batch_start_failure)
+    batch_start_outcome(start_batch_of(client, &items).await)
 }
 
 /// `Client::start_batch_keyed`.
 pub(crate) async fn start_batch_keyed<S: StartCall>(
     client: &Client,
     items: Vec<(S, Once)>,
-) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
+) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
     let refs: Vec<(&S, Option<&Once>)> = items.iter().map(|(call, key)| (call, Some(key))).collect();
-    start_batch_of(client, &refs).await.map_err(batch_start_keyed_failure)
+    batch_start_keyed_outcome(start_batch_of(client, &refs).await)
 }
 
 async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
@@ -328,11 +325,11 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
     runner: &CallRunner,
     run: &W,
     signal: SignalCall<P, R, K>,
-) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
+) -> SignalOutcome<R, SignalReason, LostReply<K>> {
     let name = run.definition_name();
     let request = match wire::signal_workflow_request(run.id(), name, signal) {
         Ok(request) => request,
-        Err(invalid) => return Err(SignalError::NotSignaled(reason_of_invalid(invalid))),
+        Err(invalid) => return SignalOutcome::NotSignaled(reason_of_invalid(invalid)),
     };
     signal_result(run, runner.run::<SignalWorkflow>(request).await.map_err(split::<SignalReason>))
 }
@@ -344,10 +341,10 @@ pub(crate) async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K
     call: S,
     key: Once,
     signal: SignalCall<P, R, K>,
-) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
+) -> SignalOrStartOutcome<S::Run, R> {
     let request = match wire::signal_or_start_request(specs, &call, &key, signal) {
         Ok(request) => request,
-        Err(invalid) => return Err(SignalOrStartError::NotSignaledOrStarted(reason_of_invalid(invalid))),
+        Err(invalid) => return SignalOrStartOutcome::NotSignaledOrStarted(reason_of_invalid(invalid)),
     };
     signal_or_start_result(&call, runner.run::<SignalOrStartWorkflow>(request).await.map_err(split::<SignalOrStartReason>))
 }
@@ -378,171 +375,189 @@ fn signal_or_start_of<S: StartCall, R>(call: &S, answer: horsies_core::host::Sig
 // ---------------------------------------------------------------------------------------------------------------------
 //
 // Every write answers through one of the functions below (the keyed and the unkeyed form of a family sit side by side).
-// They are the only place that decides if a `Maybe...` is on `Err` (today), on `Ok` or in a flat enum: a move is one
-// edit per family. A refusal that the family does not list is a defect of the core.
+// Each gives the flat outcome enum of its verb: the facts `Sent`, `NotSent` and `MaybeSent` are variants of one enum,
+// and no `Result` hides the Maybe. A refusal that the family does not list is a defect of the core.
 
-/// Send: the answer of the core, or its refusal, as the answer of `send`.
+/// Send: the answer of the core, or its refusal, as the outcome of `send`.
 pub(crate) fn send_result<In: Value, T: Value, E: HorsiesError>(
     name: &str,
     raw: Result<SendItemOutcome, Split<SendReason>>,
-) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
+) -> SendOutcome<TaskRunRef<In, T, E>> {
     match raw {
-        Ok(item) => Ok(sent_of(name, &item)),
-        Err(split) => Err(match split {
-            Split::Reason(reason) => SendError::NotSent(reason),
+        Ok(item) => SendOutcome::Sent(sent_of(name, &item)),
+        Err(split) => match split {
+            Split::Reason(reason) => SendOutcome::NotSent(reason),
             Split::Lost { reply, run_ids } => {
-                SendError::MaybeSent(MaybeSent { run: task_ref_of(name, first_run(&run_ids, "send")), reason: reply })
+                SendOutcome::MaybeSent(MaybeSent { run: task_ref_of(name, first_run(&run_ids, "send")), reason: reply })
             }
             Split::KeyConflict(_) => unexpected_split("send", "a key conflict"),
             Split::LostSameCall(_) => unexpected_split("send", "a lost reply with the same call as its repair"),
-        }),
+        },
     }
 }
 
-/// Send, keyed: the answer of the core, or its refusal, as the answer of `send_keyed`.
+/// Send, keyed: the answer of the core, or its refusal, as the outcome of `send_keyed`.
 pub(crate) fn send_keyed_result<In: Value, T: Value, E: HorsiesError>(
     name: &str,
     raw: Result<SendItemOutcome, Split<KeyedSendReason>>,
-) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
+) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
     match raw {
-        Ok(item) => Ok(KeyedSent::Sent(sent_of(name, &item))),
+        Ok(item) => KeyedSendOutcome::Sent(sent_of(name, &item)),
         Err(split) => match split {
-            Split::Reason(reason) => Err(SendError::NotSent(reason)),
-            Split::KeyConflict(existing) => Ok(KeyedSent::KeyConflict(KeyConflict { run: task_ref_of(name, &existing) })),
-            Split::Lost { reply, run_ids } => Err(SendError::MaybeSent(MaybeSent {
+            Split::Reason(reason) => KeyedSendOutcome::NotSent(reason),
+            Split::KeyConflict(existing) => {
+                KeyedSendOutcome::KeyConflict(KeyConflict { run: task_ref_of(name, &existing) })
+            }
+            Split::Lost { reply, run_ids } => KeyedSendOutcome::MaybeSent(MaybeSent {
                 run: task_ref_of(name, first_run(&run_ids, "send_keyed")),
                 reason: same_call_reply(reply),
-            })),
+            }),
             Split::LostSameCall(_) => lost_run_missing("send_keyed"),
         },
     }
 }
 
-/// Send batch: how the refusal of the core is placed.
-fn batch_send_failure<R: RunRef>(refused: BatchRefused<R, BatchSendReason>) -> BatchSendError<R> {
-    match refused {
-        BatchRefused::Reason(reason) => BatchSendError::NotSent(reason),
-        BatchRefused::Lost { reply, runs } => BatchSendError::MaybeBatchSent(MaybeBatchSent { runs, reason: reply }),
-        BatchRefused::LostSameCall(_) => unexpected_split("send_batch", "a lost reply with the same call as its repair"),
-    }
-}
-
-/// Send batch, keyed: how the refusal of the core is placed.
-fn batch_send_keyed_failure<R: RunRef>(
-    refused: BatchRefused<R, KeyedBatchSendReason>,
-) -> BatchSendError<R, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
-    match refused {
-        BatchRefused::Reason(reason) => BatchSendError::NotSent(reason),
-        BatchRefused::Lost { reply, runs } => {
-            BatchSendError::MaybeBatchSent(MaybeBatchSent { runs, reason: same_call_reply(reply) })
+/// Send batch: the answer of the core, or how its refusal is placed.
+fn batch_send_outcome<R: RunRef>(raw: Result<BatchSent<R>, BatchRefused<R, BatchSendReason>>) -> BatchSendOutcome<R> {
+    match raw {
+        Ok(sent) => BatchSendOutcome::BatchSent(sent),
+        Err(BatchRefused::Reason(reason)) => BatchSendOutcome::NotSent(reason),
+        Err(BatchRefused::Lost { reply, runs }) => {
+            BatchSendOutcome::MaybeBatchSent(MaybeBatchSent { runs, reason: reply })
         }
-        BatchRefused::LostSameCall(_) => lost_run_missing("send_batch_keyed"),
+        Err(BatchRefused::LostSameCall(_)) => {
+            unexpected_split("send_batch", "a lost reply with the same call as its repair")
+        }
     }
 }
 
-/// Start: the answer of the core, or its refusal, as the answer of `start`.
+/// Send batch, keyed: the answer of the core, or how its refusal is placed.
+fn batch_send_keyed_outcome<R: RunRef>(
+    raw: Result<BatchSent<R>, BatchRefused<R, KeyedBatchSendReason>>,
+) -> BatchSendOutcome<R, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
+    match raw {
+        Ok(sent) => BatchSendOutcome::BatchSent(sent),
+        Err(BatchRefused::Reason(reason)) => BatchSendOutcome::NotSent(reason),
+        Err(BatchRefused::Lost { reply, runs }) => {
+            BatchSendOutcome::MaybeBatchSent(MaybeBatchSent { runs, reason: same_call_reply(reply) })
+        }
+        Err(BatchRefused::LostSameCall(_)) => lost_run_missing("send_batch_keyed"),
+    }
+}
+
+/// Start: the answer of the core, or its refusal, as the outcome of `start`.
 pub(crate) fn start_result<S: StartCall>(
     call: &S,
     raw: Result<horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome, Split<StartReason>>,
-) -> Result<Started<S::Run>, StartError<S::Run>> {
+) -> StartOutcome<S::Run> {
     match raw {
-        Ok(item) => Ok(started_of(call, &item)),
-        Err(split) => Err(match split {
-            Split::Reason(reason) => StartError::NotStarted(reason),
-            Split::Lost { reply, run_ids } => StartError::MaybeStarted(MaybeStarted {
+        Ok(item) => StartOutcome::Started(started_of(call, &item)),
+        Err(split) => match split {
+            Split::Reason(reason) => StartOutcome::NotStarted(reason),
+            Split::Lost { reply, run_ids } => StartOutcome::MaybeStarted(MaybeStarted {
                 run: call.run_of(workflow_id_of("start", first_run(&run_ids, "start"))),
                 reason: reply,
             }),
             Split::KeyConflict(_) => unexpected_split("start", "a key conflict"),
             Split::LostSameCall(_) => unexpected_split("start", "a lost reply with the same call as its repair"),
-        }),
+        },
     }
 }
 
-/// Start, keyed: the answer of the core, or its refusal, as the answer of `start_keyed`.
+/// Start, keyed: the answer of the core, or its refusal, as the outcome of `start_keyed`.
 pub(crate) fn start_keyed_result<S: StartCall>(
     call: &S,
     raw: Result<horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome, Split<KeyedStartReason>>,
-) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
+) -> KeyedStartOutcome<S::Run> {
     match raw {
-        Ok(item) => Ok(KeyedStarted::Started(started_of(call, &item))),
+        Ok(item) => KeyedStartOutcome::Started(started_of(call, &item)),
         Err(split) => match split {
-            Split::Reason(reason) => Err(StartError::NotStarted(reason)),
-            Split::KeyConflict(existing) => Ok(KeyedStarted::KeyConflict(KeyConflict {
+            Split::Reason(reason) => KeyedStartOutcome::NotStarted(reason),
+            Split::KeyConflict(existing) => KeyedStartOutcome::KeyConflict(KeyConflict {
                 run: call.run_of(workflow_id_of("start_keyed", &existing)),
-            })),
-            Split::Lost { reply, run_ids } => Err(StartError::MaybeStarted(MaybeStarted {
+            }),
+            Split::Lost { reply, run_ids } => KeyedStartOutcome::MaybeStarted(MaybeStarted {
                 run: call.run_of(workflow_id_of("start_keyed", first_run(&run_ids, "start_keyed"))),
                 reason: same_call_reply(reply),
-            })),
+            }),
             Split::LostSameCall(_) => lost_run_missing("start_keyed"),
         },
     }
 }
 
-/// Start batch: how the refusal of the core is placed.
-fn batch_start_failure<R: RunRef>(refused: BatchRefused<R, BatchStartReason>) -> BatchStartError<R> {
-    match refused {
-        BatchRefused::Reason(reason) => BatchStartError::NotStarted(reason),
-        BatchRefused::Lost { reply, runs } => BatchStartError::MaybeBatchStarted(MaybeBatchStarted { runs, reason: reply }),
-        BatchRefused::LostSameCall(_) => unexpected_split("start_batch", "a lost reply with the same call as its repair"),
-    }
-}
-
-/// Start batch, keyed: how the refusal of the core is placed.
-fn batch_start_keyed_failure<R: RunRef>(
-    refused: BatchRefused<R, KeyedBatchStartReason>,
-) -> BatchStartError<R, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
-    match refused {
-        BatchRefused::Reason(reason) => BatchStartError::NotStarted(reason),
-        BatchRefused::Lost { reply, runs } => {
-            BatchStartError::MaybeBatchStarted(MaybeBatchStarted { runs, reason: same_call_reply(reply) })
+/// Start batch: the answer of the core, or how its refusal is placed.
+fn batch_start_outcome<R: RunRef>(raw: Result<BatchStarted<R>, BatchRefused<R, BatchStartReason>>) -> BatchStartOutcome<R> {
+    match raw {
+        Ok(started) => BatchStartOutcome::BatchStarted(started),
+        Err(BatchRefused::Reason(reason)) => BatchStartOutcome::NotStarted(reason),
+        Err(BatchRefused::Lost { reply, runs }) => {
+            BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted { runs, reason: reply })
         }
-        BatchRefused::LostSameCall(_) => lost_run_missing("start_batch_keyed"),
+        Err(BatchRefused::LostSameCall(_)) => {
+            unexpected_split("start_batch", "a lost reply with the same call as its repair")
+        }
     }
 }
 
-/// Signal: the answer of the core, or its refusal, as the answer of `signal`.
+/// Start batch, keyed: the answer of the core, or how its refusal is placed.
+fn batch_start_keyed_outcome<R: RunRef>(
+    raw: Result<BatchStarted<R>, BatchRefused<R, KeyedBatchStartReason>>,
+) -> BatchStartOutcome<R, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    match raw {
+        Ok(started) => BatchStartOutcome::BatchStarted(started),
+        Err(BatchRefused::Reason(reason)) => BatchStartOutcome::NotStarted(reason),
+        Err(BatchRefused::Lost { reply, runs }) => {
+            BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted { runs, reason: same_call_reply(reply) })
+        }
+        Err(BatchRefused::LostSameCall(_)) => lost_run_missing("start_batch_keyed"),
+    }
+}
+
+/// Signal: the answer of the core, or its refusal, as the outcome of `signal`.
 pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: LostReplyRepair>(
     run: &W,
     raw: Result<horsies_core::host::SignalSendAnswer, Split<SignalReason>>,
-) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
+) -> SignalOutcome<R, SignalReason, LostReply<K>> {
     match raw {
-        Ok(answer) => Ok(signaled_of(answer)),
-        Err(split) => Err(match split {
-            Split::Reason(reason) => SignalError::NotSignaled(reason),
-            Split::Lost { reply, .. } => SignalError::MaybeSignaled(MaybeSignaled {
+        Ok(answer) => SignalOutcome::Signaled(signaled_of(answer)),
+        Err(split) => match split {
+            Split::Reason(reason) => SignalOutcome::NotSignaled(reason),
+            Split::Lost { reply, .. } => SignalOutcome::MaybeSignaled(MaybeSignaled {
                 run: run.id().clone(),
                 reason: reply.retyped(),
                 reply: std::marker::PhantomData,
             }),
-            Split::LostSameCall(reply) => SignalError::MaybeSignaled(MaybeSignaled {
+            Split::LostSameCall(reply) => SignalOutcome::MaybeSignaled(MaybeSignaled {
                 run: run.id().clone(),
                 reason: reply.retyped(),
                 reply: std::marker::PhantomData,
             }),
             Split::KeyConflict(_) => unexpected_split("signal", "a key conflict"),
-        }),
+        },
     }
 }
 
-/// Signal or start: the answer of the core, or its refusal, as the answer of `signal_or_start`.
+/// Signal or start: the answer of the core, or its refusal, as the outcome of `signal_or_start`.
 pub(crate) fn signal_or_start_result<S: StartCall, R>(
     call: &S,
     raw: Result<horsies_core::host::SignalOrStartAnswer, Split<SignalOrStartReason>>,
-) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
+) -> SignalOrStartOutcome<S::Run, R> {
     match raw {
-        Ok(answer) => Ok(signal_or_start_of(call, answer)),
+        Ok(answer) => match signal_or_start_of(call, answer) {
+            SignaledOrStarted::SignaledOpenRun(signaled) => SignalOrStartOutcome::SignaledOpenRun(signaled),
+            SignaledOrStarted::StartedWithSignal(started) => SignalOrStartOutcome::StartedWithSignal(started),
+            SignaledOrStarted::KeyConflict(conflict) => SignalOrStartOutcome::KeyConflict(conflict),
+        },
         Err(split) => match split {
-            Split::Reason(reason) => Err(SignalOrStartError::NotSignaledOrStarted(reason)),
-            Split::KeyConflict(existing) => Ok(SignaledOrStarted::KeyConflict(KeyConflict {
+            Split::Reason(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
+            Split::KeyConflict(existing) => SignalOrStartOutcome::KeyConflict(KeyConflict {
                 run: call.run_of(workflow_id_of("signal_or_start", &existing)),
-            })),
-            Split::Lost { reply, run_ids } => Err(SignalOrStartError::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
+            }),
+            Split::Lost { reply, run_ids } => SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
                 run: call.run_of(workflow_id_of("signal_or_start", first_run(&run_ids, "signal_or_start"))),
                 reason: same_call_reply(reply),
                 reply: std::marker::PhantomData,
-            })),
+            }),
             Split::LostSameCall(_) => lost_run_missing("signal_or_start"),
         },
     }
@@ -634,22 +649,22 @@ fn template_of<'a, R>(runs: &'a [R], call: &str) -> &'a R {
 pub(crate) async fn repeat_sent<R: RunRef>(
     runner: &CallRunner,
     maybe: MaybeSent<R, LostReply>,
-) -> Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>> {
+) -> SendOutcome<R, RepeatSendReason, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated { answer: RepeatedAnswer::TaskSend(sent), first_call }) => Ok(Sent {
+        Ok(Repeated { answer: RepeatedAnswer::TaskSend(sent), first_call }) => SendOutcome::Sent(Sent {
             run: maybe.run.with_run(&task_id_of_item("repeat", &sent.item)),
             already_sent: first_call_was_committed(first_call),
         }),
         Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
-        Err(refusal) => Err(match repeat_refusal::<RepeatSendReason>("repeat", refusal) {
-            Ok(reason) => SendError::NotSent(reason),
-            Err(reason) => SendError::MaybeSent(MaybeSent { run: maybe.run, reason }),
-        }),
+        Err(refusal) => match repeat_refusal::<RepeatSendReason>("repeat", refusal) {
+            Ok(reason) => SendOutcome::NotSent(reason),
+            Err(reason) => SendOutcome::MaybeSent(MaybeSent { run: maybe.run, reason }),
+        },
     }
 }
 
-impl<R: RunRef> RepeatOps<Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>> for MaybeSent<R, LostReply> {
-    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>>
+impl<R: RunRef> RepeatOps<SendOutcome<R, RepeatSendReason, MaybeReason>> for MaybeSent<R, LostReply> {
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, SendOutcome<R, RepeatSendReason, MaybeReason>>
     where
         Self: 'a,
     {
@@ -657,11 +672,11 @@ impl<R: RunRef> RepeatOps<Result<Sent<R>, SendError<R, RepeatSendReason, MaybeRe
     }
 }
 
-impl<R: RunRef> RepeatOps<Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>> for MaybeBatchSent<R, LostReply> {
+impl<R: RunRef> RepeatOps<BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason>> for MaybeBatchSent<R, LostReply> {
     fn repeat_with<'a>(
         self,
         runner: &'a CallRunner,
-    ) -> BoxedCall<'a, Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>>
+    ) -> BoxedCall<'a, BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason>>
     where
         Self: 'a,
     {
@@ -670,7 +685,7 @@ impl<R: RunRef> RepeatOps<Result<BatchSent<R>, BatchSendError<R, RepeatBatchSend
                 Ok(Repeated { answer: RepeatedAnswer::TaskSendBatch(batch), first_call }) => {
                     let template = template_of(&self.runs, "repeat");
                     let committed = first_call_was_committed(first_call);
-                    Ok(BatchSent {
+                    BatchSendOutcome::BatchSent(BatchSent {
                         answers: batch
                             .items
                             .iter()
@@ -679,10 +694,10 @@ impl<R: RunRef> RepeatOps<Result<BatchSent<R>, BatchSendError<R, RepeatBatchSend
                     })
                 }
                 Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
-                Err(refusal) => Err(match repeat_refusal::<RepeatBatchSendReason>("repeat", refusal) {
-                    Ok(reason) => BatchSendError::NotSent(reason),
-                    Err(reason) => BatchSendError::MaybeBatchSent(MaybeBatchSent { runs: self.runs, reason }),
-                }),
+                Err(refusal) => match repeat_refusal::<RepeatBatchSendReason>("repeat", refusal) {
+                    Ok(reason) => BatchSendOutcome::NotSent(reason),
+                    Err(reason) => BatchSendOutcome::MaybeBatchSent(MaybeBatchSent { runs: self.runs, reason }),
+                },
             }
         })
     }
@@ -692,22 +707,22 @@ impl<R: RunRef> RepeatOps<Result<BatchSent<R>, BatchSendError<R, RepeatBatchSend
 pub(crate) async fn repeat_started<R: RunRef>(
     runner: &CallRunner,
     maybe: MaybeStarted<R, LostReply>,
-) -> Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>> {
+) -> StartOutcome<R, RepeatStartReason, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated { answer: RepeatedAnswer::WorkflowStart(started), first_call }) => Ok(Started {
+        Ok(Repeated { answer: RepeatedAnswer::WorkflowStart(started), first_call }) => StartOutcome::Started(Started {
             run: maybe.run.with_run(&workflow_id_of_item(&started.answer.item)),
             already_started: first_call_was_committed(first_call),
         }),
         Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
-        Err(refusal) => Err(match repeat_refusal::<RepeatStartReason>("repeat", refusal) {
-            Ok(reason) => StartError::NotStarted(reason),
-            Err(reason) => StartError::MaybeStarted(MaybeStarted { run: maybe.run, reason }),
-        }),
+        Err(refusal) => match repeat_refusal::<RepeatStartReason>("repeat", refusal) {
+            Ok(reason) => StartOutcome::NotStarted(reason),
+            Err(reason) => StartOutcome::MaybeStarted(MaybeStarted { run: maybe.run, reason }),
+        },
     }
 }
 
-impl<R: RunRef> RepeatOps<Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>> for MaybeStarted<R, LostReply> {
-    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>>
+impl<R: RunRef> RepeatOps<StartOutcome<R, RepeatStartReason, MaybeReason>> for MaybeStarted<R, LostReply> {
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, StartOutcome<R, RepeatStartReason, MaybeReason>>
     where
         Self: 'a,
     {
@@ -715,11 +730,11 @@ impl<R: RunRef> RepeatOps<Result<Started<R>, StartError<R, RepeatStartReason, Ma
     }
 }
 
-impl<R: RunRef> RepeatOps<Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>> for MaybeBatchStarted<R, LostReply> {
+impl<R: RunRef> RepeatOps<BatchStartOutcome<R, RepeatBatchStartReason, MaybeReason>> for MaybeBatchStarted<R, LostReply> {
     fn repeat_with<'a>(
         self,
         runner: &'a CallRunner,
-    ) -> BoxedCall<'a, Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>>
+    ) -> BoxedCall<'a, BatchStartOutcome<R, RepeatBatchStartReason, MaybeReason>>
     where
         Self: 'a,
     {
@@ -728,7 +743,7 @@ impl<R: RunRef> RepeatOps<Result<BatchStarted<R>, BatchStartError<R, RepeatBatch
                 Ok(Repeated { answer: RepeatedAnswer::WorkflowStartBatch(batch), first_call }) => {
                     let template = template_of(&self.runs, "repeat");
                     let committed = first_call_was_committed(first_call);
-                    Ok(BatchStarted {
+                    BatchStartOutcome::BatchStarted(BatchStarted {
                         answers: batch
                             .answer
                             .items
@@ -738,10 +753,10 @@ impl<R: RunRef> RepeatOps<Result<BatchStarted<R>, BatchStartError<R, RepeatBatch
                     })
                 }
                 Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
-                Err(refusal) => Err(match repeat_refusal::<RepeatBatchStartReason>("repeat", refusal) {
-                    Ok(reason) => BatchStartError::NotStarted(reason),
-                    Err(reason) => BatchStartError::MaybeBatchStarted(MaybeBatchStarted { runs: self.runs, reason }),
-                }),
+                Err(refusal) => match repeat_refusal::<RepeatBatchStartReason>("repeat", refusal) {
+                    Ok(reason) => BatchStartOutcome::NotStarted(reason),
+                    Err(reason) => BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted { runs: self.runs, reason }),
+                },
             }
         })
     }
@@ -751,23 +766,23 @@ impl<R: RunRef> RepeatOps<Result<BatchStarted<R>, BatchStartError<R, RepeatBatch
 pub(crate) async fn repeat_signaled<R: Send + 'static>(
     runner: &CallRunner,
     maybe: MaybeSignaled<R, LostReply>,
-) -> Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>> {
+) -> SignalOutcome<R, RepeatSignalReason, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated { answer: RepeatedAnswer::Signal(sent), .. }) => Ok(signaled_of(sent)),
+        Ok(Repeated { answer: RepeatedAnswer::Signal(sent), .. }) => SignalOutcome::Signaled(signaled_of(sent)),
         Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
-        Err(refusal) => Err(match repeat_refusal::<RepeatSignalReason>("repeat", refusal) {
-            Ok(reason) => SignalError::NotSignaled(reason),
-            Err(reason) => SignalError::MaybeSignaled(MaybeSignaled {
+        Err(refusal) => match repeat_refusal::<RepeatSignalReason>("repeat", refusal) {
+            Ok(reason) => SignalOutcome::NotSignaled(reason),
+            Err(reason) => SignalOutcome::MaybeSignaled(MaybeSignaled {
                 run: maybe.run,
                 reason,
                 reply: std::marker::PhantomData,
             }),
-        }),
+        },
     }
 }
 
-impl<R: Send + 'static> RepeatOps<Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>> for MaybeSignaled<R, LostReply> {
-    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>>
+impl<R: Send + 'static> RepeatOps<SignalOutcome<R, RepeatSignalReason, MaybeReason>> for MaybeSignaled<R, LostReply> {
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, SignalOutcome<R, RepeatSignalReason, MaybeReason>>
     where
         Self: 'a,
     {
@@ -775,11 +790,11 @@ impl<R: Send + 'static> RepeatOps<Result<Signaled<R>, SignalError<R, RepeatSigna
     }
 }
 
-impl<R: RunRef> RepeatOps<Result<Rerun<R>, RerunError<R, R::RepeatRerunReason, MaybeReason>>> for MaybeRerun<R, LostReply> {
+impl<R: RunRef> RepeatOps<RerunOutcome<R, R::RepeatRerunReason, MaybeReason>> for MaybeRerun<R, LostReply> {
     fn repeat_with<'a>(
         self,
         runner: &'a CallRunner,
-    ) -> BoxedCall<'a, Result<Rerun<R>, RerunError<R, R::RepeatRerunReason, MaybeReason>>>
+    ) -> BoxedCall<'a, RerunOutcome<R, R::RepeatRerunReason, MaybeReason>>
     where
         Self: 'a,
     {
@@ -857,22 +872,22 @@ pub(crate) async fn rerun<R: RunRef, N: FromAnyRefusal>(
     client: &Client,
     source: &R,
     reason: &str,
-) -> Result<Rerun<R>, RerunError<R, N>> {
+) -> RerunOutcome<R, N> {
     match run_rerun(client, &source.to_run_id(), None, reason).await {
         Ok(facts) => {
             let (id, already_rerun) = rerun_run_of(&facts);
-            Ok(Rerun { run: source.with_run(&id), already_rerun })
+            RerunOutcome::Rerun(Rerun { run: source.with_run(&id), already_rerun })
         }
-        Err(Ok(invalid)) => Err(RerunError::NotRerun(reason_of_invalid(invalid))),
-        Err(Err(refusal)) => Err(match split::<N>(refusal) {
-            Split::Reason(reason) => RerunError::NotRerun(reason),
-            Split::Lost { reply, run_ids } => RerunError::MaybeRerun(MaybeRerun {
+        Err(Ok(invalid)) => RerunOutcome::NotRerun(reason_of_invalid(invalid)),
+        Err(Err(refusal)) => match split::<N>(refusal) {
+            Split::Reason(reason) => RerunOutcome::NotRerun(reason),
+            Split::Lost { reply, run_ids } => RerunOutcome::MaybeRerun(MaybeRerun {
                 run: source.with_run(first_run(&run_ids, "rerun")),
                 reason: reply,
             }),
             Split::KeyConflict(_) => unexpected_split("rerun", "a key conflict"),
             Split::LostSameCall(_) => unexpected_split("rerun", "a lost reply with the same call as its repair"),
-        }),
+        },
     }
 }
 
@@ -882,20 +897,20 @@ pub(crate) async fn rerun_keyed<R: RunRef, N: FromAnyRefusal>(
     source: &R,
     key: Once,
     reason: &str,
-) -> Result<KeyedRerun<R>, RerunError<R, N, LostReply<RepairBySameCall>>> {
+) -> KeyedRerunOutcome<R, N> {
     match run_rerun(client, &source.to_run_id(), Some(&key), reason).await {
         Ok(facts) => {
             let (id, already_rerun) = rerun_run_of(&facts);
-            Ok(KeyedRerun::Rerun(Rerun { run: source.with_run(&id), already_rerun }))
+            KeyedRerunOutcome::Rerun(Rerun { run: source.with_run(&id), already_rerun })
         }
-        Err(Ok(invalid)) => Err(RerunError::NotRerun(reason_of_invalid(invalid))),
+        Err(Ok(invalid)) => KeyedRerunOutcome::NotRerun(reason_of_invalid(invalid)),
         Err(Err(refusal)) => match split::<N>(refusal) {
-            Split::Reason(reason) => Err(RerunError::NotRerun(reason)),
-            Split::KeyConflict(existing) => Ok(KeyedRerun::KeyConflict(KeyConflict { run: source.with_run(&existing) })),
-            Split::Lost { reply, run_ids } => Err(RerunError::MaybeRerun(MaybeRerun {
+            Split::Reason(reason) => KeyedRerunOutcome::NotRerun(reason),
+            Split::KeyConflict(existing) => KeyedRerunOutcome::KeyConflict(KeyConflict { run: source.with_run(&existing) }),
+            Split::Lost { reply, run_ids } => KeyedRerunOutcome::MaybeRerun(MaybeRerun {
                 run: source.with_run(first_run(&run_ids, "rerun_keyed")),
                 reason: same_call_reply(reply),
-            })),
+            }),
             Split::LostSameCall(_) => lost_run_missing("rerun_keyed"),
         },
     }
@@ -905,7 +920,7 @@ pub(crate) async fn rerun_keyed<R: RunRef, N: FromAnyRefusal>(
 pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
     runner: &CallRunner,
     maybe: MaybeRerun<R, LostReply>,
-) -> Result<Rerun<R>, RerunError<R, N, MaybeReason>> {
+) -> RerunOutcome<R, N, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
         Ok(Repeated { answer, first_call }) => {
             let facts = match answer {
@@ -914,12 +929,12 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
                 other => unexpected_repeat("repeat", &other),
             };
             let (id, _) = rerun_run_of(&facts);
-            Ok(Rerun { run: maybe.run.with_run(&id), already_rerun: first_call_was_committed(first_call) })
+            RerunOutcome::Rerun(Rerun { run: maybe.run.with_run(&id), already_rerun: first_call_was_committed(first_call) })
         }
-        Err(refusal) => Err(match repeat_refusal::<N>("repeat", refusal) {
-            Ok(reason) => RerunError::NotRerun(reason),
-            Err(reason) => RerunError::MaybeRerun(MaybeRerun { run: maybe.run, reason }),
-        }),
+        Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {
+            Ok(reason) => RerunOutcome::NotRerun(reason),
+            Err(reason) => RerunOutcome::MaybeRerun(MaybeRerun { run: maybe.run, reason }),
+        },
     }
 }
 
@@ -992,13 +1007,13 @@ mod tests {
     }
 
     #[test]
-    fn a_key_conflict_of_a_keyed_send_is_an_answer_on_ok_with_the_run_of_the_other_call() {
+    fn a_key_conflict_of_a_keyed_send_is_the_key_conflict_outcome_with_the_run_of_the_other_call() {
         let answer = send_keyed_result::<EncodedValue, EncodedValue, crate::definitions::NoError>(
             "charge",
             Err(Split::KeyConflict(run_id(7))),
         );
         match answer {
-            Ok(KeyedSent::KeyConflict(conflict)) => {
+            KeyedSendOutcome::KeyConflict(conflict) => {
                 let existing: &EncodedRun = &conflict.run;
                 assert_eq!(existing.id().to_string(), run_id_text(7));
             }
@@ -1020,7 +1035,7 @@ mod tests {
         let code = reason.code();
         let answer = send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(Split::Reason(reason)));
         match answer {
-            Err(SendError::NotSent(reason)) => assert_eq!(reason.code(), code),
+            SendOutcome::NotSent(reason) => assert_eq!(reason.code(), code),
             other => panic!("a reason of the call goes to NotSent, got {other:?}"),
         }
     }
@@ -1037,7 +1052,7 @@ mod tests {
     fn the_lost_reply_of_a_keyed_send_is_repaired_by_the_same_call_with_the_run_that_it_named() {
         let split = Split::Lost { reply: lost_reply(RetryCondition::SameCallAgain), run_ids: vec![run_id(9)] };
         match send_keyed_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(split)) {
-            Err(SendError::MaybeSent(maybe)) => {
+            KeyedSendOutcome::MaybeSent(maybe) => {
                 assert_eq!(maybe.reason.retry(), RetryCondition::SameCallAgain);
                 assert_eq!(maybe.run.id().to_string(), run_id_text(9));
             }
@@ -1049,7 +1064,7 @@ mod tests {
     fn the_lost_reply_of_a_send_without_key_is_repaired_only_by_repeat() {
         let split = Split::Lost { reply: lost_reply(RetryCondition::OnlyAsRepeat), run_ids: vec![run_id(9)] };
         match send_result::<EncodedValue, EncodedValue, crate::definitions::NoError>("charge", Err(split)) {
-            Err(SendError::MaybeSent(maybe)) => assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat),
+            SendOutcome::MaybeSent(maybe) => assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat),
             other => panic!("a lost reply of a send is MaybeSent, got {other:?}"),
         }
     }

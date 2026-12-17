@@ -338,19 +338,19 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
 ///
 /// WAITS FOR CORE (per-verb held answers): the core gives the applied outcome of a held call as one closed list of
 /// outcomes (`AppliedCommandOutcome`) and gives no apply-time refusal (the not and maybe facts of the apply). The
-/// typed answer of each verb (`Sent`, `KeyedSent`, `BatchSent`, ...) and `CallAnswerError::Apply` are not built from
+/// flat outcome of each verb (`SendOutcome`, `KeyedSendOutcome`, `BatchSendOutcome`, ...) is not built from
 /// it yet: an applied call is a defect that names this package.
 pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
     link: &crate::link::Link,
     call: &D,
-) -> Result<crate::outcomes::CallAnswer<D::Answer>, crate::outcomes::CallAnswerError<D::Failure>> {
-    use crate::outcomes::{CallAnswer, CallAnswerError};
+) -> Result<crate::outcomes::CallAnswer<D::ApplyOutcome>, crate::code_sets::CallAnswerReadReason> {
+    use crate::outcomes::CallAnswer;
     use horsies_core::operations::sends::keyed::{CallAnswer as CoreCallAnswer, CallAnswerState};
     use horsies_core::operations::wire::families::sends::requests::CallAnswerRequest;
     let text = call.to_string();
     let call_text = match wire::text(CallName::CallAnswer, "call", &text) {
         Ok(text) => text,
-        Err(invalid) => return Err(CallAnswerError::NotRead(reason_of_invalid(invalid))),
+        Err(invalid) => return Err(reason_of_invalid(invalid)),
     };
     match link.run::<CoreCallAnswer>(CallAnswerRequest { call: call_text }).await {
         Ok(CallAnswerState::Applied(outcome)) => crate::link::defect(
@@ -360,6 +360,6 @@ pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
         Ok(CallAnswerState::NotYetApplied) => Ok(CallAnswer::CallNotYetApplied),
         Ok(CallAnswerState::NotCommittedYet) => Ok(CallAnswer::CallNotCommittedYet),
         Ok(CallAnswerState::NotCommitted) => Ok(CallAnswer::CallNotCommitted),
-        Err(refusal) => Err(CallAnswerError::NotRead(refusal_of(refusal))),
+        Err(refusal) => Err(refusal_of(refusal)),
     }
 }

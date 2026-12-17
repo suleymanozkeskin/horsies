@@ -22,19 +22,18 @@ use crate::outcomes::{
     EncodedWorkflowRunRef, DeferredSendKeyed, DeferredSendBatchKeyed, DeferredStartKeyed, DeferredStartBatchKeyed,
     DeferredRerunKeyed, HeldCall, DeferredSend, DeferredSendBatch, DeferredStart, DeferredStartBatch, DeferredSignal,
     DeferredSignalOrStart, DeferredRerun,
-    BatchSendError, BatchSent, BatchSentOnCommit, BatchStartError, BatchStarted, CallAnswer, CallAnswerError,
-    CommandApplied, CommandError, EndHooksAnswer, EndRequestAnswer, FeedReadError, FireAnswer,
-    FireError, KeyedRerun, KeyedSent, KeyedStarted, LiveCheckAnswer, MaxOpenChanged, OutputWaitAnswer,
-    PublishedAnswer, PublishedWaitAnswer, RegisterAnswer, RegisterError, ReplayAnswer, ReplyWaitAnswer, Repeatable,
-    Rerun, RerunError, RerunHeld, RerunOnCommit, RunForKeyAnswer, ScheduleCreateAnswer, ScheduleCreateError,
-    SendBatchHeld, SendError, SendHeld, Sent, SentOnCommit, SignalError, SignalHeld, SignalOrStartError,
-    SignalOrStartHeld, Signaled, SignaledOrStarted, StartBatchHeld, StartError, StartHeld, Started, StateWaitAnswer,
-    UnregisterAnswer, UnregisterError, VersionMoveRecorded, WaitAnswer, WaitError, WorkerStopped,
+    BatchSendOutcome,  BatchSentOnCommit, BatchStartOutcome,  CallAnswer,
+     CommandOutcome, EndHooksAnswer,  EndRequestOutcome, FeedReadOutcome, FireOutcome,
+    KeyedRerunOutcome, KeyedSendOutcome,  KeyedStartOutcome,  LiveCheckAnswer, OutputWaitAnswer,
+    PublishedAnswer, PublishedWaitAnswer, RegisterOutcome, ReplayAnswer, ReplyWaitAnswer, Repeatable,
+     RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome,
+    SendBatchHeld, SendHeld, SendOutcome,  SentOnCommit, SetMaxOpenOutcome, SignalHeld, SignalOrStartOutcome,
+    SignalOutcome, SignalOrStartHeld, Signaled,  StartBatchHeld, StartHeld, StartOutcome,  StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome,  WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::code_sets::*;
 use crate::reasons::*;
 use crate::runs::{
-    AttemptFacts, ChangeToken, DurableRunRef, Fire, FeedPosition, FeedReadAnswer, FeedStart, HealthReport,
+    AttemptFacts, ChangeToken, DurableRunRef, Fire, FeedPosition, FeedStart, HealthReport,
     HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId, QuarantineReason, QueueState,
     RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef, RunningSteps, ScheduleState,
     StepFacts, StepState, TaskRunId, TaskRunRef, TaskRunStateCode, Timestamp, WorkerId, WorkflowRef,
@@ -640,6 +639,7 @@ pub enum CheckProblemCode {
     TypeCannotCrossWire,
     RetryCodeNotDeclaredByTask,
     RetryCodeNamedTwice,
+    RetryOnUnhandledMaybeOutcome,
     ValueOutOfBound,
     DurationNotWholeMicroseconds,
     NameInvalid,
@@ -1337,7 +1337,7 @@ pub struct Schedules {
 
 impl Schedules {
     /// Creates a schedule that data owns. The schedule value is the same as a code schedule.
-    pub async fn create(&self, schedule: Schedule, reason: &str) -> Result<ScheduleCreateAnswer, ScheduleCreateError> {
+    pub async fn create(&self, schedule: Schedule, reason: &str) -> ScheduleCreateOutcome {
         crate::surfaces::schedule_create(&self.shared, schedule, reason).await
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
@@ -1346,24 +1346,24 @@ impl Schedules {
         &self,
         schedule: Schedule,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
+    ) -> CommandOutcome<ScheduleChangeReason> {
         crate::surfaces::schedule_change(&self.shared, schedule, reason).await
     }
-    pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<ScheduleRemoveReason>> {
+    pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
         crate::surfaces::schedule_remove(&self.shared, name, reason).await
     }
     /// Pauses the schedule: it fires no run until `resume`.
-    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
+    pub async fn pause(&self, name: &str, reason: &str) -> CommandOutcome<SchedulePauseReason> {
         crate::surfaces::schedule_pause(&self.shared, name, reason).await
     }
     /// Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`: the
     /// newest `catch_up` of them fire once each, oldest first; the older ones are skipped and counted
     /// (`skipped_before` of the next fire).
-    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
+    pub async fn resume(&self, name: &str, reason: &str) -> CommandOutcome<SchedulePauseReason> {
         crate::surfaces::schedule_resume(&self.shared, name, reason).await
     }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> Result<FireAnswer, FireError> {
+    pub async fn fire(&self, name: &str, fire_time: Timestamp, reason: &str) -> FireOutcome {
         crate::surfaces::schedule_fire(&self.shared, name, fire_time, reason).await
     }
     pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadReason> {
@@ -1391,10 +1391,10 @@ impl Queues {
     pub async fn state(&self, name: &str) -> Result<QueueState, QueueReadReason> {
         crate::commands::queue_state(&self.shared, name).await
     }
-    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
+    pub async fn pause(&self, name: &str, reason: &str) -> CommandOutcome<QueueCommandReason> {
         crate::commands::queue_pause(&self.shared, name, reason).await
     }
-    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, CommandError<QueueCommandReason>> {
+    pub async fn resume(&self, name: &str, reason: &str) -> CommandOutcome<QueueCommandReason> {
         crate::commands::queue_resume(&self.shared, name, reason).await
     }
 }
@@ -1426,7 +1426,7 @@ impl Limits {
         name: &str,
         max_open: u32,
         reason: &str,
-    ) -> Result<MaxOpenChanged, CommandError<LimitCommandReason>> {
+    ) -> SetMaxOpenOutcome {
         crate::commands::limit_set_max_open(&self.shared, name, max_open, reason).await
     }
     pub async fn state(&self, name: &str) -> Result<RunLimitState, LimitReadReason> {
@@ -1454,17 +1454,17 @@ pub struct Feed {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
     /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
-    pub async fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> Result<RegisterAnswer, RegisterError> {
+    pub async fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> RegisterOutcome {
         crate::surfaces::feed_register(&self.shared, name, start, max_lag).await
     }
-    pub async fn unregister(&self, name: &str) -> Result<UnregisterAnswer, UnregisterError> {
+    pub async fn unregister(&self, name: &str) -> UnregisterOutcome {
         crate::surfaces::feed_unregister(&self.shared, name).await
     }
     /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
     /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
     /// as `after` and goes on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
-    pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> Result<FeedReadAnswer, FeedReadError> {
+    pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
         crate::surfaces::feed_read(&self.shared, name, after, max_wait).await
     }
     pub async fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
@@ -1506,7 +1506,7 @@ impl Ops {
         crate::surfaces::health(&self.shared).await
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, CommandError<DrainReason>> {
+    pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> CommandOutcome<DrainReason> {
         crate::surfaces::drain_worker(&self.shared, worker, reason).await
     }
     /// The registered versions of workflow `name` (every version when `version` is `None`).
@@ -1654,7 +1654,7 @@ impl Client {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
+    ) -> SendOutcome<TaskRunRef<In, T, E>> {
         crate::calls::send(&self.runner(), &self.shared.specs, call).await
     }
     /// Sends one task run guarded by an idempotency key.
@@ -1662,25 +1662,25 @@ impl Client {
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
+    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
         crate::calls::send_keyed(&self.runner(), &self.shared.specs, call, key).await
     }
     /// Sends 1 to 1,000 unkeyed task runs of one task in one transaction. A keyed item goes to `send_batch_keyed`.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
         crate::calls::send_batch(self, calls).await
     }
     /// Sends 1 to 1,000 keyed task runs of one task in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
         crate::calls::send_batch_keyed(self, items).await
     }
     /// Starts one workflow run (a durable function or a graph).
-    pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
+    pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
         crate::calls::start(&self.runner(), &self.shared.specs, call).await
     }
     /// Starts one workflow run guarded by an idempotency key.
@@ -1688,18 +1688,18 @@ impl Client {
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
+    ) -> KeyedStartOutcome<S::Run> {
         crate::calls::start_keyed(&self.runner(), &self.shared.specs, call, key).await
     }
     /// Starts 1 to 1,000 unkeyed runs of one workflow in one transaction.
-    pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
+    pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
         crate::calls::start_batch(self, calls).await
     }
     /// Starts 1 to 1,000 keyed runs of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
+    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
         crate::calls::start_batch_keyed(self, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
@@ -1707,7 +1707,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
+    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner(), run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
@@ -1716,11 +1716,11 @@ impl Client {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
+    ) -> SignalOrStartOutcome<S::Run, R> {
         crate::calls::signal_or_start(&self.runner(), &self.shared.specs, call, key, signal).await
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).
-    pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<Rerun<R>, RerunError<R, R::RerunReason>> {
+    pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> RerunOutcome<R, R::RerunReason> {
         crate::calls::rerun(self, source, reason).await
     }
     pub async fn rerun_keyed<R: RunRef>(
@@ -1728,7 +1728,7 @@ impl Client {
         source: &R,
         key: Once,
         reason: &str,
-    ) -> Result<KeyedRerun<R>, RerunError<R, R::KeyedRerunReason, LostReply<RepairBySameCall>>> {
+    ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
         crate::calls::rerun_keyed(self, source, key, reason).await
     }
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
@@ -1769,7 +1769,7 @@ impl Client {
     pub async fn call_answer<D: HeldCall>(
         &self,
         call: &D,
-    ) -> Result<CallAnswer<D::Answer>, CallAnswerError<D::Failure>> {
+    ) -> Result<CallAnswer<D::ApplyOutcome>, CallAnswerReadReason> {
         crate::caller_calls::call_answer(&self.shared.link, call).await
     }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
@@ -1889,13 +1889,13 @@ impl Client {
         run: &R,
         how: R::CancelHow,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<R::CancelReason>> {
+    ) -> CommandOutcome<R::CancelReason> {
         R::cancel::<R::CancelReason>(&self.runner(), run, how, reason).await
     }
-    pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
+    pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
         crate::commands::pause_workflow(&self.runner(), run.id(), run.definition_name(), reason).await
     }
-    pub async fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
+    pub async fn resume<W: WorkflowRef>(&self, run: &W, reason: &str) -> CommandOutcome<WorkflowCommandReason> {
         crate::commands::resume_workflow(&self.runner(), run.id(), run.definition_name(), reason).await
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
@@ -1904,7 +1904,7 @@ impl Client {
         run: &W,
         quarantine: &QuarantineId,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<UnblockReason>> {
+    ) -> CommandOutcome<UnblockReason> {
         crate::commands::unblock_workflow(&self.runner(), run.id(), run.definition_name(), quarantine, reason).await
     }
     /// Ends the workflow run as failed (`FailedByOperator`) and cancels its open steps.
@@ -1913,7 +1913,7 @@ impl Client {
         run: &W,
         running_steps: RunningSteps,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
+    ) -> CommandOutcome<WorkflowCommandReason> {
         crate::commands::fail_workflow(&self.runner(), run.id(), run.definition_name(), running_steps, reason).await
     }
     /// Asks a durable-function run to end (`window` above 0): its code decides; after `window` it ends cancelled. It
@@ -1923,7 +1923,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, CommandError<RequestEndReason>> {
+    ) -> EndRequestOutcome<RequestEndReason> {
         crate::commands::request_end(&self.runner(), run.id(), run.workflow_name(), window, reason).await
     }
     /// Moves an open durable-function run to `version` (checked by replay); a refused move leaves the run unchanged.
@@ -1932,7 +1932,7 @@ impl Client {
         run: &DurableRunRef<In, T, E>,
         version: u16,
         reason: &str,
-    ) -> Result<VersionMoveRecorded, CommandError<VersionMoveReason>> {
+    ) -> VersionMoveOutcome<VersionMoveReason> {
         crate::commands::move_to_version(&self.runner(), run.id(), run.workflow_name(), version, reason).await
     }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a

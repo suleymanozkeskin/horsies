@@ -1,19 +1,25 @@
-//! Outcomes: the answers on the `Ok` side and the failed facts on the `Err` side, one exact set per call.
+//! Outcomes: the flat outcome enums of the writes that can end in a Maybe, the answers and the failed facts of the
+//! calls with a certain answer.
 //!
-//! - An answer is on `Ok`. A call with more than one answer gives a `#[must_use]` answer enum: [`KeyedSent`],
-//!   [`WaitAnswer`], [`ReplyWaitAnswer`], [`PublishedAnswer`], [`ScheduleCreateAnswer`], [`ReplayAnswer`],
-//!   [`CommandApplied`], ... So `Err(_)` merges failures only, and `?` never passes an answer on.
-//! - A write has three facts: it happened (`Ok`), it did not happen (`Not…(reason)`), it may have happened
-//!   (`Maybe…`). They are the variants of one `Err` enum per verb, generic over the reason set `N` and the reason of
-//!   the maybe `M`, so a call fixes its exact set (`SendError<R>` for `send`, `SendError<R, RepeatSendReason,
-//!   MaybeReason>` for a repeat, `SendError<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
+//! - A write that can end in a Maybe gives ONE flat `#[must_use]` outcome enum per verb ([`SendOutcome`],
+//!   [`KeyedSendOutcome`], [`BatchSendOutcome`], [`StartOutcome`], ..., [`CommandOutcome`], [`FeedReadOutcome`]). Its
+//!   variants are the facts of the model, side by side: it happened (`Sent`), it did not happen (`NotSent(reason)`),
+//!   it may have happened (`MaybeSent(maybe)`), and the other answers of the verb (`KeyConflict`). A call gives no
+//!   `Result`, so `?` cannot pass a Maybe on, `is_ok()` cannot say "worked" after a lost reply, and a `match` must
+//!   name `MaybeSent`. v10 decision (owner 2026-12-17, the Maybe decision, point 1).
+//! - A flat enum is generic over the reason set `N` of its `Not…` fact and the reason `M` of its Maybe, so a call fixes
+//!   its exact set (`SendOutcome<R>` for `send`, `SendOutcome<R, RepeatSendReason, MaybeReason>` for a repeat,
+//!   `SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
+//! - No outcome enum is `#[non_exhaustive]`: a `_ =>` arm would join `NotSent` and `MaybeSent` again.
+//! - A call with a certain answer keeps `Result<Answer, Reason>`: reads, waits, caller transactions, durable steps,
+//!   `create`, `check`. An answer enum of such a call (`WaitAnswer`, `PublishedAnswer`, `ReplayAnswer`, ...) is
+//!   `#[must_use]` and is on `Ok`. The recorded calls of a durable body are certain: they keep [`KeyedSent`],
+//!   [`SignaledOrStarted`], [`CommandApplied`], ... on `Ok`.
+//! - `std::error::Error` is only on types of a certain failure (a reason set, a reason, [`StepError`], [`WaitError`]).
+//!   A Maybe type ([`MaybeSent`], [`LostReply`], [`OutcomeUnknowable`], ...) and an outcome enum are not errors.
 //! - An outcome enum is not a [`Reason`]: no shared base joins an answer and a failure.
-//! - Every outcome is a `Result`, and `Result` is `#[must_use]`: with `unused_must_use = "deny"` an outcome that the
-//!   code never looks at fails the build.
-//!
-//! The answer enums of a call with more than one answer are named `<Call>Answer` (v10 decision), except the keyed
-//! answers `KeyedSent`, `KeyedStarted`, `KeyedRerun` (decided names), `CommandApplied` and `CallAnswer` (v9 names) and
-//! `SignaledOrStarted` (the fact of its verb).
+//! - Every outcome is `#[must_use]` (a `Result` or an outcome enum): with `unused_must_use = "deny"` an outcome that
+//!   the code never looks at fails the build.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -103,22 +109,46 @@ pub struct MaybeStarted<R, M = LostReply> {
     pub reason: M,
 }
 
-/// The other facts of a send: `NotSent` (nothing was sent; `N` is the call's reason set) or `MaybeSent`.
+/// The outcome of `send` (and, with another `N` and `M`, of a repeat and of the apply of a held send): the send
+/// happened, nothing was sent (`N` is the call's reason set), or the send may have happened.
 #[derive(Debug, Clone)]
-pub enum SendError<R, N = SendReason, M = LostReply> {
+#[must_use = "a send answers Sent, NotSent or MaybeSent"]
+pub enum SendOutcome<R, N = SendReason, M = LostReply> {
+    Sent(Sent<R>),
     NotSent(N),
     MaybeSent(MaybeSent<R, M>),
 }
 
-/// The other facts of a start: `NotStarted` or `MaybeStarted`.
+/// The outcome of `send_keyed`: the send happened, the key names a run of another request, nothing was sent, or the
+/// send may have happened (the key makes the same call again safe).
 #[derive(Debug, Clone)]
-pub enum StartError<R, N = StartReason, M = LostReply> {
+#[must_use = "a keyed send answers Sent, KeyConflict, NotSent or MaybeSent"]
+pub enum KeyedSendOutcome<R, N = KeyedSendReason, M = LostReply<RepairBySameCall>> {
+    Sent(Sent<R>),
+    KeyConflict(KeyConflict<R>),
+    NotSent(N),
+    MaybeSent(MaybeSent<R, M>),
+}
+
+/// The outcome of `start`: the start happened, nothing was started, or the start may have happened.
+#[derive(Debug, Clone)]
+#[must_use = "a start answers Started, NotStarted or MaybeStarted"]
+pub enum StartOutcome<R, N = StartReason, M = LostReply> {
+    Started(Started<R>),
     NotStarted(N),
     MaybeStarted(MaybeStarted<R, M>),
 }
 
-failure_display!(SendError<R, N, M> { NotSent(reason) => reason, MaybeSent(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
-failure_display!(StartError<R, N, M> { NotStarted(reason) => reason, MaybeStarted(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
+/// The outcome of `start_keyed`: the start happened, the key names a run of another request, nothing was started, or
+/// the start may have happened (the key makes the same call again safe).
+#[derive(Debug, Clone)]
+#[must_use = "a keyed start answers Started, KeyConflict, NotStarted or MaybeStarted"]
+pub enum KeyedStartOutcome<R, N = KeyedStartReason, M = LostReply<RepairBySameCall>> {
+    Started(Started<R>),
+    KeyConflict(KeyConflict<R>),
+    NotStarted(N),
+    MaybeStarted(MaybeStarted<R, M>),
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Batches: an unkeyed batch and a keyed batch are two calls, so a keyed item never reaches `send_batch`.
@@ -155,23 +185,25 @@ pub struct MaybeBatchStarted<R, M = LostReply> {
     pub reason: M,
 }
 
-/// The other facts of a send batch. A key conflict of one item is the reason `BatchItemKeyConflict`: the batch
-/// wrote nothing.
+/// The outcome of `send_batch` and `send_batch_keyed` (`N` and `M` follow the call): every item committed, nothing
+/// was sent, or the batch may have committed. A key conflict of one item is the reason `BatchItemKeyConflict`: the
+/// batch wrote nothing.
 #[derive(Debug, Clone)]
-pub enum BatchSendError<R, N = BatchSendReason, M = LostReply> {
+#[must_use = "a batch send answers BatchSent, NotSent or MaybeBatchSent"]
+pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
+    BatchSent(BatchSent<R>),
     NotSent(N),
     MaybeBatchSent(MaybeBatchSent<R, M>),
 }
 
-/// The other facts of a start batch.
+/// The outcome of `start_batch` and `start_batch_keyed`.
 #[derive(Debug, Clone)]
-pub enum BatchStartError<R, N = BatchStartReason, M = LostReply> {
+#[must_use = "a batch start answers BatchStarted, NotStarted or MaybeBatchStarted"]
+pub enum BatchStartOutcome<R, N = BatchStartReason, M = LostReply> {
+    BatchStarted(BatchStarted<R>),
     NotStarted(N),
     MaybeBatchStarted(MaybeBatchStarted<R, M>),
 }
-
-failure_display!(BatchSendError<R, N, M> { NotSent(reason) => reason, MaybeBatchSent(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
-failure_display!(BatchStartError<R, N, M> { NotStarted(reason) => reason, MaybeBatchStarted(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // signal, signal_or_start
@@ -227,14 +259,15 @@ pub struct MaybeSignaled<R, M = LostReply> {
     pub(crate) reply: PhantomData<fn() -> R>,
 }
 
-/// The other facts of `signal`: `NotSignaled` (an ended run gives `RunAlreadyEnded`) or `MaybeSignaled`.
+/// The outcome of `signal`: the signal committed, it was not written (an ended run gives `RunAlreadyEnded`), or it may
+/// have committed.
 #[derive(Debug, Clone)]
-pub enum SignalError<R, N = SignalReason, M = LostReply> {
+#[must_use = "a signal answers Signaled, NotSignaled or MaybeSignaled"]
+pub enum SignalOutcome<R, N = SignalReason, M = LostReply> {
+    Signaled(Signaled<R>),
     NotSignaled(N),
     MaybeSignaled(MaybeSignaled<R, M>),
 }
-
-failure_display!(SignalError<R, N, M> { NotSignaled(reason) => reason, MaybeSignaled(maybe) => &maybe.reason } where N: Reason, M: Reason, R: fmt::Debug);
 
 /// The key named an open run; the signal went to it.
 #[derive(Debug, Clone)]
@@ -271,14 +304,17 @@ pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
     pub(crate) reply: PhantomData<fn() -> R>,
 }
 
-/// The other facts of `signal_or_start`.
+/// The outcome of `signal_or_start` (always keyed): two facts of the write, the key conflict, nothing done, or the
+/// call may have committed.
 #[derive(Debug, Clone)]
-pub enum SignalOrStartError<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
+#[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
+pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
+    SignaledOpenRun(SignaledOpenRun<W, R>),
+    StartedWithSignal(StartedWithSignal<W, R>),
+    KeyConflict(KeyConflict<W>),
     NotSignaledOrStarted(N),
     MaybeSignaledOrStarted(MaybeSignaledOrStarted<W, R, M>),
 }
-
-failure_display!(SignalOrStartError<W, R, N, M> { NotSignaledOrStarted(reason) => reason, MaybeSignaledOrStarted(maybe) => &maybe.reason } where W: fmt::Debug, R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // rerun, rerun_keyed
@@ -292,14 +328,6 @@ pub struct Rerun<R> {
     pub already_rerun: bool,
 }
 
-/// The answer of `rerun_keyed`: the rerun happened, or the key names a run of another request.
-#[derive(Debug, Clone)]
-#[must_use = "a keyed rerun answers Rerun or KeyConflict"]
-pub enum KeyedRerun<R> {
-    Rerun(Rerun<R>),
-    KeyConflict(KeyConflict<R>),
-}
-
 /// A rerun may have committed.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -308,21 +336,34 @@ pub struct MaybeRerun<R, M = LostReply> {
     pub reason: M,
 }
 
-/// The other facts of a rerun. `N`: `TaskRerunReason` or `WorkflowRerunReason` (the run kind of the source).
+/// The outcome of `rerun`: the rerun happened, no rerun was made (`N`: `TaskRerunReason` or `WorkflowRerunReason`, the
+/// run kind of the source), or the rerun may have committed.
 #[derive(Debug, Clone)]
-pub enum RerunError<R, N, M = LostReply> {
+#[must_use = "a rerun answers Rerun, NotRerun or MaybeRerun"]
+pub enum RerunOutcome<R, N, M = LostReply> {
+    Rerun(Rerun<R>),
     NotRerun(N),
     MaybeRerun(MaybeRerun<R, M>),
 }
 
-failure_display!(RerunError<R, N, M> { NotRerun(reason) => reason, MaybeRerun(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
+/// The outcome of `rerun_keyed`: the rerun happened, the key names a run of another request, no rerun was made, or the
+/// rerun may have committed (the key makes the same call again safe).
+#[derive(Debug, Clone)]
+#[must_use = "a keyed rerun answers Rerun, KeyConflict, NotRerun or MaybeRerun"]
+pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
+    Rerun(Rerun<R>),
+    KeyConflict(KeyConflict<R>),
+    NotRerun(N),
+    MaybeRerun(MaybeRerun<R, M>),
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // repeat and the stored text of a lost call
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A `Maybe…` that `app.repeat(maybe)` takes: the maybe of a write whose reply was lost ([`LostReply`]). The repair
-/// answers with the names of its call: a repeat of a `MaybeSent` answers `Sent`, `NotSent` or `MaybeSent`.
+/// answers with the flat outcome of its call: a repeat of a `MaybeSent` answers `SendOutcome::{Sent, NotSent,
+/// MaybeSent}`.
 ///
 /// `repeat` is the repair of a write with no key (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a
 /// dedup key, a schedule name, a command) is repaired by the same call again.
@@ -332,27 +373,27 @@ pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::O
 
 impl<R, M> Sealed for MaybeSent<R, M> {}
 impl<R: RunRef> Repeatable for MaybeSent<R, LostReply> {
-    type Outcome = Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>;
+    type Outcome = SendOutcome<R, RepeatSendReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeBatchSent<R, M> {}
 impl<R: RunRef> Repeatable for MaybeBatchSent<R, LostReply> {
-    type Outcome = Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>;
+    type Outcome = BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeStarted<R, M> {}
 impl<R: RunRef> Repeatable for MaybeStarted<R, LostReply> {
-    type Outcome = Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>;
+    type Outcome = StartOutcome<R, RepeatStartReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeBatchStarted<R, M> {}
 impl<R: RunRef> Repeatable for MaybeBatchStarted<R, LostReply> {
-    type Outcome = Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>;
+    type Outcome = BatchStartOutcome<R, RepeatBatchStartReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeSignaled<R, M> {}
 impl<R: Send + 'static> Repeatable for MaybeSignaled<R, LostReply> {
-    type Outcome = Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>;
+    type Outcome = SignalOutcome<R, RepeatSignalReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeRerun<R, M> {}
 impl<R: RunRef> Repeatable for MaybeRerun<R, LostReply> {
-    type Outcome = Result<Rerun<R>, RerunError<R, R::RepeatRerunReason, MaybeReason>>;
+    type Outcome = RerunOutcome<R, R::RepeatRerunReason, MaybeReason>;
 }
 
 macro_rules! lost_text {
@@ -435,15 +476,16 @@ pub struct RerunOnCommit<R> {
 }
 
 /// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
-/// type, and `app.call_answer(&call)` gives that verb's answers only: `Answer` when the apply happened, `Failure`
-/// (the not and maybe facts of the apply) when it did not. `to_string()` gives the text to store;
-/// [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held call.
+/// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
+/// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
+/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// call.
 // v10 decision (lead 2026-12-16, step 1 (2)): one deferred-call type per held verb; `parse` gives their closed union.
+// v10 decision (owner 2026-12-17, the Maybe decision): one associated type, the flat outcome of the apply, replaces
+// `Answer` and `Failure`.
 pub trait HeldCall: held_call_seal::Sealed + fmt::Display {
-    /// The answer of the apply.
-    type Answer;
-    /// The not and maybe facts of the apply.
-    type Failure;
+    /// The flat outcome of the apply.
+    type ApplyOutcome;
 }
 
 mod held_call_seal {
@@ -492,74 +534,62 @@ deferred_call!(DeferredRerunKeyed<R>);
 
 /// A held send with no key (a send in an outbox transaction).
 impl<R> HeldCall for DeferredSend<R> {
-    type Answer = Sent<R>;
-    type Failure = SendError<R, HeldNewRunReason, OutcomeUnknowable>;
+    type ApplyOutcome = SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send.
 impl<R> HeldCall for DeferredSendKeyed<R> {
-    type Answer = KeyedSent<R>;
-    type Failure = SendError<R, HeldNewRunReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held send batch with no keys (in an outbox transaction).
 impl<R> HeldCall for DeferredSendBatch<R> {
-    type Answer = BatchSent<R>;
-    type Failure = BatchSendError<R, HeldBatchReason, OutcomeUnknowable>;
+    type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed send batch.
 impl<R> HeldCall for DeferredSendBatchKeyed<R> {
-    type Answer = BatchSent<R>;
-    type Failure = BatchSendError<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+    type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 /// A held start with no key.
 impl<R> HeldCall for DeferredStart<R> {
-    type Answer = Started<R>;
-    type Failure = StartError<R, HeldNewRunReason, OutcomeUnknowable>;
+    type ApplyOutcome = StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start.
 impl<R> HeldCall for DeferredStartKeyed<R> {
-    type Answer = KeyedStarted<R>;
-    type Failure = StartError<R, HeldNewRunReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
 /// A held start batch with no keys.
 impl<R> HeldCall for DeferredStartBatch<R> {
-    type Answer = BatchStarted<R>;
-    type Failure = BatchStartError<R, HeldBatchReason, OutcomeUnknowable>;
+    type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
 /// A held keyed start batch.
 impl<R> HeldCall for DeferredStartBatchKeyed<R> {
-    type Answer = BatchStarted<R>;
-    type Failure = BatchStartError<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+    type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
 /// A held signal. `R`: the reply type of the signal.
 impl<R> HeldCall for DeferredSignal<R> {
-    type Answer = Signaled<R>;
-    type Failure = SignalError<R, HeldSignalReason, OutcomeUnknowable>;
+    type ApplyOutcome = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
 }
 
 /// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
 impl<W, R> HeldCall for DeferredSignalOrStart<W, R> {
-    type Answer = SignaledOrStarted<W, R>;
-    type Failure = SignalOrStartError<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
+    type ApplyOutcome = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
 }
 
 /// A held rerun with no key (in an outbox transaction).
 impl<R> HeldCall for DeferredRerun<R> {
-    type Answer = Rerun<R>;
-    type Failure = RerunError<R, HeldRerunReason, OutcomeUnknowable>;
+    type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
 /// A held keyed rerun.
 impl<R> HeldCall for DeferredRerunKeyed<R> {
-    type Answer = KeyedRerun<R>;
-    type Failure = RerunError<R, HeldRerunReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
 /// A workflow run ref of either form, with its values left encoded: the answer of `app.workflow_run(&id)`, and the
@@ -681,13 +711,14 @@ pub struct RerunHeld<R, D = DeferredRerun<R>> {
     pub call: D,
 }
 
-/// The answer of `call_answer`: the held call's own answer (`Answered`: horsies applied the call, and `A` is the answer
-/// of its verb), or where the call is.
-// v10 decision: the variant is `Answered`, not `Applied`, so it does not reuse the name of a command's answer.
+/// The answer of `call_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
+/// is the flat outcome of its verb, with `Not…` facts and the `Maybe…` of [`OutcomeUnknowable`]), or where the call is.
+// v10 decision: the variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
+// it is not named after a success (it was `Answered` while a failure sat in `CallAnswerError`).
 #[derive(Debug, Clone)]
 #[must_use = "a call answer says whether the held call was applied"]
-pub enum CallAnswer<A> {
-    Answered(A),
+pub enum CallAnswer<O> {
+    Resolved(O),
     /// No record of the call yet, and its id window is open: the caller's transaction may still be open.
     CallNotCommittedYet,
     /// The caller's transaction committed, and horsies has not applied the call yet.
@@ -696,22 +727,13 @@ pub enum CallAnswer<A> {
     CallNotCommitted,
 }
 
-/// The other facts of `call_answer`: the facts of the apply (`F`: its not and maybe facts), or the answer could not
-/// be read.
-#[derive(Debug, Clone)]
-pub enum CallAnswerError<F> {
-    Apply(F),
-    NotRead(CallAnswerReadReason),
-}
-
-failure_display!(CallAnswerError<F> { Apply(facts) => format!("{facts:?}"), NotRead(reason) => reason } where F: fmt::Debug);
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A command changed the state of its target at `applied_at`, or the target was already in the state that the
-/// command asks for (nothing was written).
+/// command asks for (nothing was written). The answer of a recorded command in a durable body (certain);
+/// `app.cancel` and the other commands give [`CommandOutcome`].
 #[derive(Debug, Clone)]
 #[must_use = "a command answers Applied or AlreadyInTargetState"]
 pub enum CommandApplied {
@@ -750,14 +772,45 @@ pub struct MaybeApplied {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The other facts of a command. `N` is the reason set of that command.
+/// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
+/// `N` is the reason set of that command. The command is safe to make again after `MaybeApplied`.
 #[derive(Debug, Clone)]
-pub enum CommandError<N> {
+#[must_use = "a command answers Applied, AlreadyInTargetState, NotApplied or MaybeApplied"]
+pub enum CommandOutcome<N> {
+    Applied { applied_at: Timestamp },
+    AlreadyInTargetState,
     NotApplied(N),
     MaybeApplied(MaybeApplied),
 }
 
-failure_display!(CommandError<N> { NotApplied(reason) => reason, MaybeApplied(maybe) => &maybe.reason } where N: Reason);
+/// The outcome of `request_end`: the end request is recorded, an earlier one stays with its window, the command was
+/// refused, or it may have been applied.
+#[derive(Debug, Clone)]
+#[must_use = "request_end answers EndRequestRecorded, EarlierEndRequestKept, NotApplied or MaybeApplied"]
+pub enum EndRequestOutcome<N> {
+    EndRequestRecorded { window_ends_at: Timestamp },
+    EarlierEndRequestKept { window_ends_at: Timestamp },
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+/// The outcome of `move_to_version`.
+#[derive(Debug, Clone)]
+#[must_use = "move_to_version answers VersionMoveRecorded, NotApplied or MaybeApplied"]
+pub enum VersionMoveOutcome<N> {
+    VersionMoveRecorded(VersionMoveRecorded),
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+/// The outcome of `limits().set_max_open`.
+#[derive(Debug, Clone)]
+#[must_use = "set_max_open answers MaxOpenChanged, NotApplied or MaybeApplied"]
+pub enum SetMaxOpenOutcome {
+    MaxOpenChanged(MaxOpenChanged),
+    NotApplied(LimitCommandReason),
+    MaybeApplied(MaybeApplied),
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Steps, waits, node outcomes
@@ -930,7 +983,10 @@ pub enum KeyedRun<R> {
 impl<R> fmt::Display for KeyedRun<R> {
     /// The text form: `OPEN` or `ENDED <end>` (`ENDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!("API v10 design crate")
+        match self {
+            KeyedRun::Open(_) => f.write_str("OPEN"),
+            KeyedRun::Ended(ended) => write!(f, "ENDED {}", crate::runs::screaming(&format!("{:?}", ended.end))),
+        }
     }
 }
 
@@ -989,15 +1045,6 @@ pub struct ScheduleCreated {
     pub first_fire_at: Timestamp,
 }
 
-/// The answer of `schedules().create`: the data schedule was created, or a schedule of this name exists (the name
-/// acts as the key of the call).
-#[derive(Debug, Clone)]
-#[must_use = "a schedule create answers Created or ScheduleNameTaken"]
-pub enum ScheduleCreateAnswer {
-    Created { schedule: ScheduleCreated },
-    ScheduleNameTaken,
-}
-
 /// A create may have committed. The name acts as a key: `reason.retry()` is `SameCallAgain`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -1005,21 +1052,15 @@ pub struct MaybeCreated {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The other facts of `schedules().create`.
+/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (the name acts
+/// as the key of the call), nothing was created, or the create may have committed.
 #[derive(Debug, Clone)]
-pub enum ScheduleCreateError {
+#[must_use = "a schedule create answers Created, ScheduleNameTaken, NotCreated or MaybeCreated"]
+pub enum ScheduleCreateOutcome {
+    Created { schedule: ScheduleCreated },
+    ScheduleNameTaken,
     NotCreated(ScheduleCreateReason),
     MaybeCreated(MaybeCreated),
-}
-
-failure_display!(ScheduleCreateError<> { NotCreated(reason) => reason, MaybeCreated(maybe) => &maybe.reason } where);
-
-/// The answer of `schedules().fire`: the fire time made a run, or it had fired already (`run` is its run).
-#[derive(Debug, Clone)]
-#[must_use = "a fire answers Fired or AlreadyFired"]
-pub enum FireAnswer {
-    Fired { fire_time: Timestamp, run: RunId, skipped_before: u32 },
-    AlreadyFired { fire_time: Timestamp, run: RunId },
 }
 
 /// A fire may have committed. The schedule name and the fire time make the same call again safe.
@@ -1029,27 +1070,20 @@ pub struct MaybeFired {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The other facts of `schedules().fire`.
+/// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was
+/// fired, or the fire may have committed.
 #[derive(Debug, Clone)]
-pub enum FireError {
+#[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
+pub enum FireOutcome {
+    Fired { fire_time: Timestamp, run: RunId, skipped_before: u32 },
+    AlreadyFired { fire_time: Timestamp, run: RunId },
     NotFired(ScheduleFireReason),
     MaybeFired(MaybeFired),
 }
 
-failure_display!(FireError<> { NotFired(reason) => reason, MaybeFired(maybe) => &maybe.reason } where);
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The feed
 // ---------------------------------------------------------------------------------------------------------------------
-
-/// The answer of `feed().register`: the reader is registered at `position`, or a reader had this name already (its
-/// position stays).
-#[derive(Debug, Clone)]
-#[must_use = "a register answers ReaderRegistered or ReaderAlreadyRegistered"]
-pub enum RegisterAnswer {
-    ReaderRegistered { position: crate::runs::FeedPosition },
-    ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
-}
 
 /// A register may have committed. The same call again is safe.
 #[derive(Debug, Clone)]
@@ -1058,21 +1092,15 @@ pub struct MaybeRegistered {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The other facts of `feed().register`.
+/// The outcome of `feed().register`: the reader is registered at `position`, a reader had this name already (its
+/// position stays), nothing was registered, or the register may have committed.
 #[derive(Debug, Clone)]
-pub enum RegisterError {
+#[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, NotRegistered or MaybeRegistered"]
+pub enum RegisterOutcome {
+    ReaderRegistered { position: crate::runs::FeedPosition },
+    ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
     NotRegistered(FeedRegisterReason),
     MaybeRegistered(MaybeRegistered),
-}
-
-failure_display!(RegisterError<> { NotRegistered(reason) => reason, MaybeRegistered(maybe) => &maybe.reason } where);
-
-/// The answer of `feed().unregister`: the reader was removed, or no reader had this name.
-#[derive(Debug, Clone)]
-#[must_use = "an unregister answers ReaderRemoved or ReaderAlreadyAbsent"]
-pub enum UnregisterAnswer {
-    ReaderRemoved,
-    ReaderAlreadyAbsent,
 }
 
 /// A remove may have committed. The same call again is safe.
@@ -1082,14 +1110,16 @@ pub struct MaybeRemoved {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The other facts of `feed().unregister`.
+/// The outcome of `feed().unregister`: the reader was removed, no reader had this name, nothing was removed, or the
+/// remove may have committed.
 #[derive(Debug, Clone)]
-pub enum UnregisterError {
+#[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, NotRemoved or MaybeRemoved"]
+pub enum UnregisterOutcome {
+    ReaderRemoved,
+    ReaderAlreadyAbsent,
     NotRemoved(FeedUnregisterReason),
     MaybeRemoved(MaybeRemoved),
 }
-
-failure_display!(UnregisterError<> { NotRemoved(reason) => reason, MaybeRemoved(maybe) => &maybe.reason } where);
 
 /// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
@@ -1099,14 +1129,17 @@ pub struct MaybeRead {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The other facts of `feed().read`.
+/// The outcome of `feed().read`: events after the reader's position, in feed order (at most 1,000), no event within
+/// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
+/// passes it as `after` and goes on at the next event.
 #[derive(Debug, Clone)]
-pub enum FeedReadError {
+#[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
+pub enum FeedReadOutcome {
+    FeedWindow { events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>, last_position: crate::runs::FeedPosition },
+    FeedEmpty { position: crate::runs::FeedPosition },
     NotRead(FeedReadReason),
     MaybeRead(MaybeRead),
 }
-
-failure_display!(FeedReadError<> { NotRead(reason) => reason, MaybeRead(maybe) => &maybe.reason } where);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The replay test, the live check and the worker
@@ -1327,7 +1360,114 @@ pub enum OutcomeKind {
 }
 
 impl OutcomeKind {
+    /// The stable text of the outcome (`NotSent` gives `"NOT_SENT"`).
     pub fn text(self) -> &'static str {
-        unimplemented!("API v10 design crate")
+        match self {
+            Self::Ok => "OK",
+            Self::Err => "ERR",
+            Self::Sent => "SENT",
+            Self::NotSent => "NOT_SENT",
+            Self::MaybeSent => "MAYBE_SENT",
+            Self::KeyConflict => "KEY_CONFLICT",
+            Self::BatchSent => "BATCH_SENT",
+            Self::MaybeBatchSent => "MAYBE_BATCH_SENT",
+            Self::Started => "STARTED",
+            Self::NotStarted => "NOT_STARTED",
+            Self::MaybeStarted => "MAYBE_STARTED",
+            Self::BatchStarted => "BATCH_STARTED",
+            Self::MaybeBatchStarted => "MAYBE_BATCH_STARTED",
+            Self::Signaled => "SIGNALED",
+            Self::NotSignaled => "NOT_SIGNALED",
+            Self::MaybeSignaled => "MAYBE_SIGNALED",
+            Self::SignaledOpenRun => "SIGNALED_OPEN_RUN",
+            Self::StartedWithSignal => "STARTED_WITH_SIGNAL",
+            Self::NotSignaledOrStarted => "NOT_SIGNALED_OR_STARTED",
+            Self::MaybeSignaledOrStarted => "MAYBE_SIGNALED_OR_STARTED",
+            Self::Rerun => "RERUN",
+            Self::NotRerun => "NOT_RERUN",
+            Self::MaybeRerun => "MAYBE_RERUN",
+            Self::SentOnCommit => "SENT_ON_COMMIT",
+            Self::BatchSentOnCommit => "BATCH_SENT_ON_COMMIT",
+            Self::RerunOnCommit => "RERUN_ON_COMMIT",
+            Self::SendHeld => "SEND_HELD",
+            Self::StartHeld => "START_HELD",
+            Self::SendBatchHeld => "SEND_BATCH_HELD",
+            Self::StartBatchHeld => "START_BATCH_HELD",
+            Self::SignalHeld => "SIGNAL_HELD",
+            Self::SignalOrStartHeld => "SIGNAL_OR_START_HELD",
+            Self::RerunHeld => "RERUN_HELD",
+            Self::CallNotCommittedYet => "CALL_NOT_COMMITTED_YET",
+            Self::CallNotYetApplied => "CALL_NOT_YET_APPLIED",
+            Self::CallNotCommitted => "CALL_NOT_COMMITTED",
+            Self::Applied => "APPLIED",
+            Self::AlreadyInTargetState => "ALREADY_IN_TARGET_STATE",
+            Self::NotApplied => "NOT_APPLIED",
+            Self::MaybeApplied => "MAYBE_APPLIED",
+            Self::EndRequestRecorded => "END_REQUEST_RECORDED",
+            Self::EarlierEndRequestKept => "EARLIER_END_REQUEST_KEPT",
+            Self::VersionMoveRecorded => "VERSION_MOVE_RECORDED",
+            Self::MaxOpenChanged => "MAX_OPEN_CHANGED",
+            Self::Created => "CREATED",
+            Self::ScheduleNameTaken => "SCHEDULE_NAME_TAKEN",
+            Self::NotCreated => "NOT_CREATED",
+            Self::MaybeCreated => "MAYBE_CREATED",
+            Self::Fired => "FIRED",
+            Self::AlreadyFired => "ALREADY_FIRED",
+            Self::NotFired => "NOT_FIRED",
+            Self::MaybeFired => "MAYBE_FIRED",
+            Self::ReaderRegistered => "READER_REGISTERED",
+            Self::ReaderAlreadyRegistered => "READER_ALREADY_REGISTERED",
+            Self::NotRegistered => "NOT_REGISTERED",
+            Self::MaybeRegistered => "MAYBE_REGISTERED",
+            Self::ReaderRemoved => "READER_REMOVED",
+            Self::ReaderAlreadyAbsent => "READER_ALREADY_ABSENT",
+            Self::NotRemoved => "NOT_REMOVED",
+            Self::MaybeRemoved => "MAYBE_REMOVED",
+            Self::FeedWindow => "FEED_WINDOW",
+            Self::FeedEmpty => "FEED_EMPTY",
+            Self::MaybeRead => "MAYBE_READ",
+            Self::Completed => "COMPLETED",
+            Self::NotCompleted => "NOT_COMPLETED",
+            Self::StillOpen => "STILL_OPEN",
+            Self::NotRead => "NOT_READ",
+            Self::Replied => "REPLIED",
+            Self::ReplyNotComing => "REPLY_NOT_COMING",
+            Self::Found => "FOUND",
+            Self::Published => "PUBLISHED",
+            Self::NotPublishedYet => "NOT_PUBLISHED_YET",
+            Self::NoRunForKey => "NO_RUN_FOR_KEY",
+            Self::SubjectNotEnded => "SUBJECT_NOT_ENDED",
+            Self::Seen => "SEEN",
+            Self::NoChangeYet => "NO_CHANGE_YET",
+            Self::NoNewValueYet => "NO_NEW_VALUE_YET",
+            Self::OutputRead => "OUTPUT_READ",
+            Self::OutputDone => "OUTPUT_DONE",
+            Self::NoOutputYet => "NO_OUTPUT_YET",
+            Self::RunEndedValueTooLarge => "RUN_ENDED_VALUE_TOO_LARGE",
+            Self::ReplayClean => "REPLAY_CLEAN",
+            Self::ReplayFoundProblems => "REPLAY_FOUND_PROBLEMS",
+            Self::ReplayIncomplete => "REPLAY_INCOMPLETE",
+            Self::NotTested => "NOT_TESTED",
+            Self::LiveCheckPassed => "LIVE_CHECK_PASSED",
+            Self::LiveCheckFoundProblems => "LIVE_CHECK_FOUND_PROBLEMS",
+            Self::NotChecked => "NOT_CHECKED",
+            Self::TimeReached => "TIME_REACHED",
+            Self::SignalReceived => "SIGNAL_RECEIVED",
+            Self::EndRequested => "END_REQUESTED",
+            Self::StopRequested => "STOP_REQUESTED",
+            Self::NoStopRequest => "NO_STOP_REQUEST",
+            Self::First => "FIRST",
+            Self::Second => "SECOND",
+            Self::Third => "THIRD",
+            Self::Fourth => "FOURTH",
+            Self::Fifth => "FIFTH",
+            Self::Sixth => "SIXTH",
+            Self::Seventh => "SEVENTH",
+            Self::Eighth => "EIGHTH",
+            Self::Committed => "COMMITTED",
+            Self::RolledBack => "ROLLED_BACK",
+            Self::NotCommitted => "NOT_COMMITTED",
+            Self::MaybeCommitted => "MAYBE_COMMITTED",
+        }
     }
 }

@@ -256,6 +256,10 @@ pub enum BuiltInCode {
     /// A body returned the failed outcome of one of its calls (in Rust: `?` on a `ctx` call, through [`RunStop`]).
     /// Never retried unless `Retry::on_built_in` names it.
     FailedOutcomeReturned,
+    /// A body returned while a Maybe outcome of one of its calls was never looked at (Python and TypeScript bodies;
+    /// the Rust compiler refuses such a body: every write that can end in a Maybe is a `#[must_use]` outcome enum).
+    /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
+    UnhandledMaybeOutcome,
 }
 
 code_text!(BuiltInCode);
@@ -290,6 +294,7 @@ impl BuiltInCode {
         BuiltInCode::SignalWaitTimedOut,
         BuiltInCode::UnhandledFailedOutcome,
         BuiltInCode::FailedOutcomeReturned,
+        BuiltInCode::UnhandledMaybeOutcome,
     ];
 
     /// The code with this text, or `None` when no built-in code has it.
@@ -2496,6 +2501,7 @@ mod tests {
             BuiltInCode::SignalWaitTimedOut => 24,
             BuiltInCode::UnhandledFailedOutcome => 25,
             BuiltInCode::FailedOutcomeReturned => 26,
+            BuiltInCode::UnhandledMaybeOutcome => 27,
         }
     }
 
@@ -2504,7 +2510,7 @@ mod tests {
         for (index, code) in BuiltInCode::ALL.iter().enumerate() {
             assert_eq!(position_in_all(*code), index);
         }
-        assert_eq!(BuiltInCode::ALL.len(), 27);
+        assert_eq!(BuiltInCode::ALL.len(), 28);
     }
 
     #[test]

@@ -123,28 +123,28 @@ pub(crate) async fn schedule_create(
     shared: &ClientShared,
     schedule: Schedule,
     reason: &str,
-) -> Result<ScheduleCreateAnswer, ScheduleCreateError> {
+) -> ScheduleCreateOutcome {
     let call = CallName::CreateSchedule;
     let entry = schedule.into_entry();
     let request = match definition_request(call, &shared.registry, &entry, reason) {
         Ok(request) => request,
-        Err(invalid) => return Err(ScheduleCreateError::NotCreated(reason_of_invalid(invalid))),
+        Err(invalid) => return ScheduleCreateOutcome::NotCreated(reason_of_invalid(invalid)),
     };
     match shared.link.run::<CreateSchedule>(request).await {
-        Ok(created) => Ok(ScheduleCreateAnswer::Created {
+        Ok(created) => ScheduleCreateOutcome::Created {
             schedule: ScheduleCreated { name: entry.name, first_fire_at: created.first_fire_at },
-        }),
+        },
         Err(refusal) => create_result(refusal),
     }
 }
 
-/// THE PLACE of `MaybeCreated` (and of the answer `ScheduleNameTaken`): the core refusal of a schedule create as the
-/// Rust result. Moving a Maybe to the `Ok` side is one edit here.
-fn create_result(refusal: horsies_core::refusal::Refusal) -> Result<ScheduleCreateAnswer, ScheduleCreateError> {
+/// THE PLACE of `MaybeCreated` (and of the fact `ScheduleNameTaken`): the core refusal of a schedule create as the
+/// outcome of `create`.
+fn create_result(refusal: horsies_core::refusal::Refusal) -> ScheduleCreateOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::ScheduleNameTaken => Ok(ScheduleCreateAnswer::ScheduleNameTaken),
-        AnyRefusal::LostReplySameCall(reply) => Err(ScheduleCreateError::MaybeCreated(MaybeCreated { reason: reply })),
-        other => Err(ScheduleCreateError::NotCreated(from_any(other))),
+        AnyRefusal::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
+        AnyRefusal::LostReplySameCall(reply) => ScheduleCreateOutcome::MaybeCreated(MaybeCreated { reason: reply }),
+        other => ScheduleCreateOutcome::NotCreated(from_any(other)),
     }
 }
 
@@ -153,16 +153,16 @@ pub(crate) async fn schedule_change(
     shared: &ClientShared,
     schedule: Schedule,
     reason: &str,
-) -> Result<CommandApplied, CommandError<ScheduleChangeReason>> {
+) -> CommandOutcome<ScheduleChangeReason> {
     let call = CallName::ChangeSchedule;
     let entry = schedule.into_entry();
     let request = match definition_request(call, &shared.registry, &entry, reason) {
         Ok(request) => request,
-        Err(invalid) => return Err(CommandError::NotApplied(reason_of_invalid(invalid))),
+        Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid(invalid)),
     };
     match shared.link.run::<ChangeSchedule>(request).await {
-        Ok(applied) => Ok(command_applied_of(applied)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(applied) => command_applied_of(applied).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -171,19 +171,24 @@ async fn named_command<O, N: crate::refusal_map::FromAnyRefusal>(
     call: CallName,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<N>>
+) -> CommandOutcome<N>
 where
     O: horsies_core::operations::wire::operation::WireOperation<
         Request = NamedCommandArgs,
         Answer = horsies_core::operations::commands::types::CommandApplied,
     >,
 {
-    let invalid = |invalid: InvalidCall| CommandError::NotApplied(reason_of_invalid::<N>(invalid));
-    let name = wire::registered_name(call, "name", name).map_err(invalid)?;
-    let reason = wire::operator_reason(call, reason).map_err(invalid)?;
+    let name = match wire::registered_name(call, "name", name) {
+        Ok(name) => name,
+        Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid::<N>(invalid)),
+    };
+    let reason = match wire::operator_reason(call, reason) {
+        Ok(reason) => reason,
+        Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid::<N>(invalid)),
+    };
     match shared.link.run::<O>(NamedCommandArgs { name, reason }).await {
-        Ok(applied) => Ok(command_applied_of(applied)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(applied) => command_applied_of(applied).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -192,7 +197,7 @@ pub(crate) async fn schedule_remove(
     shared: &ClientShared,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<ScheduleRemoveReason>> {
+) -> CommandOutcome<ScheduleRemoveReason> {
     named_command::<RemoveSchedule, _>(shared, CallName::RemoveSchedule, name, reason).await
 }
 
@@ -201,7 +206,7 @@ pub(crate) async fn schedule_pause(
     shared: &ClientShared,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
+) -> CommandOutcome<SchedulePauseReason> {
     named_command::<PauseSchedule, _>(shared, CallName::PauseSchedule, name, reason).await
 }
 
@@ -210,7 +215,7 @@ pub(crate) async fn schedule_resume(
     shared: &ClientShared,
     name: &str,
     reason: &str,
-) -> Result<CommandApplied, CommandError<SchedulePauseReason>> {
+) -> CommandOutcome<SchedulePauseReason> {
     named_command::<ResumeSchedule, _>(shared, CallName::ResumeSchedule, name, reason).await
 }
 
@@ -220,31 +225,34 @@ pub(crate) async fn schedule_fire(
     name: &str,
     fire_time: DateTime<Utc>,
     reason: &str,
-) -> Result<FireAnswer, FireError> {
+) -> FireOutcome {
     let call = CallName::FireSchedule;
-    let request = Args::new()
+    let request = match Args::new()
         .plain("name", json!(name))
         .typed("fire_time", &fire_time)
         .plain("reason", json!(reason))
         .read::<FireArgs>(call)
-        .map_err(|invalid| FireError::NotFired(reason_of_invalid(invalid)))?;
+    {
+        Ok(request) => request,
+        Err(invalid) => return FireOutcome::NotFired(reason_of_invalid(invalid)),
+    };
     match shared.link.run::<FireSchedule>(request).await {
         Ok(fired) => {
             let run = crate::refusal_map::run_id_of(fired.run);
-            Ok(match fired.already_fired {
-                true => FireAnswer::AlreadyFired { fire_time: fired.fire_time, run },
-                false => FireAnswer::Fired { fire_time: fired.fire_time, run, skipped_before: fired.skipped_before },
-            })
+            match fired.already_fired {
+                true => FireOutcome::AlreadyFired { fire_time: fired.fire_time, run },
+                false => FireOutcome::Fired { fire_time: fired.fire_time, run, skipped_before: fired.skipped_before },
+            }
         }
-        Err(refusal) => Err(fire_failure(refusal)),
+        Err(refusal) => fire_failure(refusal),
     }
 }
 
-/// THE PLACE of `MaybeFired`: the core refusal of a manual fire as the Rust failure.
-fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireError {
+/// THE PLACE of `MaybeFired`: the core refusal of a manual fire as the outcome of `fire`.
+fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => FireError::MaybeFired(MaybeFired { reason: reply }),
-        other => FireError::NotFired(from_any(other)),
+        AnyRefusal::LostReplySameCall(reply) => FireOutcome::MaybeFired(MaybeFired { reason: reply }),
+        other => FireOutcome::NotFired(from_any(other)),
     }
 }
 
@@ -623,16 +631,18 @@ pub(crate) async fn drain_worker(
     shared: &ClientShared,
     worker: &WorkerId,
     reason: &str,
-) -> Result<CommandApplied, CommandError<DrainReason>> {
-    let reason = wire::operator_reason(CallName::DrainWorker, reason)
-        .map_err(|refused| CommandError::NotApplied(reason_of_invalid::<DrainReason>(refused)))?;
+) -> CommandOutcome<DrainReason> {
+    let reason = match wire::operator_reason(CallName::DrainWorker, reason) {
+        Ok(reason) => reason,
+        Err(refused) => return CommandOutcome::NotApplied(reason_of_invalid::<DrainReason>(refused)),
+    };
     match shared
         .link
         .run::<DrainWorker>(DrainWorkerRequest { worker: worker.to_core(), reason: ReasonWire(reason) })
         .await
     {
-        Ok(applied) => Ok(command_applied_of(applied)),
-        Err(refusal) => Err(command_error(refusal)),
+        Ok(applied) => command_applied_of(applied).into(),
+        Err(refusal) => command_error(refusal).into(),
     }
 }
 
@@ -714,12 +724,18 @@ pub(crate) async fn feed_register(
     name: &str,
     start: FeedStart,
     max_lag: Duration,
-) -> Result<RegisterAnswer, RegisterError> {
+) -> RegisterOutcome {
     use horsies_core::operations::feed::{FeedStartAt, RegisterFeedReader};
     let call = CallName::RegisterFeedReader;
-    let not_registered = |invalid: InvalidCall| RegisterError::NotRegistered(reason_of_invalid(invalid));
-    let name = feed_reader_name(call, name).map_err(not_registered)?;
-    let max_lag = feed_max_lag(call, max_lag).map_err(not_registered)?;
+    let not_registered = |invalid: InvalidCall| RegisterOutcome::NotRegistered(reason_of_invalid(invalid));
+    let name = match feed_reader_name(call, name) {
+        Ok(name) => name,
+        Err(invalid) => return not_registered(invalid),
+    };
+    let max_lag = match feed_max_lag(call, max_lag) {
+        Ok(max_lag) => max_lag,
+        Err(invalid) => return not_registered(invalid),
+    };
     let start = match start {
         FeedStart::Now => FeedStartAt::Now,
         FeedStart::Oldest => FeedStartAt::Oldest,
@@ -728,42 +744,44 @@ pub(crate) async fn feed_register(
     match shared.link.run::<RegisterFeedReader>(RegisterFeedReader { name, start, max_lag }).await {
         Ok(registered) => {
             let position = FeedPosition::of_core(registered.position);
-            Ok(match registered.already_registered {
-                true => RegisterAnswer::ReaderAlreadyRegistered { position },
-                false => RegisterAnswer::ReaderRegistered { position },
-            })
+            match registered.already_registered {
+                true => RegisterOutcome::ReaderAlreadyRegistered { position },
+                false => RegisterOutcome::ReaderRegistered { position },
+            }
         }
-        Err(refusal) => Err(register_failure(refusal)),
+        Err(refusal) => register_failure(refusal),
     }
 }
 
-/// THE PLACE of `MaybeRegistered`: the core refusal of a feed register as the Rust failure.
-fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterError {
+/// THE PLACE of `MaybeRegistered`: the core refusal of a feed register as the outcome of `register`.
+fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => RegisterError::MaybeRegistered(MaybeRegistered { reason: reply }),
-        other => RegisterError::NotRegistered(from_any(other)),
+        AnyRefusal::LostReplySameCall(reply) => RegisterOutcome::MaybeRegistered(MaybeRegistered { reason: reply }),
+        other => RegisterOutcome::NotRegistered(from_any(other)),
     }
 }
 
 /// `Feed::unregister`.
-pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> Result<UnregisterAnswer, UnregisterError> {
+pub(crate) async fn feed_unregister(shared: &ClientShared, name: &str) -> UnregisterOutcome {
     use horsies_core::operations::feed::UnregisterFeedReader;
-    let name = feed_reader_name(CallName::UnregisterFeedReader, name)
-        .map_err(|invalid| UnregisterError::NotRemoved(reason_of_invalid(invalid)))?;
+    let name = match feed_reader_name(CallName::UnregisterFeedReader, name) {
+        Ok(name) => name,
+        Err(invalid) => return UnregisterOutcome::NotRemoved(reason_of_invalid(invalid)),
+    };
     match shared.link.run::<UnregisterFeedReader>(UnregisterFeedReader { name }).await {
-        Ok(removed) => Ok(match removed.already_absent {
-            true => UnregisterAnswer::ReaderAlreadyAbsent,
-            false => UnregisterAnswer::ReaderRemoved,
-        }),
-        Err(refusal) => Err(unregister_failure(refusal)),
+        Ok(removed) => match removed.already_absent {
+            true => UnregisterOutcome::ReaderAlreadyAbsent,
+            false => UnregisterOutcome::ReaderRemoved,
+        },
+        Err(refusal) => unregister_failure(refusal),
     }
 }
 
-/// THE PLACE of `MaybeRemoved`: the core refusal of a feed unregister as the Rust failure.
-fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> UnregisterError {
+/// THE PLACE of `MaybeRemoved`: the core refusal of a feed unregister as the outcome of `unregister`.
+fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> UnregisterOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => UnregisterError::MaybeRemoved(MaybeRemoved { reason: reply }),
-        other => UnregisterError::NotRemoved(from_any(other)),
+        AnyRefusal::LostReplySameCall(reply) => UnregisterOutcome::MaybeRemoved(MaybeRemoved { reason: reply }),
+        other => UnregisterOutcome::NotRemoved(from_any(other)),
     }
 }
 
@@ -773,15 +791,21 @@ pub(crate) async fn feed_read(
     name: &str,
     after: &FeedPosition,
     max_wait: Duration,
-) -> Result<FeedReadAnswer, FeedReadError> {
+) -> FeedReadOutcome {
     use horsies_core::operations::feed::{FeedReadAnswer as CoreAnswer, ReadFeed};
     let call = CallName::ReadFeed;
-    let not_read = |invalid: InvalidCall| FeedReadError::NotRead(reason_of_invalid(invalid));
-    let name = feed_reader_name(call, name).map_err(not_read)?;
-    let max_wait = wire::max_wait(call, max_wait).map_err(not_read)?;
+    let not_read = |invalid: InvalidCall| FeedReadOutcome::NotRead(reason_of_invalid(invalid));
+    let name = match feed_reader_name(call, name) {
+        Ok(name) => name,
+        Err(invalid) => return not_read(invalid),
+    };
+    let max_wait = match wire::max_wait(call, max_wait) {
+        Ok(max_wait) => max_wait,
+        Err(invalid) => return not_read(invalid),
+    };
     match shared.link.run::<ReadFeed>(ReadFeed { name, after: after.to_core(), max_wait }).await {
-        Ok(CoreAnswer::Empty { position }) => Ok(FeedReadAnswer::FeedEmpty { position: FeedPosition::of_core(position) }),
-        Ok(CoreAnswer::Window(window)) => Ok(FeedReadAnswer::FeedWindow {
+        Ok(CoreAnswer::Empty { position }) => FeedReadOutcome::FeedEmpty { position: FeedPosition::of_core(position) },
+        Ok(CoreAnswer::Window(window)) => FeedReadOutcome::FeedWindow {
             events: window
                 .events
                 .into_iter()
@@ -792,16 +816,16 @@ pub(crate) async fn feed_read(
                 })
                 .collect(),
             last_position: FeedPosition::of_core(window.last_position),
-        }),
-        Err(refusal) => Err(feed_read_failure(refusal)),
+        },
+        Err(refusal) => feed_read_failure(refusal),
     }
 }
 
-/// THE PLACE of `MaybeRead`: the core refusal of a feed read as the Rust failure.
-fn feed_read_failure(refusal: horsies_core::refusal::Refusal) -> FeedReadError {
+/// THE PLACE of `MaybeRead`: the core refusal of a feed read as the outcome of `read`.
+fn feed_read_failure(refusal: horsies_core::refusal::Refusal) -> FeedReadOutcome {
     match any_refusal(refusal) {
-        AnyRefusal::LostReplySameCall(reply) => FeedReadError::MaybeRead(MaybeRead { reason: reply }),
-        other => FeedReadError::NotRead(from_any(other)),
+        AnyRefusal::LostReplySameCall(reply) => FeedReadOutcome::MaybeRead(MaybeRead { reason: reply }),
+        other => FeedReadOutcome::NotRead(from_any(other)),
     }
 }
 

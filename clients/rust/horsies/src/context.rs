@@ -16,9 +16,11 @@ use crate::definitions::{
 };
 use crate::outcomes::{
     OutcomeKind,
-    BatchSendError, BatchSent, BatchStartError, BatchStarted, CommandApplied, CommandError, EndRequestAnswer,
-    KeyedSent, KeyedStarted, NotCompleted, PublishedAnswer, Repeatable, ReplyNotComing, SendError, Sent, SignalError,
-    SignalOrStartError, Signaled, SignaledOrStarted, StartError, Started, StepError, StepOutcome, VersionMoveRecorded,
+    BatchSendOutcome,  BatchStartOutcome,  CommandApplied, CommandOutcome, EndRequestAnswer,
+    EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted, MaybeApplied, MaybeBatchSent,
+    MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotCompleted, PublishedAnswer,
+    Repeatable, ReplyNotComing, SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
+    StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::code_sets::*;
 use crate::reasons::*;
@@ -117,52 +119,52 @@ impl NoWaitApp {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
+    ) -> SendOutcome<TaskRunRef<In, T, E>> {
         crate::calls::send(&self.runner, &self.specs, call).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
+    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
         crate::calls::send_keyed(&self.runner, &self.specs, call, key).await
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
         no_wait_batch("send_batch")
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>> {
         no_wait_batch("send_batch_keyed")
     }
-    pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
+    pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
         crate::calls::start(&self.runner, &self.specs, call).await
     }
     pub async fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
-    ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
+    ) -> KeyedStartOutcome<S::Run> {
         crate::calls::start_keyed(&self.runner, &self.specs, call, key).await
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(
         &self,
         calls: Vec<S>,
-    ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
+    ) -> BatchStartOutcome<S::Run> {
         no_wait_batch("start_batch")
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
+    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
         no_wait_batch("start_batch_keyed")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
@@ -170,7 +172,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
+    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
@@ -179,7 +181,7 @@ impl NoWaitApp {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
+    ) -> SignalOrStartOutcome<S::Run, R> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -208,21 +210,21 @@ impl NoWaitApp {
         run: &R,
         how: R::CancelHow,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<R::NoWaitCancelReason>> {
+    ) -> CommandOutcome<R::NoWaitCancelReason> {
         R::cancel::<R::NoWaitCancelReason>(&self.runner, run, how, reason).await
     }
     pub async fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
+    ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
         crate::commands::pause_workflow(&self.runner, run.id(), run.definition_name(), reason).await
     }
     pub async fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
+    ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
         crate::commands::resume_workflow(&self.runner, run.id(), run.definition_name(), reason).await
     }
     pub async fn unblock<W: WorkflowRef>(
@@ -230,7 +232,7 @@ impl NoWaitApp {
         run: &W,
         quarantine: &QuarantineId,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<NoWaitUnblockReason>> {
+    ) -> CommandOutcome<NoWaitUnblockReason> {
         crate::commands::unblock_workflow(&self.runner, run.id(), run.definition_name(), quarantine, reason).await
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
@@ -239,7 +241,7 @@ impl NoWaitApp {
         run: &W,
         running_steps: RunningSteps,
         reason: &str,
-    ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
+    ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
         crate::commands::fail_workflow(&self.runner, run.id(), run.definition_name(), running_steps, reason).await
     }
     /// Asks a durable-function run to end (`window` above 0).
@@ -248,7 +250,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         window: Duration,
         reason: &str,
-    ) -> Result<EndRequestAnswer, CommandError<NoWaitRequestEndReason>> {
+    ) -> EndRequestOutcome<NoWaitRequestEndReason> {
         crate::commands::request_end(&self.runner, run.id(), run.workflow_name(), window, reason).await
     }
     pub async fn move_to_version<In, T, E>(
@@ -256,7 +258,7 @@ impl NoWaitApp {
         run: &DurableRunRef<In, T, E>,
         version: u16,
         reason: &str,
-    ) -> Result<VersionMoveRecorded, CommandError<NoWaitVersionMoveReason>> {
+    ) -> VersionMoveOutcome<NoWaitVersionMoveReason> {
         crate::commands::move_to_version(&self.runner, run.id(), run.workflow_name(), version, reason).await
     }
 }
@@ -1357,41 +1359,104 @@ impl<E: HorsiesError> From<E> for AttemptStop<E> {
     }
 }
 
-macro_rules! attempt_call_failure_from {
-    ($($failure:ident<$($param:ident),*>),* $(,)?) => {
-        $(
-            impl<E, $($param),*> From<$failure<$($param),*>> for AttemptStop<E> {
-                fn from(failure: $failure<$($param),*>) -> AttemptStop<E> {
-                    unimplemented!("API v10 design crate")
-                }
-            }
-        )*
-    };
+impl ReasonFacts {
+    /// The facts of `reason`: its code, retry condition, subject and detail.
+    fn of<R: Reason>(reason: &R) -> ReasonFacts {
+        ReasonFacts {
+            code: reason.code(),
+            retry: reason.retry(),
+            subject: reason.subject().clone(),
+            detail: reason.detail().to_owned(),
+        }
+    }
 }
 
-attempt_call_failure_from!(
-    SendError<R, N, M>,
-    BatchSendError<R, N, M>,
-    StartError<R, N, M>,
-    BatchStartError<R, N, M>,
-    SignalError<R, N, M>,
-    SignalOrStartError<W, R, N, M>,
-    CommandError<N>,
-);
-
-macro_rules! attempt_read_failure_from {
-    ($($reason:ident),* $(,)?) => {
+// v10 decision (owner 2026-12-17, the Maybe decision, point 2): a task body may return only a failed outcome that its
+// next attempt can safely repeat. There is a conversion into `AttemptStop` from the reason set of every `Not…` fact
+// (nothing was written) and from the Maybe of a KEYED call (`LostReply<RepairBySameCall>`: the same call again is
+// safe). There is none from the Maybe of an unkeyed call (`LostReply<RepairByRepeat>`: a repeat would write twice) and
+// none from an outcome enum, so `?` on a write has nothing to convert: `attempt.app().send(call).await?` and
+// `return Err(unkeyed_maybe.into())` do not compile.
+macro_rules! attempt_not_failure_from {
+    ($($reason:ident => $outcome:ident),* $(,)?) => {
         $(
             impl<E> From<$reason> for AttemptStop<E> {
                 fn from(reason: $reason) -> AttemptStop<E> {
-                    unimplemented!("API v10 design crate")
+                    AttemptStop::CallFailed(AttemptCallFailure::Not {
+                        outcome: OutcomeKind::$outcome,
+                        reason: ReasonFacts::of(&reason),
+                    })
                 }
             }
         )*
     };
 }
 
-attempt_read_failure_from!(ReadReason, PublishedReadReason, AttemptReadReason, WorkflowRunReadReason);
+attempt_not_failure_from!(
+    SendReason => NotSent,
+    KeyedSendReason => NotSent,
+    BatchSendReason => NotSent,
+    KeyedBatchSendReason => NotSent,
+    StartReason => NotStarted,
+    KeyedStartReason => NotStarted,
+    BatchStartReason => NotStarted,
+    KeyedBatchStartReason => NotStarted,
+    SignalReason => NotSignaled,
+    SignalOrStartReason => NotSignaledOrStarted,
+    NoWaitTaskCancelReason => NotApplied,
+    NoWaitWorkflowCommandReason => NotApplied,
+    NoWaitUnblockReason => NotApplied,
+    NoWaitRequestEndReason => NotApplied,
+    NoWaitVersionMoveReason => NotApplied,
+    ReadReason => NotRead,
+    PublishedReadReason => NotRead,
+    AttemptReadReason => NotRead,
+    WorkflowRunReadReason => NotRead,
+);
+
+macro_rules! attempt_keyed_maybe_from {
+    ($($maybe:ident<$param:ident: $bound:path> => $outcome:ident, runs: |$value:ident| $runs:expr),* $(,)?) => {
+        $(
+            impl<E, $param: $bound> From<$maybe<$param, LostReply<RepairBySameCall>>> for AttemptStop<E> {
+                fn from($value: $maybe<$param, LostReply<RepairBySameCall>>) -> AttemptStop<E> {
+                    AttemptStop::CallFailed(AttemptCallFailure::Maybe {
+                        outcome: OutcomeKind::$outcome,
+                        runs: $runs,
+                        reason: ReasonFacts::of(&$value.reason),
+                    })
+                }
+            }
+        )*
+    };
+}
+
+attempt_keyed_maybe_from!(
+    MaybeSent<R: RunRef> => MaybeSent, runs: |maybe| vec![maybe.run.to_run_id()],
+    MaybeBatchSent<R: RunRef> => MaybeBatchSent, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
+    MaybeStarted<R: RunRef> => MaybeStarted, runs: |maybe| vec![maybe.run.to_run_id()],
+    MaybeBatchStarted<R: RunRef> => MaybeBatchStarted, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
+    MaybeSignaled<R: Send> => MaybeSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run.clone())],
+);
+
+impl<E, W: WorkflowRef, R> From<MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>>> for AttemptStop<E> {
+    fn from(maybe: MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>>) -> AttemptStop<E> {
+        AttemptStop::CallFailed(AttemptCallFailure::Maybe {
+            outcome: OutcomeKind::MaybeSignaledOrStarted,
+            runs: vec![maybe.run.to_run_id()],
+            reason: ReasonFacts::of(&maybe.reason),
+        })
+    }
+}
+
+impl<E> From<MaybeApplied> for AttemptStop<E> {
+    fn from(maybe: MaybeApplied) -> AttemptStop<E> {
+        AttemptStop::CallFailed(AttemptCallFailure::Maybe {
+            outcome: OutcomeKind::MaybeApplied,
+            runs: Vec::new(),
+            reason: ReasonFacts::of(&maybe.reason),
+        })
+    }
+}
 
 /// Why a durable body stops with no output. The body returns `Result<T, RunStop<E>>`: a declared error becomes a stop
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.

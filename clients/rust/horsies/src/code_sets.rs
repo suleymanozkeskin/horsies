@@ -213,6 +213,7 @@ pub enum ReasonCode {
     SignalWaitTimedOut,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
     TaskRunCancelledByOperator,
@@ -426,6 +427,7 @@ impl ReasonCode {
         ReasonCode::SignalWaitTimedOut,
         ReasonCode::UnhandledFailedOutcome,
         ReasonCode::FailedOutcomeReturned,
+        ReasonCode::UnhandledMaybeOutcome,
         ReasonCode::FailedByOperator,
         ReasonCode::FailedByRun,
         ReasonCode::TaskRunCancelledByOperator,
@@ -639,6 +641,7 @@ impl ReasonCode {
             ReasonCode::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
             ReasonCode::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
             ReasonCode::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
+            ReasonCode::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
             ReasonCode::FailedByOperator => "FAILED_BY_OPERATOR",
             ReasonCode::FailedByRun => "FAILED_BY_RUN",
             ReasonCode::TaskRunCancelledByOperator => "TASK_RUN_CANCELLED_BY_OPERATOR",
@@ -696,6 +699,7 @@ pub enum FailureCause {
     SignalWaitTimedOut,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
     EndJoinNotMet,
@@ -831,6 +835,7 @@ into_reason_code!(BuiltInCode {
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
     RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
 });
 into_reason_code!(WorkflowFailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -842,7 +847,7 @@ into_reason_code!(FailureCause {
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
     RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
-    FailedByOperator, FailedByRun, EndJoinNotMet,
+    UnhandledMaybeOutcome, FailedByOperator, FailedByRun, EndJoinNotMet,
 });
 into_reason_code!(CallerTransactionCode {
     TransactionAlreadyAborted,
@@ -920,6 +925,7 @@ code_parts!(BuiltInCode => FailureCause {
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     DeadlinePassedBeforeAttempt, DeadlinePassedWaitingForLimitPlace, DeadlinePassedWhileQueuePaused, StepInputRefused,
     RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -1095,13 +1101,14 @@ pub enum ChildEndFailure {
     ChildDepthLimitReached,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
 }
 
 code_set!(ChildEndFailure => FailureCause {
     ResultTooLarge, StepInputRefused, RunLimitFull, ChildDepthLimitReached, UnhandledFailedOutcome,
-    FailedOutcomeReturned, FailedByOperator, FailedByRun,
+    FailedOutcomeReturned, UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `command`.
@@ -1796,6 +1803,7 @@ pub enum NodeEndFailure {
     ChildDepthLimitReached,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
 }
@@ -1806,7 +1814,7 @@ code_set!(NodeEndFailure => FailureCause {
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
     StepInputRefused, RunLimitFull, ChildDepthLimitReached, UnhandledFailedOutcome, FailedOutcomeReturned,
-    FailedByOperator, FailedByRun,
+    UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_drain`.
@@ -5008,6 +5016,7 @@ pub enum StepEndFailure {
     RunLimitFull,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
 }
 
 code_set!(StepEndFailure => FailureCause {
@@ -5015,7 +5024,7 @@ code_set!(StepEndFailure => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, FailedOutcomeReturned,
+    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome,
 });
 
 /// The `Cancelled` codes of the calls of profile `task_run_end`.
@@ -5066,6 +5075,7 @@ pub enum TaskRunEndFailure {
     TaskBlockedEventLoop,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
 }
 
 code_set!(TaskRunEndFailure => FailureCause {
@@ -5073,7 +5083,7 @@ code_set!(TaskRunEndFailure => FailureCause {
     TaskStuck, InlineStepStoppedByWakeUpTimeLimit, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    UnhandledFailedOutcome, FailedOutcomeReturned,
+    UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -6607,12 +6617,13 @@ pub enum WorkflowRunEndFailure {
     ResultTooLarge,
     UnhandledFailedOutcome,
     FailedOutcomeReturned,
+    UnhandledMaybeOutcome,
     FailedByOperator,
     FailedByRun,
 }
 
 code_set!(WorkflowRunEndFailure => FailureCause {
-    ResultTooLarge, UnhandledFailedOutcome, FailedOutcomeReturned, FailedByOperator, FailedByRun,
+    ResultTooLarge, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, FailedByOperator, FailedByRun,
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
