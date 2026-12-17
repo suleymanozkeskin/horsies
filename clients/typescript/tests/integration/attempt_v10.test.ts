@@ -53,6 +53,25 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
       return ok(5);
     case "returned":
       return (await failed()) as unknown as TaskResult<number>;
+    case "maybe_unlooked":
+      // The test arms a lost reply, so this send is a MAYBE_SENT that the body drops on purpose.
+      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      await attempt.app.send(Work, { mode: "clean" });
+
+      return ok(7);
+    case "maybe_after_failed_unlooked":
+      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      await failed();
+      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      await attempt.app.send(Work, { mode: "clean" });
+
+      return ok(8);
+    case "maybe_looked": {
+      const sent = await attempt.app.send(Work, { mode: "clean" });
+
+      return sent.kind === "MAYBE_SENT" ? ok(9) : ok(10);
+    }
+
     case "publish": {
       const nothing: void = await attempt.publish(Progress, 7);
       assert.equal(nothing, undefined);
@@ -65,7 +84,10 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
   }
 });
 
-async function runMode(mode: string): Promise<{ readonly kind: string; readonly text: string }> {
+async function runMode(
+  mode: string,
+  options: { readonly loseReplyOfBodySend: boolean } = { loseReplyOfBodySend: false },
+): Promise<{ readonly kind: string; readonly text: string }> {
   return withTempDatabase(`att_${mode}`, async (url) => {
     const created = await TestRuntime.create(Definitions({ tasks: [WORK_BODY] }), { url });
 
@@ -79,6 +101,11 @@ async function runMode(mode: string): Promise<{ readonly kind: string; readonly 
 
     try {
       const sent = (await rt.app.send(Work, { mode })) as unknown as { readonly run: never };
+
+      if (options.loseReplyOfBodySend) {
+        rt.loseNextReply("SEND");
+      }
+
       const ran = await rt.runUntilIdle({ maxSteps: 200 });
 
       assert.equal(ran.kind, "OK");
@@ -101,6 +128,25 @@ describe("task body on the test runtime", () => {
 
     assert.equal(result.kind, "NOT_COMPLETED");
     assert.match(result.text, /UNHANDLED_FAILED_OUTCOME: NOT_SENT of/);
+  });
+
+  test("a Maybe outcome that the body never looked at ends the run as UNHANDLED_MAYBE_OUTCOME", async () => {
+    const result = await runMode("maybe_unlooked", { loseReplyOfBodySend: true });
+
+    assert.equal(result.kind, "NOT_COMPLETED");
+    assert.match(result.text, /UNHANDLED_MAYBE_OUTCOME: MAYBE_SENT of/);
+    assert.doesNotMatch(result.text, /UNHANDLED_FAILED_OUTCOME/);
+  });
+
+  test("a Maybe that nobody looked at wins over a certain failure that nobody looked at", async () => {
+    const result = await runMode("maybe_after_failed_unlooked", { loseReplyOfBodySend: true });
+
+    assert.equal(result.kind, "NOT_COMPLETED");
+    assert.match(result.text, /UNHANDLED_MAYBE_OUTCOME: MAYBE_SENT of/);
+  });
+
+  test("a Maybe outcome that the body read the kind of does not end the run", async () => {
+    assert.match((await runMode("maybe_looked", { loseReplyOfBodySend: true })).text, /"value":9/);
   });
 
   test("a failed outcome that the body read the kind of does not end the run", async () => {

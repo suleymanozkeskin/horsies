@@ -3,7 +3,8 @@
 //
 // An outcome made for a call inside a body (an attempt, a durable context, a transaction of a database step) is
 // registered in the `OutcomeLedger` of that body. Reading `kind` is "looking at" the outcome. When the body ends, the
-// ledger lists the failed outcomes that nobody looked at; the run ends failed with `UNHANDLED_FAILED_OUTCOME`.
+// ledger lists the failed outcomes that nobody looked at; the run ends failed with `UNHANDLED_FAILED_OUTCOME`, or with
+// `UNHANDLED_MAYBE_OUTCOME` when one of them is a Maybe outcome.
 // An outcome made outside a body (an HTTP handler) has no ledger; the ESLint rule `horsies/no-dropped-result` is the
 // check for that code.
 
@@ -43,6 +44,11 @@ export const FAILED_OUTCOME_KINDS: ReadonlySet<string> = new Set([
   "NOT_COMMITTED",
   "MAYBE_COMMITTED",
 ]);
+
+/** The kinds of `FAILED_OUTCOME_KINDS` that are Maybe outcomes: the write may have happened (fact `maybe` of the
+ * model). The model names each of them `MAYBE_...`, and no certain failure has that prefix. A Maybe that a body
+ * never looked at ends the body with `UNHANDLED_MAYBE_OUTCOME`, never with `UNHANDLED_FAILED_OUTCOME`. */
+export const MAYBE_OUTCOME_KINDS: ReadonlySet<string> = new Set([...FAILED_OUTCOME_KINDS].filter((kind) => kind.startsWith("MAYBE_")));
 
 /** An outcome that a body made and has not looked at yet. */
 export interface UnlookedOutcome {
@@ -154,14 +160,14 @@ export function makeDeclaredError(
 
 /** `Ok`: the call worked. */
 export function makeOk<T>(value: T): Ok<T> {
-  // SAFETY: `ok` is true and `kind` is "OK" by construction; the mark is a type-only optional key.
-  return makeOutcome("OK", { ok: true as const, value }, undefined, "ok") as Ok<T>;
+  // SAFETY: `kind` is "OK" by construction; the mark is a type-only optional key.
+  return makeOutcome("OK", { value }, undefined, "ok") as Ok<T>;
 }
 
 /** `Err`: the call failed with `error`. Registered in `ledger` when the call ran in a body. */
 export function makeErr<E>(error: E, ledger: LedgerSlot, subject: string): Err<E> {
-  // SAFETY: `ok` is false and `kind` is "ERR" by construction.
-  return makeOutcome("ERR", { ok: false as const, error }, ledger, subject) as Err<E>;
+  // SAFETY: `kind` is "ERR" by construction.
+  return makeOutcome("ERR", { error }, ledger, subject) as Err<E>;
 }
 
 /** The reason of a failed engine call: the engine refusal without its `ok` flag. */

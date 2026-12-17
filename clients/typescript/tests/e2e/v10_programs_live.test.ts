@@ -77,8 +77,8 @@ if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(raw
 const app = program.buildApp();
 const stopped = await app.serve();
 await app.close();
-process.stdout.write("STOPPED:" + JSON.stringify({ ok: stopped.ok }) + "\\n");
-process.exit(stopped.ok ? 0 : 3);
+process.stdout.write("STOPPED:" + JSON.stringify({ ok: stopped.kind === "OK" }) + "\\n");
+process.exit(stopped.kind === "OK" ? 0 : 3);
 `,
     "utf8",
   );
@@ -156,9 +156,9 @@ async function withLiveProgram(
     const mainMod = await loadModule<{ readonly DEFINITIONS: never }>(pathToFileURL(mainPath).href);
     const created = Horsies.create(definitionsOf(mainMod), { database: { url: dbUrl } });
 
-    assert.equal(created.ok, true, `Horsies.create failed: ${JSON.stringify(created)}`);
+    assert.equal(created.kind, "OK", `Horsies.create failed: ${JSON.stringify(created)}`);
 
-    if (!created.ok) {
+    if (created.kind !== "OK") {
       return;
     }
 
@@ -388,7 +388,7 @@ export function buildApp() {
     database: { url: process.env.DATABASE_URL ?? "" },
     worker: { name: "attempt-app-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) } },
   });
-  if (!created.ok) {
+  if (created.kind !== "OK") {
     throw new Error(JSON.stringify(created.error));
   }
   return created.value;
@@ -412,9 +412,9 @@ export function buildApp() {
 
         const innerId = TaskRunId.parse(waited.value.innerRun);
 
-        assert.equal(innerId.ok, true);
+        assert.equal(innerId.kind, "OK");
 
-        if (!innerId.ok) {
+        if (innerId.kind !== "OK") {
           return;
         }
 
@@ -463,7 +463,7 @@ export function buildApp() {
     database: { url: process.env.DATABASE_URL ?? "" },
     worker: { name: "repair-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) }, workflows: { wakeUpCrashLimit: 3 } },
   });
-  if (!created.ok) {
+  if (created.kind !== "OK") {
     throw new Error(JSON.stringify(created.error));
   }
   return created.value;

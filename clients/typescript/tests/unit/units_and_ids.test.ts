@@ -173,20 +173,20 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.ok(formattedTaskRunId.startsWith("tr_"));
     const parsed = TaskRunId.parse(formattedTaskRunId);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.kind, "TASK_RUN_ID");
     assert.equal(parsed.value.toText(), formattedTaskRunId);
 
     const malformed = TaskRunId.parse("tr_not_valid!!!");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.kind, "INVALID_CALL");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = TaskRunId.parse(formattedWorkflowRunId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.kind, "INVALID_CALL");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
@@ -196,18 +196,18 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.ok(formattedWorkflowRunId.startsWith("wr_"));
     const parsed = WorkflowRunId.parse(formattedWorkflowRunId);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.kind, "WORKFLOW_RUN_ID");
     assert.equal(parsed.value.toText(), formattedWorkflowRunId);
 
     const malformed = WorkflowRunId.parse("not-a-workflow-id");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = WorkflowRunId.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
@@ -217,22 +217,22 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     const p1 = QuarantineId.parse(formattedQuarantineId);
 
-    assert.equal(p1.ok, true);
+    assert.equal(p1.kind, "OK");
     assert.equal(p1.value.toText(), formattedQuarantineId);
 
     const p2 = QuarantineId.parse(formattedQuarantineIdNoRun);
 
-    assert.equal(p2.ok, true);
+    assert.equal(p2.kind, "OK");
     assert.equal(p2.value.toText(), formattedQuarantineIdNoRun);
 
     const malformed = QuarantineId.parse("qr_bad");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = QuarantineId.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
@@ -240,17 +240,17 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.ok(formattedWorkerId.startsWith("wk_"));
     const parsed = WorkerId.parse(formattedWorkerId);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.toText(), formattedWorkerId);
 
     const malformed = WorkerId.parse("wk_!!!");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = WorkerId.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
@@ -260,81 +260,81 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     const p1 = FeedPosition.parse(formattedFeedPosEvent);
 
-    assert.equal(p1.ok, true);
+    assert.equal(p1.kind, "OK");
     assert.equal(p1.value.toText(), formattedFeedPosEvent);
 
     const p2 = FeedPosition.parse(formattedFeedPosEnd);
 
-    assert.equal(p2.ok, true);
+    assert.equal(p2.kind, "OK");
     assert.equal(p2.value.toText(), formattedFeedPosEnd);
 
     const malformed = FeedPosition.parse("fp_corrupt");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = FeedPosition.parse(formattedWorkerId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips ChangeToken and rejects malformed or wrong-kind text", () => {
     const parsed = ChangeToken.parse(sampleChangeToken);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.toText(), sampleChangeToken);
 
     const malformed = ChangeToken.parse("ct_broken");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = ChangeToken.parse(samplePageCursor);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips PageCursor and rejects malformed or wrong-kind text", () => {
     const parsed = PageCursor.parse(samplePageCursor);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.toText(), samplePageCursor);
 
     const malformed = PageCursor.parse("pc_broken");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = PageCursor.parse(sampleChangeToken);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips DeferredCall and rejects malformed or wrong-kind text", () => {
     const parsed = DeferredCall.parse(sampleDeferredCall);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.throws(() => parsed.value.kind, /names no verb/);
     assert.equal(parsed.value.toText(), sampleDeferredCall);
 
     const malformed = DeferredCall.parse("dc_broken");
 
-    assert.equal(malformed.ok, false);
+    assert.equal(malformed.kind, "ERR");
     assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = DeferredCall.parse(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("round-trips parseLostCall and typed parseLostSend / parseLostStart subtag checks", () => {
     const parsed = parseLostCall(sampleOutcomeUnknownTaskSend);
 
-    assert.equal(parsed.ok, true);
+    assert.equal(parsed.kind, "OK");
     assert.equal(parsed.value.kind, "MAYBE_SENT");
     assert.equal(parsed.value.reason.retry, "ONLY_AS_REPEAT");
     assert.equal(parsed.value.toText(), sampleOutcomeUnknownTaskSend);
@@ -343,12 +343,12 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
       encodeOpaqueTextForm("ou_", 2, 9, Uint8Array.from([99])),
     );
 
-    assert.equal(badSubtag.ok, false);
+    assert.equal(badSubtag.kind, "ERR");
     assert.equal(badSubtag.error.code, "TEXT_FORM_MALFORMED");
 
     const wrongKind = parseLostCall(formattedTaskRunId);
 
-    assert.equal(wrongKind.ok, false);
+    assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
 
     const queue = Queue("default", { priority: 1 });
@@ -373,22 +373,22 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     const lostSendOk = taskDef.parseLostSend(sampleOutcomeUnknownTaskSend);
 
-    assert.equal(lostSendOk.ok, true);
+    assert.equal(lostSendOk.kind, "OK");
     assert.equal(lostSendOk.value.toText(), sampleOutcomeUnknownTaskSend);
 
     const lostSendWrongSubtag = taskDef.parseLostSend(sampleOutcomeUnknownWorkflowStart);
 
-    assert.equal(lostSendWrongSubtag.ok, false);
+    assert.equal(lostSendWrongSubtag.kind, "ERR");
     assert.equal(lostSendWrongSubtag.error.code, "TEXT_OF_ANOTHER_KIND");
 
     const lostStartOk = wfDef.parseLostStart(sampleOutcomeUnknownWorkflowStart);
 
-    assert.equal(lostStartOk.ok, true);
+    assert.equal(lostStartOk.kind, "OK");
     assert.equal(lostStartOk.value.toText(), sampleOutcomeUnknownWorkflowStart);
 
     const lostStartWrongSubtag = wfDef.parseLostStart(sampleOutcomeUnknownTaskSend);
 
-    assert.equal(lostStartWrongSubtag.ok, false);
+    assert.equal(lostStartWrongSubtag.kind, "ERR");
     assert.equal(lostStartWrongSubtag.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
@@ -396,8 +396,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     const taskId = TaskRunId.parse(formattedTaskRunId);
     const wfId = WorkflowRunId.parse(formattedWorkflowRunId);
 
-    assert.equal(taskId.ok, true);
-    assert.equal(wfId.ok, true);
+    assert.equal(taskId.kind, "OK");
+    assert.equal(wfId.kind, "OK");
 
     const untypedTaskRef = TaskRunRef.ofId(taskId.value);
 

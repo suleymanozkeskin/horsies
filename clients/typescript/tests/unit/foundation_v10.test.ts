@@ -65,9 +65,9 @@ describe("outcomes and the looked-at ledger", () => {
 
   it("ok and err carry kind OK and ERR", () => {
     assert.equal(ok(1).kind, "OK");
-    assert.equal(ok(1).ok, true);
+    assert.equal(ok(1).kind, "OK");
     assert.equal(err("e").kind, "ERR");
-    assert.equal(err("e").ok, false);
+    assert.equal(err("e").kind, "ERR");
   });
 
   it("an outcome field named kind is refused", () => {
@@ -200,19 +200,17 @@ describe("ids and refs", () => {
   it("a text that is no task run id gives Err with INVALID_CALL", () => {
     const parsed = TaskRunId.parse("not-an-id");
 
-    assert.equal(parsed.ok, false);
+    assert.equal(parsed.kind, "ERR");
     assert.equal(parsed.kind, "ERR");
 
-    if (!parsed.ok) {
-      assert.equal(parsed.error.kind, "INVALID_CALL");
-    }
+    assert.equal(parsed.error.kind, "INVALID_CALL");
   });
 
   it("a ref from an id names its workflow form", () => {
     const uuid = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
     const parsedId = TaskRunId.parse(`tr_${uuid}`);
 
-    assert.match(String(parsedId.ok), /true|false/);
+    assert.match(String(parsedId.kind === "OK"), /true|false/);
     assert.equal(typeof DurableRunRef.ofId, "function");
     assert.equal(typeof GraphRunRef.ofId, "function");
     assert.match("tr_", RUN_TEXT_PATTERN);
@@ -221,7 +219,7 @@ describe("ids and refs", () => {
   it("a stored lost write that is no text form gives Err", () => {
     const parsed = parseLostCallTextForm("garbage");
 
-    assert.equal(parsed.ok, false);
+    assert.equal(parsed.kind, "ERR");
   });
 });
 

@@ -4,9 +4,9 @@
 // horsies public API, TypeScript client (async only).
 //
 // Every fallible call returns a flat discriminated union keyed by `kind`:
-// - `{ ok: true, kind: "OK", value }` holds a success value. Nothing else has `ok: true`. Every outcome has a `kind`,
-//   so one exhaustive `switch (result.kind)` handles a result in one level.
-// - Every other outcome is a flat object with `ok: false` and a `kind`: a declared error (its code is its kind), a run
+// - `{ kind: "OK", value }` holds a success value. Every outcome has a `kind`, so one exhaustive
+//   `switch (result.kind)` handles a result in one level.
+// - Every other outcome is a flat object with a `kind`: a declared error (its code is its kind), a run
 //   end of horsies (`"SYSTEM_FAILURE"`, `"CANCELLED"`, ...), an answer that is not a success (for example
 //   `"NOT_PUBLISHED_YET"`), or a refusal.
 // - A refusal has a static `retry` literal. Three infrastructure kinds hold database, deployment, and boundary-check
@@ -37,7 +37,7 @@ import type {
   Attempt,
   BatchItemRefused,
   BatchItemRunLimitFull,
-  BuiltInCode,
+  RetryableBuiltInCode,
   CallName,
   CallerTransaction,
   CallerTransactionFailed,
@@ -346,7 +346,7 @@ type AnyWorkflowRunRef = WorkflowRunRef<unknown, unknown, unknown>;
 
 /** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
  * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
-export type PROCESS_LOSS_CODESValueType = readonly BuiltInCode[];
+export type PROCESS_LOSS_CODESValueType = readonly RetryableBuiltInCode[];
 
 type Declared<E> = E extends unknown ? E & { readonly ok: false } : never;
 
@@ -529,11 +529,11 @@ interface FixedRetry<On> {
 
 /** Each factory has two overloads: `on` with built-in codes only, and `on` with declared errors too. */
 export interface RetryNamespace {
-  exponential(options: ExponentialRetry<readonly BuiltInCode[]>): Retry<never>;
-  exponential<X extends AnyErrorDefinition>(options: ExponentialRetry<readonly (X | BuiltInCode)[]>): Retry<X>;
+  exponential(options: ExponentialRetry<readonly RetryableBuiltInCode[]>): Retry<never>;
+  exponential<X extends AnyErrorDefinition>(options: ExponentialRetry<readonly (X | RetryableBuiltInCode)[]>): Retry<X>;
   /** Fixed delay between retry attempts (`maxAttempts` 2 to 32,767; optional symmetric `jitterPct`, default 0). */
-  fixed(options: FixedRetry<readonly BuiltInCode[]>): Retry<never>;
-  fixed<X extends AnyErrorDefinition>(options: FixedRetry<readonly (X | BuiltInCode)[]>): Retry<X>;
+  fixed(options: FixedRetry<readonly RetryableBuiltInCode[]>): Retry<never>;
+  fixed<X extends AnyErrorDefinition>(options: FixedRetry<readonly (X | RetryableBuiltInCode)[]>): Retry<X>;
   /** No retry: the first failed attempt ends the task run. */
   none(): Retry<never>;
 }
