@@ -779,17 +779,59 @@ impl<R> Clone for DefinitionRef<R> {
 
 impl<R> Copy for DefinitionRef<R> {}
 
-/// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads, the step
-/// targets it names and the builder call sites. Only the attribute writes it.
+/// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
+/// targets it names. Only the attribute writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyFacts {
-    _written_by_the_attribute: (),
+    patches: &'static [Patch],
+    step_targets: &'static [&'static str],
 }
 
 impl BodyFacts {
+    /// The facts of a body that names no patch and no step target.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute() -> BodyFacts {
-        BodyFacts { _written_by_the_attribute: () }
+        BodyFacts { patches: &[], step_targets: &[] }
+    }
+
+    /// The facts that the attribute found: each patch that `patch_applies` names as a constant or `Patch::new("..")`,
+    /// and the `NAME` of each step or child that a step method names as `X::call(..)`.
+    #[doc(hidden)]
+    pub const fn written_by_workflow_attribute_with(
+        patches: &'static [Patch],
+        step_targets: &'static [&'static str],
+    ) -> BodyFacts {
+        BodyFacts { patches, step_targets }
+    }
+
+    /// Fails the build when two workflow names differ (`NEW_SEGMENT_OF_ANOTHER_WORKFLOW`): `new_segment::<D>` names a
+    /// durable function of the workflow that holds the body.
+    #[doc(hidden)]
+    pub const fn assert_same_workflow(segment_workflow: &str, own_workflow: &str) {
+        let (left, right) = (segment_workflow.as_bytes(), own_workflow.as_bytes());
+        let mut at = 0;
+        let same_length = left.len() == right.len();
+        let mut same = same_length;
+        while same && at < left.len() {
+            same = left[at] == right[at];
+            at += 1;
+        }
+        assert!(
+            same,
+            "NEW_SEGMENT_OF_ANOTHER_WORKFLOW: new_segment names a durable function of another workflow name"
+        );
+    }
+
+    /// The patches that the body reads, for the check `PATCH_NOT_DECLARED`.
+    #[allow(dead_code, reason = "the check of the patches of a definition reads it (client check package)")]
+    pub(crate) fn patches(&self) -> &'static [Patch] {
+        self.patches
+    }
+
+    /// The names of the steps and children that the body starts, for the check of its targets.
+    #[allow(dead_code, reason = "the check of the step targets of a body reads it (client check package)")]
+    pub(crate) fn step_targets(&self) -> &'static [&'static str] {
+        self.step_targets
     }
 }
 

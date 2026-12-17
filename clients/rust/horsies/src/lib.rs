@@ -197,6 +197,10 @@ mod run_ops;
 mod runs;
 mod testing;
 mod wire;
+#[cfg(test)]
+extern crate self as horsies;
+#[cfg(test)]
+mod workflow_attribute_tests;
 
 pub(crate) mod sealed {
     pub trait Sealed {}

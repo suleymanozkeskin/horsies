@@ -1872,3 +1872,22 @@ impl Client {
     }
 }
 
+
+impl Client {
+    /// The client of a test runtime: its calls run on the runtime's core, and repair a lost reply within
+    /// `give_up_after`.
+    pub(crate) fn over_test_runtime(
+        link: Link,
+        registry: Arc<Registry>,
+        specs: Arc<CallSpecs>,
+        give_up_after: Duration,
+    ) -> Client {
+        Client::over(Arc::new(ClientShared {
+            link,
+            registry,
+            specs,
+            host: Arc::new(HostState::new(None)),
+            give_up_after: Some(give_up_after),
+        }))
+    }
+}

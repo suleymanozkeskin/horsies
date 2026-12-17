@@ -475,14 +475,48 @@ impl Attempt {
         Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
 
-    /// The attempt of a stand-in body of the test runtime: the handle, and the facts of the attempt in this scope.
+    /// The attempt of a stand-in body of the test runtime: the facts are the ones of the run that the test runtime
+    /// gave in `view`; an inline step keeps the facts of its fence.
     pub(crate) fn of_stand_in(
         handle: horsies_core::client::AttemptHandle,
+        view: &horsies_core::testing::AttemptView,
         specs: std::sync::Arc<crate::registry::CallSpecs>,
     ) -> Attempt {
-        let facts = match horsies_core::host::run_task_attempt() {
-            Ok(attempt) => Attempt::facts_of_task_attempt(&attempt),
-            Err(missing) => crate::link::defect("Attempt".to_owned(), format!("a stand-in body has no attempt in this scope: {missing}")),
+        use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
+        let facts = match handle.fence() {
+            horsies_core::client::HeldFence::Here(horsies_core::operations::CallOrigin::InlineStep(inline)) => {
+                Attempt::facts_of_inline_step(&inline)
+            }
+            _ => {
+                let Ok(number) = u32::try_from(view.attempt) else {
+                    crate::link::defect(
+                        "Attempt".to_owned(),
+                        format!("the test runtime gave the attempt number {}", view.attempt),
+                    )
+                };
+                let core_run = horsies_core::refusal::TaskRunId::new(view.task_run_id);
+                let retention_class = match RetentionClassId::new(1) {
+                    Ok(retention_class) => retention_class,
+                    Err(refused) => crate::link::defect("Attempt".to_owned(), format!("the retention class 1 is refused: {refused}")),
+                };
+                let origin = match view.workflow_run_id {
+                    Some(workflow_run) => Origin::SentByRun {
+                        run: RunId::Workflow(WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(workflow_run))),
+                        step: None,
+                    },
+                    None => Origin::SentByCaller,
+                };
+                AttemptFacts {
+                    run: TaskRunId::of_core(core_run),
+                    number,
+                    fencing_token: u64::from(number),
+                    operation_key: view.task_run_id.to_string(),
+                    worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+                    origin,
+                    root_origin: Origin::SentByCaller,
+                    attempt_run: Some(AttemptRun { run: core_run, retention_class }),
+                }
+            }
         };
         Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
@@ -1902,5 +1936,54 @@ mod end_kind_tests {
             end: StepEnd::Ended(Err(StepError::Failed(Declined))),
         };
         assert_eq!(input.end_kind(), StepEndKind::Failed);
+    }
+}
+
+#[cfg(test)]
+mod first_of_tests {
+    use super::ops::WaitFirstMembersOps;
+    use super::*;
+
+    fn received(payload: &str) -> ReceivedSignal {
+        ReceivedSignal {
+            signal_seq: 1,
+            payload: payload.as_bytes().to_vec(),
+            match_key: None,
+            sent_at: "2026-12-17T10:00:00Z".parse().expect("an instant"),
+            dedup_digest: uuid::Uuid::nil(),
+        }
+    }
+
+    fn members() -> (WaitMember<SignalReceived<u32, ()>>, WaitMember<SignalReceived<String, ()>>) {
+        (WaitMember::of_signal("count", None), WaitMember::of_signal("text", None))
+    }
+
+    fn decode(answer: WaitFirstAnswer) -> FirstOf2<SignalReceived<u32, ()>, SignalReceived<String, ()>> {
+        members().decode_wait_first(answer, crate::bodies::core_codec_of(None).as_ref())
+    }
+
+    #[test]
+    fn the_member_that_came_first_is_named_by_its_position_not_by_its_payload_type() {
+        match decode(WaitFirstAnswer::SignalReceived { member: 0, signal: received("7") }) {
+            FirstOf2::First(signal) => assert_eq!(signal.payload, 7),
+            other => panic!("another member: {other:?}"),
+        }
+        match decode(WaitFirstAnswer::SignalReceived { member: 1, signal: received("\"a\"") }) {
+            FirstOf2::Second(signal) => assert_eq!(signal.payload, "a"),
+            other => panic!("another member: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_time_bound_that_came_first_is_its_own_variant() {
+        let reached_at = "2026-12-17T10:00:00Z".parse().expect("an instant");
+        assert!(matches!(decode(WaitFirstAnswer::TimeReached { reached_at }), FirstOf2::TimeReached(_)));
+    }
+
+    #[test]
+    fn a_member_outside_the_wait_is_a_defect_that_names_the_wait() {
+        let caught = std::panic::catch_unwind(|| decode(WaitFirstAnswer::SignalReceived { member: 5, signal: received("1") }));
+        let defect = caught.expect_err("a defect").downcast::<crate::HorsiesDefect>().expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "wait_first");
     }
 }

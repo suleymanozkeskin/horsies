@@ -14,7 +14,9 @@
 //!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
 
-use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
+mod workflow;
+
+use proc_macro::{Delimiter, TokenStream, TokenTree};
 
 /// The most bytes of an error code.
 const CODE_BYTES_MAXIMUM: usize = 64;
@@ -247,56 +249,10 @@ fn render(parsed: &ParsedEnum) -> TokenStream {
     .expect("generated code parses")
 }
 
-/// The traits whose impl takes `#[horsies::workflow]`.
-const WORKFLOW_TRAITS: [&str; 3] = ["DurableFunction", "BlockingDurableFunction", "Graph"];
-
-/// `#[horsies::workflow]`: required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`.
+/// `#[horsies::workflow]`: required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It
+/// writes `BODY_FACTS` and gives one `compile_error!` per finding of the body scan, at the span of the call.
 #[proc_macro_attribute]
 pub fn workflow(arguments: TokenStream, item: TokenStream) -> TokenStream {
-    if !arguments.is_empty() {
-        return compile_error("#[horsies::workflow] takes no arguments");
-    }
-    let tokens: Vec<TokenTree> = item.into_iter().collect();
-    let Some((TokenTree::Group(body), head)) = tokens.split_last() else {
-        return compile_error("#[horsies::workflow] goes on an impl block");
-    };
-    if body.delimiter() != Delimiter::Brace {
-        return compile_error("#[horsies::workflow] goes on an impl block");
-    }
-    if !names_workflow_trait(head) {
-        return compile_error(
-            "#[horsies::workflow] goes on `impl DurableFunction`, `impl BlockingDurableFunction` or `impl Graph`",
-        );
-    }
-    let mut inner = body.stream();
-    inner.extend(
-        "#[doc(hidden)] const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute();"
-            .parse::<TokenStream>()
-            .expect("the body facts item parses"),
-    );
-    let mut output: TokenStream = head.iter().cloned().collect();
-    output.extend([TokenTree::Group(Group::new(Delimiter::Brace, inner))]);
-    output
+    workflow::expand(&arguments.into(), item.into()).into()
 }
 
-/// True when the impl head (`impl .. Trait for Type`) names one of [`WORKFLOW_TRAITS`] before `for`.
-fn names_workflow_trait(head: &[TokenTree]) -> bool {
-    let mut seen_impl = false;
-    for token in head {
-        match token {
-            TokenTree::Ident(ident) if ident.to_string() == "impl" => seen_impl = true,
-            TokenTree::Ident(ident) if ident.to_string() == "for" => return false,
-            TokenTree::Ident(ident) if seen_impl && WORKFLOW_TRAITS.contains(&ident.to_string().as_str()) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn compile_error(message: &str) -> TokenStream {
-    format!("::core::compile_error!({message:?});")
-        .parse()
-        .expect("a compile_error! call parses")
-}
