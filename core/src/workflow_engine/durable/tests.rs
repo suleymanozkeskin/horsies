@@ -1136,6 +1136,13 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
                 let h = ctx
                     .start_task(DurableTaskRequest::new("work.echo", b"\"s1\"".to_vec()))
                     .await?;
+                // The replay of the refused call gives the recorded refusal,
+                // though the step has ended.
+                let err = ctx.new_segment(b"{\"round\":2}".to_vec(), None).unwrap_err();
+                assert!(matches!(
+                    err,
+                    DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps { open_steps }) if open_steps >= 1
+                ));
                 let out = ctx.await_step(h)?;
                 assert_eq!(out, DurableStepOutcome::Succeeded(b"\"s1-done\"".to_vec()));
                 ctx.new_segment(b"{\"round\":2}".to_vec(), None)
@@ -1144,7 +1151,10 @@ async fn durable_segments_open_step_refusal_o_segment_replay_and_segment_full() 
     )
     .await
     .unwrap();
-    assert_eq!(r2.loaded_segment_steps, 1);
+    assert_eq!(
+        r2.loaded_segment_steps, 2,
+        "the step and the record of the refused call"
+    );
     assert!(matches!(
         r2.outcome,
         DurableTurnOutcome::NewSegment {
