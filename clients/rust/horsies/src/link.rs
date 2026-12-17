@@ -111,15 +111,19 @@ fn defect_of(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any + 
     }
 }
 
+/// A future whose type is erased: a boxed `Send` future. Its own type names no inner type, so the compiler proves
+/// `Send` for a task body that awaits it in one step, however deep the calls of the body are.
+pub(crate) type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// A future that turns the core defect panic of its inner future into the defect panic.
-struct CoreDefectsAsDefects<F> {
-    inner: Pin<Box<F>>,
+pub(crate) struct CoreDefectsAsDefects<'a, T> {
+    inner: ErasedFuture<'a, T>,
 }
 
-impl<F: Future> Future for CoreDefectsAsDefects<F> {
-    type Output = F::Output;
+impl<T> Future for CoreDefectsAsDefects<'_, T> {
+    type Output = T;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         match catch_unwind(AssertUnwindSafe(|| self.inner.as_mut().poll(cx))) {
             Ok(poll) => poll,
             Err(payload) => std::panic::resume_unwind(defect_of(payload)),
@@ -127,8 +131,12 @@ impl<F: Future> Future for CoreDefectsAsDefects<F> {
     }
 }
 
-/// Runs `future` so that a core defect panic leaves it as a defect panic.
-pub(crate) fn with_defects<F: Future>(future: F) -> impl Future<Output = F::Output> {
+/// Runs `future` so that a core defect panic leaves it as a defect panic. The type of `future` is erased here: this
+/// is the one place where the call future of the crate becomes a boxed `Send` future.
+pub(crate) fn with_defects<'a, F>(future: F) -> CoreDefectsAsDefects<'a, F::Output>
+where
+    F: Future + Send + 'a,
+{
     CoreDefectsAsDefects {
         inner: Box::pin(future),
     }
@@ -233,7 +241,10 @@ impl Link {
         &self,
         request: O::Request,
         caller: &mut T,
-    ) -> Result<O::Answer, CoreRefusal> {
+    ) -> Result<O::Answer, CoreRefusal>
+    where
+        O::Answer: Sync,
+    {
         with_defects(async {
             self.core()
                 .run_caller_request::<O, T>(request, caller, self.form)

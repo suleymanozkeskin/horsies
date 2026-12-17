@@ -58,7 +58,7 @@ impl<C: CallerConnection> Route<'_, C> {
     where
         O: horsies_core::operations::wire::operation::WireCallerOperation + 'static,
         O::Request: 'static,
-        O::Answer: Send + 'static,
+        O::Answer: Send + Sync + 'static,
     {
         match self {
             Route::Client { shared, connection } => {
