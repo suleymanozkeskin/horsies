@@ -169,7 +169,9 @@ macro_rules! reason_set {
 
 mod blocking_forms;
 mod bodies;
+mod checks;
 mod client;
+mod compile;
 mod code_sets;
 mod config_data;
 mod context;

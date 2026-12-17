@@ -816,7 +816,7 @@ pub trait Task: Sized + Send + Sync + 'static {
         InlineStepCall::new(Self::NAME, input)
     }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
-        TaskRunRef::of_parts(id, Self::NAME.to_owned())
+        TaskRunRef::of_parts(id, Self::NAME.to_owned()).with_codec(crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_task(Self::NAME)
@@ -842,7 +842,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         InlineStepCall::new(Self::NAME, input)
     }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
-        TaskRunRef::of_parts(id, Self::NAME.to_owned())
+        TaskRunRef::of_parts(id, Self::NAME.to_owned()).with_codec(crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_task(Self::NAME)
@@ -1120,7 +1120,7 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
         DurableFunctionCall::new(Self::NAME, Self::VERSION, input)
     }
     fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
-        DurableRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION)
+        DurableRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION).with_codec(crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_durable(Self::NAME, Self::VERSION)
@@ -1149,7 +1149,7 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
         DurableFunctionCall::new(Self::NAME, Self::VERSION, input)
     }
     fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
-        DurableRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION)
+        DurableRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION).with_codec(crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_durable(Self::NAME, Self::VERSION)
@@ -1406,7 +1406,7 @@ pub trait Graph: Sized + Send + Sync + 'static {
         GraphCall::new(Self::NAME, Self::VERSION, input)
     }
     fn ref_of(id: WorkflowRunId) -> GraphRunRef<Self::Input, Self::Output> {
-        GraphRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION)
+        GraphRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION).with_codec(crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<GraphRunRef<Self::Input, Self::Output>> {
         DefinitionRef::of_graph(Self::NAME, Self::VERSION)
@@ -2227,36 +2227,39 @@ impl<P, R, K> SignalCall<P, R, K> {
     }
 }
 
-impl<In, T, E> DefinitionRef<TaskRunRef<In, T, E>> {
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
     pub(crate) fn of_task(name: &'static str) -> DefinitionRef<TaskRunRef<In, T, E>> {
-        fn make<In, T, E>(id: uuid::Uuid, name: &'static str, _version: u16) -> TaskRunRef<In, T, E> {
+        fn make<In: Value, T: Value, E: HorsiesError>(id: uuid::Uuid, name: &'static str, _version: u16) -> TaskRunRef<In, T, E> {
             TaskRunRef::of_parts(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)), name.to_owned())
+                .with_codec(crate::runs::RefCodec::typed())
         }
         DefinitionRef { name, version: None, make_ref: make::<In, T, E>, runs: PhantomData }
     }
 }
 
-impl<In, T, E> DefinitionRef<DurableRunRef<In, T, E>> {
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>> {
     pub(crate) fn of_durable(name: &'static str, version: u16) -> DefinitionRef<DurableRunRef<In, T, E>> {
-        fn make<In, T, E>(id: uuid::Uuid, name: &'static str, version: u16) -> DurableRunRef<In, T, E> {
+        fn make<In: Value, T: Value, E: HorsiesError>(id: uuid::Uuid, name: &'static str, version: u16) -> DurableRunRef<In, T, E> {
             DurableRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
                 version,
             )
+            .with_codec(crate::runs::RefCodec::typed())
         }
         DefinitionRef { name, version: Some(version), make_ref: make::<In, T, E>, runs: PhantomData }
     }
 }
 
-impl<In, T> DefinitionRef<GraphRunRef<In, T>> {
+impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
     pub(crate) fn of_graph(name: &'static str, version: u16) -> DefinitionRef<GraphRunRef<In, T>> {
-        fn make<In, T>(id: uuid::Uuid, name: &'static str, version: u16) -> GraphRunRef<In, T> {
+        fn make<In: Value, T: Value>(id: uuid::Uuid, name: &'static str, version: u16) -> GraphRunRef<In, T> {
             GraphRunRef::of_parts(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
                 version,
             )
+            .with_codec(crate::runs::RefCodec::typed())
         }
         DefinitionRef { name, version: Some(version), make_ref: make::<In, T>, runs: PhantomData }
     }

@@ -282,6 +282,7 @@ pub trait WorkflowRef: RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCo
 pub struct TaskRunRef<In, T, E> {
     id: TaskRunId,
     task_name: String,
+    codec: RefCodec<In, T, E>,
     types: PhantomData<fn() -> (In, T, E)>,
 }
 
@@ -290,6 +291,7 @@ pub struct DurableRunRef<In, T, E> {
     id: WorkflowRunId,
     workflow_name: String,
     workflow_version: u16,
+    codec: RefCodec<In, T, E>,
     types: PhantomData<fn() -> (In, T, E)>,
 }
 
@@ -298,6 +300,7 @@ pub struct GraphRunRef<In, T> {
     id: WorkflowRunId,
     workflow_name: String,
     workflow_version: u16,
+    codec: RefCodec<In, T, NoError>,
     types: PhantomData<fn() -> (In, T)>,
 }
 
@@ -308,28 +311,203 @@ macro_rules! ref_common {
                 &self.id
             }
         }
-        impl<$($param),*> Clone for $name<$($param),*> {
-            fn clone(&self) -> Self {
-                unimplemented!("API v10 design crate")
-            }
-        }
         impl<$($param),*> fmt::Debug for $name<$($param),*> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "{}({})", stringify!($name), self.id)
             }
         }
         impl<$($param),*> Sealed for $name<$($param),*> {}
-        impl<$($param),*> serde::Serialize for $name<$($param),*> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
-        impl<'de, $($param),*> serde::Deserialize<'de> for $name<$($param),*> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        unimplemented!("wire form of this type is not built")
-    }
-}
     };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The readers of a ref
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// How a ref reads the stored values of its run: the readers that were known where the ref was made (a typed `send`,
+/// `start` or `ref_of`), so that a call on a ref needs no bound on `In`, `T` and `E`.
+pub(crate) struct RefCodec<In, T, E> {
+    pub(crate) input: fn(&[u8]) -> Result<In, String>,
+    pub(crate) value: fn(&[u8]) -> Result<T, String>,
+    pub(crate) error: fn(&str) -> Result<E, String>,
+}
+
+impl<In, T, E> Clone for RefCodec<In, T, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<In, T, E> Copy for RefCodec<In, T, E> {}
+
+impl<In, T, E> fmt::Debug for RefCodec<In, T, E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RefCodec")
+    }
+}
+
+fn read_json<V: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
+    serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
+}
+
+fn read_json_str<V: serde::de::DeserializeOwned>(text: &str) -> Result<V, String> {
+    serde_json::from_str(text).map_err(|cause| cause.to_string())
+}
+
+fn unbound_bytes<V>(_: &[u8]) -> Result<V, String> {
+    Err("this ref was built from its wire form and has no readers for its types; make the ref with `ref_of` or `of_id`".to_owned())
+}
+
+fn unbound_text<V>(_: &str) -> Result<V, String> {
+    Err("this ref was built from its wire form and has no readers for its types; make the ref with `ref_of` or `of_id`".to_owned())
+}
+
+impl<In, T, E> RefCodec<In, T, E> {
+    /// A ref that was built with no knowledge of its types (its wire form): a read through it is a defect.
+    pub(crate) fn unbound() -> RefCodec<In, T, E> {
+        RefCodec { input: unbound_bytes::<In>, value: unbound_bytes::<T>, error: unbound_text::<E> }
+    }
+}
+
+impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: crate::definitions::HorsiesError>
+    RefCodec<In, T, E>
+{
+    /// The readers of the typed run.
+    pub(crate) fn typed() -> RefCodec<In, T, E> {
+        RefCodec { input: read_json::<In>, value: read_json::<T>, error: read_json_str::<E> }
+    }
+}
+
+impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static> RefCodec<In, T, E> {
+    /// Readers for a run ref rebuilt from an end hook input, where `E` is read through the error codec table.
+    pub(crate) fn for_hook() -> RefCodec<In, T, E> {
+        RefCodec { input: read_json::<In>, value: read_json::<T>, error: crate::error_codec::decode_any_error_str::<E> }
+    }
+}
+
+fn keep_encoded_value(bytes: &[u8]) -> Result<EncodedValue, String> {
+    Ok(EncodedValue { text: String::from_utf8_lossy(bytes).into_owned(), size_bytes: bytes.len() as u64 })
+}
+
+fn keep_encoded_error(text: &str) -> Result<EncodedError, String> {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(_) => Ok(EncodedError {
+            code: String::new(),
+            data: EncodedValue { text: text.to_owned(), size_bytes: text.len() as u64 },
+        }),
+        Err(cause) => Err(cause.to_string()),
+    }
+}
+
+fn graph_has_no_error(_: &str) -> Result<NoError, String> {
+    Err("a graph run declares no error".to_owned())
+}
+
+impl RefCodec<EncodedValue, EncodedValue, EncodedError> {
+    /// The readers of a ref that leaves its values encoded.
+    pub(crate) fn encoded() -> RefCodec<EncodedValue, EncodedValue, EncodedError> {
+        RefCodec { input: keep_encoded_value, value: keep_encoded_value, error: keep_encoded_error }
+    }
+}
+
+impl RefCodec<EncodedValue, EncodedValue, NoError> {
+    /// The readers of a graph ref that leaves its values encoded.
+    pub(crate) fn encoded_graph() -> RefCodec<EncodedValue, EncodedValue, NoError> {
+        RefCodec { input: keep_encoded_value, value: keep_encoded_value, error: graph_has_no_error }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Clone and the wire form of the refs
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The wire form of a run ref: its id and its definition. A ref read from it has no readers for its types.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RefWire {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    version: Option<u16>,
+}
+
+impl<In, T, E> Clone for TaskRunRef<In, T, E> {
+    fn clone(&self) -> Self {
+        TaskRunRef { id: self.id.clone(), task_name: self.task_name.clone(), codec: self.codec, types: PhantomData }
+    }
+}
+
+impl<In, T, E> Clone for DurableRunRef<In, T, E> {
+    fn clone(&self) -> Self {
+        DurableRunRef {
+            id: self.id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            workflow_version: self.workflow_version,
+            codec: self.codec,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T> Clone for GraphRunRef<In, T> {
+    fn clone(&self) -> Self {
+        GraphRunRef {
+            id: self.id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            workflow_version: self.workflow_version,
+            codec: self.codec,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> serde::Serialize for TaskRunRef<In, T, E> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RefWire { id: self.id.to_string(), name: self.task_name.clone(), version: None }.serialize(serializer)
+    }
+}
+
+impl<'de, In, T, E> serde::Deserialize<'de> for TaskRunRef<In, T, E> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RefWire::deserialize(deserializer)?;
+        let id = wire.id.parse::<TaskRunId>().map_err(serde::de::Error::custom)?;
+        Ok(TaskRunRef::of_parts(id, wire.name))
+    }
+}
+
+impl<In, T, E> serde::Serialize for DurableRunRef<In, T, E> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RefWire { id: self.id.to_string(), name: self.workflow_name.clone(), version: Some(self.workflow_version) }
+            .serialize(serializer)
+    }
+}
+
+impl<'de, In, T, E> serde::Deserialize<'de> for DurableRunRef<In, T, E> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RefWire::deserialize(deserializer)?;
+        let id = wire.id.parse::<WorkflowRunId>().map_err(serde::de::Error::custom)?;
+        match wire.version {
+            Some(version) => Ok(DurableRunRef::of_parts(id, wire.name, version)),
+            None => Err(serde::de::Error::missing_field("version")),
+        }
+    }
+}
+
+impl<In, T> serde::Serialize for GraphRunRef<In, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RefWire { id: self.id.to_string(), name: self.workflow_name.clone(), version: Some(self.workflow_version) }
+            .serialize(serializer)
+    }
+}
+
+impl<'de, In, T> serde::Deserialize<'de> for GraphRunRef<In, T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RefWire::deserialize(deserializer)?;
+        let id = wire.id.parse::<WorkflowRunId>().map_err(serde::de::Error::custom)?;
+        match wire.version {
+            Some(version) => Ok(GraphRunRef::of_parts(id, wire.name, version)),
+            None => Err(serde::de::Error::missing_field("version")),
+        }
+    }
 }
 
 ref_common!(TaskRunRef<In, T, E>, TaskRunId);
@@ -339,7 +517,16 @@ ref_common!(GraphRunRef<In, T>, WorkflowRunId);
 impl<In, T, E> TaskRunRef<In, T, E> {
     /// A ref of the task `task_name` for the run `id`.
     pub(crate) fn of_parts(id: TaskRunId, task_name: String) -> TaskRunRef<In, T, E> {
-        TaskRunRef { id, task_name, types: PhantomData }
+        TaskRunRef { id, task_name, codec: RefCodec::unbound(), types: PhantomData }
+    }
+
+    /// The same ref, with the readers of its stored values.
+    pub(crate) fn with_codec(self, codec: RefCodec<In, T, E>) -> TaskRunRef<In, T, E> {
+        TaskRunRef { codec, ..self }
+    }
+
+    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
+        self.codec
     }
 }
 
@@ -352,14 +539,23 @@ impl<In, T, E> TaskRunRef<In, T, E> {
 impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone: no definition check, values left encoded.
     pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
-        unimplemented!("API v10 design crate")
+        TaskRunRef::of_parts(id, String::new()).with_codec(RefCodec::encoded())
     }
 }
 
 impl<In, T, E> DurableRunRef<In, T, E> {
     /// A ref of the durable function `workflow_name` version `workflow_version` for the run `id`.
     pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> DurableRunRef<In, T, E> {
-        DurableRunRef { id, workflow_name, workflow_version, types: PhantomData }
+        DurableRunRef { id, workflow_name, workflow_version, codec: RefCodec::unbound(), types: PhantomData }
+    }
+
+    /// The same ref, with the readers of its stored values.
+    pub(crate) fn with_codec(self, codec: RefCodec<In, T, E>) -> DurableRunRef<In, T, E> {
+        DurableRunRef { codec, ..self }
+    }
+
+    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
+        self.codec
     }
 }
 
@@ -375,7 +571,16 @@ impl<In, T, E> DurableRunRef<In, T, E> {
 impl<In, T> GraphRunRef<In, T> {
     /// A ref of the graph `workflow_name` version `workflow_version` for the run `id`.
     pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16) -> GraphRunRef<In, T> {
-        GraphRunRef { id, workflow_name, workflow_version, types: PhantomData }
+        GraphRunRef { id, workflow_name, workflow_version, codec: RefCodec::unbound(), types: PhantomData }
+    }
+
+    /// The same ref, with the readers of its stored values.
+    pub(crate) fn with_codec(self, codec: RefCodec<In, T, NoError>) -> GraphRunRef<In, T> {
+        GraphRunRef { codec, ..self }
+    }
+
+    pub(crate) fn codec(&self) -> RefCodec<In, T, NoError> {
+        self.codec
     }
 }
 
@@ -393,14 +598,14 @@ impl<In, T> GraphRunRef<In, T> {
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
     pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
-        unimplemented!("API v10 design crate")
+        DurableRunRef::of_parts(id, String::new(), 0).with_codec(RefCodec::encoded())
     }
 }
 
 impl GraphRunRef<EncodedValue, EncodedValue> {
     /// A ref from the id alone, for a graph run: no definition check, values left encoded.
     pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
-        unimplemented!("API v10 design crate")
+        GraphRunRef::of_parts(id, String::new(), 0).with_codec(RefCodec::encoded_graph())
     }
 }
 
