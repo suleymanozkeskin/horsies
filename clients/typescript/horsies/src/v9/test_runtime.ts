@@ -134,7 +134,11 @@ function buildTestRuntimeInstance(
       return failedOutcome(refusalFromWireMeta(res.refusalMeta), "NOT_TESTED", undefined, undefined, "ops.replayTest");
     }
 
-    const groups: ReplayQuarantineGroup[] = (res.groups ?? []).map((g) => ({
+    if (res.groups === undefined || res.groups === null || res.couldNotTest === undefined || res.couldNotTest === null) {
+      throw new HorsiesDefect("TestRuntime.replayTest", "core fact missing: a replay report names no quarantine groups or could-not-test groups");
+    }
+
+    const groups: ReplayQuarantineGroup[] = res.groups.map((g) => ({
       workflowName: g.workflowName,
       workflowVersion: g.workflowVersion,
       firstDifference: g.firstDifference,
@@ -142,7 +146,7 @@ function buildTestRuntimeInstance(
       total: g.total,
     }));
 
-    const couldNotTest: ReplayCouldNotTestGroup[] = (res.couldNotTest ?? []).map((c) => ({
+    const couldNotTest: ReplayCouldNotTestGroup[] = res.couldNotTest.map((c) => ({
       workflowName: c.workflowName,
       workflowVersion: c.workflowVersion,
       step: c.step === null || c.step === undefined ? { kind: "NO_STEP_REACHED" } : c.step,
@@ -151,8 +155,12 @@ function buildTestRuntimeInstance(
       total: c.total,
     }));
 
-    const tested = res.tested ?? 0;
-    const notTested = res.notTested ?? 0;
+    if (res.tested === undefined || res.tested === null || res.notTested === undefined || res.notTested === null) {
+      throw new HorsiesDefect("TestRuntime.replayTest", "core fact missing: a replay report names no tested count or not-tested count");
+    }
+
+    const tested = res.tested;
+    const notTested = res.notTested;
     const firstGroup = groups[0];
 
     if (firstGroup !== undefined) {

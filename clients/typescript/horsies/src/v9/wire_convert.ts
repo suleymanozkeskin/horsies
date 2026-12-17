@@ -103,55 +103,87 @@ export function nanosToDate(ns: bigint): Date {
   return new Date(Number(ns / 1_000_000n));
 }
 
-/** Parse origin JSON returned by the native bridge (`CoreAttempt`, `CoreDurableContext`, `GraphBuilder`). */
+function originField(obj: Readonly<Record<string, unknown>>, field: string, kind: string): unknown {
+  if (!(field in obj) || obj[field] === null || obj[field] === undefined) {
+    throw new HorsiesDefect("wire.origin", `core fact missing: the origin ${kind} names no ${field}`);
+  }
+
+  return obj[field];
+}
+
+function originText(obj: Readonly<Record<string, unknown>>, field: string, kind: string): string {
+  const value = originField(obj, field, kind);
+
+  if (typeof value !== "string") {
+    throw new HorsiesDefect("wire.origin", `core fact broken: the field ${field} of the origin ${kind} is not text`);
+  }
+
+  return value;
+}
+
+function originStep(obj: Readonly<Record<string, unknown>>, kind: string): number | undefined {
+  if (!("step" in obj)) {
+    throw new HorsiesDefect("wire.origin", `core fact missing: the origin ${kind} names no step field (a number or null)`);
+  }
+
+  const step = obj["step"];
+
+  if (step === null) {
+    return undefined;
+  }
+
+  if (typeof step !== "number") {
+    throw new HorsiesDefect("wire.origin", `core fact broken: the step of the origin ${kind} is not a number or null`);
+  }
+
+  return step;
+}
+
+/** Parse origin JSON returned by the native bridge (`CoreAttempt`, `CoreDurableContext`, `GraphBuilder`). An unknown kind or a missing field is a defect. */
 export function parseOriginJson(jsonText: string): Origin {
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = JSON.parse(jsonText) as Record<string, unknown>;
-  const kind = String(obj["kind"] ?? "SENT_BY_CALLER");
+  const kind = originText(obj, "kind", "of a run");
 
   switch (kind) {
-    case "SCHEDULED_FIRE":
-      return {
-        kind: "SCHEDULED_FIRE",
-        schedule: String(obj["schedule"] ?? ""),
-        fireTime: microsToDate(Number(obj["fire_time_us"] ?? 0)),
-      };
+    case "SENT_BY_CALLER":
+      return { kind: "SENT_BY_CALLER" };
+    case "SCHEDULED_FIRE": {
+      const fireTimeUs = originField(obj, "fire_time_us", kind);
+
+      if (typeof fireTimeUs !== "number") {
+        throw new HorsiesDefect("wire.origin", `core fact broken: the field fire_time_us of the origin ${kind} is not a number`);
+      }
+
+      return { kind: "SCHEDULED_FIRE", schedule: originText(obj, "schedule", kind), fireTime: microsToDate(fireTimeUs) };
+    }
+
     case "SENT_BY_RUN": {
-      const runId = String(obj["run_id"] ?? "");
-      const runKind = String(obj["run_kind"] ?? "WORKFLOW");
-      const step = obj["step"];
+      const runId = originText(obj, "run_id", kind);
+      const runKind = originText(obj, "run_kind", kind);
+      const step = originStep(obj, kind);
+      const run = runKind === "TASK" ? makeTaskRunIdFromWire(runId) : makeWorkflowRunIdFromWire(runId);
 
-      const run =
-        runKind === "TASK" ? makeTaskRunIdFromWire(runId) : makeWorkflowRunIdFromWire(runId);
-
-      return typeof step === "number"
-        ? { kind: "SENT_BY_RUN", run, step }
-        : { kind: "SENT_BY_RUN", run };
+      return step === undefined ? { kind: "SENT_BY_RUN", run } : { kind: "SENT_BY_RUN", run, step };
     }
 
     case "RERUN_OF": {
-      const sourceId = String(obj["source_id"] ?? "");
-      const sourceKind = String(obj["source_kind"] ?? "TASK");
-
-      const source =
-        sourceKind === "WORKFLOW"
-          ? makeWorkflowRunIdFromWire(sourceId)
-          : makeTaskRunIdFromWire(sourceId);
+      const sourceId = originText(obj, "source_id", kind);
+      const sourceKind = originText(obj, "source_kind", kind);
+      const source = sourceKind === "WORKFLOW" ? makeWorkflowRunIdFromWire(sourceId) : makeTaskRunIdFromWire(sourceId);
 
       return { kind: "RERUN_OF", source };
     }
 
     case "END_HOOK_OF": {
-      const run = makeWorkflowRunIdFromWire(String(obj["run_id"] ?? ""));
-      const step = obj["step"];
+      const run = makeWorkflowRunIdFromWire(originText(obj, "run_id", kind));
+      const step = originStep(obj, kind);
 
-      return typeof step === "number"
-        ? { kind: "END_HOOK_OF", run, step }
-        : { kind: "END_HOOK_OF", run };
+      return step === undefined ? { kind: "END_HOOK_OF", run } : { kind: "END_HOOK_OF", run, step };
     }
 
     default:
-      return { kind: "SENT_BY_CALLER" };
+      throw new HorsiesDefect("wire.origin", `core fact broken: the origin kind ${kind} is none of the five origins`);
   }
 }
 

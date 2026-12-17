@@ -50,11 +50,13 @@ describe("the run of a step read", () => {
 
     assert.equal(rules.size, 19);
     assert.deepEqual(
-      ALL_KINDS.filter((kind) => rules.get(kind) === "ALWAYS_MAKES_A_RUN"),
-      ["TASK", "INLINE_TASK", "DATABASE_STEP", "CHILD"],
+      ALL_KINDS.filter((kind) => rules.get(kind) === "MAY_MAKE_A_RUN"),
+      ["TASK", "INLINE_TASK", "DATABASE_STEP", "CHILD", "SEND", "START", "SIGNAL", "SIGNAL_OR_START", "RECORDED_COMMAND"],
     );
-    assert.equal(rules.get("SLEEP"), "NEVER_MAKES_A_RUN");
-    assert.equal(rules.get("SIGNAL_WAIT"), "NEVER_MAKES_A_RUN");
+    assert.deepEqual(
+      ALL_KINDS.filter((kind) => rules.get(kind) === "NEVER_MAKES_A_RUN"),
+      ["SLEEP", "SIGNAL_WAIT", "JOIN", "PUBLISHED_VALUE", "RECORDED_VALUE", "WAIT_FOR_FIRST", "WAIT_FOR_ALL", "STOP_STEPS", "RECORDED_READ", "REPLY"],
+    );
   });
 
   it("an open task step without a run id has not made its run yet", () => {
@@ -97,12 +99,15 @@ describe("the run of a step read", () => {
     assert.equal(facts.text, "ENDED FAILED FAILED");
   });
 
-  it("an ended task step without a run id is a defect that names the step", () => {
-    assert.throws(
-      () => decodeStepFacts(row("TASK", "SUCCEEDED", { end: "COMPLETED" })),
-      (error: unknown) => error instanceof HorsiesDefect && /ended step 3 of kind TASK always makes a run/.test(error.message),
-    );
-  });
+  for (const kind of ["TASK", "INLINE_TASK", "DATABASE_STEP", "CHILD"] as const) {
+    it(`an ended ${kind} step with no run id has no run`, () => {
+      const facts = decodeStepFacts(row(kind, "FAILED", { end: "FAILED" }));
+
+      assert.ok(facts.state === "ENDED");
+      assert.deepEqual(facts.run, { kind: "NO_RUN" });
+      assert.equal(facts.text, "ENDED FAILED FAILED");
+    });
+  }
 
   it("a sleep step that names a run is a defect that names the step", () => {
     assert.throws(

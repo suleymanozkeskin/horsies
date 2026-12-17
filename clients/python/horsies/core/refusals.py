@@ -207,9 +207,11 @@ def decode_refusal_from_record(
     if cls_name == 'Deploy':
         return DeployError(code=_code_of(DeployCode, rec.code, cls_name), subject=subject, detail=detail)
     if cls_name == 'InvalidCall':
+        if rec.field is None:
+            raise HorsiesDefect('wire.refusal', f'core fact missing: the InvalidCall refusal {rec.code} names no field')
         return InvalidCall(
             code=_code_of(InvalidCallCode, rec.code, cls_name),
-            field=rec.field or '',
+            field=rec.field,
             subject=subject,
             detail=detail,
         )
