@@ -656,7 +656,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           });
 
           // The body runs again after the wait below; the refusal of the first run is the one that counts.
-          firstOpenStepsRefusal ??= refusedSeg.ok ? "UNEXPECTED_OK" : refusedSeg.error.kind;
+          firstOpenStepsRefusal ??= refusedSeg.kind === "OK" ? "UNEXPECTED_OK" : refusedSeg.error.kind;
           const refusalKind = firstOpenStepsRefusal;
 
           // A run that ends with an open step is quarantined; wait for the step first.
@@ -683,7 +683,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             checkOpenRefusal: false,
           });
 
-          if (seg.ok) {
+          if (seg.kind === "OK") {
             return seg.value;
           }
         }
@@ -1657,14 +1657,14 @@ const created = Horsies.create(defs, {
     selfStopAfter: Duration.seconds(10),
   },
 });
-if (!created.ok) {
-  process.stderr.write("create failed: " + JSON.stringify(created.problems) + "\\n");
+if (created.kind !== "OK") {
+  process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
 }
 const app = created.value;
 const stopped = await app.serve();
 await app.close();
-if (!stopped.ok) {
+if (stopped.kind !== "OK") {
   process.stderr.write("serve failed: " + JSON.stringify(stopped) + "\\n");
   process.exit(3);
 }

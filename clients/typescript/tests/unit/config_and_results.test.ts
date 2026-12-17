@@ -109,7 +109,7 @@ describe("Horsies.create pure configuration validation", () => {
       refuseSendsAndStarts: false,
     });
 
-    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.error.problems));
+    assert.equal(res.kind, "OK", res.kind === "OK" ? "" : JSON.stringify(res.error.problems));
     await res.value.close();
   });
 
@@ -194,19 +194,19 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.error.problems));
+    assert.equal(res.kind, "OK", res.kind === "OK" ? "" : JSON.stringify(res.error.problems));
     await res.value.close();
   });
 
   it("rejects empty or malformed database URL with DATABASE_URL_MALFORMED", () => {
     const emptyRes = Horsies.create(taskOnlyDefs, { database: { url: "" } });
 
-    assert.equal(emptyRes.ok, false);
+    assert.equal(emptyRes.kind, "ERR");
     assert.ok(emptyRes.error.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
 
     const badRes = Horsies.create(taskOnlyDefs, { database: { url: "not-a-postgres-url" } });
 
-    assert.equal(badRes.ok, false);
+    assert.equal(badRes.kind, "ERR");
     assert.ok(badRes.error.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
   });
 
@@ -215,7 +215,7 @@ describe("Horsies.create pure configuration validation", () => {
       database: { url: VALID_DB_URL, poolerSessionUrl: VALID_DB_URL },
     });
 
-    assert.equal(res.ok, false);
+    assert.equal(res.kind, "ERR");
     assert.ok(res.error.problems.some((p) => p.code === "POOLER_SESSION_URL_EQUALS_DATABASE_URL"));
   });
 
@@ -224,7 +224,7 @@ describe("Horsies.create pure configuration validation", () => {
       database: { url: VALID_DB_URL, tcpUserTimeout: Duration.days(60) },
     });
 
-    assert.equal(hugeTcpTimeout.ok, false);
+    assert.equal(hugeTcpTimeout.kind, "ERR");
     assert.ok(hugeTcpTimeout.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
 
     const zeroChildCount = Horsies.create(taskOnlyDefs, {
@@ -239,7 +239,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(zeroChildCount.ok, false);
+    assert.equal(zeroChildCount.kind, "ERR");
     assert.ok(zeroChildCount.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
   });
 
@@ -249,7 +249,7 @@ describe("Horsies.create pure configuration validation", () => {
       worker: { name: "empty-worker" },
     });
 
-    assert.equal(res.ok, false);
+    assert.equal(res.kind, "ERR");
     assert.ok(res.error.problems.some((p) => p.code === "WORKER_HAS_NO_CHILD_PROCESSES"));
   });
 
@@ -262,7 +262,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(res.ok, false);
+    assert.equal(res.kind, "ERR");
     assert.ok(res.error.problems.some((p) => p.code === "WORKFLOW_POLICY_MISSING"));
   });
 
@@ -277,7 +277,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(res.ok, false);
+    assert.equal(res.kind, "ERR");
     assert.ok(res.error.problems.some((p) => p.code === "CLUSTER_CAP_WITH_PREFETCH"));
   });
 
@@ -291,7 +291,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(res.ok, false);
+    assert.equal(res.kind, "ERR");
     assert.ok(res.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
   });
 
@@ -306,7 +306,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(resBeat.ok, false);
+    assert.equal(resBeat.kind, "ERR");
     assert.ok(resBeat.error.problems.some((p) => p.code === "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"));
 
     const resWake = Horsies.create(fullDefs, {
@@ -323,7 +323,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(resWake.ok, false);
+    assert.equal(resWake.kind, "ERR");
     assert.ok(
       resWake.error.problems.some((p) => p.code === "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"),
     );
@@ -332,8 +332,8 @@ describe("Horsies.create pure configuration validation", () => {
 
 describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", () => {
   it("constructs ok, err, and HorsiesDefect with subject, cause, message, and Error prototype", () => {
-    assert.deepEqual(ok(123), { ok: true, kind: "OK", value: 123 });
-    assert.deepEqual(err("BAD"), { ok: false, kind: "ERR", error: "BAD" });
+    assert.deepEqual(ok(123), { kind: "OK", value: 123 });
+    assert.deepEqual(err("BAD"), { kind: "ERR", error: "BAD" });
 
     const defect = new HorsiesDefect("TestSurface", "CONTRACT_BROKEN");
 
@@ -777,8 +777,8 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
   const parsedTaskId = TaskRunId.parse(taskIdText);
   const parsedWfId = WorkflowRunId.parse(wfIdText);
 
-  assert.equal(parsedTaskId.ok, true);
-  assert.equal(parsedWfId.ok, true);
+  assert.equal(parsedTaskId.kind, "OK");
+  assert.equal(parsedWfId.kind, "OK");
 
   const taskRef = sampleTask.ref(parsedTaskId.value);
   const wfRef = sampleWorkflow.ref(parsedWfId.value);

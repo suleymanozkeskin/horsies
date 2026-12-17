@@ -1823,8 +1823,9 @@ type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonl
 /**
  * A `WorkflowContext` with the ledger of its body. Every failed outcome that a call of this context makes is
  * registered in `ledger`; reading its `kind` marks it as looked at. The host that runs the body reads
- * `ledger.unlooked()` when the body ends and ends the run with `UNHANDLED_FAILED_OUTCOME` for the first one that
- * nobody looked at; a body that returns a failed outcome ends with `FAILED_OUTCOME_RETURNED`.
+ * `ledger.unlooked()` when the body ends and ends the run with `UNHANDLED_MAYBE_OUTCOME` for the first Maybe outcome
+ * that nobody looked at, else with `UNHANDLED_FAILED_OUTCOME` for the first other failed outcome that nobody looked
+ * at; a body that returns a failed outcome ends with `FAILED_OUTCOME_RETURNED`.
  */
 export interface WorkflowContextWithLedger extends WorkflowContext {
   readonly ledger: OutcomeLedger;

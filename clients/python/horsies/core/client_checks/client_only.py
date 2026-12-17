@@ -19,7 +19,7 @@ from horsies.core.client_checks.names import dotted_name, resolve_name
 from horsies.core.client_checks.subject import HostSubject, workflow_subject
 
 if TYPE_CHECKING:
-    from horsies._definitions import Definitions, Task
+    from horsies._definitions import Definitions, Retry, Task
 
 
 def scan_discarded_outcomes(function: Callable[..., Any], subject: HostSubject) -> list[ClientOnlyProblem]:
@@ -119,8 +119,29 @@ def scan_cancel_grace_on_blocking_shared_task(task: Task[Any, Any, Any]) -> list
     return []
 
 
+def scan_retry_on_unhandled_maybe_outcome(retry: Retry | None, subject: HostSubject) -> list[ClientOnlyProblem]:
+    """`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`: a retry policy that names `BuiltInCode.UNHANDLED_MAYBE_OUTCOME`. A forgotten
+    Maybe outcome may come from an unkeyed call, and a retry would write twice, so no retry takes this end.
+
+    CLIENT-SIDE until the core has the code: then the core refuses the policy at `create` and this scan is deleted.
+    """
+    from horsies._reasons import BuiltInCode
+
+    if retry is None or BuiltInCode.UNHANDLED_MAYBE_OUTCOME not in retry._on:
+        return []
+    return [
+        ClientOnlyProblem(
+            code='RETRY_ON_UNHANDLED_MAYBE_OUTCOME',
+            severity='PROBLEM',
+            subject=subject,
+            detail='the retry policy names UNHANDLED_MAYBE_OUTCOME; a forgotten Maybe outcome may come from an unkeyed '
+            'call, and a retry would write twice. Remove it from `on`',
+        )
+    ]
+
+
 def client_only_problems(definitions: Definitions) -> list[ClientOnlyProblem]:
-    """The problems of the three codes that only the client knows until a later core package adds them to the
+    """The problems of the four codes that only the client knows until a later core package adds them to the
     catalog. CLIENT-SIDE and marked: `create` refuses on a `PROBLEM` of this list, `check` lists all of them.
     When the core has the codes, this function goes into `check_definitions_host` and is deleted here."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Task
@@ -133,10 +154,12 @@ def client_only_problems(definitions: Definitions) -> list[ClientOnlyProblem]:
             found.extend(scan_discarded_outcomes(typed_task._body, subject))
             found.extend(scan_declared_errors_final(typed_task._error_map, subject))
             found.extend(scan_cancel_grace_on_blocking_shared_task(typed_task))
+            found.extend(scan_retry_on_unhandled_maybe_outcome(typed_task._retry, subject))
         elif isinstance(task, DatabaseStepTask):
             typed_step = cast('DatabaseStepTask[Any, Any, Any]', task)
             found.extend(scan_discarded_outcomes(typed_step._body, subject))
             found.extend(scan_declared_errors_final(typed_step._error_map, subject))
+            found.extend(scan_retry_on_unhandled_maybe_outcome(typed_step._retry, subject))
     for workflow in definitions._workflows:
         if isinstance(workflow, DurableFunction):
             durable = cast('DurableFunction[Any, Any, Any]', workflow)

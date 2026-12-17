@@ -115,6 +115,54 @@ def test_v10_negative_cases_are_refused_by_the_real_client(tmp_path: pathlib.Pat
     assert unmarked == [], f'lines with an error and no mark: {unmarked}'
 
 
+_RETURNED_MAYBE_PROBE = """\
+# pyright: reportUnusedImport=false
+from datetime import timedelta
+
+import horsies
+from horsies import AsyncAttempt, Execution, KeyConflict, MaybeSent, NotSent, Ok, Sent, TaskResult
+from fixtures import KEY, In, Out, pay
+
+
+@horsies.task("probe", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+async def probe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
+    match await attempt.app.{send}:
+        case {sent}:
+            return Ok(Out(id="sent"))
+        case NotSent() as not_sent:
+            return not_sent
+        case MaybeSent() as maybe:
+            return maybe
+"""
+
+
+def _pyright_errors_of_probe(tmp_path: pathlib.Path, source: str) -> list[dict[str, object]]:
+    pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
+    probe = tmp_path / 'returned_maybe_probe.py'
+    probe.write_text(source, encoding='utf-8')
+    result = subprocess.run(
+        [str(pyright_bin), '-p', str(_pyright_config(tmp_path)), '--outputjson', str(probe)],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    diagnostics: list[dict[str, object]] = json.loads(result.stdout)['generalDiagnostics']
+    return [item for item in diagnostics if item['severity'] == 'error']
+
+
+def test_v29_a_task_body_that_returns_the_maybe_of_an_unkeyed_send_is_refused(tmp_path: pathlib.Path) -> None:
+    """The next attempt of a task that returned an unkeyed Maybe would send twice: the result type excludes it."""
+    errors = _pyright_errors_of_probe(tmp_path, _RETURNED_MAYBE_PROBE.format(send='send(pay, input)', sent='Sent()'))
+    assert [item.get('rule') for item in errors] == ['reportReturnType'], errors
+
+
+def test_v30_a_task_body_that_returns_the_maybe_of_a_keyed_send_is_accepted(tmp_path: pathlib.Path) -> None:
+    """The Maybe of a keyed send is safe to repeat (the same call again), so a task body may return it."""
+    errors = _pyright_errors_of_probe(tmp_path, _RETURNED_MAYBE_PROBE.format(send='send_keyed(pay, input, key=KEY)', sent='Sent() | KeyConflict()'))
+    assert errors == []
+
+
 @pytest.mark.parametrize(
     ('async_cls', 'blocking_cls'),
     [

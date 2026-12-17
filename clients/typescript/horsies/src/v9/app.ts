@@ -199,6 +199,7 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
+import { retryOnUnhandledMaybeVerdict } from "./retry_policy_check.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
   createFeed,
@@ -402,6 +403,12 @@ function convertNativeProblems(
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
+  const retryVerdict = retryOnUnhandledMaybeVerdict(definitions);
+
+  if (retryVerdict.kind === "SOME_POLICY_NAMES_IT") {
+    return makeErr(invalidConfig(retryVerdict.problems, "CHECK"), undefined, "check");
+  }
+
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
   if (serialized instanceof DurationNotWholeMicroseconds) {
@@ -503,13 +510,13 @@ export function encodeTaskResultToNativeAnswer(
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const rec = result as Record<string, unknown>;
 
-  if (rec["ok"] === true) {
+  if (rec["kind"] === "OK") {
     const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
 
     return { kind: "OK", output: outBytes };
   }
 
-  if (rec["ok"] === false && "error" in rec) {
+  if (rec["kind"] === "ERR" && "error" in rec) {
     const { errorCode, errorMessage, errorData } = extractDeclaredErrorForWire(
       rec["error"],
       declaredErrors,
@@ -575,13 +582,13 @@ function encodeDurableResultToNativeAnswer(
     };
   }
 
-  if (rec["ok"] === true) {
+  if (rec["kind"] === "OK") {
     const output = encodeSchemaBytes(outputSchema, rec["value"]);
 
     return { kind: "COMPLETED", output };
   }
 
-  if (rec["ok"] === false && "error" in rec) {
+  if (rec["kind"] === "ERR" && "error" in rec) {
     const { errorCode, errorMessage, errorData } = extractDeclaredErrorForWire(
       rec["error"],
       declaredErrors,
@@ -3985,6 +3992,12 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
+    const retryVerdict = retryOnUnhandledMaybeVerdict(definitions);
+
+    if (retryVerdict.kind === "SOME_POLICY_NAMES_IT") {
+      return makeErr(invalidConfig(retryVerdict.problems, "CREATE"), undefined, "Horsies.create");
+    }
+
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
 
     if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {

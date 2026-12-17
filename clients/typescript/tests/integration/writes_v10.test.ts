@@ -88,7 +88,7 @@ async function withApp(label: string, body: (app: HorsiesApp, rt: TestRuntime) =
     const created = await TestRuntime.create(DEFINITIONS, { url });
 
     assert.equal(created.kind, "OK");
-    assert.equal(created.ok, true);
+    assert.equal(created.kind, "OK");
 
     const rt = created.value;
 

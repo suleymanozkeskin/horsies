@@ -17,6 +17,7 @@ from horsies._outcome_support import (
     FailedOutcomeReturned,
     LookedAtLedger,
     UnhandledFailedOutcome,
+    UnhandledMaybeOutcome,
     begin_ledger,
     end_ledger,
     judge_body_end,
@@ -44,6 +45,7 @@ from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_
 from horsies.core.graph import GraphBuildState
 
 if TYPE_CHECKING:
+    from horsies._errors import Error
     from horsies._app import (
         AppDatabase,
         Cluster,
@@ -112,9 +114,17 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
     }
 
 
+def _retry_codes_for_core(retry: Retry) -> tuple[type[Error] | BuiltInCode, ...]:
+    """The codes of a retry policy that the core input carries. The core catalog has no `UNHANDLED_MAYBE_OUTCOME` yet
+    and refuses an unknown code with an exception, so the code stays out of the core input; the client refuses a
+    policy that names it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME` (`scan_retry_on_unhandled_maybe_outcome`).
+    WAITS FOR the core package that adds the code and the refusal: then this filter is deleted."""
+    return tuple(item for item in retry._on if item is not BuiltInCode.UNHANDLED_MAYBE_OUTCOME)
+
+
 def _retry_code_strings(retry: Retry) -> list[str]:
     out: list[str] = []
-    for item in retry._on:
+    for item in _retry_codes_for_core(retry):
         if isinstance(item, BuiltInCode):
             out.append(item.value)
         else:
@@ -129,8 +139,13 @@ def _retry_code_strings(retry: Retry) -> list[str]:
 def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
     if retry is None or retry._kind == 'NONE':
         return None
+    codes = _retry_codes_for_core(retry)
+    if not codes and retry._on:
+        # The policy names only `UNHANDLED_MAYBE_OUTCOME`: the client refuses it, and the core must not report an
+        # empty code list for a list that was not empty.
+        return None
     entries: list[dict[str, str]] = []
-    for item in retry._on:
+    for item in codes:
         if isinstance(item, BuiltInCode):
             entries.append({'kind': 'BUILT_IN', 'code': item.value})
         else:
@@ -504,8 +519,16 @@ def wrap_database_step_body(
 
 def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
     """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
-    unlooked at (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`)."""
+    unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
+    (`FAILED_OUTCOME_RETURNED`).
+
+    WAITS FOR the core package that gives `UNHANDLED_MAYBE_OUTCOME` (the core catalog and the bridge have no kind for
+    it yet): the body ends `UNHANDLED` with a message that starts with the code. When the core has the code, this
+    case becomes a bridge kind like the case of `UNHANDLED_FAILED_OUTCOME`.
+    """
     match judge_body_end(res, ledger):
+        case UnhandledMaybeOutcome(call=call, outcome_type=outcome_type):
+            return {'kind': 'UNHANDLED', 'message': unhandled_maybe_outcome_message(call, outcome_type)}
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
         case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
@@ -517,6 +540,15 @@ def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
             }
         case BodyEndClean():
             return _encode_task_result(res)
+
+
+def unhandled_maybe_outcome_message(call: str, outcome_type: str) -> str:
+    """The message of the interim end for a Maybe outcome that a body never looked at. The code comes first, so that
+    the end can be told apart until the core gives `UNHANDLED_MAYBE_OUTCOME` (WAITS FOR the core)."""
+    return (
+        f'{BuiltInCode.UNHANDLED_MAYBE_OUTCOME.value}: the body ended while the {outcome_type} of {call} was never '
+        'looked at; the write may have happened'
+    )
 
 
 def _encode_task_result(res: object) -> dict[str, object]:
