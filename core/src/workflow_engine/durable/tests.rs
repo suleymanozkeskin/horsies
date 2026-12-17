@@ -3543,3 +3543,206 @@ async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cau
     let (st, _) = fx.read_run_state_and_quarantine(run_id).await;
     assert_eq!(st, 7);
 }
+
+/// A recorded refusal of a send or a start by a run limit answers the
+/// capacity that the limit has when the answer is encoded, not a capacity of
+/// its definition: the answer after a change of the capacity names the new one.
+#[tokio::test]
+async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit() {
+    use crate::host::ContextAnswer;
+    use crate::operations::wire::context::{prepare_answer, PreparedAnswer};
+    use crate::workflow_engine::durable::recorded_calls::{
+        RecordedRunRefusal, RecordedSend, RecordedStart,
+    };
+
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let limit_id: i32 = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT run_limit_id FROM horsies.horsies_run_limits WHERE name = 'refuse_one'",
+            &[],
+        )
+        .await
+        .expect("read the run limit")
+        .get(0);
+    let url = fx.db.url().to_owned();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<(i64, i64, i64)>::new()));
+    let seen = Arc::clone(&heard);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            let url = url.clone();
+            Box::pin(async move {
+                let refusal = || RecordedRunRefusal::RunLimitFull {
+                    run_limit_id: limit_id,
+                    limit_key_digest: Uuid::nil(),
+                };
+                let max_open_of = |prepared: PreparedAnswer| match prepared {
+                    PreparedAnswer::Encoded(answer) => answer.json["refusal"]["max_open"]
+                        .as_i64()
+                        .expect("the refusal names its max_open"),
+                    PreparedAnswer::RecordBegun(_) => panic!("a refusal is an encoded answer"),
+                };
+                let sent = prepare_answer(
+                    ctx,
+                    ContextAnswer::Sent(RecordedSend::Refused(refusal())),
+                )
+                .await?;
+                let started = prepare_answer(
+                    ctx,
+                    ContextAnswer::Started(RecordedStart::Refused(refusal())),
+                )
+                .await?;
+                let first = max_open_of(sent);
+                let second = max_open_of(started);
+                crate::test_support::connect(&url)
+                    .await
+                    .execute(
+                    "UPDATE horsies.horsies_run_limits SET max_open = 7 WHERE run_limit_id = $1",
+                    &[&limit_id],
+                )
+                .await
+                .expect("change the capacity");
+                let later = prepare_answer(
+                    ctx,
+                    ContextAnswer::Sent(RecordedSend::Refused(refusal())),
+                )
+                .await?;
+                seen.lock()
+                    .unwrap()
+                    .push((first, second, max_open_of(later)));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the wake-up runs");
+    assert!(matches!(report.outcome, DurableTurnOutcome::Completed { .. }));
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![(1, 1, 7)],
+        "the capacity of the definition is 1; the answer after the change names 7"
+    );
+}
+
+/// A `new_segment` that met an open step is refused, and its record keeps the
+/// refusal: the replay in the next wake-up gives the same refusal after the
+/// step ended, and a call that follows it in the same wake-up gives its own.
+#[tokio::test]
+async fn a_refused_new_segment_is_recorded_and_a_replay_gives_the_same_refusal() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let refusals = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    let first_wake_up = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let seen = Arc::clone(&refusals);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first_wake_up,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                let handle = ctx
+                    .start_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"first\"".to_vec(),
+                    ))
+                    .await?;
+                for _ in 0..2 {
+                    let refused = ctx.new_segment(b"carry".to_vec(), None);
+                    seen.lock().unwrap().push(format!("{refused:?}"));
+                }
+                let _ = ctx.await_step(handle)?;
+                Ok(DurableBodyResult::Completed(b"\"never\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the first wake-up runs");
+    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    let journal: Vec<(i32, i16)> = fx
+        .db
+        .client()
+        .query(
+            "SELECT step_seq, kind FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 ORDER BY step_seq",
+            &[&run],
+        )
+        .await
+        .expect("read the journal")
+        .iter()
+        .map(|row| (row.get("step_seq"), row.get("kind")))
+        .collect();
+    assert_eq!(
+        journal.iter().filter(|(_, kind)| *kind == 9).count(),
+        2,
+        "each refused call recorded one step: {journal:?}"
+    );
+
+    let child = fx
+        .claim_and_begin(fx.limited_child_route_id, fx.limited_child_vid)
+        .await;
+    let _ = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &child,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        |_ctx| Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"lim_ok\"".to_vec())) }),
+    )
+    .await
+    .expect("the child runs");
+
+    let second_wake_up = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    assert_eq!(second_wake_up.workflow_run_id, run);
+    let seen = Arc::clone(&refusals);
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second_wake_up,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            let seen = Arc::clone(&seen);
+            Box::pin(async move {
+                let handle = ctx
+                    .start_child(DurableChildRequest::new(
+                        "dur.child_limited",
+                        b"\"first\"".to_vec(),
+                    ))
+                    .await?;
+                for _ in 0..2 {
+                    let refused = ctx.new_segment(b"carry".to_vec(), None);
+                    seen.lock().unwrap().push(format!("{refused:?}"));
+                }
+                let outcome = ctx.await_step(handle)?;
+                assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"lim_ok\"".to_vec()));
+                let closed = ctx.new_segment(b"carry".to_vec(), None);
+                seen.lock().unwrap().push(format!("{closed:?}"));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .expect("the second wake-up runs");
+    assert!(matches!(report.outcome, DurableTurnOutcome::Completed { .. }));
+    let seen = refusals.lock().unwrap().clone();
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    let refused = "Err(NewSegment(NewSegmentWithOpenSteps { open_steps: 1 }))";
+    assert_eq!(seen[0], refused);
+    assert_eq!(seen[1], refused);
+    assert_eq!(seen[2], refused, "the replay gives the recorded refusal");
+    assert_eq!(seen[3], refused, "and for the second call of the first wake-up");
+    assert!(
+        seen[4].starts_with("Ok(NewSegment"),
+        "with no step open the call after the end of the step succeeds: {}",
+        seen[4]
+    );
+}

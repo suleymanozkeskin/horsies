@@ -294,6 +294,9 @@ pub enum DurableRecordSubtype {
     Patch = 1,
     Now = 2,
     NewId = 3,
+    /// The refusal of a `new_segment` call: it names the open steps that
+    /// the call met, so a replay gives the same refusal.
+    SegmentRefusal = 4,
 }
 
 impl DurableRecordSubtype {
@@ -307,6 +310,7 @@ impl DurableRecordSubtype {
             1 => Some(Self::Patch),
             2 => Some(Self::Now),
             3 => Some(Self::NewId),
+            4 => Some(Self::SegmentRefusal),
             _ => None,
         }
     }

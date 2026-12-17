@@ -280,6 +280,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         version_move: super::MoveReplay::OwnVersion,
         dry_replay: true,
         pending_record: None,
+        staged_segment_refusals: Vec::new(),
         origin,
         root_origin,
     }
