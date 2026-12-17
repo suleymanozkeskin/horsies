@@ -25,7 +25,7 @@ use crate::runs::*;
 /// The facts of a lost reply that only a repeatable write keeps: the runs that the lost call may have made and the
 /// core text of the lost call, which a later `repeat` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LostCallFacts {
+pub struct LostCallFacts {
     /// The runs that the lost call made if it committed, in order.
     pub(crate) run_ids: Vec<RunId>,
     /// The core text of the lost call.
@@ -34,7 +34,7 @@ pub(crate) struct LostCallFacts {
 
 /// A core refusal that has no reason in the API model. Each code has its own variant.
 #[derive(Debug, Clone)]
-pub(crate) enum CoreOnlyRefusal {
+pub enum CoreOnlyRefusal {
     /// A graph run refuses an end request. The API makes the call impossible: a graph run ref has no `request_end`.
     GraphRunRefusesEndRequest { subject: ReasonSubject, detail: String },
     /// A graph run cannot move to another version. The API makes the call impossible: a graph run ref has no move.
@@ -69,7 +69,7 @@ impl CoreOnlyRefusal {
 
 /// Every refusal of the core, as the reason (or answer) of this API that carries its code.
 #[derive(Debug, Clone)]
-pub(crate) enum AnyRefusal {
+pub enum AnyRefusal {
     TransientError(TransientError),
     DeployError(DeployError),
     InvalidCall(InvalidCall),
@@ -145,7 +145,7 @@ impl AnyRefusal {
 
 /// A type that is built from one [`AnyRefusal`]: a reason struct (by its variant), or the reason set of a call (by
 /// the first variant that takes it).
-pub(crate) trait FromAnyRefusal: Sized {
+pub trait FromAnyRefusal: Sized {
     /// Answers the value, or gives `any` back when this type holds no such refusal.
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal>;
 }
@@ -293,7 +293,8 @@ pub(crate) fn any_refusal_parts(
         RefusalKind::KeyConflict { existing } => AnyRefusal::KeyConflict { existing: run_id_of(existing) },
         RefusalKind::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
         RefusalKind::OutcomeUnknown { lost_call } => AnyRefusal::LostReplyRepeatable {
-            reply: LostReply::new(subject, detail, RetryCondition::OnlyAsRepeat),
+            reply: LostReply::new(subject, detail, RetryCondition::OnlyAsRepeat)
+                .with_lost_text(lost_call.text().as_str().to_owned()),
             lost_call: LostCallFacts {
                 run_ids: lost_call.new_runs().ids().iter().copied().map(run_id_of).collect(),
                 text: lost_call.text().as_str().to_owned(),

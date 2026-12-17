@@ -639,18 +639,6 @@ impl Client {
     pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> {
         CallerTransaction { inner: self.inner.transaction_owned(ConnectionAdapter { connection }), runtime: self.runtime.clone() }
     }
-    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
-    pub(crate) fn transaction_owned<'c, C: CallerConnection>(&self, connection: C) -> CallerTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
-    }
-    /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
-    pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
-        &self,
-        connection: C,
-        app_database: &str,
-    ) -> OutboxTransaction<'c, C> {
-        unimplemented!("API v10 design crate")
-    }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
     /// No I/O.
     pub fn transaction_in<'c, C: CallerConnection>(

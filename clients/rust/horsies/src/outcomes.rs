@@ -27,11 +27,15 @@ use crate::runs::{
 };
 use crate::sealed::Sealed;
 
+/// `Display` and `Error` of a failure enum: the variant name, then the text of its reason (`NotSent: SEND_...: detail`).
+/// `$reason` is an expression over the payload that gives a value with `Display`.
 macro_rules! failure_display {
-    ($name:ident < $($param:ident),* > where $($bound:tt)*) => {
+    ($name:ident < $($param:ident),* > { $($variant:ident($payload:ident) => $reason:expr),+ $(,)? } where $($bound:tt)*) => {
         impl<$($param),*> fmt::Display for $name<$($param),*> where $($bound)* {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                unimplemented!("API v10 design crate")
+                match self {
+                    $(Self::$variant($payload) => write!(f, "{}: {}", stringify!($variant), $reason),)+
+                }
             }
         }
         impl<$($param),*> std::error::Error for $name<$($param),*> where $($bound)* {}
@@ -113,8 +117,8 @@ pub enum StartError<R, N = StartReason, M = LostReply> {
     MaybeStarted(MaybeStarted<R, M>),
 }
 
-failure_display!(SendError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
-failure_display!(StartError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(SendError<R, N, M> { NotSent(reason) => reason, MaybeSent(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(StartError<R, N, M> { NotStarted(reason) => reason, MaybeStarted(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Batches: an unkeyed batch and a keyed batch are two calls, so a keyed item never reaches `send_batch`.
@@ -166,8 +170,8 @@ pub enum BatchStartError<R, N = BatchStartReason, M = LostReply> {
     MaybeBatchStarted(MaybeBatchStarted<R, M>),
 }
 
-failure_display!(BatchSendError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
-failure_display!(BatchStartError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(BatchSendError<R, N, M> { NotSent(reason) => reason, MaybeBatchSent(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(BatchStartError<R, N, M> { NotStarted(reason) => reason, MaybeBatchStarted(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // signal, signal_or_start
@@ -191,7 +195,27 @@ pub struct Signaled<R> {
     pub run: WorkflowRunId,
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
-    reply: PhantomData<fn() -> R>,
+    pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
+    pub(crate) receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    pub(crate) reply: PhantomData<fn() -> R>,
+}
+
+impl<R> Signaled<R> {
+    pub(crate) fn of_core(
+        sent: horsies_core::operations::reads::SentSignalRef,
+        delivery: SignalDelivery,
+        buffered: Option<u32>,
+        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    ) -> Signaled<R> {
+        Signaled {
+            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(sent.receiver.workflow_run_id)),
+            delivery,
+            buffered,
+            sent,
+            receiver_retention,
+            reply: PhantomData,
+        }
+    }
 }
 
 /// A signal may have committed. `reason.retry()`: `SameCallAgain` with a dedup key, `OnlyAsRepeat` without.
@@ -200,7 +224,7 @@ pub struct Signaled<R> {
 pub struct MaybeSignaled<R, M = LostReply> {
     pub run: WorkflowRunId,
     pub reason: M,
-    reply: PhantomData<fn() -> R>,
+    pub(crate) reply: PhantomData<fn() -> R>,
 }
 
 /// The other facts of `signal`: `NotSignaled` (an ended run gives `RunAlreadyEnded`) or `MaybeSignaled`.
@@ -210,7 +234,7 @@ pub enum SignalError<R, N = SignalReason, M = LostReply> {
     MaybeSignaled(MaybeSignaled<R, M>),
 }
 
-failure_display!(SignalError<R, N, M> where N: Reason, M: Reason, R: fmt::Debug);
+failure_display!(SignalError<R, N, M> { NotSignaled(reason) => reason, MaybeSignaled(maybe) => &maybe.reason } where N: Reason, M: Reason, R: fmt::Debug);
 
 /// The key named an open run; the signal went to it.
 #[derive(Debug, Clone)]
@@ -244,7 +268,7 @@ pub enum SignaledOrStarted<W, R> {
 pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
     pub run: W,
     pub reason: M,
-    reply: PhantomData<fn() -> R>,
+    pub(crate) reply: PhantomData<fn() -> R>,
 }
 
 /// The other facts of `signal_or_start`.
@@ -254,7 +278,7 @@ pub enum SignalOrStartError<W, R, N = SignalOrStartReason, M = LostReply<RepairB
     MaybeSignaledOrStarted(MaybeSignaledOrStarted<W, R, M>),
 }
 
-failure_display!(SignalOrStartError<W, R, N, M> where W: fmt::Debug, R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(SignalOrStartError<W, R, N, M> { NotSignaledOrStarted(reason) => reason, MaybeSignaledOrStarted(maybe) => &maybe.reason } where W: fmt::Debug, R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // rerun, rerun_keyed
@@ -291,7 +315,7 @@ pub enum RerunError<R, N, M = LostReply> {
     MaybeRerun(MaybeRerun<R, M>),
 }
 
-failure_display!(RerunError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
+failure_display!(RerunError<R, N, M> { NotRerun(reason) => reason, MaybeRerun(maybe) => &maybe.reason } where R: fmt::Debug, N: Reason, M: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // repeat and the stored text of a lost call
@@ -302,28 +326,28 @@ failure_display!(RerunError<R, N, M> where R: fmt::Debug, N: Reason, M: Reason);
 ///
 /// `repeat` is the repair of a write with no key (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a
 /// dedup key, a schedule name, a command) is repaired by the same call again.
-pub trait Repeatable: Sealed {
+pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::Outcome> {
     type Outcome;
 }
 
 impl<R, M> Sealed for MaybeSent<R, M> {}
-impl<R> Repeatable for MaybeSent<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeSent<R, LostReply> {
     type Outcome = Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeBatchSent<R, M> {}
-impl<R> Repeatable for MaybeBatchSent<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeBatchSent<R, LostReply> {
     type Outcome = Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeStarted<R, M> {}
-impl<R> Repeatable for MaybeStarted<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeStarted<R, LostReply> {
     type Outcome = Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeBatchStarted<R, M> {}
-impl<R> Repeatable for MaybeBatchStarted<R, LostReply> {
+impl<R: RunRef> Repeatable for MaybeBatchStarted<R, LostReply> {
     type Outcome = Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeSignaled<R, M> {}
-impl<R> Repeatable for MaybeSignaled<R, LostReply> {
+impl<R: Send + 'static> Repeatable for MaybeSignaled<R, LostReply> {
     type Outcome = Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>;
 }
 impl<R, M> Sealed for MaybeRerun<R, M> {}
@@ -336,7 +360,13 @@ macro_rules! lost_text {
         impl<$($param),*> $name<$($param),*, LostReply> {
             /// The text to store for a later `repeat`. It holds the request's input: store it as private data.
             pub fn to_text(&self) -> String {
-                unimplemented!("API v10 design crate")
+                match self.reason.lost_text() {
+                    Some(text) => text.to_owned(),
+                    None => crate::link::defect(
+                        "to_text".to_owned(),
+                        "a lost call that repeat can repair always carries the text of the core".to_owned(),
+                    ),
+                }
             }
         }
     )*};
@@ -347,7 +377,7 @@ lost_text!(MaybeSent<R>, MaybeBatchSent<R>, MaybeStarted<R>, MaybeBatchStarted<R
 impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
     /// The text of the lost call, for a log line. The key makes the same call again the repair.
     pub fn to_text(&self) -> String {
-        unimplemented!("API v10 design crate")
+        self.reason.to_string()
     }
 }
 
@@ -376,7 +406,7 @@ pub enum LostCall {
 /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
 /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
 pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    unimplemented!("API v10 design crate")
+    crate::lost_parse::parse_lost_encoded(text)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -437,6 +467,13 @@ macro_rules! deferred_call {
         }
 
         impl<$($param),+> held_call_seal::Sealed for $name<$($param),+> {}
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The held call of the text that the core gave for it.
+            pub(crate) fn of_text(id: String) -> Self {
+                Self { id, types: PhantomData }
+            }
+        }
     };
 }
 
@@ -536,7 +573,10 @@ pub enum EncodedWorkflowRunRef {
 impl EncodedWorkflowRunRef {
     /// The id of the run, whatever its form.
     pub fn id(&self) -> &WorkflowRunId {
-        unimplemented!("API v10 design crate")
+        match self {
+            EncodedWorkflowRunRef::DurableFunction(run) => run.id(),
+            EncodedWorkflowRunRef::Graph(run) => run.id(),
+        }
     }
 }
 
@@ -564,7 +604,21 @@ impl DeferredCall {
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
-        unimplemented!("API v10 design crate")
+        if let Err(error) = horsies_core::operations::caller::DeferredCallRecord::parse(text) {
+            return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
+                Ok(narrow) => Err(narrow),
+                Err(other) => crate::link::defect(
+                    "parse".to_owned(),
+                    format!("the core refused a held call text with the code {:?}, which parse does not list", other.code),
+                ),
+            };
+        }
+        // WAITS FOR CORE (the verb of a held call text): the stored text names the kind of the command but not
+        // whether the call was keyed or unkeyed, so the closed union of held verbs cannot be chosen from it.
+        crate::link::defect(
+            "parse".to_owned(),
+            "a valid held call text names no keyed or unkeyed verb yet (waits for the core)".to_owned(),
+        )
     }
 }
 
@@ -650,7 +704,7 @@ pub enum CallAnswerError<F> {
     NotRead(CallAnswerReadReason),
 }
 
-failure_display!(CallAnswerError<F> where F: fmt::Debug);
+failure_display!(CallAnswerError<F> { Apply(facts) => format!("{facts:?}"), NotRead(reason) => reason } where F: fmt::Debug);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Commands
@@ -703,7 +757,7 @@ pub enum CommandError<N> {
     MaybeApplied(MaybeApplied),
 }
 
-failure_display!(CommandError<N> where N: Reason);
+failure_display!(CommandError<N> { NotApplied(reason) => reason, MaybeApplied(maybe) => &maybe.reason } where N: Reason);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Steps, waits, node outcomes
@@ -753,7 +807,7 @@ impl<'de, E: serde::Deserialize<'de>, N: serde::Deserialize<'de>> serde::Deseria
     }
 }
 
-failure_display!(StepError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
+failure_display!(StepError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason } where E: HorsiesError + fmt::Debug, N: Reason);
 
 /// `max_wait` passed and the run is still open. `state` is its state then.
 #[derive(Debug, Clone)]
@@ -779,7 +833,7 @@ pub enum WaitError<E, N> {
     NotRead(WaitReadReason),
 }
 
-failure_display!(WaitError<E, N> where E: HorsiesError + fmt::Debug, N: Reason);
+failure_display!(WaitError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason, NotRead(reason) => reason } where E: HorsiesError + fmt::Debug, N: Reason);
 
 /// The answer of `wait_change` and `wait_change_after`: the state that the reader saw, or no newer state within
 /// `max_wait` (`state`: the run's state then).
@@ -858,12 +912,43 @@ pub enum PublishedAnswer<V> {
     NotPublishedYet,
 }
 
-/// The run that an idempotency key names now, and its end so far (`None`: open).
+/// The run that an idempotency key names now: open, or ended.
+#[derive(Debug, Clone)]
+pub enum KeyedRun<R> {
+    Open(KeyedRunOpen<R>),
+    Ended(KeyedRunEnded<R>),
+}
+
+impl<R> fmt::Display for KeyedRun<R> {
+    /// The text form: `OPEN` or `ENDED <end>` (`ENDED COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        unimplemented!("API v10 design crate")
+    }
+}
+
+impl<R> KeyedRun<R> {
+    /// The run that the key names, open or ended.
+    pub fn run(&self) -> &R {
+        match self {
+            Self::Open(keyed) => &keyed.run,
+            Self::Ended(keyed) => &keyed.run,
+        }
+    }
+}
+
+/// The run that an idempotency key names, not ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct KeyedRun<R> {
+pub struct KeyedRunOpen<R> {
     pub run: R,
-    pub end: Option<RunEndKind>,
+}
+
+/// The run that an idempotency key names, ended with `end`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyedRunEnded<R> {
+    pub run: R,
+    pub end: RunEndKind,
 }
 
 /// The answer of `run_for_key`: the run that the key names, or no run holds the key (never used, or past its keep
@@ -919,7 +1004,7 @@ pub enum ScheduleCreateError {
     MaybeCreated(MaybeCreated),
 }
 
-failure_display!(ScheduleCreateError<> where);
+failure_display!(ScheduleCreateError<> { NotCreated(reason) => reason, MaybeCreated(maybe) => &maybe.reason } where);
 
 /// The answer of `schedules().fire`: the fire time made a run, or it had fired already (`run` is its run).
 #[derive(Debug, Clone)]
@@ -943,7 +1028,7 @@ pub enum FireError {
     MaybeFired(MaybeFired),
 }
 
-failure_display!(FireError<> where);
+failure_display!(FireError<> { NotFired(reason) => reason, MaybeFired(maybe) => &maybe.reason } where);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The feed
@@ -972,7 +1057,7 @@ pub enum RegisterError {
     MaybeRegistered(MaybeRegistered),
 }
 
-failure_display!(RegisterError<> where);
+failure_display!(RegisterError<> { NotRegistered(reason) => reason, MaybeRegistered(maybe) => &maybe.reason } where);
 
 /// The answer of `feed().unregister`: the reader was removed, or no reader had this name.
 #[derive(Debug, Clone)]
@@ -996,7 +1081,7 @@ pub enum UnregisterError {
     MaybeRemoved(MaybeRemoved),
 }
 
-failure_display!(UnregisterError<> where);
+failure_display!(UnregisterError<> { NotRemoved(reason) => reason, MaybeRemoved(maybe) => &maybe.reason } where);
 
 /// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
@@ -1013,7 +1098,7 @@ pub enum FeedReadError {
     MaybeRead(MaybeRead),
 }
 
-failure_display!(FeedReadError<> where);
+failure_display!(FeedReadError<> { NotRead(reason) => reason, MaybeRead(maybe) => &maybe.reason } where);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The replay test, the live check and the worker

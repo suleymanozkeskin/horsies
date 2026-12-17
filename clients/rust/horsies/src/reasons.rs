@@ -699,13 +699,48 @@ pub struct LostReply<K = RepairByRepeat> {
     pub subject: ReasonSubject,
     pub detail: String,
     retry: RetryCondition,
+    /// The stored text of the lost call, when the core gave one (`Maybe…::to_text`, `repeat`).
+    lost_text: Option<String>,
     repair: std::marker::PhantomData<fn() -> K>,
 }
 
 impl<K> LostReply<K> {
     /// A lost reply with its retry value. Only the base layer makes one, from a core refusal.
     pub(crate) fn new(subject: ReasonSubject, detail: String, retry: RetryCondition) -> LostReply<K> {
-        LostReply { subject, detail, retry, repair: std::marker::PhantomData }
+        LostReply { subject, detail, retry, lost_text: None, repair: std::marker::PhantomData }
+    }
+
+    /// The same lost reply, holding the stored text of the lost call.
+    pub(crate) fn with_lost_text(self, text: String) -> LostReply<K> {
+        LostReply { lost_text: Some(text), ..self }
+    }
+
+    /// The stored text of the lost call, when the core gave one.
+    pub(crate) fn lost_text(&self) -> Option<&str> {
+        self.lost_text.as_deref()
+    }
+
+    /// The lost reply of a keyed call: the same call again repairs it, so the retry value is `SameCallAgain` and the
+    /// stored text of the core is dropped.
+    pub(crate) fn into_same_call(self) -> LostReply<RepairBySameCall> {
+        LostReply {
+            subject: self.subject,
+            detail: self.detail,
+            retry: RetryCondition::SameCallAgain,
+            lost_text: None,
+            repair: std::marker::PhantomData,
+        }
+    }
+
+    /// The same lost reply with another repair marker (a signal call chooses its marker by its dedup key).
+    pub(crate) fn retyped<K2>(self) -> LostReply<K2> {
+        LostReply {
+            subject: self.subject,
+            detail: self.detail,
+            retry: self.retry,
+            lost_text: self.lost_text,
+            repair: std::marker::PhantomData,
+        }
     }
 }
 
