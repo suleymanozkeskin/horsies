@@ -294,9 +294,9 @@ pub trait RunRef:
     /// The reasons of a `cancel` of the client.
     type CancelReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of a `cancel` of a task body's no-wait app.
-    type NoWaitCancelReason: Reason;
+    type NoWaitCancelReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of a `cancel` of a durable body (recorded).
-    type RecordedCancelReason: Reason;
+    type RecordedCancelReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `NotRerun`: `TaskRerunReason` or `WorkflowRerunReason`.
     type RerunReason: Reason + crate::refusal_map::FromAnyRefusal;
     /// The reasons of `NotRerun` of a keyed rerun: `KeyedTaskRerunReason` or `KeyedWorkflowRerunReason`.

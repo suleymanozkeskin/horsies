@@ -14,7 +14,8 @@ use std::sync::Arc;
 use horsies_core::catalog::BuiltInCode as CoreBuiltInCode;
 use horsies_core::check::CheckText;
 use horsies_core::host::{
-    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace, DatabaseStepBody, DurableBody,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook, RawTaskResult, RegisteredTask, ResultBlocks,
     QuarantineDetail, StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
 };
@@ -183,22 +184,215 @@ pub(crate) fn blocking_task_body<D: BlockingTask>(specs: Arc<CallSpecs>) -> Regi
     }
 }
 
+/// The declared failure of a step body that ended with the error `error`.
+fn step_declared_error<E: HorsiesError>(error: &E) -> DatabaseStepBodyError {
+    let code = error.code();
+    match serde_json::to_vec(error) {
+        Ok(data) => DatabaseStepBodyError::Declared {
+            error_code: code.to_owned(),
+            error_message: Some(format!("the task failed with the declared error {code}")),
+            error_data: Some(data),
+        },
+        Err(cause) => DatabaseStepBodyError::Declared {
+            error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
+            error_message: Some(format!("the declared error {code} does not encode: {cause}")),
+            error_data: None,
+        },
+    }
+}
+
+/// The failure of a step body whose stored input does not read as the input type.
+fn step_unreadable_input(cause: &serde_json::Error) -> DatabaseStepBodyError {
+    DatabaseStepBodyError::Declared {
+        error_code: CoreBuiltInCode::StoredInputUnreadable.as_str().to_owned(),
+        error_message: Some(format!("the stored input does not read as the input type: {cause}")),
+        error_data: None,
+    }
+}
+
+/// The plain output bytes of a step body that returned `output`.
+fn step_output_bytes<T: serde::Serialize>(output: &T) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    serde_json::to_vec(output).map_err(|cause| DatabaseStepBodyError::Declared {
+        error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
+        error_message: Some(format!("the output does not encode as JSON: {cause}")),
+        error_data: None,
+    })
+}
+
+/// The end of a step body: its output or declared error, unless a statement of the body failed in a way that decides
+/// how the core ends the attempt (a lost connection, a statement that was not sent, a time bound).
+fn step_end<T: serde::Serialize, E: HorsiesError>(
+    result: Result<T, E>,
+    deciding_failure: Option<horsies_core::db::StatementFailure>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    if let Some(failure) = deciding_failure {
+        return Err(DatabaseStepBodyError::Sql(failure));
+    }
+    match result {
+        Ok(output) => step_output_bytes(&output),
+        Err(error) => Err(step_declared_error(&error)),
+    }
+}
+
+/// The body of an async database step: `body` runs on a caller transaction over the step's transaction.
+pub(crate) fn run_async_step<'a, 'tx, In, Out, Err, F>(
+    specs: Arc<CallSpecs>,
+    tx: DatabaseStepTx<'a, 'tx>,
+    plain_input: Vec<u8>,
+    body: F,
+) -> DatabaseStepFuture<'a>
+where
+    In: DeserializeOwned + Send + 'static,
+    Out: serde::Serialize + Send + 'static,
+    Err: HorsiesError,
+    F: for<'c> FnOnce(
+            &'c mut crate::CallerTransaction<'c>,
+            In,
+        ) -> Pin<Box<dyn Future<Output = Result<Out, Err>> + Send + 'c>>
+        + Send
+        + 'a,
+{
+    Box::pin(async move {
+        let mut tx = tx;
+        let input = serde_json::from_slice::<In>(&plain_input).map_err(|cause| step_unreadable_input(&cause))?;
+        let (requests, jobs) = crate::step_connection::step_channel();
+        let connection = crate::StepConnection::of_requests(requests);
+        let mut transaction = crate::CallerTransaction::of_step(specs, connection);
+        let user = body(&mut transaction, input);
+        let (result, deciding_failure) = crate::step_connection::serve_step(&mut tx, jobs, user).await;
+        step_end(result, deciding_failure)
+    })
+}
+
+/// The body of a blocking database step: `body` runs on a blocking thread, on a blocking caller transaction over the
+/// step's transaction.
+pub(crate) fn run_blocking_step<'a, 'tx, In, Out, Err, F>(
+    specs: Arc<CallSpecs>,
+    tx: DatabaseStepTx<'a, 'tx>,
+    plain_input: Vec<u8>,
+    body: F,
+) -> DatabaseStepFuture<'a>
+where
+    In: DeserializeOwned + Send + 'static,
+    Out: serde::Serialize + Send + 'static,
+    Err: HorsiesError,
+    F: FnOnce(&mut blocking_forms::CallerTransaction<'_>, In) -> Result<Out, Err> + Send + 'static,
+{
+    Box::pin(async move {
+        let mut tx = tx;
+        let input = serde_json::from_slice::<In>(&plain_input).map_err(|cause| step_unreadable_input(&cause))?;
+        let (requests, jobs) = crate::step_connection::step_channel();
+        let user = tokio::task::spawn_blocking(move || {
+            let mut connection = blocking_forms::StepConnection::of_requests(requests);
+            let mut transaction = blocking_forms::CallerTransaction::of_step(specs, &mut connection);
+            body(&mut transaction, input)
+        });
+        let (joined, deciding_failure) = crate::step_connection::serve_step(&mut tx, jobs, user).await;
+        match joined {
+            Ok(result) => step_end(result, deciding_failure),
+            Err(join_error) => match join_error.try_into_panic() {
+                Ok(payload) => std::panic::resume_unwind(payload),
+                Err(cancelled) => {
+                    Err(DatabaseStepBodyError::Unhandled(format!("the blocking database step body did not finish: {cancelled}")))
+                }
+            },
+        }
+    })
+}
+
+struct DatabaseStepBodyOf<D> {
+    specs: Arc<CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
+
+fn run_of_async_step<'c, D: DatabaseStepTask>(
+    tx: &'c mut crate::CallerTransaction<'c>,
+    input: D::Input,
+) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>> {
+    Box::pin(D::run(tx, input))
+}
+
+impl<D: DatabaseStepTask> DatabaseStepBody for DatabaseStepBodyOf<D> {
+    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
+        run_async_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, run_of_async_step::<D>)
+    }
+}
+
+struct BlockingDatabaseStepBodyOf<D> {
+    specs: Arc<CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: BlockingDatabaseStepTask> DatabaseStepBody for BlockingDatabaseStepBodyOf<D> {
+    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
+        run_blocking_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, D::run)
+    }
+}
+
 /// The registered body of the database step task `D`.
-#[allow(
-    clippy::extra_unused_type_parameters,
-    reason = "the signature that `Definitions` registers; the body is written with context.rs"
-)]
 pub(crate) fn database_step_body<D: DatabaseStepTask>(specs: Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> {
-    unimplemented!("written with context.rs: the registered body reads the step transaction")
+    Arc::new(DatabaseStepBodyOf::<D> { specs, definition: PhantomData })
 }
 
 /// The registered body of the blocking database step task `D`.
-#[allow(
-    clippy::extra_unused_type_parameters,
-    reason = "the signature that `Definitions` registers; the body is written with context.rs"
-)]
 pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>(specs: Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> {
-    unimplemented!("written with context.rs: the registered body reads the step transaction")
+    Arc::new(BlockingDatabaseStepBodyOf::<D> { specs, definition: PhantomData })
+}
+
+/// A test stand-in for the body of the database step task `D`.
+pub(crate) struct DatabaseStepStandInOf<D, F> {
+    specs: Arc<CallSpecs>,
+    stand_in: Arc<F>,
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D, F> DatabaseStepStandInOf<D, F> {
+    pub(crate) fn new(specs: Arc<CallSpecs>, stand_in: F) -> Self {
+        DatabaseStepStandInOf { specs, stand_in: Arc::new(stand_in), definition: PhantomData }
+    }
+}
+
+impl<D: DatabaseStepTask, F> DatabaseStepBody for DatabaseStepStandInOf<D, F>
+where
+    F: for<'c> Fn(
+            &'c mut crate::CallerTransaction<'c>,
+            D::Input,
+        ) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
+        let stand_in = Arc::clone(&self.stand_in);
+        run_async_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, move |tx, input| {
+            stand_in(tx, input)
+        })
+    }
+}
+
+/// A test stand-in for the body of the blocking database step task `D`.
+pub(crate) struct BlockingDatabaseStepStandInOf<D, F> {
+    specs: Arc<CallSpecs>,
+    stand_in: Arc<F>,
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D, F> BlockingDatabaseStepStandInOf<D, F> {
+    pub(crate) fn new(specs: Arc<CallSpecs>, stand_in: F) -> Self {
+        BlockingDatabaseStepStandInOf { specs, stand_in: Arc::new(stand_in), definition: PhantomData }
+    }
+}
+
+impl<D: BlockingDatabaseStepTask, F> DatabaseStepBody for BlockingDatabaseStepStandInOf<D, F>
+where
+    F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
+{
+    fn run<'a, 'tx>(&self, tx: DatabaseStepTx<'a, 'tx>, plain_input: Vec<u8>) -> DatabaseStepFuture<'a> {
+        let stand_in = Arc::clone(&self.stand_in);
+        run_blocking_step::<D::Input, D::Output, D::Error, _>(Arc::clone(&self.specs), tx, plain_input, move |tx, input| {
+            stand_in(tx, input)
+        })
+    }
 }
 
 /// The built-in code that a durable run ends with when its body returns the failed outcome of one of its calls.

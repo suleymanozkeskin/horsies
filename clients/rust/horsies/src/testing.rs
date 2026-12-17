@@ -71,12 +71,9 @@ impl TestSettings {
         self.wake_up_crash_limit = limit;
         self
     }
-    /// The bound that a call of the test runtime's client repairs a lost reply within. Above 0: a bound of 0 is a
-    /// defect.
+    /// The bound that a call of the test runtime's client repairs a lost reply within. A bound of 0 is one try, as
+    /// in every client.
     pub fn give_up_after(mut self, bound: Duration) -> TestSettings {
-        if bound.is_zero() {
-            crate::link::defect("TestSettings::give_up_after".to_owned(), "the bound is above 0".to_owned());
-        }
         self.give_up_after = bound;
         self
     }
@@ -314,8 +311,6 @@ impl TestRuntime {
         self.register(self.runtime.with_blocking_body(D::NAME, body));
     }
     /// Runs `stand_in` in place of the body of database step task `D`.
-    // WAITS FOR THE CLIENT AGENT: the stand-in runs on the step transaction (`CallerTransaction::of_step`), which the
-    // shared call functions of the client provide.
     pub fn with_database_step_body<D: DatabaseStepTask, F>(&self, stand_in: F)
     where
         F: for<'c> Fn(
@@ -326,15 +321,16 @@ impl TestRuntime {
             + Sync
             + 'static,
     {
-        unimplemented!("waits for the database step bodies (CallerTransaction::of_step)")
+        let body = Arc::new(crate::bodies::DatabaseStepStandInOf::<D, F>::new(Arc::clone(&self.specs), stand_in));
+        self.register(self.runtime.with_database_step_body(D::NAME, body));
     }
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
-    // WAITS FOR THE CLIENT AGENT: as `with_database_step_body`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
     where
         F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
     {
-        unimplemented!("waits for the database step bodies (CallerTransaction::of_step)")
+        let body = Arc::new(crate::bodies::BlockingDatabaseStepStandInOf::<D, F>::new(Arc::clone(&self.specs), stand_in));
+        self.register(self.runtime.with_database_step_body(D::NAME, body));
     }
 
     /// A stand-in that the core refuses (the task is not queued here) is a defect of the test.

@@ -129,6 +129,32 @@ pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
     runtime: BlockingRuntime,
 }
 
+impl StepConnection {
+    /// The connection that serves its statements and caller calls through `requests`.
+    pub(crate) fn of_requests(requests: crate::step_connection::StepRequests) -> StepConnection {
+        StepConnection { inner: crate::StepConnection::of_requests(requests), runtime: BlockingRuntime::shared() }
+    }
+}
+
+impl<'c> CallerTransaction<'c, StepConnection> {
+    /// The transaction of a blocking database step body: its calls run on the transaction of the step, which commits
+    /// or rolls back with the step. `connection` is the connection of the step.
+    pub(crate) fn of_step(
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        connection: &'c mut StepConnection,
+    ) -> CallerTransaction<'c, StepConnection> {
+        let requests = connection.inner.requests().clone();
+        CallerTransaction {
+            inner: crate::CallerTransaction::of_step_over(
+                specs,
+                requests,
+                crate::client::ConnectionRef::Owned(ConnectionAdapter { connection }),
+            ),
+            runtime: BlockingRuntime::shared(),
+        }
+    }
+}
+
 /// The caller's own transaction on a separate app database (blocking). Every call is held.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     inner: crate::OutboxTransaction<'c, ConnectionAdapter<'c, C>>,

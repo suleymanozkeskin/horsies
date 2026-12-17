@@ -960,15 +960,25 @@ impl<C: CallerConnection> CallerTransaction<'_, C> {
     }
 }
 
+// The constructors of the transaction of a database step. They sit in blocks that the generator of the blocking forms
+// (`scripts/gen_blocking.py`) does not copy.
+impl<'c, K: CallerConnection> CallerTransaction<'c, K> {
+    /// The transaction of a database step body over `connection`, whose statements run through `requests`.
+    pub(crate) fn of_step_over(
+        specs: Arc<CallSpecs>,
+        requests: crate::step_connection::StepRequests,
+        connection: ConnectionRef<'c, K>,
+    ) -> CallerTransaction<'c, K> {
+        CallerTransaction { connection, route: TransactionRoute::Step { specs, requests } }
+    }
+}
+
 impl<'c> CallerTransaction<'c, StepConnection> {
     /// The transaction of a database step body: its calls run on the transaction of the step, which commits or rolls
     /// back with the step. `connection` is the connection of the step.
     pub(crate) fn of_step(specs: Arc<CallSpecs>, connection: StepConnection) -> CallerTransaction<'c, StepConnection> {
         let requests = connection.requests().clone();
-        CallerTransaction {
-            connection: ConnectionRef::Owned(connection),
-            route: TransactionRoute::Step { specs, requests },
-        }
+        CallerTransaction::of_step_over(specs, requests, ConnectionRef::Owned(connection))
     }
 }
 
@@ -1726,11 +1736,11 @@ impl Client {
     /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
     /// makes the same request now.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        maybe.repeat_with(self).await
+        maybe.repeat_with(&self.runner()).await
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(&self, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
-        crate::reads::workflow_run(&self.shared, id).await
+        crate::reads::workflow_run(&self.runner(), id).await
     }
     /// The run that an idempotency key of `definition` names now.
     pub async fn run_for_key<R>(
@@ -1882,7 +1892,7 @@ impl Client {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<R::CancelReason>> {
-        R::cancel(&self.runner(), run, how, reason).await
+        R::cancel::<R::CancelReason>(&self.runner(), run, how, reason).await
     }
     pub async fn pause<W: WorkflowRef>(&self, run: &W, reason: &str) -> Result<CommandApplied, CommandError<WorkflowCommandReason>> {
         crate::commands::pause_workflow(&self.runner(), run.id(), run.definition_name(), reason).await

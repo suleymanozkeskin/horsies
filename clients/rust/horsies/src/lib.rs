@@ -22,6 +22,9 @@
 //! - Units: `std::time::Duration`; instants `chrono::DateTime<chrono::Utc>` ([`Timestamp`]); time zones
 //!   `chrono_tz::Tz`.
 //!
+//! The Rust rule that every outcome is looked at is checked at compile time only: `#[must_use]` on the answer types
+//! and the denied lints below. There is no run-time tracking of a dropped outcome.
+//!
 //! The lints that the docs tell a program to set: `unused_must_use = "deny"` and `unused_variables = "deny"` in
 //! `[lints.rust]`, and `clippy::unused_result_ok` in CI. `let _ = ..` is the documented deliberate discard.
 
@@ -190,6 +193,7 @@ mod link;
 mod lost_parse;
 mod commands;
 mod reads;
+mod recorded_calls;
 mod state_map;
 mod surfaces;
 mod mirror;

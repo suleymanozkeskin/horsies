@@ -89,7 +89,7 @@ fn task_ref_of<In: Value, T: Value, E: HorsiesError>(name: &str, id: &RunId) -> 
     }
 }
 
-fn task_ref_of_core<In: Value, T: Value, E: HorsiesError>(name: &str, id: uuid::Uuid) -> TaskRunRef<In, T, E> {
+pub(crate) fn task_ref_of_core<In: Value, T: Value, E: HorsiesError>(name: &str, id: uuid::Uuid) -> TaskRunRef<In, T, E> {
     task_ref_of(name, &RunId::Task(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id))))
 }
 
@@ -644,24 +644,24 @@ pub(crate) async fn repeat_sent<R: RunRef>(
 }
 
 impl<R: RunRef> RepeatOps<Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>> for MaybeSent<R, LostReply> {
-    fn repeat_with<'a>(self, client: &'a Client) -> BoxedCall<'a, Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>>
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, Result<Sent<R>, SendError<R, RepeatSendReason, MaybeReason>>>
     where
         Self: 'a,
     {
-        Box::pin(async move { repeat_sent(&client.runner(), self).await })
+        Box::pin(async move { repeat_sent(runner, self).await })
     }
 }
 
 impl<R: RunRef> RepeatOps<Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>> for MaybeBatchSent<R, LostReply> {
     fn repeat_with<'a>(
         self,
-        client: &'a Client,
+        runner: &'a CallRunner,
     ) -> BoxedCall<'a, Result<BatchSent<R>, BatchSendError<R, RepeatBatchSendReason, MaybeReason>>>
     where
         Self: 'a,
     {
         Box::pin(async move {
-            match repeat_text(&client.runner(), lost_text_of(&self.reason)).await {
+            match repeat_text(runner, lost_text_of(&self.reason)).await {
                 Ok(Repeated { answer: RepeatedAnswer::TaskSendBatch(batch), first_call }) => {
                     let template = template_of(&self.runs, "repeat");
                     let committed = first_call_was_committed(first_call);
@@ -702,24 +702,24 @@ pub(crate) async fn repeat_started<R: RunRef>(
 }
 
 impl<R: RunRef> RepeatOps<Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>> for MaybeStarted<R, LostReply> {
-    fn repeat_with<'a>(self, client: &'a Client) -> BoxedCall<'a, Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>>
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, Result<Started<R>, StartError<R, RepeatStartReason, MaybeReason>>>
     where
         Self: 'a,
     {
-        Box::pin(async move { repeat_started(&client.runner(), self).await })
+        Box::pin(async move { repeat_started(runner, self).await })
     }
 }
 
 impl<R: RunRef> RepeatOps<Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>> for MaybeBatchStarted<R, LostReply> {
     fn repeat_with<'a>(
         self,
-        client: &'a Client,
+        runner: &'a CallRunner,
     ) -> BoxedCall<'a, Result<BatchStarted<R>, BatchStartError<R, RepeatBatchStartReason, MaybeReason>>>
     where
         Self: 'a,
     {
         Box::pin(async move {
-            match repeat_text(&client.runner(), lost_text_of(&self.reason)).await {
+            match repeat_text(runner, lost_text_of(&self.reason)).await {
                 Ok(Repeated { answer: RepeatedAnswer::WorkflowStartBatch(batch), first_call }) => {
                     let template = template_of(&self.runs, "repeat");
                     let committed = first_call_was_committed(first_call);
@@ -762,23 +762,23 @@ pub(crate) async fn repeat_signaled<R: Send + 'static>(
 }
 
 impl<R: Send + 'static> RepeatOps<Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>> for MaybeSignaled<R, LostReply> {
-    fn repeat_with<'a>(self, client: &'a Client) -> BoxedCall<'a, Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>>
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, Result<Signaled<R>, SignalError<R, RepeatSignalReason, MaybeReason>>>
     where
         Self: 'a,
     {
-        Box::pin(async move { repeat_signaled(&client.runner(), self).await })
+        Box::pin(async move { repeat_signaled(runner, self).await })
     }
 }
 
 impl<R: RunRef> RepeatOps<Result<Rerun<R>, RerunError<R, R::RepeatRerunReason, MaybeReason>>> for MaybeRerun<R, LostReply> {
     fn repeat_with<'a>(
         self,
-        client: &'a Client,
+        runner: &'a CallRunner,
     ) -> BoxedCall<'a, Result<Rerun<R>, RerunError<R, R::RepeatRerunReason, MaybeReason>>>
     where
         Self: 'a,
     {
-        Box::pin(repeat_rerun::<R, R::RepeatRerunReason>(client, self))
+        Box::pin(repeat_rerun::<R, R::RepeatRerunReason>(runner, self))
     }
 }
 
@@ -898,10 +898,10 @@ pub(crate) async fn rerun_keyed<R: RunRef, N: FromAnyRefusal>(
 
 /// The repeat of a lost rerun of `maybe.run`, whose reasons are `N`.
 pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
-    client: &Client,
+    runner: &CallRunner,
     maybe: MaybeRerun<R, LostReply>,
 ) -> Result<Rerun<R>, RerunError<R, N, MaybeReason>> {
-    match repeat_text(&client.runner(), lost_text_of(&maybe.reason)).await {
+    match repeat_text(runner, lost_text_of(&maybe.reason)).await {
         Ok(Repeated { answer, first_call }) => {
             let facts = match answer {
                 RepeatedAnswer::TaskRerun(answer) => RerunFacts::Task(answer),

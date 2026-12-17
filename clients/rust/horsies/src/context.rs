@@ -86,52 +86,52 @@ impl NoWaitApp {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::send(&self.runner, &self.specs, call).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, SendError<TaskRunRef<In, T, E>, KeyedSendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::send_keyed(&self.runner, &self.specs, call, key).await
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>>> {
-        unimplemented!("API v10 design crate")
+        no_wait_batch("send_batch")
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
     ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchSendError<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        no_wait_batch("send_batch_keyed")
     }
     pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, StartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::start(&self.runner, &self.specs, call).await
     }
     pub async fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
     ) -> Result<KeyedStarted<S::Run>, StartError<S::Run, KeyedStartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::start_keyed(&self.runner, &self.specs, call, key).await
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
     pub async fn start_batch<S: StartCall>(
         &self,
         calls: Vec<S>,
     ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run>> {
-        unimplemented!("API v10 design crate")
+        no_wait_batch("start_batch")
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
     ) -> Result<BatchStarted<S::Run>, BatchStartError<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>>> {
-        unimplemented!("API v10 design crate")
+        no_wait_batch("start_batch_keyed")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -139,7 +139,7 @@ impl NoWaitApp {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<Signaled<R>, SignalError<R, SignalReason, LostReply<K>>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::signal(&self.runner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -148,28 +148,28 @@ impl NoWaitApp {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignaledOrStarted<S::Run, R>, SignalOrStartError<S::Run, R>> {
-        unimplemented!("API v10 design crate")
+        crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
-        unimplemented!("API v10 design crate")
+        R::state(&self.runner, run).await
     }
     /// The ref of the form that a workflow run has, from its id alone (values left encoded).
     pub async fn workflow_run(
         &self,
         id: &WorkflowRunId,
     ) -> Result<crate::outcomes::EncodedWorkflowRunRef, WorkflowRunReadReason> {
-        unimplemented!("API v10 design crate")
+        crate::reads::workflow_run(&self.runner, id).await
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
-        unimplemented!("API v10 design crate")
+        R::published(&self.runner, run, value).await
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        unimplemented!("API v10 design crate")
+        maybe.repeat_with(&self.runner).await
     }
     pub async fn cancel<R: RunRef>(
         &self,
@@ -177,21 +177,21 @@ impl NoWaitApp {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<R::NoWaitCancelReason>> {
-        unimplemented!("API v10 design crate")
+        R::cancel::<R::NoWaitCancelReason>(&self.runner, run, how, reason).await
     }
     pub async fn pause<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::pause_workflow(&self.runner, run.id(), run.definition_name(), reason).await
     }
     pub async fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::resume_workflow(&self.runner, run.id(), run.definition_name(), reason).await
     }
     pub async fn unblock<W: WorkflowRef>(
         &self,
@@ -199,7 +199,7 @@ impl NoWaitApp {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitUnblockReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::unblock_workflow(&self.runner, run.id(), run.definition_name(), quarantine, reason).await
     }
     /// Ends the workflow run as failed (`FailedByRun`) and cancels its open steps.
     pub async fn fail<W: WorkflowRef>(
@@ -208,7 +208,7 @@ impl NoWaitApp {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, CommandError<NoWaitWorkflowCommandReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::fail_workflow(&self.runner, run.id(), run.definition_name(), running_steps, reason).await
     }
     /// Asks a durable-function run to end (`window` above 0).
     pub async fn request_end<In, T, E>(
@@ -217,7 +217,7 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestAnswer, CommandError<NoWaitRequestEndReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::request_end(&self.runner, run.id(), run.workflow_name(), window, reason).await
     }
     pub async fn move_to_version<In, T, E>(
         &self,
@@ -225,8 +225,19 @@ impl NoWaitApp {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, CommandError<NoWaitVersionMoveReason>> {
-        unimplemented!("API v10 design crate")
+        crate::commands::move_to_version(&self.runner, run.id(), run.workflow_name(), version, reason).await
     }
+}
+
+
+/// A batch of a task body's no-wait app. The core runs a batch as one of its caller operations only, not as an
+/// operation of an attempt's app (`ATTEMPT_APP_NAMES` lists none), so the call has no way to its transaction.
+fn no_wait_batch(call: &str) -> ! {
+    // WAITS FOR CORE: a batch send or start as an operation of an attempt's app.
+    crate::link::defect(
+        format!("NoWaitApp::{call}"),
+        "the core has no batch operation for the app of an attempt (waits for the core package that adds it)".to_owned(),
+    )
 }
 
 /// The facts of an attempt that do not change.
@@ -1441,24 +1452,24 @@ impl WorkflowContext {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::send(&self.inner, call).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<KeyedSent<TaskRunRef<In, T, E>>, RecordedKeyedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::send_keyed(&self.inner, call, key).await
     }
     pub async fn start<S: StartCall>(&self, call: S) -> Result<Started<S::Run>, RecordedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::start(&self.inner, call).await
     }
     pub async fn start_keyed<S: StartCall>(
         &self,
         call: S,
         key: Once,
     ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
-        unimplemented!("API v10 design crate")
+        crate::recorded_calls::start_keyed(&self.inner, call, key).await
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,

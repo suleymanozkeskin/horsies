@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::calls::BoxedCall;
-use crate::client::{Client, ClientShared};
+use crate::client::ClientShared;
 use crate::link::CallRunner;
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError, PublishedValue, Value};
@@ -119,12 +119,13 @@ pub trait RunOps: Sized {
         after: &'a ChangeToken,
         max_wait: Duration,
     ) -> BoxedCall<'a, Result<PublishedWaitAnswer<V, Self::OpsCode>, PublishedWaitAfterReason>>;
-    fn cancel<'a>(
+    /// A cancel of the run. `N` is the reason set of the caller: the client's, a no-wait app's or a recorded call's.
+    fn cancel<'a, N: FromAnyRefusal + 'a>(
         shared: &'a CallRunner,
         run: &'a Self,
         how: Self::OpsHow,
         reason: &'a str,
-    ) -> BoxedCall<'a, Result<CommandApplied, CommandError<Self::OpsCancel>>>;
+    ) -> BoxedCall<'a, Result<CommandApplied, CommandError<N>>>;
     /// The outcome that a step of this kind of run has in a step read. `None`: the step has no outcome yet.
     fn step_outcome(
         step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
@@ -133,7 +134,7 @@ pub trait RunOps: Sized {
 
 /// `Client::repeat` of a lost call: `O` is the outcome of the repeat.
 pub trait RepeatOps<O>: Sized {
-    fn repeat_with<'a>(self, client: &'a Client) -> BoxedCall<'a, O>
+    fn repeat_with<'a>(self, runner: &'a CallRunner) -> BoxedCall<'a, O>
     where
         Self: 'a;
 }
@@ -196,8 +197,8 @@ macro_rules! run_ops_impl {
                 -> BoxedCall<'a, Result<PublishedWaitAnswer<V, $code>, PublishedWaitAfterReason>> {
                 Box::pin($wait_after(shared, run.id(), run.$name(), value, after, max_wait))
             }
-            fn cancel<'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)
-                -> BoxedCall<'a, Result<CommandApplied, CommandError<$cancel>>> {
+            fn cancel<'a, N: FromAnyRefusal + 'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)
+                -> BoxedCall<'a, Result<CommandApplied, CommandError<N>>> {
                 Box::pin($cancel_fn(shared, run.id(), run.$name(), how, reason))
             }
             fn step_outcome(step: &horsies_core::operations::reads::public_state::PublicWorkflowStep)

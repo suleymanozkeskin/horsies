@@ -744,9 +744,9 @@ pub(crate) async fn history(
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// `Client::workflow_run`: the ref of the form that a workflow run has, from its id alone.
-pub(crate) async fn workflow_run(shared: &ClientShared, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
+pub(crate) async fn workflow_run(runner: &CallRunner, id: &WorkflowRunId) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
     let request = ReadWorkflowState { run: id.to_core(), expected: ExpectedDefinition::Any };
-    match shared.link.run::<ReadWorkflowState>(request).await {
+    match runner.run::<ReadWorkflowState>(request).await {
         Ok(state) => {
             let facts = &state.run;
             let name = facts.workflow_name.clone();
