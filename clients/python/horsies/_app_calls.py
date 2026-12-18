@@ -1884,20 +1884,20 @@ class AsyncHorsies(AsyncNoWaitApp):
         stop_signal = _core.CoreStopSignal()
         loop = asyncio.get_running_loop()
         installed: list[int] = []
-        for sig_name in ('SIGINT', 'SIGTERM'):
-            sig = getattr(_signal_mod, sig_name, None)
-            if sig is not None:
-                try:
-                    loop.add_signal_handler(sig, stop_signal.trigger)
-                    installed.append(sig)
-                except (NotImplementedError, ValueError, RuntimeError):
-                    pass
+        for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_signal.trigger)
+                installed.append(sig)
+            # kein-slop: ignore[no-swallowed-failure] -- a loop that cannot handle the signal (not the main thread, a platform without it) leaves the default disposition; `serve` still ends by its stop signal
+            except (NotImplementedError, ValueError, RuntimeError):
+                pass
         try:
             raw = await self._core.serve_async(stop_signal)
         finally:
             for sig in installed:
                 try:
                     loop.remove_signal_handler(sig)
+                # kein-slop: ignore[no-swallowed-failure] -- the handler was installed above on this loop; a loop that already dropped it has nothing to restore
                 except (NotImplementedError, ValueError, RuntimeError):
                     pass
         return decode_serve_outcome(raw)

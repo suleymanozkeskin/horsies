@@ -737,20 +737,20 @@ from horsies._app import decode_serve_outcome
 stop_signal = _core.CoreStopSignal()
 loop = asyncio.get_running_loop()
 installed: list[int] = []
-for sig_name in ('SIGINT', 'SIGTERM'):
-    sig = getattr(_signal_mod, sig_name, None)
-    if sig is not None:
-        try:
-            loop.add_signal_handler(sig, stop_signal.trigger)
-            installed.append(sig)
-        except (NotImplementedError, ValueError, RuntimeError):
-            pass
+for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
+    try:
+        loop.add_signal_handler(sig, stop_signal.trigger)
+        installed.append(sig)
+    # kein-slop: ignore[no-swallowed-failure] -- a loop that cannot handle the signal (not the main thread, a platform without it) leaves the default disposition; `serve` still ends by its stop signal
+    except (NotImplementedError, ValueError, RuntimeError):
+        pass
 try:
     raw = await self._core.serve_async(stop_signal)
 finally:
     for sig in installed:
         try:
             loop.remove_signal_handler(sig)
+        # kein-slop: ignore[no-swallowed-failure] -- the handler was installed above on this loop; a loop that already dropped it has nothing to restore
         except (NotImplementedError, ValueError, RuntimeError):
             pass
 return decode_serve_outcome(raw)'''
@@ -1265,6 +1265,7 @@ BLOCKING_PRELUDE = PRELUDE.replace(
     """True when an event loop runs on this thread: a blocking call there would stall it."""
     try:
         asyncio.get_running_loop()
+    # kein-slop: ignore[no-swallowed-failure] -- RuntimeError is the answer of `get_running_loop` when no loop runs: the function returns that fact
     except RuntimeError:
         return False
     return True
@@ -1336,19 +1337,19 @@ previous: list[tuple[int, Any]] = []
 def _on_stop(_signum: int, _frame: FrameType | None) -> None:
     stop_signal.trigger()
 
-for sig_name in ('SIGINT', 'SIGTERM'):
-    sig = getattr(_signal_mod, sig_name, None)
-    if sig is not None:
-        try:
-            previous.append((sig, _signal_mod.signal(sig, _on_stop)))
-        except (ValueError, OSError):
-            pass
+for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
+    try:
+        previous.append((sig, _signal_mod.signal(sig, _on_stop)))
+    # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
+    except (ValueError, OSError):
+        pass
 try:
     raw = self._core.serve_blocking(stop_signal)
 finally:
     for sig, handler in previous:
         try:
             _signal_mod.signal(sig, handler)
+        # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
         except (ValueError, OSError):
             pass
 return decode_serve_outcome(raw)'''
