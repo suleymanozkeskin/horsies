@@ -4,7 +4,6 @@
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { childFlagIndex } from "../v9/child_flag.ts";
 import { processToolDeps, runTool } from "./run.ts";
 import type { Definitions, Horsies } from "../v9/types.ts";
 
@@ -51,6 +50,7 @@ async function run(): Promise<number> {
   }
 
   const { checkChildMode, serveChildProcess } = await import("../v9/child_host.ts");
+  const { childFlagIndex } = await import("../v9/child_flag.ts");
   const childMode = checkChildMode(process.argv);
 
   if (childMode.mode === "CHILD") {

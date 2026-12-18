@@ -64,11 +64,27 @@ Rules of a definition:
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
-- Wire schemas: `h.string()`, `h.int()` (-2^53 + 1 to 2^53 - 1), `h.float()`, `h.bool()`, `h.date()` (a `Date`), `h.none()` (`null`), `h.array(item)`,
-  `h.optional(value)`, `h.enumOf([...])`, `h.object({...})` and `h.nodeOutcome(definition)` (see `workflows.md`).
-  There is no schema for bytes, ids, decimals or unions: build the value from these.
-  A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
+- Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
+  `h.optional(value)`, `h.array(item)`, `h.object({...})`, `h.enumOf([...])`, `h.intEnumOf([1, 3])`, `h.map(value)` and `h.nodeOutcome(definition)` (see `workflows.md`) build on the kinds below.
 - Change a stored type with care: add a field with `h.optional`. Stored data is read strictly.
+
+| Schema | Value | Stored form |
+|---|---|---|
+| `h.string()`, `h.bool()`, `h.none()` | `string`, `boolean`, `null` | JSON string, boolean, null |
+| `h.int()` | `number` (safe integer, -2^53 + 1 to 2^53 - 1) | JSON integer; `7.0` and `1e2` are refused |
+| `h.int64()` | `bigint` (-2^63 to 2^63 - 1) | JSON integer |
+| `h.float()` | `number` | JSON number |
+| `h.instant()` | `Instant` (microseconds; `Instant.fromDate(date)`, `instant.toDate()`) | `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` |
+| `h.plainDate()`, `h.plainTime()`, `h.plainDateTime()` | `{ year, month, day }`, `{ hour, minute, second, microsecond }`, `{ date, time }` | `YYYY-MM-DD`, `HH:MM:SS[.ffffff]`, `<date>T<time>`; no offset |
+| `h.bytes()` | `Uint8Array` | padded base64 text |
+| `h.uuid()` | `Uuid` (text) | hyphenated, lower case |
+| `h.decimal()` | `Decimal` (the exact text, `1.10` stays `1.10`) | the text |
+| `h.json()` | `JsonValue` (`bigint` above 2^53) | strict JSON |
+| `h.map(value)` | `ReadonlyMap<string, V>`; entry order is kept | JSON object |
+
+- `h.date()` does not exist. A `Date` holds milliseconds, so it is not a schema value: use `h.instant()`.
+- A repeated key in stored JSON is refused when the value is read.
+- There is no schema for unions: build the value from these kinds.
 
 List the implementation of every task in `Definitions` (see `configs.md`). A send of a task that the app does not list gives `NOT_SENT` with the `DEPLOY_ERROR` code `TASK_NOT_REGISTERED`.
 
