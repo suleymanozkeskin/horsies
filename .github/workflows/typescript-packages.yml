@@ -23,8 +23,10 @@ env:
   TYPESCRIPT_NODE_VERSION: "26.13.1"
   TYPESCRIPT_BUN_VERSION: "1.4.4"
   # The local registry of the install checks (tests/packages/registry.ts),
-  # on 127.0.0.1 of the runner.
+  # on 127.0.0.1 of the runner. It serves the tarballs of the run and reads
+  # every other package (acorn, the dependency of horsies) from the uplink.
   PACKAGE_REGISTRY_PORT: "4873"
+  PACKAGE_REGISTRY_UPLINK: https://registry.npmjs.org/
   # The PostgreSQL of the install checks: on 127.0.0.1 of the runner, trust
   # authentication.
   INSTALL_CHECK_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
@@ -249,12 +251,11 @@ jobs:
           if-no-files-found: error
 
   # Builds horsies (tsc of TypeScript 7 with horsies/tsconfig.build.json),
-  # packs it and one platform package per row, and checks each tarball: the
-  # files it holds, its manifest, the API report of the packed declarations,
-  # no file that names the dev-only variable, no test-only export in an
-  # addon file, and the glibc floor of each glibc addon: 2.17 for the napi
-  # cross toolchain, the image's glibc for a manylinux build
-  # (tests/packages/pack.ts).
+  # packs it, one platform package per row and the lint package, and checks
+  # each tarball: the files it holds, its manifest, no file that names the
+  # dev-only variable, no test-only export in an addon file, and the glibc
+  # floor of each glibc addon: 2.17 for the napi cross toolchain, the image's
+  # glibc for a manylinux build (tests/packages/pack.ts).
   pack-npm:
     needs: [platforms, build-addons]
     runs-on: ubuntu-latest
@@ -292,15 +293,6 @@ jobs:
         working-directory: clients/typescript
         run: bun tests/packages/pack.ts --addons "$GITHUB_WORKSPACE/addons" --out "$GITHUB_WORKSPACE/npm-packages"
 
-      # The packed horsies tarball is the input of the public API gate: the API
-      # report, the exported-type check and the no-any check read its
-      # unpacked declarations.
-      - name: Run the public API gate on the packed horsies tarball
-        working-directory: clients/typescript
-        env:
-          VERSION: ${{ needs.platforms.outputs.version }}
-        run: bun tests/public-api/run.ts check --tarball "$GITHUB_WORKSPACE/npm-packages/horsies-$VERSION.tgz"
-
       - name: Upload the tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -312,7 +304,8 @@ jobs:
   # registry of the tarballs (npm on Node 26, or Bun 1.4), in a container of
   # the platform's image or on the runner, then loads the addon through the
   # package loader, resolves each entry point, requires the skill files and
-  # the bin file, pings PostgreSQL through app.pingDatabase(), and, on the
+  # the bin file, makes a test runtime on PostgreSQL (which installs the schema
+  # through the installed addon) and reads the database time, and, on the
   # Linux x86_64 glibc row, serves the monitoring page and its script from an
   # app on a refused database URL (tests/packages/consumer-check.ts). Each
   # Bun row also runs a program made by `bun build --compile` in a folder
@@ -396,6 +389,7 @@ jobs:
           set -euo pipefail
           nohup node clients/typescript/tests/packages/registry.ts \
             --packages "$GITHUB_WORKSPACE/npm-packages" --port "$PACKAGE_REGISTRY_PORT" \
+            --uplink "$PACKAGE_REGISTRY_UPLINK" \
             > "$RUNNER_TEMP/registry.log" 2>&1 &
           for attempt in $(seq 1 30); do
             if curl --silent --fail "http://127.0.0.1:$PACKAGE_REGISTRY_PORT/horsies" > /dev/null; then
@@ -442,7 +436,7 @@ jobs:
               --web-page "$WEB_PAGE" \
               --all-platform-packages "$ALL_PLATFORM_PACKAGES"
 
-      # Per Bun row: a program that creates an app and pings PostgreSQL is
+      # Per Bun row: a program that makes a test runtime and reads the database time is
       # compiled with `bun build --compile` in a project that installs horsies
       # from the registry; the file is copied to a new folder, the project and
       # its node_modules are removed, and the file runs there

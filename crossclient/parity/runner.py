@@ -105,9 +105,10 @@ DATABASE_URL_ENV: Final = parity.DATABASE_URL_ENV
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 
 RUST_BINARY_ENV: Final = 'HORSIES_PARITY_RUST_BIN'
-"""The path of the Rust scenario binary; default `target/debug/horsies-parity`."""
+"""The path of the Rust scenario binary; default
+`clients/rust/tests/parity/target/debug/horsies-parity`."""
 
-RUST_BUILD: Final = 'cargo build -p horsies-parity-tests'
+RUST_BUILD: Final = 'cargo build --manifest-path clients/rust/tests/parity/Cargo.toml'
 """The command that builds the Rust scenario binary."""
 
 TYPESCRIPT_ENTRY_ENV: Final = 'HORSIES_PARITY_TS_ENTRY'
@@ -221,12 +222,12 @@ def side_name(side: Side) -> str:
 
 def rust_binary(environment: Mapping[str, str]) -> Path:
     """The Rust scenario binary: `HORSIES_PARITY_RUST_BIN` of `environment`,
-    else the debug build of `horsies-parity-tests`. Pure."""
+    else the debug build of the crate `clients/rust/tests/parity`. Pure."""
     match environment.get(RUST_BINARY_ENV):
         case str() as path if path:
             return Path(path)
         case _:
-            return REPO_ROOT / 'target' / 'debug' / 'horsies-parity'
+            return REPO_ROOT / 'clients' / 'rust' / 'tests' / 'parity' / 'target' / 'debug' / 'horsies-parity'
 
 
 def typescript_entry(environment: Mapping[str, str]) -> Path:
