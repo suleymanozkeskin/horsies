@@ -15255,7 +15255,7 @@ def _enc_StartWorkflowReqWorkflowForm(val: StartWorkflowReqWorkflowForm, enc: Wi
             obj['kind'] = 'durable_function'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for StartWorkflowReqWorkflowForm: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for StartWorkflowReqWorkflowForm: {type(val).__name__}')
 
 
 def _enc_StartWorkflowReqWorkflow(val: StartWorkflowReqWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -15708,7 +15708,7 @@ def _enc_StartWorkflowBatchReqWorkflowForm(val: StartWorkflowBatchReqWorkflowFor
             obj['kind'] = 'durable_function'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for StartWorkflowBatchReqWorkflowForm: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for StartWorkflowBatchReqWorkflowForm: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchReqWorkflow(val: StartWorkflowBatchReqWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -16629,7 +16629,7 @@ def _enc_SignalOrStartWorkflowReqWorkflowForm(val: SignalOrStartWorkflowReqWorkf
             obj['kind'] = 'durable_function'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqWorkflowForm: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for SignalOrStartWorkflowReqWorkflowForm: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowReqWorkflow(val: SignalOrStartWorkflowReqWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -22001,7 +22001,7 @@ def _enc_StartWorkflowInCallerReqCallWorkflowForm(val: StartWorkflowInCallerReqC
             obj['kind'] = 'durable_function'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallWorkflowForm: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for StartWorkflowInCallerReqCallWorkflowForm: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallWorkflow(val: StartWorkflowInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -22877,7 +22877,7 @@ def _enc_StartWorkflowBatchInCallerReqCallWorkflowForm(val: StartWorkflowBatchIn
             obj['kind'] = 'durable_function'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallWorkflowForm: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallWorkflowForm: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallWorkflow(val: StartWorkflowBatchInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -25469,7 +25469,7 @@ def _enc_SignalOrStartWorkflowInCallerReqCallWorkflowForm(val: SignalOrStartWork
             obj['kind'] = 'durable_function'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallWorkflowForm: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallWorkflowForm: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallWorkflow(val: SignalOrStartWorkflowInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:

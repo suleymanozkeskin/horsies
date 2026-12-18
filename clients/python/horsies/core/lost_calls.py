@@ -47,7 +47,7 @@ from horsies.core.wire_sends import (
 
 if TYPE_CHECKING:
     from horsies._definitions import Task, WorkflowDefinition
-    from horsies._codes import ParseDeferredInvalid, ParseInvalid, ParseLostInvalid
+    from horsies._codes import ParseInvalid, ParseLostInvalid
 
 type _Decoder = Callable[[object, bool], Any]
 type _LostRuns = _core.LostTaskRuns | _core.LostWorkflowRuns | _core.LostSignalRuns
@@ -253,15 +253,3 @@ def parse_lost_start_text(workflow: object, text: str) -> Ok[Any] | Err[InvalidC
 
     run: Any = workflow.ref(WorkflowRunId._from_uuid(runs['runs'][0]))
     return Ok(MaybeStarted(_lost_reply(CallName.START), run, text, decode))
-
-
-def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferredInvalid]]:
-    """`DeferredCall.parse`: the text is checked. A valid text is a defect until the core names the verb of a held call
-    (the text has no verb, and a per-verb deferred call needs it): WAITS FOR the held-call package of the core."""
-    try:
-        _ = _core.parse_deferred_call(text)
-    except ValueError as err:
-        return Err(_parse_error(err, CallName.PARSE))
-    raise HorsiesDefect(
-        'DeferredCall.parse', 'core fact missing: the stored text does not name the verb of the held call'
-    )

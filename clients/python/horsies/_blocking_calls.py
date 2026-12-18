@@ -128,6 +128,16 @@ from horsies.core.wire_reads import (
     decode_workflow_run_of_id_reply,
     build_workflow_run_of_id_call,
 )
+from horsies.core.held_calls import (
+    decode_call_answer_reply,
+    decode_rerun_in_caller_reply,
+    decode_send_batch_in_caller_reply,
+    decode_send_in_caller_reply,
+    decode_signal_in_caller_reply,
+    decode_signal_or_start_in_caller_reply,
+    decode_start_batch_in_caller_reply,
+    decode_start_in_caller_reply,
+)
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
     build_rerun_call,
@@ -145,22 +155,14 @@ from horsies.core.wire_sends import (
     build_start_batch_in_caller_call,
     build_start_in_caller_call,
     build_start_workflow_call,
-    decode_call_answer_reply,
-    decode_rerun_in_caller_reply,
     decode_rerun_reply,
     decode_repeat_reply,
     decode_run_for_key_reply,
-    decode_send_batch_in_caller_reply,
     decode_send_batch_reply,
-    decode_send_in_caller_reply,
     decode_send_task_reply,
-    decode_signal_in_caller_reply,
-    decode_signal_or_start_in_caller_reply,
     decode_signal_or_start_reply,
     decode_signal_reply,
-    decode_start_batch_in_caller_reply,
     decode_start_batch_reply,
-    decode_start_in_caller_reply,
     decode_start_workflow_reply,
 )
 
@@ -1125,7 +1127,9 @@ class Horsies(NoWaitApp):
 
     def serve(self) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
-                `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`."""
+                `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
+                interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
         from horsies._app import decode_serve_outcome
 
         stop_signal = _core.CoreStopSignal()
@@ -1271,7 +1275,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
             CallName.START,
             build_start_in_caller_call(self._database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
-            _decoder(decode_start_in_caller_reply, workflow),
+            _decoder(decode_start_in_caller_reply, workflow, keyed=False),
         )
 
     @overload
@@ -1294,7 +1298,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
             CallName.START,
             build_start_in_caller_call(self._database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
-            _decoder(decode_start_in_caller_reply, workflow),
+            _decoder(decode_start_in_caller_reply, workflow, keyed=True),
         )
 
     @overload
@@ -1308,7 +1312,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
             CallName.START_BATCH,
             build_start_batch_in_caller_call(self._database, workflow, items),
             NotStarted,
-            _decoder(decode_start_batch_in_caller_reply, workflow),
+            _decoder(decode_start_batch_in_caller_reply, workflow, keyed=False),
         )
 
     @overload
@@ -1322,7 +1326,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
             CallName.START_BATCH,
             build_start_batch_in_caller_call(self._database, workflow, items),
             NotStarted,
-            _decoder(decode_start_batch_in_caller_reply, workflow),
+            _decoder(decode_start_batch_in_caller_reply, workflow, keyed=True),
         )
 
     @overload
@@ -1688,7 +1692,7 @@ class Schedules:
     def resume(self, name: str, *, reason: str) -> SchedulePauseOutcome:
         """Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`:
                 the newest `catch_up` of them fire once each (oldest first); the older ones are skipped and counted. Later
-                fire times follow the pattern (lead decision 2026-12-16)."""
+                fire times follow the pattern."""
         refused_name = text_refusal(CallName.RESUME_SCHEDULE, 'name', name)
         if refused_name is not None:
             return NotApplied(cast('Any', refused_name))
