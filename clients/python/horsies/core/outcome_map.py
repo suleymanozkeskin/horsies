@@ -160,6 +160,8 @@ def failed_write(
     """
     match refusal:
         case LostWriteWire() as lost:
+            if refs_of is None and lost.new_runs:
+                raise HorsiesDefect('failed_write', f'the lost {verb.value} names runs, and the call gave no way to make refs of them')
             runs = refs_of(lost.new_runs) if refs_of is not None else ()
             return maybe_written(
                 verb, lost_reply_of(lost), runs=runs, text=lost.text, decoder=lost.decoder

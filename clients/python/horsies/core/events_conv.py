@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Final, Literal, assert_never
 
 from horsies._catalog import events as ev
+from horsies.core.wire_fields import required_field
 from horsies._catalog.catalog import WorkflowStateChangeCause
 from horsies._reasons import (
     BuiltInCode,
@@ -105,16 +106,20 @@ def convert_state_change_cause(cause: WorkflowStateChangeCause) -> StateChangeCa
 
 def decode_origin_dict(raw: dict[str, object]) -> Origin:
     """Decode a bridge origin dict (`CoreAttempt` / `CoreDurableContext`) into a v9 `Origin`."""
-    kind = str(raw.get('kind', 'SENT_BY_CALLER'))
+    kind = str(required_field(raw, 'kind', 'origin.decode'))
     if kind in ('SENT_BY_CALLER', 'NO_LONGER_STORED'):
         return SentByCaller()
     if kind == 'SCHEDULED_FIRE':
-        fire_us = raw.get('fire_time_us')
-        fire_at = _EPOCH + timedelta(microseconds=fire_us) if isinstance(fire_us, int) else _EPOCH
-        return ScheduledFire(schedule=str(raw.get('schedule', '')), fire_time=fire_at)
+        fire_us = required_field(raw, 'fire_time_us', 'origin.decode')
+        if not isinstance(fire_us, int):
+            raise HorsiesDefect('origin.decode', f'core fact missing: the fire time of a scheduled fire is {fire_us!r}')
+        return ScheduledFire(
+            schedule=str(required_field(raw, 'schedule', 'origin.decode')),
+            fire_time=_EPOCH + timedelta(microseconds=fire_us),
+        )
     if kind == 'SENT_BY_RUN':
         run_id_str = str(raw['run_id'])
-        run_kind = raw.get('run_kind', 'WORKFLOW')
+        run_kind = required_field(raw, 'run_kind', 'origin.decode')
         uid = uuid.UUID(run_id_str)
         run_id: WorkflowRunId | TaskRunId = (
             TaskRunId._from_uuid(uid) if run_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
@@ -123,7 +128,7 @@ def decode_origin_dict(raw: dict[str, object]) -> Origin:
         return SentByRun(run=run_id, step=step if isinstance(step, int) else None)
     if kind == 'RERUN_OF':
         src_str = str(raw['source_id'])
-        src_kind = raw.get('source_kind', 'WORKFLOW')
+        src_kind = required_field(raw, 'source_kind', 'origin.decode')
         uid = uuid.UUID(src_str)
         src_id: TaskRunId | WorkflowRunId = (
             TaskRunId._from_uuid(uid) if src_kind == 'TASK' else WorkflowRunId._from_uuid(uid)

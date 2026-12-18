@@ -37,6 +37,7 @@ from horsies.core.codec import (
 )
 from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
+from horsies.core.wire_fields import required_field
 
 if TYPE_CHECKING:
     from horsies._app import (
@@ -1022,7 +1023,7 @@ def client_refusal(
     raw = _core.check_definitions(compile_check_inputs(definitions))
     core_problems: tuple[ConfigProblem, ...] = ()
     if not raw.get('ok'):
-        core_problems = decode_invalid_config(raw.get('problems', []), call).problems
+        core_problems = decode_invalid_config(required_field(raw, 'problems', 'client_refusal'), call).problems
     problems = (*core_problems, bound)
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
 

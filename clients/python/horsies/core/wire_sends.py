@@ -1106,7 +1106,13 @@ def _decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef, first_call_comm
 def decode_repeat_reply(answered: bool, meta: bytes, values: bytes, maybe: Any, *, verb: WriteVerb) -> Any:
     """The answer of `app.repeat(maybe)`: the repaired outcome, or the failed outcome of the repeat itself."""
     decoder = cast('Callable[[object, bool], Any] | None', maybe._decoder)
-    refs: tuple[Any, ...] = (maybe.run,) if hasattr(maybe, 'run') else tuple(getattr(maybe, 'runs', ()))
+    refs: tuple[Any, ...]
+    if hasattr(maybe, 'run'):
+        refs = (maybe.run,)
+    elif hasattr(maybe, 'runs'):
+        refs = tuple(maybe.runs)
+    else:
+        raise HorsiesDefect('repeat', f'{type(maybe).__name__} names neither a run nor runs')
     if not answered:
         return failed_write(
             decode_refusal(meta, lost_decoder=decoder),

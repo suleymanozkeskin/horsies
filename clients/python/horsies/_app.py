@@ -53,6 +53,7 @@ from horsies.core.compile import (
 )
 from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
+from horsies.core.wire_fields import required_field
 
 if TYPE_CHECKING:
     from horsies._codes import ServeDeploy, ServeInvalid, ServeTransient
@@ -582,7 +583,7 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
                 findings=(*core_findings, *findings_of_host),
             )
         )
-    core_failure = decode_invalid_config(raw.get('problems', []), CallName.CHECK)
+    core_failure = decode_invalid_config(required_field(raw, 'problems', 'app.check'), CallName.CHECK)
     return Err(InvalidConfig(problems=(*core_failure.problems, *findings_of_host), call=CallName.CHECK))
 
 

@@ -176,6 +176,17 @@ class _HorsiesSuspend(BaseException):
     """
 
 
+def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, subject: ReasonSubject) -> RunLimitFull:
+    """The `RunLimitFull` of a call that the core refused for a full limit. The core names the number of places; the limit
+    is the one that the definition of the call declares, so a refusal for a call that declares none is a defect."""
+    from horsies._definitions import KeyedRunLimit
+
+    if run_limit is None:
+        raise HorsiesDefect(subject.call.value, 'core fact missing: the core refused a call that declares no run limit for a full limit')
+    limit_name = run_limit._limit._name if isinstance(run_limit, KeyedRunLimit) else run_limit._name
+    return RunLimitFull(limit=limit_name, max_open=max_open, subject=subject, detail='run limit full')
+
+
 def _limit_key_bytes(run_limit: RunLimit | KeyedRunLimit | None, input_val: object) -> bytes | None:
     from horsies._definitions import KeyedRunLimit
 
@@ -1104,10 +1115,8 @@ class DurableContextEngine:
                 match ref:
                     case wc.CtxSendAnsRefusedRefusalKeyConflict(existing_run_id=eid):
                         return KeyConflict(ref_of(eid))
-                    case wc.CtxSendAnsRefusedRefusalRunLimitFull():
-                        return NotSent(
-                            RunLimitFull(limit='', max_open=0, subject=_subject(CallName.SEND), detail='run limit full')
-                        )
+                    case wc.CtxSendAnsRefusedRefusalRunLimitFull(max_open=max_open):
+                        return NotSent(_run_limit_full(task._run_limit, max_open, _subject(CallName.SEND)))
                     case wc.CtxSendAnsRefusedRefusalInputRefused(cause=c):
                         return NotSent(_make_invalid(CallName.SEND, InvalidCallCode.INPUT_REFUSED.value, 'input', c))
                     case _:
@@ -1185,9 +1194,9 @@ class DurableContextEngine:
                 match ref:
                     case wc.CtxStartAnsRefusedRefusalKeyConflict(existing_run_id=eid):
                         return KeyConflict(ref_of(eid))
-                    case wc.CtxStartAnsRefusedRefusalRunLimitFull():
+                    case wc.CtxStartAnsRefusedRefusalRunLimitFull(max_open=max_open):
                         return NotStarted(
-                            RunLimitFull(limit='', max_open=0, subject=_subject(CallName.START), detail='run limit full')
+                            _run_limit_full(workflow._run_limit, max_open, _subject(CallName.START))
                         )
                     case wc.CtxStartAnsRefusedRefusalInputRefused(cause=c):
                         return NotStarted(_make_invalid(CallName.START, InvalidCallCode.INPUT_REFUSED.value, 'input', c))
@@ -1728,7 +1737,7 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
             if isinstance(st, wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict):
                 return KeyConflict(workflow.ref(WorkflowRunId._from_uuid(st.existing_run_id)))
             if isinstance(st, wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull):
-                return NotSignaledOrStarted(RunLimitFull(limit='', max_open=0, subject=subj, detail='run limit full'))
+                return NotSignaledOrStarted(_run_limit_full(workflow._run_limit, st.max_open, subj))
             return NotSignaledOrStarted(
                 _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'input', st.cause)
             )
