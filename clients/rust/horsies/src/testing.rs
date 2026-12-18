@@ -124,7 +124,7 @@ impl TestClock {
 }
 
 /// The answer of `step`: one step of due work ran, or no work was due.
-// v10 decision: v9 answered a `bool`.
+// V9 answered a `bool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[must_use = "a step answers StepRan or NothingDue"]
 pub enum TestStep {
@@ -134,7 +134,7 @@ pub enum TestStep {
 
 /// A test runtime. It exists only inside [`TestRuntime::run`], which makes a fresh horsies schema, registers the
 /// definitions, runs the test body, and drops the schema after the body ends (also after an early `?`).
-// v10 decision (lead 2026-12-16, (6)): the scope form; there is no close on drop (a drop cannot wait for I/O).
+// The scope form; there is no close on drop (a drop cannot wait for I/O).
 pub struct TestRuntime {
     app: Client,
     clock: TestClock,

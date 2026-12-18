@@ -677,7 +677,7 @@ def decode_run_for_key_reply(
 
 def _held(call: str) -> HorsiesDefect:
     return _core_fact_missing(
-        call, 'the answer of a held call carries no pre-assigned run id (waits for the core package of per-verb held answers)'
+        call, 'the answer of a held call carries no pre-assigned run id yet (the core does not give one)'
     )
 
 

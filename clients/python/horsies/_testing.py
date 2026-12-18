@@ -166,7 +166,7 @@ class TestRuntime:
         in-call repair repairs, so the app sees the success. Naming `SERVE`, `PARSE` or `TEST_RUNTIME` is a test-setup
         defect.
 
-        WAITS FOR the core package C4a: the test runtime of the core has no such arming yet, so the call raises a
+        The test runtime of the core has no such arming yet, so the call raises a
         defect that says so (it never arms a lost reply that the repair would repair)."""
         raise HorsiesDefect(
             'test_runtime.lose_reply_until_give_up',

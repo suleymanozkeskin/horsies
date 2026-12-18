@@ -411,7 +411,7 @@ SELECT y56_check('R2 the same version also observes runs of itself (observed_def
     horsies_limit_wait_cycle() = 'P -> P');
 DELETE FROM horsies_workflow_version_waits WHERE workflow_version_id = 10 AND edge_kind = 2;
 -- r.sender (limit L) sends runs of r.sent (limit L): sent_definitions write no edge
-SELECT y56_check('R3 a version with limit L sends runs of a definition with limit L and never waits: accepted (V7-FM2)',
+SELECT y56_check('R3 a version with limit L sends runs of a definition with limit L and never waits: accepted',
     horsies_limit_wait_cycle() IS NULL);
 -- r.replier (limit L) waits for the reply of a run of r.sent (limit L): r.sent in observed_definitions (kind 2)
 INSERT INTO horsies_workflow_version_waits VALUES (13, 12, 2, 2);

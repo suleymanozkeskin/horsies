@@ -3,7 +3,7 @@
 
 import type { BodyFinding, BodyScanOutcome, SourcePosition } from "./body_scan.ts";
 
-/** What a problem is about (the typed subject of the core contract, section 3.1 of the check design). */
+/** What a problem is about (the typed subject of the core contract). */
 export type CheckSubject =
   | { readonly kind: "TASK"; readonly name: string }
   | { readonly kind: "WORKFLOW_VERSION"; readonly name: string; readonly version: number }

@@ -1,12 +1,12 @@
 """Structured JSON + Markdown report recorder for fault-injection runs.
 
 Verdict rubric (shared across all fault rows):
-- ``GREEN``: Fault trigger was empirically proven by external observables
+- ``GREEN``: Fault trigger was proven by external observables
   (recorded in ``fault_proof``), shared invariants passed (0 violations), and
   the row's durability property held under its documented precondition
   (including negative controls where the documented limit shows exactly as docs
   state it and nothing else fails).
-- ``AMBER``: Fault trigger was empirically proven (``fault_proof``) and shared
+- ``AMBER``: Fault trigger was proven (``fault_proof``) and shared
   invariants held (0 violations), and the row's invariant holds only with a
   limit explicitly stated in the public documentation at ``doc_limit_ref``. An
   undocumented limit or open defect is ``RED``, never ``AMBER``.

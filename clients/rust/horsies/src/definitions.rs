@@ -783,7 +783,7 @@ impl<P, R> Copy for Signal<P, R> {}
 /// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
 /// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
 /// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
-// v10 decision (lead 2026-12-16 (9)): a signal with a dedup key is a keyed write, so its maybe is typed by the key.
+// A signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
 pub struct SignalCall<P, R, K = RepairByRepeat> {
     name: &'static str,
@@ -1182,7 +1182,7 @@ impl<D: Task> TaskSpec<D> {
 
 /// The spec of a task with a blocking `fn` body. The same parts as [`TaskSpec`]. A thread seat cannot be
 /// cancelled: a cancel grace on a shared blocking task is a check problem (`CancelGraceOnBlockingSharedTask`).
-// v10 decision: a blocking definition has its own spec type, so `new` is one name for both forms (v9:
+// A blocking definition has its own spec type, so `new` is one name for both forms (v9:
 // `TaskDefinitionSpec::new_blocking`).
 #[derive(Debug)]
 pub struct BlockingTaskSpec<D> {

@@ -1,7 +1,7 @@
 //! The scan of `#[horsies::workflow]`: the body facts and the findings of one durable body or graph builder.
 //!
 //! The scan reads the tokens of the `run` or `build` body. It never resolves a name, so a finding is a call written
-//! as a path that ends in an entry of the floor lists (design of the client checks, section 4.2). It has no type
+//! as a path that ends in an entry of the floor lists. It has no type
 //! probe: the unordered iteration finding covers the written forms (`HashSet::from(..)`, `.collect::<HashSet<_>>()`).
 //! Not covered, by design of the floor: a call through an alias or a helper function outside the body.
 

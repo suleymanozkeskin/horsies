@@ -1,7 +1,7 @@
 //! The refusal sets of the task sends and reruns in the caller's transaction:
 //! the v9 unions `TransactionCallError`, `TransactionBatchError` and
 //! `TaskTransactionRerunError`, with the `TransientError` of the lazy connect
-//! and of the own-pool steps that run before the caller's statements (D13).
+//! and of the own-pool steps that run before the caller's statements.
 
 #![deny(
     clippy::too_many_lines,

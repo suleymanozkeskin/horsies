@@ -3,7 +3,7 @@
 //!
 //! Each runs the own-pool prelude first (the route priorities of the items),
 //! then its statements on the caller's transaction. A failure of the prelude
-//! is `TransientError` (D13), `DeployError` or `InvalidCall`: the caller's
+//! is `TransientError`, `DeployError` or `InvalidCall`: the caller's
 //! transaction is untouched. A failure of a statement on the caller's
 //! transaction is `CallerTransactionFailed`.
 

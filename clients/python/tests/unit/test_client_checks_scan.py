@@ -1,5 +1,5 @@
-"""The body scan of the host checks: names by identity (D1), comprehension and tuple-`except` forms (D2), a walk with
-no recursion on the depth of the tree (D4), and typed builder mistakes (D5)."""
+"""The body scan of the host checks: names by identity, comprehension and tuple-`except` forms, a walk with
+no recursion on the depth of the tree, and typed builder mistakes."""
 
 from __future__ import annotations
 

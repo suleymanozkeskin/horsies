@@ -205,7 +205,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
     assert.equal(res.status, 0, res.output);
   });
 
-  it("exports no type name beyond the frozen d.ts, except the lead decisions that the d.ts lacks", () => {
+  it("exports no type name beyond the frozen d.ts, except the names that the d.ts lacks", () => {
     const expected = new Set(parseFrozenTypeExports(frozenDts));
     const exported = parseIndexTypeExports(indexSource);
     const isLeadDecision = (name: string): boolean => LEAD_DECISION_EXTRA_NAMES.some((pattern) => pattern.test(name));

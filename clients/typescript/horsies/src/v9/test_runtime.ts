@@ -300,12 +300,12 @@ function buildTestRuntimeInstance(
       unwrapSync("CoreTestRuntime.loseNextReply", () => nativeRt.loseNextReply(call));
     },
 
-    /** Waits for the core: it has no operation that loses the reply of every try until the bound of `giveUpAfter`
+    /** The core has no operation that loses the reply of every try until the bound of `giveUpAfter`
      * passes, so the call is a defect that names the missing part (no silent fallback to one lost reply). */
     loseReplyUntilGiveUp(call: CallName): void {
       throw new HorsiesDefect(
         "TestRuntime.loseReplyUntilGiveUp",
-        `the core has no operation that loses every reply of the call ${call} until giveUpAfter passes (waits for the core)`,
+        `the core has no operation that loses every reply of the call ${call} until giveUpAfter passes yet`,
       );
     },
 

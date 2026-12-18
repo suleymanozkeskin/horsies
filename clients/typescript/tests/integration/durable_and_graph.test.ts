@@ -222,7 +222,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         // The `endedAt` of a failed step (an exception of the task) and of a stopped step (`stopSteps`) is `None` in the
         // answers of `runStep` and `waitAll` of the core. The client refuses a missing time as a defect, so those two
-        // cases wait for the core to give `ended_at` (`DurableStepOutcome::Failed` / `Cancelled`).
+        // cases need the core to give `ended_at` (`DurableStepOutcome::Failed` / `Cancelled`).
       } finally {
         await rt.close();
       }

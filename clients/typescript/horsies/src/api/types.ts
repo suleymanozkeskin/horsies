@@ -24,9 +24,8 @@ export interface Outcome<K extends string> extends Marked {
 // Units
 // =====================================================================================================================
 
-/** A length of time in whole microseconds. A call refuses a value out of its bound (`INVALID_CALL`). v10 decision: the
- * value holds microseconds (every length of time is microseconds on the wire and in storage, decision of
- * 2026-12-15), so `Duration.microseconds` is one more constructor. */
+/** A length of time in whole microseconds. A call refuses a value out of its bound (`INVALID_CALL`). The
+ * value holds microseconds (every length of time is microseconds on the wire and in storage), so `Duration.microseconds` is one more constructor. */
 export interface Duration {
   readonly [brand]: "Duration";
   readonly microseconds: number;
@@ -437,7 +436,7 @@ export interface GraphRunRef<I, O> {
 /** A run of a workflow of either form. A call that takes it is valid for both forms. */
 export type WorkflowRunRef<I, O, E> = DurableRunRef<I, O, E> | GraphRunRef<I, O>;
 
-/** v10 decision: a ref from the id alone names the form of the run, because the two forms take different calls. No
+/** A ref from the id alone names the form of the run, because the two forms take different calls. No
  * definition check; values are left encoded. A call by it refuses a run of the other form
  * (`RUN_OF_ANOTHER_DEFINITION`). */
 export type TaskRunRefApi = {
@@ -1785,7 +1784,7 @@ export interface EventAtPosition<E> {
 
 /** A `MAYBE_…` outcome of a write with no key: only `app.repeat` repairs it, because it keeps the run id. `O`: the
  * outcome that the repeat gives. `toText()` stores it (it holds the input of the call: store it as private data).
- * v10 decision: each repeatable `MAYBE_…` carries the outcome type of its repeat as a phantom, so one `app.repeat`
+ * Each repeatable `MAYBE_…` carries the outcome type of its repeat as a phantom, so one `app.repeat`
  * signature gives the exact outcome of each verb; a keyed `MAYBE_…` (`SAME_CALL_AGAIN`) is not `Repeatable`. */
 export interface Repeatable<O> {
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
@@ -2080,7 +2079,7 @@ export interface MaybeCommitted<T> extends Outcome<"MAYBE_COMMITTED"> {
   readonly reason: OutcomeUnknowable;
   readonly value: T;
 }
-/** v10 decision: the outcome of `app.inTransaction` (the lead's decision 2026-12-16 (3) gives horsies BEGIN and
+/** The outcome of `app.inTransaction` (horsies sends BEGIN and
  * COMMIT in TypeScript; the outcome names are not in the model). A write of three facts, plus `ROLLED_BACK`. */
 export type TransactionOutcome<T> = Committed<T> | RolledBack<T> | NotCommitted | MaybeCommitted<T>;
 
@@ -2976,7 +2975,7 @@ export type CheckLiveOutcome = LiveCheckPassed | LiveCheckFoundProblems | NotChe
  * the `NOT_…` outcomes (nothing was written) and the `MAYBE_…` outcome of a KEYED call (`LostReply<"SAME_CALL_AGAIN">`:
  * the same call again is safe). The `MAYBE_…` outcome of an unkeyed call (`LostReply<"ONLY_AS_REPEAT">`: a repeat
  * would write twice) is not in it, so returning one is a type error. A body that never looks at a Maybe ends with
- * `UNHANDLED_MAYBE_OUTCOME`. v10 decision (owner 2026-12-17, the Maybe decision, point 2). */
+ * `UNHANDLED_MAYBE_OUTCOME`. */
 export type AttemptCallFailure =
   | NotSent
   | MaybeSent<AnyTaskRunRef, LostReply<"SAME_CALL_AGAIN">, unknown>
@@ -2999,7 +2998,7 @@ export type AttemptCallFailure =
  * `WORKER_DRAINING` releases the attempt (the run waits for the next claim; no failure, no retry); `TIMEOUT_PASSED`,
  * `WAKE_UP_TIME_LIMIT` and `CLAIM_LOST` keep the end that horsies writes for them. */
 export type TaskResult<T, E = never> = Ok<T> | Err<E> | StopRequested | AttemptCallFailure;
-/** What a database step body returns: its value, a declared error, or the failure of one of its calls. v10 decision: a
+/** What a database step body returns: its value, a declared error, or the failure of one of its calls. A
  * database step has no attempt and gets no stop request, so its result has no `StopRequested`. */
 export type DatabaseStepResult<T, E = never> = Ok<T> | Err<E> | AttemptCallFailure;
 
@@ -3126,7 +3125,7 @@ export type RetentionApi = {
 };
 
 
-/** Where a body runs. Required on every task and workflow; there is no default. v10 decision: every TypeScript body is
+/** Where a body runs. Required on every task and workflow; there is no default. Every TypeScript body is
  * async, so the body cannot say whether it needs a thread seat; the word names the seat too (the model's `SHARED`
  * is `"SHARED_ASYNC"` or `"SHARED_THREAD"` here; the typing test's form).
  * - `"SHARED_ASYNC"`: an async seat of a shared child process.
@@ -3166,11 +3165,11 @@ export interface ErrorDefinition<C extends string, D = void> extends AnyErrorDef
 /** A declared error value: its code is its `kind`, and its data fields sit beside it. */
 export type DeclaredError<C extends string, D = Record<never, never>> = { readonly kind: C } & Readonly<D>;
 /** A code that a declared error cannot have: an outcome kind or a reason kind of horsies, because a switch on `kind`
- * would merge the two. v10 decision: the decided rule names the outcome kinds; the reason kinds join them, because
+ * would merge the two. The decided rule names the outcome kinds; the reason kinds join them, because
  * `Err.error` of a body holds a declared error or the reason of a failed `ctx.record` / `ctx.newSegment`. */
 export type ReservedKind = OutcomeKind | ReturnValueKind | Reason["kind"] | RunEndReason["kind"];
 /** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`).
- * v10 decision: they are not outcomes of a call, so they stay out of `OutcomeKind`; a declared error code cannot take
+ * They are not outcomes of a call, so they stay out of `OutcomeKind`; a declared error code cannot take
  * them either. */
 export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
 export type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
@@ -4212,7 +4211,7 @@ export interface WorkNode<O, E, N extends RunEndReason = NodeEndReason | NodeSki
   /** A stand-in for the outcome of the node, only for a field of the input of another node. */
   outcome(): NodeOutcome<O, E, N>;
 }
-/** A node that runs a child graph run: a work node whose end join is one more way to end with no output. v10 decision:
+/** A node that runs a child graph run: a work node whose end join is one more way to end with no output. 
  * the graph child node has its own type name, as in Python, so its outcome set is named. */
 export type GraphChildNode<O> = WorkNode<O, never, GraphNodeEndReason>;
 /** A node that waits for one signal (with no reply) until `until`. If `until` passes first, the node fails
@@ -4991,7 +4990,7 @@ export interface Feed {
   currentPosition(): Promise<Found<FeedPosition> | NotRead<OpsReadFaults>>;
 }
 
-/** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. v10 decision:
+/** The monitoring web UI, to mount in the server of the caller: one HTTP request in, one response out. 
  * kept as in v9 (the model lists no TypeScript form; never remove a kept capability). */
 export interface WebUi {
   handle(request: {
@@ -5086,8 +5085,8 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   /** Runs `body` in a transaction of the caller on the horsies database: horsies sends `BEGIN`, runs the body, and
    * sends `COMMIT`. A failed call in the body leaves the transaction able only to roll back, so its row and its runs
    * are stored together, or not at all, also when the body forgets the failure. An exception that the body throws
-   * (for example of the driver) rolls back and is thrown again; it is not a horsies failure. v10 decision: the outcome
-   * names (`TransactionOutcome`); the lead's decision 2026-12-16 (3) fixes the form. */
+   * (for example of the driver) rolls back and is thrown again; it is not a horsies failure. The outcome
+   * is a `TransactionOutcome`. */
   inTransaction<Conn extends CallerConnection, T>(
     connection: Conn,
     body: (tx: CallerTransaction<Conn>) => Promise<T>,
@@ -5160,7 +5159,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>>;
   steps(run: AnyDurableRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<DurableStepsReason>>;
   steps(run: AnyGraphRunRef, options: PageOptions): Promise<Found<Page<StepFacts>> | NotRead<GraphStepsReason>>;
-  /** One step of a durable-function run by its 1-based number, typed by its definition. v10 decision: one overload set
+  /** One step of a durable-function run by its 1-based number, typed by its definition. One overload set
    * per form (a number for a durable-function run, a node id for a graph run). */
   step<I, O, E>(
     run: AnyDurableRunRef,
@@ -5195,7 +5194,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
   /** The runs that the end hooks of the run started. */
   endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
-  /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. v10 decision: the
+  /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. The
    * option names the form (`step` for a durable-function run, `node` for a graph run; v9 took `string | number`), so a
    * node id on a durable-function run is a type error. */
   endHooks(

@@ -231,14 +231,14 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
             reason: lost_reply(CallName::Parse, "parsed lost call".to_owned(), text),
             reply: std::marker::PhantomData,
         })),
-        // WAITS FOR CORE (the form of a lost workflow call): the text of a lost workflow start, start batch or rerun
+        // The core gives no form of a lost workflow call: the text of a lost workflow start, start batch or rerun
         // names the workflow and its version but not whether it is a durable function or a graph, so the variant of
         // `LostCall` (`StartDurable` or `StartGraph`, ...) cannot be chosen from it. The typed `parse_lost_start` of
         // the definition names the form. A lost `signal_or_start` is no variant of `LostCall`.
         other => crate::link::defect(
             "parse_lost_call".to_owned(),
             format!(
-                "the text of this lost call names no form of its workflow (waits for the core): {other:?}"
+                "the text of this lost call names no form of its workflow (the core gives none): {other:?}"
             ),
         ),
     }

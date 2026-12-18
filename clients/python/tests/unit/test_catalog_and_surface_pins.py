@@ -64,10 +64,10 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 _CATALOG_ENUMS = _catalog_enum_classes()
 
 _IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
-    # WAITS FOR the core package that names `create` and `check` as calls of a refusal.
+    # The core catalog does not name `create` and `check` as calls of a refusal yet.
     'CallName': {'CREATE', 'CHECK'},
 }
-"""Names that the v10 public enum has and the generated core catalog has not yet. The test fails when a core package adds one."""
+"""Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
 _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
     # Codes of the Rust client (a panic strategy). The worker seat check is on this surface.
     'CheckProblemCode': {
@@ -75,7 +75,7 @@ _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
         'PANIC_STRATEGY_IS_ABORT',
     },
 }
-"""Names that the generated core catalog has and the v10 public enum has not. The test fails when a core package removes one."""
+"""Names that the generated core catalog has and the v10 public enum has not. The test fails when the core catalog removes one."""
 
 
 def test_v10_public_surface_exact_match() -> None:

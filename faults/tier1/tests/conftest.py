@@ -700,7 +700,7 @@ class FaultEnv:
             rec.invariants_ok = inv.ok
             rec.invariant_violations = list(inv.violations)
             if not inv.ok:
-                # Only downgrade to RED when the row's fault was empirically proven; never
+                # Only downgrade to RED when the row's fault was proven; never
                 # fabricate a fault_proof or force RED on INCONCLUSIVE / unproven runs.
                 if rec.verdict in PROOF_REQUIRED_VERDICTS and (rec.fault_proof or '').strip():
                     rec.verdict = Verdict.RED

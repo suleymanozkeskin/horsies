@@ -525,7 +525,7 @@ impl Schedules {
         self.runtime.run(self.inner.create(schedule, reason))
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
-    // v10 decision: `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
+    // `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
     pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
         self.runtime.run(self.inner.change(schedule, reason))
     }
@@ -676,7 +676,7 @@ impl Client {
         self.runtime.run(self.inner.close());
     }
     /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
-    // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
     /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
     /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.

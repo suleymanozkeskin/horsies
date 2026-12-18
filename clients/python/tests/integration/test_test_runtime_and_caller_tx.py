@@ -742,7 +742,7 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
             assert row is not None and row[0] == 1
 
 
-@pytest.mark.skip(reason='waits for the core package of per-verb held answers: a held start carries no pre-assigned run id yet (`StartHeld.run` is a defect that names it); the v9 database-step test also checked `tx.start` in a database step')
+@pytest.mark.skip(reason='a held start carries no pre-assigned run id yet (`StartHeld.run` is a defect that names it); the v9 database-step test also checked `tx.start` in a database step')
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
@@ -843,11 +843,11 @@ async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> No
         assert isinstance(parent_end, horsies.Completed) and 'rev=dbstep' in parent_end.value
 
 
-@pytest.mark.skip(reason='waits for the core package of per-verb held answers: a held signal carries no pre-assigned answer yet (`tx.signal` in a database step raises the defect that names it)')
+@pytest.mark.skip(reason='a held signal carries no pre-assigned answer yet (`tx.signal` in a database step raises the defect that names it)')
 def test_database_step_tx_signal_is_delivered_after_the_commit() -> None:
     """The v9 database-step test sent `tx.signal` to a waiting durable function and asserted its delivery."""
 
 
-@pytest.mark.skip(reason='waits for the core package C4: `DeferredCall.parse` of a stored text of a held call (the text does not name the verb)')
+@pytest.mark.skip(reason='the core gives no verb of a held call yet: `DeferredCall.parse` of a stored text of a held call (the text does not name the verb)')
 def test_a_stored_held_call_text_parses_back_to_the_same_call() -> None:
     """The v9 test checked `DeferredCall.parse(call.to_text())` of a held start and signal; v10 keeps the check once the core names the verb."""
