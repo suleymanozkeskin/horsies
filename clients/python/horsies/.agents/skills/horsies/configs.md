@@ -184,6 +184,8 @@ async def run_check_example(url: str) -> None:
             assert count == 1 and findings == ()
         case Err(InvalidConfig(problems=problems)):
             raise AssertionError(problems)
+    built = AsyncHorsies.create(DEFINITIONS, database=Database(url=url), worker=FULL_WORKER)
+    assert isinstance(built, Ok)  # create does no I/O, so nothing needs closing
 ```
 
 - `Ok(CheckPassed)` holds `definitions`, `builders_run` and `findings`. A finding is a thing that the check could not verify (for example `BODY_SOURCE_NOT_AVAILABLE`). A finding never refuses `create`.
