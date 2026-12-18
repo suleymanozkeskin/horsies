@@ -1293,6 +1293,76 @@ mod tests {
         }
     }
 
+    /// A sub-workflow error takes the keys of a plain error and its two keys; any other key is refused.
+    #[test]
+    fn a_sub_workflow_error_refuses_an_unknown_key() {
+        let text = concat!(
+            r#"{"exception":null,"error_code":"X","data":null,"message":null,"#,
+            r#""child_run_id":"00000000-0000-0000-0000-000000000000","#,
+            r#""child_run_summary":{"status":"FAILED","output":null,"total_nodes":3,"completed_nodes":1,"#,
+            r#""failed_nodes":1,"skipped_nodes":1,"error_summary":"child task 'b' failed"},"nope":1}"#,
+        );
+        assert_eq!(
+            TaskError::from_stored_text(text),
+            Err(StoredErrorRefused::UnknownKey("nope".to_owned())),
+        );
+    }
+
+    /// The field names of the Python sub-workflow error are not stored keys of this one.
+    #[test]
+    fn the_field_names_of_a_sub_workflow_error_are_unknown_stored_keys() {
+        for (text, key) in [
+            (
+                r#"{"error_code":"X","sub_workflow_id":"wf-child"}"#,
+                "sub_workflow_id",
+            ),
+            (
+                r#"{"error_code":"X","sub_workflow_summary":null}"#,
+                "sub_workflow_summary",
+            ),
+        ] {
+            assert_eq!(
+                TaskError::from_stored_text(text),
+                Err(StoredErrorRefused::UnknownKey(key.to_owned())),
+                "{text}"
+            );
+        }
+    }
+
+    /// A key that is not valid text is a refusal of the text, and the refusal repeats no part of the key.
+    #[test]
+    fn a_key_with_a_lone_surrogate_is_refused_and_the_refusal_names_no_key() {
+        let text = r#"{"error_code":"X","send-marker-7f3a\ud800":1}"#;
+        let refusal = TaskError::from_stored_text(text).unwrap_err();
+        assert!(
+            matches!(refusal, StoredErrorRefused::NotJson(_)),
+            "{refusal:?}"
+        );
+        assert!(
+            !refusal.to_string().contains("send-marker-7f3a"),
+            "{refusal}"
+        );
+        assert!(
+            !format!("{refusal:?}").contains("send-marker-7f3a"),
+            "{refusal:?}"
+        );
+    }
+
+    /// `code` is not a key of a stored error: the key is `error_code`. Alone or beside it, `code` is refused.
+    #[test]
+    fn the_key_code_is_an_unknown_key_alone_and_beside_error_code() {
+        for text in [
+            r#"{"code":"MY_CODE","message":"m"}"#,
+            r#"{"error_code":"MY_CODE","code":"MY_CODE","message":"m"}"#,
+        ] {
+            assert_eq!(
+                TaskError::from_stored_text(text),
+                Err(StoredErrorRefused::UnknownKey("code".to_owned())),
+                "{text}"
+            );
+        }
+    }
+
     /// Python `clients/python/tests/unit/test_strict_codec.py:650-680`: a `data` that cannot be stored keeps the code and the
     /// message; `data` becomes `{"data_refused": <cause>}`.
     #[test]
