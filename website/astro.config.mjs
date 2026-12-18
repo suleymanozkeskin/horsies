@@ -96,7 +96,7 @@ export default defineConfig({
 							items: [
 								{ label: 'Architecture', slug: 'concepts/architecture' },
 								{ label: 'Task Lifecycle', slug: 'concepts/task-lifecycle' },
-								{ label: 'Queue Modes', slug: 'concepts/queue-modes' },
+								{ label: 'Queues', slug: 'concepts/queue-modes' },
 								{ label: 'Guarantees', slug: 'concepts/guarantees' },
 							],
 						},
@@ -248,7 +248,7 @@ export default defineConfig({
 							label: 'Monitoring',
 							items: [
 								{ label: 'Health Reads', slug: 'monitoring/health-reads' },
-								{ label: 'Broker Methods', slug: 'monitoring/broker-methods' },
+								{ label: 'Queues, Limits & Feed', slug: 'monitoring/broker-methods' },
 								{ label: 'Web UI Mount', slug: 'monitoring/web-ui-mount' },
 							],
 						},

@@ -1,25 +1,14 @@
 ---
 title: Horsies
 section: site
-description: A PostgreSQL-backed background task queue and workflow engine for Python, Rust and TypeScript.
+description: A PostgreSQL-backed background task queue, graph and durable function engine for Python, Rust and TypeScript.
 head:
   - tag: title
     content: Horsies | PostgreSQL Task Queue & Workflow Engine for Python, Rust and TypeScript
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
-import { Image } from 'astro:assets';
 import FeatureCard from '../../components/FeatureCard.astro';
-import tasksDark from '../../assets/screenshots/web-ui-tasks-dark.png';
-import tasksLight from '../../assets/screenshots/web-ui-tasks-light.png';
-import workflowDark from '../../assets/screenshots/web-ui-workflow-dark.png';
-import workflowLight from '../../assets/screenshots/web-ui-workflow-light.png';
-import workersDark from '../../assets/screenshots/web-ui-workers-dark.png';
-import workersLight from '../../assets/screenshots/web-ui-workers-light.png';
-import errorDark from '../../assets/screenshots/web-ui-error-dark.png';
-import errorLight from '../../assets/screenshots/web-ui-error-light.png';
-import subworkflowDark from '../../assets/screenshots/web-ui-subworkflow-dark.png';
-import subworkflowLight from '../../assets/screenshots/web-ui-subworkflow-light.png';
 
 <div class="hero-video">
   <video autoplay loop muted playsinline>
@@ -44,7 +33,7 @@ A database belongs to one client: the core refuses a database that another clien
 
 <CardGrid>
   <LinkCard title="Get Started" href="/horsies/quick-start/getting-started/" description="Install Horsies and run your first task" />
-  <LinkCard title="Concepts" href="/horsies/concepts/architecture/" description="How workers, the broker and workflows fit together" />
+  <LinkCard title="Concepts" href="/horsies/concepts/architecture/" description="How workers, PostgreSQL and workflows fit together" />
   <LinkCard title="Web UI" href="/horsies/monitoring/web-ui-overview/" description="Live state, history and errors of your tasks and workflows" />
   <LinkCard title="View on GitHub" href="https://github.com/suleymanozkeskin/horsies" description="Source code and contributions" />
 </CardGrid>
@@ -52,81 +41,99 @@ A database belongs to one client: the core refuses a database that another clien
 ## What you get
 
 <CardGrid stagger>
-  <FeatureCard title="The signature is the contract" icon="/horsies/icons/shield-check.svg" href="/horsies/tasks/defining-tasks/" description="The function signature is the contract, and every value is held to it for its whole life. A wrong value is refused when you send it, before anything is stored." />
-  <FeatureCard title="One way to fail" icon="/horsies/icons/circle-alert.svg" href="/horsies/tasks/error-handling/" description="Every task returns its value or a TaskError with a code. Retries follow those codes, so you decide which failures are worth another attempt." />
-  <FeatureCard title="No unclear state" icon="/horsies/icons/postgresql.svg" href="/horsies/workers/heartbeats-recovery/" description="Every state of a task is a database row, except a result between the return of the task and its commit. Work is claimed and leased with an identity, so even a crash is traceable: you can see which worker held the task, when, and what happened to it." />
-  <FeatureCard title="A process per task" icon="/horsies/icons/cpu.svg" href="/horsies/workers/worker-architecture/" description="By default, each running task has a child process to itself, so a segfault, an out-of-memory kill or a timeout ends that task and no other." />
-  <FeatureCard title="Workflows" icon="/horsies/icons/network.svg" href="/horsies/concepts/workflows/workflow-api/" description="A workflow is a graph of tasks: each node says what it waits for and what happens if that fails, and the workflow says what counts as success. A whole workflow can be one node in another." />
-  <FeatureCard title="Monitoring comes with it" icon="/horsies/icons/activity.svg" href="/horsies/monitoring/web-ui-overview/" description="The web UI reads the same records your workers write, so there is no agent or exporter to set up. You get the live state and the history of your tasks, queues, workflows, schedules and workers." />
-  <FeatureCard title="No invalid boot" icon="/horsies/icons/circle-check.svg" href="/horsies/cli/" description="You cannot boot an invalid configuration. horsies check runs the same validation in CI, with no worker and no database." />
-  <FeatureCard title="Many schedulers, one fire" icon="/horsies/icons/clock.svg" href="/horsies/scheduling/scheduler-overview/" description="Run as many schedulers as you want for high availability, without worrying about double fires." />
+  <FeatureCard title="The signature is the contract" icon="/horsies/icons/shield-check.svg" href="/horsies/quick-start/getting-started/" description="The types of the input and the result are the contract of a task. horsies holds every value to them for the whole life of a run, and a call returns an outcome for each expected failure instead of raising." />
+  <FeatureCard title="Graphs and durable functions, one engine" icon="/horsies/icons/network.svg" href="/horsies/quick-start/first-durable-function/" description="Declare the nodes of a graph, or write a durable function as ordinary async code that suspends at a wait and replays. Both run on the same engine, and each can start the other as a child." />
+  <FeatureCard title="Three execution modes" icon="/horsies/icons/cpu.svg" href="/horsies/quick-start/running-a-worker/" description="Run a task on an async seat or a thread seat of a shared child process, or alone in an isolated child process. A crash or a timeout ends the seat or the child, not the worker." />
+  <FeatureCard title="No unclear state" icon="/horsies/icons/postgresql.svg" href="/horsies/concepts/task-lifecycle/" description="Every state of a run is a row in PostgreSQL, except a result between the return of the body and its commit. Work is claimed under a lease, and a fencing token stops a lost attempt from writing." />
+  <FeatureCard title="Monitoring comes with it" icon="/horsies/icons/activity.svg" href="/horsies/monitoring/web-ui-overview/" description="The web UI is an ASGI app that reads the same records the workers write. It needs no agent or exporter. Health, workers, queues, run limits and schedules are also calls in code." />
+  <FeatureCard title="No invalid boot" icon="/horsies/icons/circle-check.svg" href="/horsies/cli/" description="horsies check validates the definitions with no worker and no database, and replays each graph builder on its example inputs. A worker with an invalid configuration does not start." />
+  <FeatureCard title="Many schedulers, one fire" icon="/horsies/icons/clock.svg" href="/horsies/scheduling/scheduler-overview/" description="Run a scheduler in every worker for high availability. The run id of a fire comes from the schedule and the fire time, so a fire time makes one run." />
 </CardGrid>
-
-## The web UI
-
-<figure>
-  <Image src={tasksDark} alt="The tasks view of the Horsies web UI: status counts, error codes by category, filters and live task rows" width={1600} class="light:sl-hidden" />
-  <Image src={tasksLight} alt="The tasks view of the Horsies web UI: status counts, error codes by category, filters and live task rows" width={1600} class="dark:sl-hidden" />
-  <figcaption>The live state and the history of your tasks, with errors grouped by their code families.</figcaption>
-</figure>
-
-<figure>
-  <Image src={errorDark} alt="The failed tasks with their error codes, and one task opened to its UNHANDLED_EXCEPTION error and attempt history" width={1600} class="light:sl-hidden" />
-  <Image src={errorLight} alt="The failed tasks with their error codes, and one task opened to its UNHANDLED_EXCEPTION error and attempt history" width={1600} class="dark:sl-hidden" />
-  <figcaption>A task opens down to each attempt: which worker ran it, when, and what came back.</figcaption>
-</figure>
-
-<figure>
-  <Image src={workflowDark} alt="A completed order_fulfillment workflow run shown as its graph of ten nodes" width={1600} class="light:sl-hidden" />
-  <Image src={workflowLight} alt="A completed order_fulfillment workflow run shown as its graph of ten nodes" width={1600} class="dark:sl-hidden" />
-  <figcaption>A workflow run opens as its graph.</figcaption>
-</figure>
-
-<figure>
-  <Image src={subworkflowDark} alt="The shipping node of the workflow run opened as its child workflow of three nodes, next to the parent graph" width={1600} class="light:sl-hidden" />
-  <Image src={subworkflowLight} alt="The shipping node of the workflow run opened as its child workflow of three nodes, next to the parent graph" width={1600} class="dark:sl-hidden" />
-  <figcaption>A child workflow opens inside its parent run.</figcaption>
-</figure>
-
-<figure>
-  <Image src={workersDark} alt="The workers view of the Horsies web UI: database health, a worker card, schedules, and load and CPU charts over time" width={1600} class="light:sl-hidden" />
-  <Image src={workersLight} alt="The workers view of the Horsies web UI: database health, a worker card, schedules, and load and CPU charts over time" width={1600} class="dark:sl-hidden" />
-  <figcaption>Your workers and schedules, with the load on each worker over time.</figcaption>
-</figure>
 
 ## Quick Example
 
-```python
+One file defines a task, builds the app of a worker and, when you run it, sends the task and waits for the result. A worker serves it with `horsies worker app:app`.
+
+```python title="app.py"
+import asyncio
+import os
+from dataclasses import dataclass
 from datetime import timedelta
-from pydantic import SecretStr
-from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Result, TaskError, Ok, Err, Succeeded, Failed
 
-app = Horsies(AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
+import horsies
+from horsies import (
+    AsyncAttempt,
+    AsyncHorsies,
+    Completed,
+    Database,
+    Definitions,
+    Err,
+    Execution,
+    NotCompleted,
+    Ok,
+    Sent,
+    SharedAsyncProcesses,
+    TaskResult,
+    Worker,
+)
+
+
+@dataclass(frozen=True)
+class Pair:
+    a: int
+    b: int
+
+
+@horsies.task("add_numbers", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def add_numbers(attempt: AsyncAttempt, input: Pair) -> TaskResult[int]:
+    return Ok(input.a + input.b)
+
+
+app_or_error = AsyncHorsies.create(
+    Definitions(tasks=(add_numbers,)),
+    database=Database(url=os.environ["DATABASE_URL"]),
+    worker=Worker(
+        "worker-1",
+        shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
     ),
-))
+)
+match app_or_error:
+    case Ok(app):
+        pass
+    case Err(error):
+        raise SystemExit(f"invalid horsies config: {error.problems}")
 
-@app.task("add_numbers")
-def add_numbers(*, a: int, b: int) -> Result[int, TaskError]:
-    return Ok(a + b)
 
-# Send and get result
-match add_numbers.send(a=5, b=3):
-    case Ok(handle):
-        match handle.get():
-            case Ok(Succeeded(total)):
-                print(total)  # 8
-            case Ok(Failed(task_error)):
-                print(f"Task failed: {task_error.code}")
-            case Err(read_error):
-                print(f"Read failed: {read_error.code}")
-    case Err(send_err):
-        print(f"Send failed: {send_err.code} - {send_err.message}")
+async def main() -> None:
+    async with app:
+        match await app.send(add_numbers, Pair(a=5, b=3)):
+            case Sent(run):
+                pass
+            case other:
+                raise SystemExit(f"not sent: {other}")
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(total):
+                print(total)
+            case NotCompleted(reason):
+                print(f"task did not complete: {reason.code}")
+            case other:
+                raise SystemExit(f"wait gave {other}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies worker app:app    # terminal 1
+python app.py             # terminal 2
+```
+
+```text
+8
 ```
 
 ## For AI agents
 
-[`llms.txt`](/horsies/llms.txt) lists every page of these docs with keywords; [`rust/llms.txt`](/horsies/rust/llms.txt) and [`typescript/llms.txt`](/horsies/typescript/llms.txt) list the pages of each client. The package of each client ships a skill folder for coding agents; copy it with `horsies skills install --target DIR` (`npx horsies skills install --target DIR` for the npm package).
+[`llms.txt`](/horsies/llms.txt) lists every page of these docs with keywords; [`rust/llms.txt`](/horsies/rust/llms.txt) and [`typescript/llms.txt`](/horsies/typescript/llms.txt) list the pages of each client.

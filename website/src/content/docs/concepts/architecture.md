@@ -1,146 +1,107 @@
 ---
 title: Architecture
 section: shared
-summary: System design, components, and data flow.
-related: [task-lifecycle, ../../workers/worker-architecture]
+summary: The processes of a horsies deployment, what each one reads and writes in PostgreSQL, and how a send, a claim, an attempt, a workflow wake-up and a schedule fire move through them.
+related: [task-lifecycle, queue-modes, guarantees, fencing-token, ../workers/worker-architecture]
 tags: [concepts, architecture, design]
 ---
 
 # Architecture
 
-Horsies is a PostgreSQL-backed distributed task queue and workflow engine with real-time dispatch via LISTEN/NOTIFY. Producers enqueue tasks, workers claim and execute them in isolated processes, and results flow back through the database.
-Async APIs (`send_async`, `get_async`, `start_async`, etc.) are producer-side I/O helpers; they do not change where tasks execute.
+horsies is a task queue, a graph engine and a durable function engine on PostgreSQL. The state of every run is a row in the database. The processes of a deployment hold no state that the database does not hold, except a result between the return of a body and its commit.
 
-## Overview
+One core, written in Rust, serves the Python, the TypeScript and the Rust client. A database belongs to one client: the core refuses a database that another client installed.
 
-The system consists of four main components:
+## Processes
 
-1. **Producer**: Application code that sends tasks via `.send()` or `.send_async()`
-2. **PostgreSQL Broker**: Stores tasks, results, and coordinates via LISTEN/NOTIFY
-3. **Worker**: Claims tasks and executes them in child processes
-4. **Scheduler**: (Optional) Enqueues tasks on a schedule
-
-## Component Relationships
-
-```text
-Producer                  PostgreSQL                    Worker(s)
-   │                         │                             │
-   │  .send() / .send_async()│                             │
-   ├────────────────────────>│ INSERT task                 │
-   │                         │                             │
-   │                         │ NOTIFY task_new ───────────>│
-   │                         │                             │
-   │                         │<──────── CLAIM task ────────┤
-   │                         │                             │
-   │                         │                             │ Execute
-   │                         │                             │
-   │                         │<──────── UPDATE result ─────┤
-   │                         │                             │
-   │  .get() / .get_async()  │ NOTIFY task_done            │
-   │<────────────────────────│                             │
-```
-
-## Design Decisions
-
-### PostgreSQL as the Only Backend
-
-Unlike Celery (which typically uses Redis or RabbitMQ), horsies uses PostgreSQL for everything:
-
-- **Task storage**: The `horsies_tasks` table holds the live tasks, and the history tables hold the tasks that ended
-- **Message passing**: LISTEN/NOTIFY replaces a separate message broker
-- **Coordination**: Advisory locks prevent race conditions
-- **State tracking**: Heartbeats and worker states are database tables
-
-### Child Process Execution
-
-Workers run tasks in child processes that they own, rather than threads:
-
-- By default, each task runs in an isolated child process
-- GIL contention is avoided for CPU-bound tasks
-- A crashed or timed-out isolated task takes down only its own child
-- A task can opt in to a shared child, which runs many tasks as coroutines or on threads. See [Choosing an Execution Mode](../../workers/execution-modes)
-- On Linux, children fork from a preload parent, so they start in milliseconds and share memory
-- The worker process writes the runner heartbeats of its children's tasks, so a task that holds the GIL cannot stop them
-
-### Type-Safe Results
-
-All tasks must return a `Result`: the value, or a `TaskError` (`Result[T, TaskError]` in Python):
-
-- Forces explicit error handling at definition time
-- Distinguishes domain errors (returned by task) from infrastructure errors (thrown by library)
-- Enables typed result retrieval
-
-### Real-Time via LISTEN/NOTIFY
-
-Workers don't poll for tasks:
-
-- A task insert stores its wake-up notices in the same transaction; after the commit, a drain sends them with NOTIFY (see [Notifications](/horsies/internals/database-schema/#notifications))
-- Workers subscribe and wake immediately
-- Result waiters listen on `task_done` channel
-- Fallback polling handles edge cases (lost notifications)
-
-### PgBouncer Split URLs
-
-Transaction-pooled PgBouncer is safe for ordinary SQL, but not for persistent
-session features. When `pgbouncer_transaction_mode=True`, Horsies uses this
-split:
+| Process | Role | Reads and writes |
+|---------|------|------------------|
+| Producer | Any process that holds an app with no `Worker`. It sends tasks, starts workflows, sends signals, reads state, and gives operator commands. | Sends and commands write. Reads read. |
+| Worker parent | `horsies worker`. It claims runs, hands each to a seat, writes the end of each attempt, and runs the scheduler and the relay when the app has them. | Claims, ends, beats, schedule fires, relay passes. |
+| Child process | Runs task bodies and workflow wake-ups. Three kinds: shared async, shared thread, isolated. | Its own database connections for database step tasks only. |
+| PostgreSQL | The only store. It holds runs, the registry of definitions, queues, limits, schedules, workers, the event feed and the history. | |
+| Web UI | An ASGI app that a host process mounts. It reads, and it writes when commands are on. | See [Web UI Overview](/horsies/monitoring/web-ui-overview/). |
 
 ```text
-Producer/Worker SQL  --> database_url          --> PgBouncer transaction pool
-Worker LISTEN        --> session_database      --> direct/session Postgres
-Result wait LISTEN   --> session_database      --> direct/session Postgres
-Web UI LISTEN        --> session_database      --> direct/session Postgres
-Schema setup         --> session_database      --> direct/session Postgres
-Partition maintenance --> session_database     --> direct/session Postgres
+Producer                     PostgreSQL                         Worker parent            Child process
+   |  send / start / signal      |                                    |                        |
+   |---------------------------->| write run row                      |                        |
+   |                             |  notice on the doorbell of the     |                        |
+   |                             |  claim route ----------------------+                        |
+   |                             |<---------------- claim (lease) ----|                        |
+   |                             |                                    |-- attempt to a seat -->|
+   |                             |                                    |                        | body runs
+   |                             |<---------------- end of attempt ---|<-- result -------------|
+   |  wait / state               |                                    |                        |
+   |<----------------------------| read                               |                        |
 ```
 
-Workers check session behavior before partition maintenance starts. Startup
-fails if the session URL is not session-capable.
-Producer-side result waits may fall back to polling when notifications are
-unavailable.
+## Execution Modes
 
-## User-Facing Components
+A task declares `execution=Execution.SHARED` or `Execution.ISOLATED`. The kind of its body (`async def` or `def`) completes the mode.
 
-| Component | Description |
-| --------- | ----------- |
-| `Horsies` | Application instance - configure and register tasks here |
-| `@app.task` | Decorator to define tasks |
-| `TaskHandle` | Returned by `.send()` - use to retrieve results |
-| `Result` | Return type of all tasks - contains success or error |
-| `TaskOutcome` | How a task ended, as a result read gives it - `Succeeded` with the value or `Failed` with the error |
-| `Worker` (CLI) | Started via `horsies worker <app> --profile <name>` |
-| `Scheduler` (CLI) | Started via `horsies scheduler` command |
+| Mode | Seat | Child process |
+|------|------|---------------|
+| Shared, `async def` | An async seat. | A shared child runs many bodies as coroutines. |
+| Shared, `def` | A thread seat. | A shared child runs many bodies on threads. |
+| Isolated | One child process for one attempt. | The child ends with the attempt. |
 
-## Data Flow
+A worker describes its child processes with `SharedAsyncProcesses`, `SharedThreadProcesses` and `IsolatedProcesses`. A crash of an isolated child ends one attempt. A crash of a shared child loses the attempts that it held. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 
-### Task Submission
+## Wake-up and Claim
 
-1. Producer calls `task.send(**kwargs)` (keyword-only)
-2. Queue and arguments are validated
-3. Task row inserted into `tasks` table with status `PENDING`
-4. The insert trigger stores the wake-up notice in the same transaction; after the commit, a drain of the producer's handle sends it to the workers
-5. `TaskHandle` returned to producer
+- A write that makes a run claimable owes a notice on the doorbell of its claim route: a send, a retry, a workflow start, an armed wake-up, a queue resume. The notice is `NOTIFY` on `horsies_route_<route id>`. After the commit, the notice reaches the workers that serve the route.
+- A worker keeps one listener for all its routes. A notice that arrives wakes one claim turn. A burst of notices wakes the loop once.
+- A lost notice does not lose a run. The claim loop also claims on a safety poll every 5 seconds, and after a reconnect of the listener.
+- A claim takes a lease on the run. A worker that stops renewing the leases of its runs loses them: see Liveness below.
 
-### Task Execution
+## Liveness and Recovery
 
-1. Worker receives NOTIFY and wakes
-2. Worker claims task atomically
-3. Task dispatched to the child process of a free slot
-4. Child process executes task function
-5. Result stored in database, status updated to `COMPLETED` or `FAILED`
+- The worker parent writes a heartbeat every `beat_interval` from a dedicated OS thread with its own connection. A stall of task code, of the async runtime or of the main connection pool does not stop it.
+- A second thread watches the clock that does not jump with a host suspend. A worker that has had no committed beat for `self_stop_after` stops itself, before its leases expire.
+- A reaper declares a worker dead after `self_stop_after` plus `liveness_margin` with no beat. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+- All times that decide a lease or a deadline are database times.
 
-### Result Retrieval
+## Workflows
 
-1. Producer calls `handle.get()`
-2. If result cached on handle, return immediately
-3. Otherwise, listen for `task_done` notification or poll database
-4. Return the outcome (`Succeeded` with the value, or `Failed` with the error), or a read error when the read gives no outcome
+A graph and a durable function are workflow runs. One engine runs both.
 
-## Concurrency Model
+- A workflow run advances in **wake-ups**. A wake-up runs in a child process, records what it did, and ends. A wake-up of a durable function replays its recorded calls, then goes on past the last one.
+- A step of a workflow run is a task run or a child workflow run. A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while it waits for its workflow run.
+- A wake-up that crashes is retried up to `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Past it, the run goes to quarantine with `WAKE_UP_CRASH_LIMIT_REACHED`. A quarantined run waits for an operator command.
+- A wake-up that finds a recorded call that its code no longer makes quarantines the run with `JOURNAL_MISMATCH`. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
-- **Cluster level**: Optional `cluster_wide_cap` limits total in-flight tasks (RUNNING and CLAIMED); it needs hard cap mode (`prefetch_buffer=0`)
-- **Worker level**: the children of the worker profile limit concurrent executions per worker
-- **Queue level**: `max_concurrency` per custom queue (CUSTOM mode only)
-- **Claiming**: `ClaimLimits.per_queue_per_pass` prevents one worker from starving others
+## Schedules
 
-See [Concurrency](../../workers/concurrency) for details.
+The scheduler is a loop in a worker process. A fire is one transaction that writes the runs of the due fire times and moves the next fire time. The run id comes from the schedule name and the fire time, so any number of schedulers make one run for a fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
+
+## Caller Transactions and the Outbox
+
+A send or a signal can join the transaction of the caller, so that the run exists exactly when the caller's own writes commit.
+
+- The caller's database is the horsies database: the command is held in `horsies_caller_commands`, in the caller's transaction.
+- The caller's database is another database (`AppDatabase`): the command is written to an outbox table in that database, in the caller's transaction.
+
+A relay in a worker applies each held command to the horsies database. For a separate outbox, one relay applies the rows at a time, oldest first.
+
+A relay pass ends after 64 answered commands. A relay wake (a notice, a safety pass or a poll interval) starts the next pass.
+
+## Events and Telemetry
+
+- Each change of a run writes an event to the feed in the same transaction. A sequencer orders the events. A reader that registers by name reads them in order and resumes from a saved position. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
+- A worker serves its own metrics on `Telemetry(metrics_port=...)`. The web UI mount serves the fleet gauges of the cluster at `/metrics`. Traces go to an OTLP endpoint. See [Observability](/horsies/observability/overview/).
+
+## Concurrency Limits
+
+| Limit | Declared with | Bounds |
+|-------|---------------|--------|
+| Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | Attempts and wake-ups of the queue that are claimed or running, cluster wide. |
+| Run limit | `RunLimit(name, initial_max_open=, when_full=)` | Open runs that name the limit, per limit or per key. |
+| Seats | `seats_per_process`, `count` of the groups of a `Worker` | Runs that one worker holds at once. |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` of a `Worker` | Runs that all workers of the cluster hold at once. |
+
+See [Queues](/horsies/concepts/queue-modes/) and [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
+
+## Connections
+
+A worker needs a PostgreSQL connection for its claim and end statements, one for its heartbeat thread, and one for its listener. A pooler in transaction mode serves the SQL. Session features (the listener, the schema install, the partition maintenance) need a session connection: `Database(pooler_session_url=...)` takes the session URL.
