@@ -20,12 +20,12 @@ use super::tests::{
 };
 use super::{PublicStepOutcome, PublicTaskAttempt, PublicTaskAttempts, PublicWorkflowStep};
 use crate::broker::ops::limits::{LimitRunsCursor, LimitStanding};
-use crate::broker::ops::list_runs::{RunListCursor, RunPageScan, RunState, RunSubject};
+use crate::broker::ops::list_runs::{RunForm, RunListCursor, RunPageScan, RunState, RunSubject};
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
 use crate::broker::repeat::FeedPositionText;
 use crate::broker::workflow_reads::StepFailureCode;
 use crate::broker::workflow_waits::ChangeToken;
-use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause, TaskRunStateCode};
+use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause, PauseReason, TaskRunStateCode};
 use crate::core::history::reads::detail::{DecodedValue, TaskAttemptEntryStatus};
 use crate::feed::event::TaskRunEndCause;
 use crate::operations::ops::public_runs::{
@@ -264,6 +264,11 @@ fn run_summary(task: bool, quarantined: bool) -> PublicRunSummary {
             true => RunSubject::TaskRun(id(1)),
             false => RunSubject::WorkflowRun(id(2)),
         },
+        form: match task {
+            true => RunForm::Task,
+            false => RunForm::Graph,
+        },
+        pause_reason: (!task).then_some(PauseReason::Operator),
         retention_class_id: 3,
         name: "orders.charge".to_owned(),
         workflow_version: (!task).then_some(2),

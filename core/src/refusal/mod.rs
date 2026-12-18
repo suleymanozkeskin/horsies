@@ -35,8 +35,8 @@ pub use call_field::CallField;
 pub use code::RefusalCode;
 pub use convert::{Failure, RefusalOf};
 pub use defect::{
-    defect_of_panic, ContractDefect, CoreComponent, DefectCause, DefectCauseCode, DefectSubject,
-    HorsiesDefect, StoredWhat, UnclassifiedSqlState, WirePath,
+    defect_of_panic, AbortNotConfirmed, ContractDefect, CoreComponent, DefectCause,
+    DefectCauseCode, DefectSubject, HorsiesDefect, StoredWhat, UnclassifiedSqlState, WirePath,
 };
 pub use ids::{
     BatchIndex, BatchIndexRefused, BoundedRunIds, KeyText, KeyTextRefused, NonEmptyRunIds, RunId,

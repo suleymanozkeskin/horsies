@@ -29,7 +29,15 @@ pub use crate::broker::repeat::{
     TEXT_FORM_FORMAT_VERSION,
 };
 
-use crate::broker::repeat::decode_text_form;
+use crate::broker::repeat::{
+    decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch,
+};
+use crate::refusal::{TaskRunId, WorkflowRunId};
+use signal::OutcomeUnknownSignal;
+use signal_or_start::OutcomeUnknownSignalOrStart;
+use task_rerun::OutcomeUnknownTaskRerun;
+use workflow_rerun::LostWorkflowRerun;
 
 /// The operation that a lost call text holds: the first byte of its payload.
 /// Closed: a new repeatable operation is a new subtag.
@@ -106,6 +114,86 @@ pub fn subtag_of_text(text: &str) -> Result<LostCallSubtag, TextFormError> {
         })
 }
 
+/// The runs that a lost call names: the runs that its first copy created or
+/// the run that it signaled. Closed: a lost call names task runs or workflow
+/// runs, never both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LostCallRuns {
+    /// The task runs of a send, a batch or a rerun, in call order.
+    Task(Vec<TaskRunId>),
+    /// The workflow runs of a start, a batch, a rerun or a signal or start
+    /// (its start's run), or the run that a signal named, in call order.
+    Workflow(Vec<WorkflowRunId>),
+}
+
+/// The runs that the lost call text `text` names. Pure: reads the text only.
+///
+/// Errors: [`TextFormError`] for a text that is not a well-formed
+/// `OutcomeUnknown` text form of one of the eight subtags, or a rerun text
+/// that holds no new run id.
+pub fn runs_of_text(text: &str) -> Result<LostCallRuns, TextFormError> {
+    let workflow = |ids: Vec<uuid::Uuid>| {
+        Ok(LostCallRuns::Workflow(
+            ids.into_iter().map(WorkflowRunId::new).collect(),
+        ))
+    };
+    let task = |ids: Vec<uuid::Uuid>| {
+        Ok(LostCallRuns::Task(
+            ids.into_iter().map(TaskRunId::new).collect(),
+        ))
+    };
+    match subtag_of_text(text)? {
+        LostCallSubtag::TaskSend => {
+            task(vec![OutcomeUnknownTaskSend::parse(text)?.send.task_run_id])
+        }
+        LostCallSubtag::TaskSendBatch => task(
+            OutcomeUnknownTaskSendBatch::parse(text)?
+                .batch
+                .items
+                .iter()
+                .map(|item| item.task_run_id)
+                .collect(),
+        ),
+        LostCallSubtag::WorkflowStart => workflow(vec![
+            OutcomeUnknownWorkflowStart::parse(text)?
+                .start
+                .workflow_run_id,
+        ]),
+        LostCallSubtag::WorkflowStartBatch => workflow(
+            OutcomeUnknownWorkflowStartBatch::parse(text)?
+                .batch
+                .items
+                .iter()
+                .map(|item| item.workflow_run_id)
+                .collect(),
+        ),
+        LostCallSubtag::Signal => workflow(vec![
+            OutcomeUnknownSignal::parse(text)?
+                .signal
+                .target()
+                .workflow_run_id,
+        ]),
+        LostCallSubtag::SignalOrStart => workflow(vec![
+            OutcomeUnknownSignalOrStart::parse(text)?
+                .start
+                .workflow_run_id,
+        ]),
+        LostCallSubtag::TaskRerun => {
+            let request = OutcomeUnknownTaskRerun::parse(text)?.request;
+            match request.new_task_run_id.or(request.command_id) {
+                Some(run) => task(vec![run]),
+                None => Err(TextFormError::Malformed {
+                    expected: TextFormKind::OutcomeUnknown,
+                    reason: "a lost task rerun text holds no new run id",
+                }),
+            }
+        }
+        LostCallSubtag::WorkflowRerun => {
+            workflow(vec![LostWorkflowRerun::parse(text)?.request.command_id])
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::LostCallSubtag;
@@ -126,3 +214,6 @@ mod tests {
         assert_eq!(LostCallSubtag::from_byte(9), None);
     }
 }
+
+#[cfg(test)]
+mod runs_tests;

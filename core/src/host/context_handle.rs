@@ -454,7 +454,7 @@ impl DurableContextHandle {
         let _in_flight = self
             .begin_call()
             .map_err(CallWhileAnotherRuns::body_error)?;
-        let context = self
+        let mut context = self
             .inner
             .context
             .try_lock()

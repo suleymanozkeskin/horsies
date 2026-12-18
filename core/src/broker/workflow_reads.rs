@@ -481,6 +481,45 @@ impl WorkflowStepKind {
             _ => None,
         }
     }
+
+    /// What the envelope of the outcome row of a succeeded step of this kind
+    /// holds.
+    pub const fn succeeded_envelope(self) -> SucceededEnvelope {
+        match self {
+            Self::QueuedTask
+            | Self::InlineTask
+            | Self::DatabaseTask
+            | Self::ChildWorkflow
+            | Self::Sleep
+            | Self::SignalWait
+            | Self::PublishedValue
+            | Self::RecordedValue
+            | Self::SignalReply
+            | Self::StopSteps
+            | Self::Join => SucceededEnvelope::StoredValue,
+            Self::RecordedCommand
+            | Self::RecordedRead
+            | Self::SignalOrStart
+            | Self::WaitForFirst
+            | Self::WaitForAll
+            | Self::Signal
+            | Self::Send
+            | Self::Start => SucceededEnvelope::RecordedAnswer,
+        }
+    }
+}
+
+/// The form of the envelope in the outcome row of a succeeded step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SucceededEnvelope {
+    /// A stored value: a codec header byte, then the value. The step reads it
+    /// through the value codec.
+    StoredValue,
+    /// The answer of a recorded call or a recorded wait: a form that the
+    /// journal of the run defines (a JSON record, an `HJR1` or an `HWA2`
+    /// frame). It carries no codec header, so the step read does not decode it
+    /// as a value; the step reads as ended with no value.
+    RecordedAnswer,
 }
 
 /// How a step ended, typed from its state, its recorded outcome and, for work
@@ -2872,12 +2911,17 @@ fn decode_workflow_step_row(
                             .to_owned(),
                     })
                 })?;
-                let ctx = CodecContext::new(
-                    CodecRole::Output,
-                    CodecRoot::workflow_run(root_workflow_run_id),
-                );
-                let value = decode_value_with_erasure(codec, &raw, &ctx)?;
-                Some(WorkflowStepOutcomeRead::Succeeded { value })
+                match kind.succeeded_envelope() {
+                    SucceededEnvelope::StoredValue => {
+                        let ctx = CodecContext::new(
+                            CodecRole::Output,
+                            CodecRoot::workflow_run(root_workflow_run_id),
+                        );
+                        let value = decode_value_with_erasure(codec, &raw, &ctx)?;
+                        Some(WorkflowStepOutcomeRead::Succeeded { value })
+                    }
+                    SucceededEnvelope::RecordedAnswer => None,
+                }
             }
         }
         Some(2) => {

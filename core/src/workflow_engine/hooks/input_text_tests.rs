@@ -19,6 +19,7 @@ use super::resolve::{
     ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd,
     ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
 };
+use crate::broker::ops::list_runs::RunForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
 use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
@@ -103,6 +104,7 @@ fn run_end_with(
         workflow_version_id: 9,
         workflow_name: "wf.orders".to_owned(),
         workflow_version: 2,
+        form: RunForm::DurableFunction,
         input: ResolvedRunInput::Value {
             stored: input,
             context: CodecContext::new(CodecRole::Input, CodecRoot::workflow_run(root)),
@@ -167,7 +169,7 @@ fn a_run_end_text_holds_its_members_in_order_with_the_plain_values_byte_for_byte
     );
     let (_, run, _) = ids();
     let expected = format!(
-        r#"{{"end_hook_input":2,"subject":"RUN_END","run_id":"{run}","workflow_name":"wf.orders","workflow_version":2,"input":{{"order":7}},"end_kind":"COMPLETED","end_cause":{{"kind":"NONE"}},"outcome":{{"kind":"VALUE","value":1.50}},"ended_at":"2026-12-09T10:30:00.000000Z","end_request":{{"kind":"REQUESTED","window_ends_at":"2026-12-09T10:30:00.000000Z"}}}}"#
+        r#"{{"end_hook_input":2,"subject":"RUN_END","run_id":"{run}","workflow_name":"wf.orders","workflow_version":2,"form":"DURABLE_FUNCTION","input":{{"order":7}},"end_kind":"COMPLETED","end_cause":{{"kind":"NONE"}},"outcome":{{"kind":"VALUE","value":1.50}},"ended_at":"2026-12-09T10:30:00.000000Z","end_request":{{"kind":"REQUESTED","window_ends_at":"2026-12-09T10:30:00.000000Z"}}}}"#
     );
     assert_eq!(text(&resolved, None), expected);
     let cancelled = run_end(RunEndKind::Cancelled, None, plain("{}"));
@@ -175,6 +177,24 @@ fn a_run_end_text_holds_its_members_in_order_with_the_plain_values_byte_for_byte
         serde_json::from_str(&text(&cancelled, None)).expect("JSON text");
     assert_eq!(parsed["end_kind"], "CANCELLED");
     assert_eq!(parsed["outcome"], serde_json::json!({"kind": "NONE"}));
+}
+
+#[test]
+fn a_run_end_text_names_the_form_of_the_run_for_each_form() {
+    for (form, named) in [
+        (RunForm::DurableFunction, "DURABLE_FUNCTION"),
+        (RunForm::Graph, "GRAPH"),
+    ] {
+        let resolved = match run_end(RunEndKind::Completed, None, plain("{}")) {
+            ResolvedEndHookInput::Run(run) => {
+                ResolvedEndHookInput::Run(ResolvedRunEnd { form, ..run })
+            }
+            step @ ResolvedEndHookInput::Step(_) => panic!("a run end was built: {step:?}"),
+        };
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text(&resolved, None)).expect("JSON text");
+        assert_eq!(parsed["form"], named);
+    }
 }
 
 #[test]

@@ -100,6 +100,27 @@ fn an_attempt_call_with_metadata_over_the_bound_or_not_json_is_refused_before_it
     );
 }
 
+#[test]
+fn an_attempt_call_of_the_widest_legal_metadata_travels_in_one_frame() {
+    use crate::operations::wire::WIRE_META_MAXIMUM;
+    assert_eq!(ATTEMPT_CALL_META_MAXIMUM, WIRE_META_MAXIMUM);
+    let prefix = br#"{"op":"send_task_batch","args":""#;
+    let suffix = br#""}"#;
+    let mut meta = prefix.to_vec();
+    meta.resize(WIRE_META_MAXIMUM - suffix.len(), b'a');
+    meta.extend_from_slice(suffix);
+    assert_eq!(meta.len(), WIRE_META_MAXIMUM);
+    let wire = WireCall {
+        meta,
+        values: Vec::new(),
+    };
+    let frame = ChildFrame::AttemptCall(
+        AttemptCallFrame::new(call_id(1), isolated_occupant(), &wire).unwrap(),
+    );
+    let bytes = encode_child_frame(&frame).unwrap().to_bytes();
+    assert_eq!(decode_child_bytes(&bytes), Ok(frame));
+}
+
 const _: () = assert!(
     ATTEMPT_CALL_META_MAXIMUM == MAX_META_BYTES as usize
         && crate::operations::wire::families::attempts::ATTEMPT_META_MAXIMUM

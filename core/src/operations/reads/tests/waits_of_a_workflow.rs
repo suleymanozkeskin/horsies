@@ -120,7 +120,8 @@ async fn a_wait_for_the_end_wakes_at_the_run_done_notice_before_its_repoll_slice
 }
 
 #[tokio::test]
-async fn a_wait_for_the_end_times_out_in_the_open_state_and_refuses_zero_and_an_unknown_run() {
+async fn a_wait_for_the_end_times_out_in_the_open_state_and_reads_zero_once_and_refuses_an_unknown_run(
+) {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     assert_eq!(
@@ -132,8 +133,12 @@ async fn a_wait_for_the_end_times_out_in_the_open_state_and_refuses_zero_and_an_
         }
     );
     assert_eq!(
-        refusal_of(&on, wait_for_end(run_id(id), Duration::ZERO)).await,
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
+        run(&on, wait_for_end(run_id(id), Duration::ZERO))
+            .await
+            .expect("a wait of zero reads once"),
+        WorkflowWaitAnswer::TimedOut {
+            state: WorkflowRunStateCode::Active
+        }
     );
     assert_eq!(
         refusal_of(&on, wait_for_end(run_id(NO_RUN), LONG_WAIT)).await,
@@ -204,10 +209,15 @@ async fn a_state_wait_with_no_token_answers_at_once_with_the_state_and_its_token
         }
         StateChangeAnswer::TimedOut { .. } => panic!("a wait with no token answers at once"),
     }
-    assert_eq!(
-        refusal_of(&on, wait_state(run_id(id), Duration::ZERO)).await,
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
-    );
+    match run(&on, wait_state(run_id(id), Duration::ZERO))
+        .await
+        .expect("a wait of zero with no token answers at once")
+    {
+        StateChangeAnswer::Changed(seen) => {
+            assert_eq!(seen.value.run.state, WorkflowRunState::Active);
+        }
+        StateChangeAnswer::TimedOut { .. } => panic!("a wait with no token answers at once"),
+    }
     h.teardown().await;
 }
 
@@ -364,7 +374,8 @@ async fn a_published_wait_times_out_in_the_state_of_the_run() {
 }
 
 #[tokio::test]
-async fn a_published_wait_refuses_a_name_not_declared_a_zero_wait_and_each_wrong_token() {
+async fn a_published_wait_refuses_a_name_not_declared_reads_a_zero_wait_once_and_refuses_each_wrong_token(
+) {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     let other = h.start_graph("dur.w", 1, b"{}").await;
@@ -390,9 +401,9 @@ async fn a_published_wait_refuses_a_name_not_declared_a_zero_wait_and_each_wrong
         )
     );
     let zero = wait_status(run_id(id), Duration::ZERO);
-    assert_eq!(
-        refusal_of(&on, zero).await,
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
+    assert!(
+        run(&on, zero).await.is_ok(),
+        "a wait of zero on a declared value reads once"
     );
     let with = |token: ChangeToken| wait_status_after(run_id(id), token, short);
     assert_eq!(
@@ -454,7 +465,7 @@ async fn send_ask(
 }
 
 #[tokio::test]
-async fn a_reply_wait_times_out_while_the_receiver_is_open_and_refuses_a_zero_wait() {
+async fn a_reply_wait_times_out_while_the_receiver_is_open_and_reads_a_zero_wait_once() {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     let sent = send_ask(&h, id).await;
@@ -473,15 +484,18 @@ async fn a_reply_wait_times_out_while_the_receiver_is_open_and_refuses_a_zero_wa
         }
     );
     assert_eq!(
-        refusal_of(
+        run(
             &on,
             WaitReply {
                 sent,
                 max_wait: MaxWait(Duration::ZERO)
             }
         )
-        .await,
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
+        .await
+        .expect("a wait of zero reads once"),
+        ReplyAnswer::TimedOut {
+            receiver_state: WorkflowRunStateCode::Active
+        }
     );
     h.teardown().await;
 }

@@ -94,7 +94,7 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
     let SignalInCallerAnswer::Held(held) = answer else {
         panic!("a signal on the horsies database is held");
     };
-    assert_eq!(held.call.kind, CallerCommandKind::Signal);
+    assert_eq!(held.call.verb, DeferredVerb::Signal);
     assert_eq!(held.call.storage, DeferredCallStorage::SameDbHeld);
     let command_id = held.call.command_id;
     assert!(

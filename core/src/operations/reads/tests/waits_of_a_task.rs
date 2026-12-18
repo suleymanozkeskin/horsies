@@ -116,13 +116,17 @@ async fn a_wait_ends_at_max_wait_with_the_state_of_the_open_run() {
 }
 
 #[tokio::test]
-async fn a_wait_of_zero_is_a_duration_out_of_range_of_max_wait() {
+async fn a_wait_of_zero_reads_the_run_once_and_answers_still_open() {
     let fx = TaskSendFixture::new().await;
     let on = connect_plain(fx.pool.url()).await;
     let id = send_task_run(&fx, "plain_task").await;
     assert_eq!(
-        refusal_of(&on, wait_for_end(id, Duration::ZERO)).await,
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
+        run(&on, wait_for_end(id, Duration::ZERO))
+            .await
+            .expect("a wait of zero answers"),
+        TaskWaitAnswer::TimedOut {
+            last_state: TaskRunStateCode::Waiting
+        }
     );
 }
 
@@ -451,8 +455,12 @@ async fn an_output_wait_of_a_run_with_no_chunk_times_out_in_its_state_and_refuse
         invalid(InvalidCallCode::CountOutOfRange, CallField::After)
     );
     assert_eq!(
-        refusal_of(&on, wait(0, Duration::ZERO)).await,
-        invalid(InvalidCallCode::DurationOutOfRange, CallField::MaxWait)
+        run(&on, wait(0, Duration::ZERO))
+            .await
+            .expect("a wait of zero reads once"),
+        OutputWaitAnswer::TimedOut {
+            last_state: TaskRunStateCode::Running
+        }
     );
 }
 

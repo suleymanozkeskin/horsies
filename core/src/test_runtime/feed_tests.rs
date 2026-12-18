@@ -12,7 +12,7 @@
 
 use serde_json::{json, Value};
 
-use super::tests::{app_call, idle, runtime_on, send_echo};
+use super::tests::{app_call, app_call_within, idle, runtime_on, send_echo, SHORT_GIVE_UP_MICROS};
 use super::*;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::repeat::FeedPositionText;
@@ -137,13 +137,31 @@ async fn a_lost_reply_of_a_feed_call_answers_call_again_and_the_repeat_finds_the
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_with_feed(&database).await;
 
-    runtime.lose_next_reply(CallName::RegisterFeedReader);
-    let lost = refused(app_call(&runtime, "register_feed_reader", register_args("now"), &[]).await);
+    runtime.lose_reply_until_give_up(CallName::RegisterFeedReader);
+    let lost = refused(
+        app_call_within(
+            &runtime,
+            "register_feed_reader",
+            register_args("now"),
+            &[],
+            Some(SHORT_GIVE_UP_MICROS),
+        )
+        .await,
+    );
     assert_eq!(lost["class"], "OutcomeUnknownCallAgain", "{lost}");
     assert_eq!(register(&runtime, "now").await["already_registered"], true);
 
-    runtime.lose_next_reply(CallName::FeedPosition);
-    let lost_position = refused(app_call(&runtime, "read_feed_position", json!({}), &[]).await);
+    runtime.lose_reply_until_give_up(CallName::FeedPosition);
+    let lost_position = refused(
+        app_call_within(
+            &runtime,
+            "read_feed_position",
+            json!({}),
+            &[],
+            Some(SHORT_GIVE_UP_MICROS),
+        )
+        .await,
+    );
     assert_eq!(lost_position["class"], "Transient", "{lost_position}");
     assert_eq!(
         lost_position["code"], "DATABASE_CONNECTION_LOST",
@@ -154,13 +172,14 @@ async fn a_lost_reply_of_a_feed_call_answers_call_again_and_the_repeat_finds_the
         json!(text_of(FeedPositionText::end_of_group(0)))
     );
 
-    runtime.lose_next_reply(CallName::UnregisterFeedReader);
+    runtime.lose_reply_until_give_up(CallName::UnregisterFeedReader);
     let lost_removal = refused(
-        app_call(
+        app_call_within(
             &runtime,
             "unregister_feed_reader",
             json!({"name": READER}),
             &[],
+            Some(SHORT_GIVE_UP_MICROS),
         )
         .await,
     );

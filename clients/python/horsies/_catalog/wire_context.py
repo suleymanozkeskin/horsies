@@ -187,6 +187,7 @@ __all__ = [
     'CtxRunChildReqDeadlineOfVersion',
     'CtxRunChildReqDeadlineAt',
     'CtxRunChildReqDeadlineAfterDue',
+    'CtxRunChildReqDeadlineNoDeadline',
     'CtxRunChildReqDeadline',
     'CtxRunChildReq',
     'CtxRunChildAnsSucceeded',
@@ -203,6 +204,7 @@ __all__ = [
     'CtxStartChildReqDeadlineOfVersion',
     'CtxStartChildReqDeadlineAt',
     'CtxStartChildReqDeadlineAfterDue',
+    'CtxStartChildReqDeadlineNoDeadline',
     'CtxStartChildReqDeadline',
     'CtxStartChildReq',
     'CtxStartChildAns',
@@ -289,6 +291,7 @@ __all__ = [
     'CtxStartReqDeadlineOfVersion',
     'CtxStartReqDeadlineAt',
     'CtxStartReqDeadlineAfterDue',
+    'CtxStartReqDeadlineNoDeadline',
     'CtxStartReqDeadline',
     'CtxStartReqOnceKeepForever',
     'CtxStartReqOnceKeepAfterEnd',
@@ -366,6 +369,7 @@ __all__ = [
     'CtxSignalOrStartReqStartDeadlineOfVersion',
     'CtxSignalOrStartReqStartDeadlineAt',
     'CtxSignalOrStartReqStartDeadlineAfterDue',
+    'CtxSignalOrStartReqStartDeadlineNoDeadline',
     'CtxSignalOrStartReqStartDeadline',
     'CtxSignalOrStartReqStartOnceKeepForever',
     'CtxSignalOrStartReqStartOnceKeepAfterEnd',
@@ -624,6 +628,11 @@ __all__ = [
     'CtxReadOtherRunAnsWorkflowPublished',
     'CtxReadOtherRunAnsTaskPublished',
     'CtxReadOtherRunAnsNotPublished',
+    'CtxReadOtherRunAnsRefusedRefusalRunNotFound',
+    'CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit',
+    'CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention',
+    'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition',
+    'CtxReadOtherRunAnsRefusedRefusal',
     'CtxReadOtherRunAnsRefused',
     'CtxReadOtherRunAns',
     'CtxWaitFirstReqMembersItemStepHandle',
@@ -1531,7 +1540,12 @@ class CtxRunChildReqDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAt | CtxRunChildReqDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRunChildReqDeadlineNoDeadline:
+    pass
+
+
+type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAt | CtxRunChildReqDeadlineAfterDue | CtxRunChildReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1619,7 +1633,12 @@ class CtxStartChildReqDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAt | CtxStartChildReqDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartChildReqDeadlineNoDeadline:
+    pass
+
+
+type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAt | CtxStartChildReqDeadlineAfterDue | CtxStartChildReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2003,6 +2022,7 @@ class CtxSendAnsRefusedRefusalKeyConflict:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSendAnsRefusedRefusalRunLimitFull:
     run_limit_id: int
+    max_open: int
     limit_key_digest: uuid.UUID
 
 
@@ -2068,7 +2088,12 @@ class CtxStartReqDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxStartReqDeadline = CtxStartReqDeadlineOfVersion | CtxStartReqDeadlineAt | CtxStartReqDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartReqDeadlineNoDeadline:
+    pass
+
+
+type CtxStartReqDeadline = CtxStartReqDeadlineOfVersion | CtxStartReqDeadlineAt | CtxStartReqDeadlineAfterDue | CtxStartReqDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2220,6 +2245,7 @@ class CtxStartAnsRefusedRefusalKeyConflict:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxStartAnsRefusedRefusalRunLimitFull:
     run_limit_id: int
+    max_open: int
     limit_key_digest: uuid.UUID
 
 
@@ -2361,7 +2387,7 @@ class CtxSignalAnsRefusedRefusalSignalRefusalRunEnded:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    pass
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2455,7 +2481,12 @@ class CtxSignalOrStartReqStartDeadlineAfterDue:
     duration: timedelta
 
 
-type CtxSignalOrStartReqStartDeadline = CtxSignalOrStartReqStartDeadlineOfVersion | CtxSignalOrStartReqStartDeadlineAt | CtxSignalOrStartReqStartDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxSignalOrStartReqStartDeadlineNoDeadline:
+    pass
+
+
+type CtxSignalOrStartReqStartDeadline = CtxSignalOrStartReqStartDeadlineOfVersion | CtxSignalOrStartReqStartDeadlineAt | CtxSignalOrStartReqStartDeadlineAfterDue | CtxSignalOrStartReqStartDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2679,7 +2710,7 @@ class CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnded:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    pass
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2748,6 +2779,7 @@ class CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull:
     run_limit_id: int
+    max_open: int
     limit_key_digest: uuid.UUID
 
 
@@ -3838,8 +3870,31 @@ class CtxReadOtherRunAnsNotPublished:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunNotFound:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition:
+    found: str
+
+
+type CtxReadOtherRunAnsRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsRefused:
-    refusal: Literal['RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'RUN_OF_ANOTHER_DEFINITION']
+    refusal: CtxReadOtherRunAnsRefusedRefusal
 
 
 type CtxReadOtherRunAns = CtxReadOtherRunAnsWorkflowState | CtxReadOtherRunAnsTaskState | CtxReadOtherRunAnsWorkflowPublished | CtxReadOtherRunAnsTaskPublished | CtxReadOtherRunAnsNotPublished | CtxReadOtherRunAnsRefused
@@ -4505,6 +4560,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState:
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished:
     step_seq: int
     publish_count: int
+    value_name_id: int
     stored_value: bytes
     codec_root: uuid.UUID
 
@@ -4542,6 +4598,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished:
     publish_count: int
+    value_name_id: int
     stored_value: bytes
 
 
@@ -5250,6 +5307,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState:
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished:
     step_seq: int
     publish_count: int
+    value_name_id: int
     stored_value: bytes
     codec_root: uuid.UUID
 
@@ -5287,6 +5345,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished:
     publish_count: int
+    value_name_id: int
     stored_value: bytes
 
 
@@ -5577,7 +5636,7 @@ class CtxUnansweredReplyFailed:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyDefect:
     subject: str
-    cause_code: Literal['APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED']
+    cause_code: Literal['APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED']
     cause: str
 
 
@@ -6786,6 +6845,11 @@ def _enc_CtxRunChildReqDeadlineAfterDue(val: CtxRunChildReqDeadlineAfterDue, enc
     return obj
 
 
+def _enc_CtxRunChildReqDeadlineNoDeadline(val: CtxRunChildReqDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxRunChildReqDeadlineOfVersion():
@@ -6799,6 +6863,10 @@ def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -
         case CtxRunChildReqDeadlineAfterDue():
             obj = _enc_CtxRunChildReqDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxRunChildReqDeadlineNoDeadline():
+            obj = _enc_CtxRunChildReqDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxRunChildReqDeadline: {type(val).__name__}')
@@ -6970,6 +7038,11 @@ def _enc_CtxStartChildReqDeadlineAfterDue(val: CtxStartChildReqDeadlineAfterDue,
     return obj
 
 
+def _enc_CtxStartChildReqDeadlineNoDeadline(val: CtxStartChildReqDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxStartChildReqDeadlineOfVersion():
@@ -6983,6 +7056,10 @@ def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncode
         case CtxStartChildReqDeadlineAfterDue():
             obj = _enc_CtxStartChildReqDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxStartChildReqDeadlineNoDeadline():
+            obj = _enc_CtxStartChildReqDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxStartChildReqDeadline: {type(val).__name__}')
@@ -7738,12 +7815,17 @@ def _dec_CtxSendAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) -> 
         raise WireDecodeError(f'missing member CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id')
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id')
+    if 'max_open' not in obj:
+        raise WireDecodeError(f'missing member CtxSendAnsRefusedRefusalRunLimitFull.max_open')
+    raw_v = obj['max_open']
+    f_max_open = dec.expect_int(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.max_open')
     if 'limit_key_digest' not in obj:
         raise WireDecodeError(f'missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_key_digest')
     raw_v = obj['limit_key_digest']
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.limit_key_digest')
     return CtxSendAnsRefusedRefusalRunLimitFull(
         run_limit_id=f_run_limit_id,
+        max_open=f_max_open,
         limit_key_digest=f_limit_key_digest,
     )
 
@@ -7871,6 +7953,11 @@ def _enc_CtxStartReqDeadlineAfterDue(val: CtxStartReqDeadlineAfterDue, enc: Wire
     return obj
 
 
+def _enc_CtxStartReqDeadlineNoDeadline(val: CtxStartReqDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxStartReqDeadlineOfVersion():
@@ -7884,6 +7971,10 @@ def _enc_CtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder) -> dict
         case CtxStartReqDeadlineAfterDue():
             obj = _enc_CtxStartReqDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxStartReqDeadlineNoDeadline():
+            obj = _enc_CtxStartReqDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxStartReqDeadline: {type(val).__name__}')
@@ -8195,12 +8286,17 @@ def _dec_CtxStartAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) ->
         raise WireDecodeError(f'missing member CtxStartAnsRefusedRefusalRunLimitFull.run_limit_id')
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxStartAnsRefusedRefusalRunLimitFull.run_limit_id')
+    if 'max_open' not in obj:
+        raise WireDecodeError(f'missing member CtxStartAnsRefusedRefusalRunLimitFull.max_open')
+    raw_v = obj['max_open']
+    f_max_open = dec.expect_int(raw_v, 'CtxStartAnsRefusedRefusalRunLimitFull.max_open')
     if 'limit_key_digest' not in obj:
         raise WireDecodeError(f'missing member CtxStartAnsRefusedRefusalRunLimitFull.limit_key_digest')
     raw_v = obj['limit_key_digest']
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxStartAnsRefusedRefusalRunLimitFull.limit_key_digest')
     return CtxStartAnsRefusedRefusalRunLimitFull(
         run_limit_id=f_run_limit_id,
+        max_open=f_max_open,
         limit_key_digest=f_limit_key_digest,
     )
 
@@ -8504,8 +8600,14 @@ def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(raw: object, dec: WireD
 
 
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    _ = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
-    return CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition()
+    obj = dec.expect_dict(raw, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    return CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared(raw: object, dec: WireDecoder) -> CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared:
@@ -8701,6 +8803,11 @@ def _enc_CtxSignalOrStartReqStartDeadlineAfterDue(val: CtxSignalOrStartReqStartD
     return obj
 
 
+def _enc_CtxSignalOrStartReqStartDeadlineNoDeadline(val: CtxSignalOrStartReqStartDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case CtxSignalOrStartReqStartDeadlineOfVersion():
@@ -8714,6 +8821,10 @@ def _enc_CtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadline,
         case CtxSignalOrStartReqStartDeadlineAfterDue():
             obj = _enc_CtxSignalOrStartReqStartDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case CtxSignalOrStartReqStartDeadlineNoDeadline():
+            obj = _enc_CtxSignalOrStartReqStartDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for CtxSignalOrStartReqStartDeadline: {type(val).__name__}')
@@ -9195,8 +9306,14 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnded(raw: object, dec
 
 
 def _dec_CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition:
-    _ = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
-    return CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition()
+    obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition.found')
+    return CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared:
@@ -9357,12 +9474,17 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: object, 
         raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.run_limit_id')
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.run_limit_id')
+    if 'max_open' not in obj:
+        raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.max_open')
+    raw_v = obj['max_open']
+    f_max_open = dec.expect_int(raw_v, 'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.max_open')
     if 'limit_key_digest' not in obj:
         raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_key_digest')
     raw_v = obj['limit_key_digest']
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_key_digest')
     return CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(
         run_limit_id=f_run_limit_id,
+        max_open=f_max_open,
         limit_key_digest=f_limit_key_digest,
     )
 
@@ -12024,12 +12146,52 @@ def _dec_CtxReadOtherRunAnsNotPublished(raw: object, dec: WireDecoder) -> CtxRea
     return CtxReadOtherRunAnsNotPublished()
 
 
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFound(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunNotFound:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunNotFound')
+    return CtxReadOtherRunAnsRefusedRefusalRunNotFound()
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit')
+    return CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit()
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention')
+    return CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention()
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
+
+
+def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusal:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusal')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxReadOtherRunAnsRefusedRefusal.kind')
+    if tag_val == 'run_not_found':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFound(obj, dec)
+    elif tag_val == 'run_not_found_may_still_commit':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
+    elif tag_val == 'run_dropped_by_retention':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsRefusedRefusal')
+
+
 def _dec_CtxReadOtherRunAnsRefused(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefused:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefused')
     if 'refusal' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsRefused.refusal')
     raw_v = obj['refusal']
-    f_refusal = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_OF_ANOTHER_DEFINITION\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_NOT_FOUND_MAY_STILL_COMMIT', 'RUN_DROPPED_BY_RETENTION', 'RUN_OF_ANOTHER_DEFINITION',), 'CtxReadOtherRunAnsRefused.refusal'))
+    f_refusal = _dec_CtxReadOtherRunAnsRefusedRefusal(raw_v, dec)
     return CtxReadOtherRunAnsRefused(
         refusal=f_refusal,
     )
@@ -13649,6 +13811,10 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
@@ -13660,6 +13826,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(
         step_seq=f_step_seq,
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
         codec_root=f_codec_root,
     )
@@ -13744,12 +13911,17 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: object, dec:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
     )
 
@@ -15444,6 +15616,10 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
@@ -15455,6 +15631,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished(
         step_seq=f_step_seq,
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
         codec_root=f_codec_root,
     )
@@ -15539,12 +15716,17 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(r
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.publish_count')
     raw_v = obj['publish_count']
     f_publish_count = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.publish_count')
+    if 'value_name_id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.value_name_id')
+    raw_v = obj['value_name_id']
+    f_value_name_id = dec.expect_int(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.value_name_id')
     if 'stored_value' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value')
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(
         publish_count=f_publish_count,
+        value_name_id=f_value_name_id,
         stored_value=f_stored_value,
     )
 
@@ -16293,7 +16475,7 @@ def _dec_CtxUnansweredReplyDefect(raw: object, dec: WireDecoder) -> CtxUnanswere
     if 'cause_code' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyDefect.cause_code')
     raw_v = obj['cause_code']
-    f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED',), 'CtxUnansweredReplyDefect.cause_code'))
+    f_cause_code = cast('Literal[\'APP_CALL_INSIDE_WORKER_CHILD_PROCESS\', \'BLOCKING_CLIENT_ON_EVENT_LOOP\', \'CLIENT_CALL_INSIDE_HOST_CALLBACK\', \'CLIENT_USED_AFTER_CLOSE\', \'CLIENT_CLOSED_DURING_CALL\', \'UNRECOGNIZED_SQL_STATE\', \'STORED_VALUE_CORRUPT\', \'CONTRACT_BROKEN\', \'REFUSAL_OUTSIDE_CALL_CONTRACT\', \'CALL_SHAPE_REFUSED\', \'PROCESS_FORKED_AFTER_RUNTIME_START\', \'PROCESS_RUNTIME_START_REFUSED\', \'LOST_REPLY_NOT_ARMABLE\', \'NOTICE_HANDLER_WITHOUT_WORKER\', \'NOTICE_HANDLER_AFTER_SERVE_STARTED\', \'NOTICE_HANDLER_LIMIT_REACHED\', \'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS\', \'SUSPEND_TOKEN_WITHOUT_SUSPEND\', \'ATTEMPT_PUBLISH_IN_INLINE_STEP\', \'NODE_VALUE_USED_OUTSIDE_INPUT\', \'DECLARED_ERROR_NOT_IN_UNION\', \'HOST_CALLBACK_TIMED_OUT\', \'TEST_RUNTIME_RECOVERY_FAILED\', \'CORE_PANICKED\', \'CALLER_TRANSACTION_NOT_ABORTED\']', dec.expect_choice(raw_v, ('APP_CALL_INSIDE_WORKER_CHILD_PROCESS', 'BLOCKING_CLIENT_ON_EVENT_LOOP', 'CLIENT_CALL_INSIDE_HOST_CALLBACK', 'CLIENT_USED_AFTER_CLOSE', 'CLIENT_CLOSED_DURING_CALL', 'UNRECOGNIZED_SQL_STATE', 'STORED_VALUE_CORRUPT', 'CONTRACT_BROKEN', 'REFUSAL_OUTSIDE_CALL_CONTRACT', 'CALL_SHAPE_REFUSED', 'PROCESS_FORKED_AFTER_RUNTIME_START', 'PROCESS_RUNTIME_START_REFUSED', 'LOST_REPLY_NOT_ARMABLE', 'NOTICE_HANDLER_WITHOUT_WORKER', 'NOTICE_HANDLER_AFTER_SERVE_STARTED', 'NOTICE_HANDLER_LIMIT_REACHED', 'DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS', 'SUSPEND_TOKEN_WITHOUT_SUSPEND', 'ATTEMPT_PUBLISH_IN_INLINE_STEP', 'NODE_VALUE_USED_OUTSIDE_INPUT', 'DECLARED_ERROR_NOT_IN_UNION', 'HOST_CALLBACK_TIMED_OUT', 'TEST_RUNTIME_RECOVERY_FAILED', 'CORE_PANICKED', 'CALLER_TRANSACTION_NOT_ABORTED',), 'CtxUnansweredReplyDefect.cause_code'))
     if 'cause' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyDefect.cause')
     raw_v = obj['cause']

@@ -29,6 +29,7 @@ use crate::refusal::v9_lists::{
     V9_CALL_NAMES, V9_CHECK_PROBLEM_CODES, V9_DEPLOY_CODES, V9_DOMAIN_CLASSES,
     V9_INVALID_CALL_CODES, V9_REFUSAL_CODES, V9_RETRY_CONDITIONS, V9_TRANSIENT_CODES,
 };
+use crate::refusal::AbortNotConfirmed;
 
 fn task_run() -> RunId {
     RunId::Task(TaskRunId::new(Uuid::nil()))
@@ -642,6 +643,9 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         DefectCause::TestRuntimeRecoveryFailed,
         DefectCause::CorePanicked {
             message: BoundedText::new("boom"),
+        },
+        DefectCause::CallerTransactionNotAborted {
+            cause: AbortNotConfirmed::StatementSucceeded,
         },
     ]
 }

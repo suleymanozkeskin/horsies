@@ -56,7 +56,7 @@ use crate::core::value_codec::{digest_plain_bytes, ValueCodec, ValueCodecError};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, WorkDeadline,
 };
-use crate::refusal::CallField;
+use crate::refusal::{CallField, RegisteredName};
 
 pub(crate) use apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome, StoredSignalRequest,
@@ -480,7 +480,7 @@ impl SignalSendAnswer {
 }
 
 /// A signal send that the run refuses; nothing is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SignalRefusal {
     /// The run is ending: no wait can take a new signal.
     RunEnding,
@@ -489,8 +489,9 @@ pub enum SignalRefusal {
         end: RunEndKind,
         ended_at: DateTime<Utc>,
     },
-    /// The run is a run of another workflow than the caller's ref names.
-    RunOfAnotherDefinition,
+    /// The run is a run of another workflow than the caller's ref names; `found` is the
+    /// workflow that the run has.
+    RunOfAnotherDefinition { found: RegisteredName },
     /// The run's workflow declares no signal of this name.
     NotDeclared,
     /// The signals of this name that the matching leaves without a wait would pass the buffer limit.

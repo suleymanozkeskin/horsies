@@ -710,15 +710,26 @@ async fn publish_first_then_registration(
     );
     client.batch_execute("COMMIT").await.expect("commit");
     let read = registration.await.expect("join");
-    assert!(matches!(
-        read,
-        MemberFactRead::Changed(
-            crate::workflow_engine::durable::journal_state::StoredObservedFact::TaskPublished {
-                publish_count: 2,
-                ..
-            }
-        )
-    ));
+    let WatchedFact::TaskRun {
+        fact: TaskRunFact::PublishedValue { value_name_id },
+        ..
+    } = watched
+    else {
+        panic!("the watched fact is a published value of a task run");
+    };
+    assert!(
+        matches!(
+            &read,
+            MemberFactRead::Changed(
+                crate::workflow_engine::durable::journal_state::StoredObservedFact::TaskPublished {
+                    publish_count: 2,
+                    value_name_id: read_id,
+                    ..
+                }
+            ) if *read_id == value_name_id
+        ),
+        "the read names the value name of its watch: {read:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1229,11 +1240,12 @@ async fn a_recorded_read_records_a_state_a_refusal_and_an_unpublished_value_once
             seen[0].as_slice(),
             [
                 RecordedRead::WorkflowState { state },
-                RecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition),
+                RecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition { found }),
                 RecordedRead::NotPublished,
             ] if state.run.workflow_run_id == target
                 && state.run.workflow_name == "dur.peer"
                 && state.run.state == WorkflowRunState::Active
+                && found.as_str() == "dur.peer"
         ),
         "unexpected recorded reads: {:?}",
         seen[0]

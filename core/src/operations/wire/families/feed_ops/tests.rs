@@ -190,17 +190,29 @@ async fn a_wire_read_answers_each_event_in_the_wire_form_of_the_event_contract()
 }
 
 #[tokio::test]
-async fn a_wire_read_that_does_not_wait_is_refused_on_max_wait() {
+async fn a_wire_read_with_a_negative_max_wait_is_refused_and_one_of_zero_reads_once() {
     let fixture = WireFixture::new().await;
     let after = position_text(FeedPositionText::end_of_group(0));
-    let reply = fixture
+    let negative = fixture
+        .call(
+            "read_feed",
+            json!({"name": "idle", "after": after, "max_wait": -1}),
+            &[],
+        )
+        .await;
+    assert_value_refusal(&refused(negative), "DURATION_OUT_OF_RANGE", "max_wait");
+    let zero = fixture
         .call(
             "read_feed",
             json!({"name": "idle", "after": after, "max_wait": 0}),
             &[],
         )
         .await;
-    assert_value_refusal(&refused(reply), "DURATION_OUT_OF_RANGE", "max_wait");
+    let record = refused(zero);
+    assert_eq!(
+        record["class"], "FeedReaderNotRegistered",
+        "a wait of zero is read as any wait is: {record}"
+    );
 }
 
 #[tokio::test]

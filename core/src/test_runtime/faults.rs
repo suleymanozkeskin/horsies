@@ -61,32 +61,57 @@ pub(crate) struct BootFacts {
     pub(crate) codec: Option<Arc<dyn crate::core::value_codec::ValueCodec>>,
 }
 
+/// How long an armed lost reply lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LostReplyReach {
+    /// The next reply of the call is lost, once.
+    NextReply,
+    /// Every reply of the call is lost until the call gives up.
+    UntilGiveUp,
+}
+
 /// The lost reply that a test armed: at most one call.
 #[derive(Default)]
 pub(crate) struct LostReplyTable {
-    armed: Mutex<Option<CallName>>,
+    armed: Mutex<Option<(CallName, LostReplyReach)>>,
 }
 
 impl LostReplyTable {
-    /// Arms the lost reply of `call`; an earlier armed call is replaced.
-    pub(crate) fn arm(&self, call: CallName) {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some(call);
+    /// Arms the lost reply of `call` for `reach`; an earlier armed call is
+    /// replaced.
+    pub(crate) fn arm(&self, call: CallName, reach: LostReplyReach) {
+        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some((call, reach));
     }
 
     /// The armed call, if any.
     pub(crate) fn armed(&self) -> Option<CallName> {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner)
+        self.armed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|(call, _reach)| call)
     }
 
-    /// Disarms the table when `call` is armed.
+    /// Takes the arm of `call`: an arm for the next reply is disarmed, an arm
+    /// until the call gives up stays.
     pub(crate) fn take(&self, call: CallName) -> LostReplyArm {
         let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
-        match *armed == Some(call) {
-            true => {
+        match *armed {
+            Some((armed_call, LostReplyReach::NextReply)) if armed_call == call => {
                 *armed = None;
-                LostReplyArm::Armed
+                LostReplyArm::ArmedForNextTry
             }
-            false => LostReplyArm::NotArmed,
+            Some((armed_call, LostReplyReach::UntilGiveUp)) if armed_call == call => {
+                LostReplyArm::ArmedUntilGiveUp
+            }
+            Some(_) | None => LostReplyArm::NotArmed,
+        }
+    }
+
+    /// Disarms an arm of `call` that lasts until the call gives up.
+    pub(crate) fn end_of_call(&self, call: CallName) {
+        let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*armed, Some((armed_call, LostReplyReach::UntilGiveUp)) if armed_call == call) {
+            *armed = None;
         }
     }
 }
@@ -143,6 +168,10 @@ impl TestFaultHooks for RuntimeShared {
         self.lost_replies.take(call)
     }
 
+    fn end_of_call(&self, call: CallName) {
+        self.lost_replies.end_of_call(call);
+    }
+
     fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {
         Box::pin(async move {
             let mut state = self.engine.lock().await;
@@ -179,6 +208,10 @@ impl TestFaultHooks for AttemptFaults {
 
     fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
         self.shared.lost_replies.take(call)
+    }
+
+    fn end_of_call(&self, call: CallName) {
+        self.shared.lost_replies.end_of_call(call);
     }
 
     fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {

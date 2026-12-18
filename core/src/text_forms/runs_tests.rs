@@ -1,0 +1,243 @@
+//! Tests of the runs that a lost call text names, for each of the eight
+//! subtags.
+
+use uuid::Uuid;
+
+use super::{runs_of_text, LostCallRuns, LostCallSubtag};
+use crate::broker::repeat::{
+    encode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
+};
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::core::history::enqueue::{
+    prepare_task_send, PrepareSendConfig, PreparedTaskSendBatch, TaskSendDue, TaskSendItem,
+};
+use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::refusal::{TaskRunId, WorkflowRunId};
+use crate::text_forms::signal::OutcomeUnknownSignal;
+use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
+use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
+use crate::text_forms::workflow_rerun::LostWorkflowRerun;
+use crate::workflow_engine::signals::{
+    prepare_signal, SignalDedup, SignalMatchKey, SignalSendRequest, SignalSender,
+};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
+    PreparedWorkflowStartBatch, WorkflowStartItem,
+};
+
+fn task_send_item(input: &[u8]) -> TaskSendItem {
+    TaskSendItem::new("plain_task", 3, input.to_vec())
+}
+
+fn workflow_start(input: &[u8]) -> PreparedWorkflowStart {
+    let item = WorkflowStartItem::new("wf.runs", Some(1), 2, input.to_vec());
+    prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start prepares")
+}
+
+#[test]
+fn a_lost_task_send_names_its_run() {
+    let send = prepare_task_send(&task_send_item(b"{}"), &PrepareSendConfig::default())
+        .expect("a send prepares");
+    let run = send.task_run_id;
+    let text = OutcomeUnknownTaskSend { send }.to_text().expect("text");
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Task(vec![TaskRunId::new(run)])
+    );
+}
+
+#[test]
+fn a_lost_task_send_batch_names_its_runs_in_call_order() {
+    let config = PrepareSendConfig::default();
+    let items: Vec<_> = [b"{\"i\":0}".as_slice(), b"{\"i\":1}", b"{\"i\":2}"]
+        .into_iter()
+        .map(|input| prepare_task_send(&task_send_item(input), &config).expect("prepares"))
+        .collect();
+    let ids: Vec<TaskRunId> = items
+        .iter()
+        .map(|item| TaskRunId::new(item.task_run_id))
+        .collect();
+    let batch = PreparedTaskSendBatch {
+        total_stored_bytes: items.iter().map(|item| item.encoded_input.len()).sum(),
+        items,
+    };
+    let text = OutcomeUnknownTaskSendBatch { batch }
+        .to_text()
+        .expect("text");
+    assert_eq!(runs_of_text(&text).expect("runs"), LostCallRuns::Task(ids));
+}
+
+#[test]
+fn a_lost_workflow_start_names_its_run() {
+    let start = workflow_start(b"{}");
+    let run = start.workflow_run_id;
+    let text = OutcomeUnknownWorkflowStart { start }
+        .to_text()
+        .expect("text");
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Workflow(vec![WorkflowRunId::new(run)])
+    );
+}
+
+#[test]
+fn a_lost_workflow_start_batch_names_its_runs_in_call_order() {
+    let items = vec![workflow_start(b"{\"i\":0}"), workflow_start(b"{\"i\":1}")];
+    let ids: Vec<WorkflowRunId> = items
+        .iter()
+        .map(|item| WorkflowRunId::new(item.workflow_run_id))
+        .collect();
+    let batch = PreparedWorkflowStartBatch {
+        total_stored_bytes: items.iter().map(|item| item.encoded_input.len()).sum(),
+        items,
+    };
+    let text = OutcomeUnknownWorkflowStartBatch { batch }
+        .to_text()
+        .expect("text");
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Workflow(ids)
+    );
+}
+
+fn signal_to(target: Uuid) -> crate::workflow_engine::signals::PreparedSignal {
+    prepare_signal(
+        SignalSendRequest {
+            target: WorkflowRunLocation {
+                workflow_run_id: target,
+                retention_class_id: 3,
+            },
+            expected_workflow_name: "wf.runs".to_owned(),
+            signal_name: "ask".to_owned(),
+            payload: b"1".to_vec(),
+            match_key: SignalMatchKey::NoKey,
+            dedup: SignalDedup::ByRequestId,
+            request_id: mint_workflow_id().expect("an id"),
+        },
+        SignalSender::Caller,
+    )
+    .expect("a valid signal")
+}
+
+#[test]
+fn a_lost_signal_names_the_run_that_it_signaled() {
+    let target = mint_workflow_id().expect("an id");
+    let text = OutcomeUnknownSignal {
+        signal: signal_to(target),
+    }
+    .to_text()
+    .expect("text");
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Workflow(vec![WorkflowRunId::new(target)])
+    );
+}
+
+#[test]
+fn a_lost_signal_or_start_names_the_run_of_its_start() {
+    let start = workflow_start(b"{}");
+    let run = start.workflow_run_id;
+    let signal = signal_to(run);
+    let text = OutcomeUnknownSignalOrStart { start, signal }
+        .to_text()
+        .expect("text");
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Workflow(vec![WorkflowRunId::new(run)])
+    );
+}
+
+fn task_rerun_request(command: Option<Uuid>, new_run: Option<Uuid>) -> TaskRerunRequest {
+    TaskRerunRequest {
+        command_id: command,
+        new_task_run_id: new_run,
+        source_task_run_id: Uuid::from_u128(3),
+        source_retention_class_id: Some(1),
+        source_codec_root_override: None,
+        retention_class_id: 1,
+        operator_reason: "retry".to_owned(),
+        input_override: None,
+        queue_override: None,
+        priority: None,
+        max_attempts: None,
+        due: TaskSendDue::Immediate,
+        deadline: None,
+        once: None,
+        declared_run_limit: None,
+        trace: None,
+        sent_at: None,
+    }
+}
+
+#[test]
+fn a_lost_task_rerun_names_its_new_run_and_falls_back_to_its_command_id() {
+    let command = Uuid::from_u128(1);
+    let new_run = Uuid::from_u128(2);
+    let named = OutcomeUnknownTaskRerun {
+        request: task_rerun_request(Some(command), Some(new_run)),
+    }
+    .to_text()
+    .expect("text");
+    assert_eq!(
+        runs_of_text(&named).expect("runs"),
+        LostCallRuns::Task(vec![TaskRunId::new(new_run)])
+    );
+    let by_command = OutcomeUnknownTaskRerun {
+        request: task_rerun_request(Some(command), None),
+    }
+    .to_text()
+    .expect("text");
+    assert_eq!(
+        runs_of_text(&by_command).expect("runs"),
+        LostCallRuns::Task(vec![TaskRunId::new(command)])
+    );
+}
+
+#[test]
+fn a_lost_task_rerun_text_with_no_id_is_refused() {
+    let text = OutcomeUnknownTaskRerun {
+        request: task_rerun_request(None, None),
+    }
+    .to_text()
+    .expect("text");
+    assert!(matches!(
+        runs_of_text(&text),
+        Err(TextFormError::Malformed { .. })
+    ));
+}
+
+#[test]
+fn a_lost_workflow_rerun_names_its_new_run() {
+    let command = mint_workflow_id().expect("an id");
+    let text = LostWorkflowRerun {
+        request: WorkflowRerunRequest {
+            command_id: command,
+            source: WorkflowRunLocation {
+                workflow_run_id: Uuid::from_u128(5),
+                retention_class_id: 2,
+            },
+            operator_reason: "retry".to_owned(),
+            key: RerunKey::Unkeyed,
+            trace: None,
+        },
+    }
+    .to_text()
+    .expect("text");
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Workflow(vec![WorkflowRunId::new(command)])
+    );
+}
+
+#[test]
+fn a_text_that_is_no_lost_call_names_no_runs() {
+    let other_kind = encode_text_form(
+        TextFormKind::DeferredCall,
+        &[LostCallSubtag::TaskSend.byte()],
+    )
+    .expect("text");
+    assert!(runs_of_text(&other_kind).is_err());
+    assert!(runs_of_text("ou_").is_err());
+}

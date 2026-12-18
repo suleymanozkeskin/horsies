@@ -73,7 +73,7 @@ fn refusal_of_call(refusal: SignalOrStartRefusal, detail: &str) -> Failure {
             },
             detail,
         ),
-        SignalOrStartRefusal::Signal { refusal, .. } => refusal_failure(refusal, detail),
+        SignalOrStartRefusal::Signal { refusal, .. } => refusal_failure(&refusal, detail),
     }
 }
 

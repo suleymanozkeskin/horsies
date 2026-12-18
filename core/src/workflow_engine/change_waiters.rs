@@ -266,6 +266,8 @@ pub enum ObservedFact {
         step_seq: i32,
         /// The `publish_count` of the value: the token of the member's next wait.
         publish_count: i32,
+        /// The registered name id of the value: the other part of the token of the member's next wait.
+        value_name_id: i32,
         stored_value: Vec<u8>,
         codec_root: Uuid,
     },
@@ -280,6 +282,8 @@ pub enum ObservedFact {
     },
     TaskPublished {
         publish_count: i32,
+        /// The registered name id of the value: the other part of the token of the member's next wait.
+        value_name_id: i32,
         stored_value: Vec<u8>,
     },
 }
@@ -670,7 +674,7 @@ fn compare_workflow_fact(
                 "WorkflowRunFact::State must be resolved with full stored state".to_owned(),
             ));
         }
-        WorkflowRunFact::PublishedValue { .. } => {
+        WorkflowRunFact::PublishedValue { value_name_id } => {
             let seen_count = match token {
                 SeenToken::PublishCount(count) => count,
                 SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
@@ -680,6 +684,7 @@ fn compare_workflow_fact(
                     MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
                         step_seq: published.step_seq,
                         publish_count: published.publish_count,
+                        value_name_id,
                         stored_value: published.stored_value.clone(),
                         codec_root: row.root,
                     })
@@ -989,6 +994,7 @@ async fn read_task_published(
     }
     Ok(MemberFactRead::Changed(StoredObservedFact::TaskPublished {
         publish_count,
+        value_name_id,
         stored_value: value(&row, TASK_FACT, "value")?,
     }))
 }
@@ -1448,6 +1454,7 @@ mod pure_tests {
             MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
                 step_seq: 7,
                 publish_count: 2,
+                value_name_id: 4,
                 ..
             })
         ));

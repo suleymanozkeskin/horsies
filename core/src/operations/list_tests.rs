@@ -7,8 +7,7 @@ use crate::operations::wire::schema::OperationSchema;
 use crate::operations::wire::shape::{WireField, WireType};
 use crate::operations::wire::WIRE_META_MAXIMUM;
 use crate::operations::CallName;
-/// The frame header bound of the metadata of a frame (1 MiB).
-const MAX_META_BYTES: u32 = 1 << 20;
+use crate::worker::executor::protocol::MAX_META_BYTES;
 
 /// The call names that no operation of the wire serves, each with its entry:
 /// `serve` is `ClientCore::serve`; `parse` is a pure text form entry;
@@ -162,7 +161,7 @@ fn members_named(shape: &WireType, name: &str) -> Vec<WireType> {
 }
 
 #[test]
-fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
+fn the_schema_of_a_wait_states_that_max_wait_is_zero_or_more() {
     let mut waits = 0_usize;
     for schema in OPERATION_SCHEMAS {
         for member in members_named(&schema.request, "max_wait") {
@@ -184,8 +183,8 @@ fn the_schema_of_a_wait_states_that_max_wait_is_above_zero() {
                 | WireType::Document { .. } => member,
             };
             assert!(
-                matches!(inner, WireType::Micros { min: 1, .. }),
-                "{}: max_wait is {inner:?}, not a length of at least 1 microsecond",
+                matches!(inner, WireType::Micros { min: 0, .. }),
+                "{}: max_wait is {inner:?}, not a length of zero or more",
                 schema.name
             );
             waits += 1;
@@ -250,19 +249,21 @@ fn a_batch_of_a_thousand_keys_of_the_key_bound_fits_the_metadata_bound() {
     assert!(batch <= WIRE_META_MAXIMUM);
 }
 
+/// The worst case of every operation, a batch of a thousand items at their
+/// widest included, fits the metadata of one frame: a legal call from an
+/// attempt travels over the relay whole, with no item cap and no refusal of
+/// its own. The bound of the frame is the widest call of the list.
 #[test]
-fn the_operations_that_an_attempt_may_run_fit_the_frame_header_bound() {
-    use crate::operations::wire::operation::ReachedFrom;
+fn the_worst_case_of_every_operation_fits_the_frame_metadata_bound() {
+    let bound = usize::try_from(MAX_META_BYTES).expect("fits");
+    assert_eq!(bound, WIRE_META_MAXIMUM);
     for schema in OPERATION_SCHEMAS {
-        if schema.reached_from == ReachedFrom::AppAndAttempt {
-            let bound = usize::try_from(MAX_META_BYTES).expect("fits");
-            assert!(
-                schema.max_meta_bytes() <= bound,
-                "{} takes {} bytes of metadata, the frame header holds {bound}",
-                schema.name,
-                schema.max_meta_bytes()
-            );
-        }
+        assert!(
+            schema.max_meta_bytes() <= bound,
+            "{} takes {} bytes of metadata, the frame holds {bound}",
+            schema.name,
+            schema.max_meta_bytes()
+        );
     }
 }
 

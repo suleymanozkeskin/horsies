@@ -261,22 +261,16 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
     rt.crash_at(CrashPoint::AfterClaimCommit);
     rt.lose_next_reply(CallName::Send);
 
-    let lost = match rt.app().send(DoubleTask::call(7)).await {
-        Err(SendError::OutcomeUnknown(lost)) => lost,
-        other => panic!("expected OutcomeUnknown after lose_next_reply, got {other:?}"),
+    // The reply is lost once: the call repairs it inside its bound.
+    let sent = match rt.app().send(DoubleTask::call(7)).await {
+        Ok(sent) => sent,
+        other => panic!("expected the repaired send after lose_next_reply, got {other:?}"),
     };
-    let lost_text = lost.to_text();
-    let parsed = DoubleTask::parse_lost_send(&lost_text).expect("parse_lost_send round-trips");
-    let repaired = rt
-        .app()
-        .repeat(parsed)
-        .await
-        .expect("repeat repairs lost send");
 
     rt.run_until_idle(100).await.expect("run_until_idle");
     let value = rt
         .app()
-        .wait(&repaired.answer.run, Duration::from_secs(5))
+        .wait(&sent.run, Duration::from_secs(5))
         .await
         .expect("stand-in body should return 70");
     assert_eq!(value, 70);

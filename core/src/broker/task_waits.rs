@@ -29,7 +29,7 @@ use crate::broker::process_listener::{
     fixed_channel, ProcessListener, RUN_CHANGE_CHANNEL, TASK_DONE_CHANNEL,
 };
 use crate::broker::published_values::TaskPublishedValue;
-use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused};
+use crate::broker::wait_limit::WaitLimit;
 use crate::catalog::TaskRunStateCode;
 use crate::core::history::reads::{
     TaskAbsenceReason, TaskEndRead, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
@@ -143,8 +143,6 @@ pub enum TaskWaitOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum TaskWaitError {
     #[error(transparent)]
-    InvalidLimit(#[from] WaitLimitRefused),
-    #[error(transparent)]
     Read(#[from] TaskReadError),
 }
 
@@ -253,7 +251,7 @@ pub async fn wait_task_run_end(
     options: &TaskWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskWaitOutcome, TaskWaitError> {
-    let checked_limit = WaitLimit::parse(options.timeout)?;
+    let checked_limit = WaitLimit::parse(options.timeout);
     let start = Instant::now();
     let deadline = checked_limit.deadline_from(start);
     let mut run = OpenRun {
@@ -556,7 +554,7 @@ pub async fn wait_task_run_published(
     options: &TaskWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskPublishedWaitOutcome, TaskWaitError> {
-    let checked_limit = WaitLimit::parse(options.timeout)?;
+    let checked_limit = WaitLimit::parse(options.timeout);
     let start = Instant::now();
     let deadline = checked_limit.deadline_from(start);
     let mut last_state = TaskRunStateCode::Waiting;
@@ -771,7 +769,7 @@ pub async fn wait_task_run_output(
     options: &TaskWaitOptions,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskOutputWaitOutcome, TaskWaitError> {
-    let checked_limit = WaitLimit::parse(options.timeout)?;
+    let checked_limit = WaitLimit::parse(options.timeout);
     let start = Instant::now();
     let deadline = checked_limit.deadline_from(start);
     let task_run_id = request.task_run_id;
@@ -983,28 +981,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_rejects_zero_duration_and_accepts_unbounded_limits_above_one_hour() {
+    async fn wait_of_zero_reads_once_and_accepts_unbounded_limits_above_one_hour() {
         let fx = TaskSendFixture::new().await;
         let run_id = send_waiting_task(&fx).await;
 
-        // Duration::ZERO refused before DB probe.
-        let err = wait_task_run_end(
-            &fx.core,
-            None,
-            StatementLog::Off,
-            run_id,
-            &TaskWaitOptions::default().with_timeout(Some(Duration::ZERO)),
-            None,
-        )
-        .await
-        .expect_err("zero wait timeout must be refused");
-        assert!(matches!(
-            err,
-            TaskWaitError::InvalidLimit(WaitLimitRefused::ZeroDuration)
-        ));
+        // Duration::ZERO reads the answer once: the run is open.
+        let zero = TaskWaitOptions::default().with_timeout(Some(Duration::ZERO));
+        let open = wait_task_run_end(&fx.core, None, StatementLog::Off, run_id, &zero, None)
+            .await
+            .expect("a wait of zero answers");
+        assert!(
+            matches!(
+                open,
+                TaskWaitOutcome::TimedOut { task_run_id, last_state: TaskRunStateCode::Waiting }
+                    if task_run_id == run_id
+            ),
+            "{open:?}"
+        );
 
         // End task immediately, then verify WaitLimit > 1 hour (7200s) and NoLimit (None) both work!
         complete_task_and_drain_notices(&fx, run_id).await;
+
+        let ended = wait_task_run_end(&fx.core, None, StatementLog::Off, run_id, &zero, None)
+            .await
+            .expect("a wait of zero answers");
+        assert!(matches!(ended, TaskWaitOutcome::Ended(_)), "{ended:?}");
 
         let over_one_hour = wait_task_run_end(
             &fx.core,

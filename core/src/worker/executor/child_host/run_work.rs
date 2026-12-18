@@ -75,7 +75,7 @@ use tokio::time::Instant;
 use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
 use super::frame_writer::FrameWriter;
 use crate::core::task::fencing::{
-    FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+    AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
 use crate::events::{AttemptNumber, MaxRetries};
 pub(super) use crate::worker::executor::protocol::ISOLATED_LEFTOVER_GRACE;
@@ -205,6 +205,7 @@ pub struct TestRunFacts {
     attempt: AttemptNumber,
     max_retries: MaxRetries,
     cancel: TestRunCancel,
+    place: TestRunPlace,
 }
 
 impl TestRunFacts {
@@ -217,6 +218,16 @@ impl TestRunFacts {
             attempt,
             max_retries,
             cancel: TestRunCancel::NotRequested,
+            place: TestRunPlace::NoDatabase,
+        }
+    }
+
+    /// These facts for a run of the test runtime, whose task run row is in
+    /// the retention class `retention_class_id`.
+    pub(crate) fn of_runtime_run(self, retention_class_id: i16) -> Self {
+        Self {
+            place: TestRunPlace::OfRuntimeRun { retention_class_id },
+            ..self
         }
     }
 
@@ -226,12 +237,10 @@ impl TestRunFacts {
     }
 
     fn scope(&self) -> RunScope {
-        let scope = RunScope::new(TaskAttempt::new(
-            self.task_id,
-            self.task_id,
-            self.attempt,
-            self.max_retries,
-        ));
+        let scope = RunScope::new(
+            TaskAttempt::new(self.task_id, self.task_id, self.attempt, self.max_retries)
+                .placed(AttemptPlace::TestRun(self.place)),
+        );
         self.fire_requested_cancel(&scope.cancel_signal());
         scope
     }

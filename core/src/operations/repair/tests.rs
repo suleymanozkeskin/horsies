@@ -618,3 +618,132 @@ async fn a_send_whose_first_call_did_not_commit_is_made_by_its_repeat_with_one_r
     assert_eq!(counts.snapshot().lost_reply_repeated, 1);
     assert_eq!(count_runs(&fixture, id).await, 1);
 }
+
+/// Runs `op` under `steps` inside a bound of ten seconds, as the app calls it.
+async fn repaired_under<O: CoreOperation>(
+    on: &Connected,
+    op: O,
+    steps: Vec<Step>,
+) -> (Result<O::Answer, Refusal>, Arc<FaultScript>, RepairCounts) {
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a write is repaired by its record");
+    };
+    let script = FaultScript::new(steps, lost);
+    let counts = RepairCounts::default();
+    let within = CallBound {
+        bound: GiveUpAfter::from_micros(10_000_000),
+        started: Instant::now(),
+        counts: &counts,
+    };
+    let faults = FaultSeam::TestRuntime(Arc::clone(&script) as Arc<dyn TestFaultHooks>);
+    let answer = dispatch_within_bound(on, op, CallMode::FIRST_FROM_APP, &faults, &within).await;
+    (answer, script, counts)
+}
+
+#[tokio::test]
+async fn a_keyed_send_whose_reply_is_lost_after_the_commit_is_called_again_and_answers_its_own_run()
+{
+    let fixture = TaskSendFixture::new().await;
+    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let mut item = TaskSendItem::new(
+        "plain_task",
+        fixture.period_14d_class,
+        b"{\"a\":1}".to_vec(),
+    );
+    item.max_attempts = 2;
+    item.once = Some(crate::core::SendOnce::new("repair-key", 3600).expect("a key"));
+    let op = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a send prepares");
+    let id = op.task_run_id().uuid();
+    let (answer, script, counts) = repaired_under(&on, op, vec![Step::CommitThenLoseReply]).await;
+    let answer = answer.expect("the keyed send answers inside the bound");
+    assert!(
+        matches!(
+            answer.item,
+            SendItemOutcome::Replayed { task_run_id, .. } if task_run_id == id
+        ),
+        "the key holds the call's own first run, so the answer names it: {:?}",
+        answer.item
+    );
+    assert_eq!(script.tries(), 2);
+    assert_eq!(counts.snapshot().lost_reply_called_again, 1);
+    assert_eq!(counts.snapshot().lost_reply_repeated, 0);
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
+#[tokio::test]
+async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_answers_its_own_run(
+) {
+    use crate::operations::sends::workflow_start::fixture::{
+        connected, harness, prepared_keyed_start,
+    };
+    use crate::operations::sends::workflow_start::StartWorkflow;
+    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    let h = harness().await;
+    let on = connected(&h).await;
+    let prepared = prepared_keyed_start(&h, "{}", "repair-start-key");
+    let id = prepared.workflow_run_id;
+    let op = StartWorkflow::of_prepared(prepared).expect("a start op");
+    let (answer, script, counts) = repaired_under(&on, op, vec![Step::CommitThenLoseReply]).await;
+    let answer = answer.expect("the keyed start answers inside the bound");
+    assert!(
+        matches!(
+            answer.answer.item,
+            StartWorkflowItemOutcome::Replayed { workflow_run_id, .. } if workflow_run_id == id
+        ),
+        "the key holds the call's own first run, so the answer names it: {:?}",
+        answer.answer.item
+    );
+    assert_eq!(script.tries(), 2);
+    assert_eq!(counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_called_again_and_is_applied_once(
+) {
+    use crate::broker::registries::WorkflowForm;
+    use crate::broker::workflow_reads::WorkflowRunLocation;
+    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::operations::sends::signals::SignalWorkflow;
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::signals::{
+        SignalDedup, SignalMatchKey, SignalSendAnswer, SignalSendRequest,
+    };
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    }
+    .with_signal("approval", 2);
+    let h = GraphTestHarness::new(
+        HarnessConfig::default()
+            .with_workflow(durable)
+            .observing_all_definitions(),
+    )
+    .await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let run = h.start_graph("dur.repair", 1, b"{}").await;
+    let request = SignalSendRequest {
+        target: WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: h.workflow_class_id,
+        },
+        expected_workflow_name: "dur.repair".to_owned(),
+        signal_name: "approval".to_owned(),
+        payload: b"\"yes\"".to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByKey("approval-1".to_owned()),
+        request_id: mint_workflow_id().expect("a request id"),
+    };
+    let op = SignalWorkflow::prepare(request).expect("a valid signal");
+    let (answer, script, counts) = repaired_under(&on, op, vec![Step::CommitThenLoseReply]).await;
+    let answer = answer.expect("the keyed signal answers inside the bound");
+    assert!(
+        matches!(answer, SignalSendAnswer::AlreadyApplied { .. }),
+        "the dedup key holds the call's own first copy: {answer:?}"
+    );
+    assert_eq!(script.tries(), 2);
+    assert_eq!(counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}

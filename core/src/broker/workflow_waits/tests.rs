@@ -163,15 +163,13 @@ async fn a_wait_whose_limit_passes_answers_the_quarantined_state_of_its_run() {
 }
 
 #[tokio::test]
-async fn a_zero_limit_is_refused_before_any_read_and_an_absent_run_answers_its_absence() {
+async fn a_zero_limit_reads_once_and_an_absent_run_answers_its_absence() {
     let h = fixture().await;
     let absent: Uuid = mint_workflow_id().expect("an id");
     let zero = options(&h, Duration::ZERO, Duration::from_millis(50));
     assert!(matches!(
         wait_workflow_run_end(&h.pool, None, StatementLog::Off, absent, &zero, None).await,
-        Err(WorkflowWaitError::InvalidLimit(
-            WaitLimitRefused::ZeroDuration
-        ))
+        Ok(WorkflowWaitOutcome::Absent { workflow_run_id, .. }) if workflow_run_id == absent
     ));
     let short = options(&h, Duration::from_millis(100), Duration::from_millis(50));
     assert!(matches!(

@@ -187,7 +187,7 @@ async fn a_slot_defect_with_no_exit_seen_ends_unknown() {
     let held = HeldPool::start(&idle_child(&isolated_init()));
     let child = serving(&held.board, 0).await;
     let unsendable = ClaimedTask {
-        task_name: "x".repeat(2 << 20),
+        task_name: "x".repeat(crate::worker::executor::protocol::MAX_META_BYTES as usize + 1),
         ..task(1, ExecutionMode::Isolated)
     };
 

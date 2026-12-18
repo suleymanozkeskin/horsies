@@ -462,7 +462,7 @@ impl Attempt {
     }
 
     fn facts_from_task_attempt(attempt: &horsies_core::host::TaskAttempt) -> AttemptFacts {
-        use horsies_core::host::AttemptPlace;
+        use horsies_core::host::{AttemptPlace, TestRunPlace};
         use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
 
         let core_run = horsies_core::refusal::TaskRunId::new(attempt.task_id());
@@ -476,14 +476,17 @@ impl Attempt {
                         retention_class,
                     }),
             ),
-            AttemptPlace::TestRun => (
+            AttemptPlace::TestRun(place) => (
                 WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
-                RetentionClassId::new(1)
-                    .ok()
-                    .map(|retention_class| AttemptRun {
-                        run: core_run,
-                        retention_class,
-                    }),
+                RetentionClassId::new(match place {
+                    TestRunPlace::OfRuntimeRun { retention_class_id } => retention_class_id,
+                    TestRunPlace::NoDatabase => 1,
+                })
+                .ok()
+                .map(|retention_class| AttemptRun {
+                    run: core_run,
+                    retention_class,
+                }),
             ),
         };
         AttemptFacts {

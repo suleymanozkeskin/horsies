@@ -16,7 +16,10 @@ use uuid::Uuid;
 use super::filter::RunSubject;
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::error::BrokerError;
-use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::{
+    PauseReason, RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode,
+};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{Row, TypedStatement};
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
@@ -29,10 +32,45 @@ pub enum RunState {
     Workflow(WorkflowRunStateCode),
 }
 
+/// The form of a listed run: a task run, or the form of its workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunForm {
+    /// A task run.
+    Task,
+    /// A run of a durable function.
+    DurableFunction,
+    /// A run of a graph.
+    Graph,
+}
+
+impl RunForm {
+    /// The text of the form in the end hook input and on the wire. Pure.
+    pub const fn as_text(self) -> &'static str {
+        match self {
+            Self::Task => "TASK",
+            Self::DurableFunction => "DURABLE_FUNCTION",
+            Self::Graph => "GRAPH",
+        }
+    }
+
+    /// The form of a run of a workflow of form `form`. Pure.
+    pub const fn of_workflow(form: WorkflowForm) -> Self {
+        match form {
+            WorkflowForm::Graph => Self::Graph,
+            WorkflowForm::DurableFunction => Self::DurableFunction,
+        }
+    }
+}
+
 /// One run of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSummary {
     pub subject: RunSubject,
+    /// The form of the run.
+    pub form: RunForm,
+    /// Why a paused run is paused; `None` for a run that is not paused (a run
+    /// that is quarantined while paused is paused).
+    pub pause_reason: Option<PauseReason>,
     pub retention_class_id: i16,
     pub name: String,
     /// The workflow version; `None` for a task run.
@@ -73,6 +111,8 @@ pub(in crate::broker::ops) fn decode_summary(
     };
     Ok(Some(RunSummary {
         subject,
+        form: decode_form(statement, row, run_id, kind)?,
+        pause_reason: decode_pause_reason(statement, row, run_id)?,
         retention_class_id: column(row, statement, "class")?,
         name: column(row, statement, "name")?,
         workflow_version: column(row, statement, "version")?,
@@ -84,6 +124,42 @@ pub(in crate::broker::ops) fn decode_summary(
 }
 
 type Decoded = (RunSubject, RunState, Option<RunEndKind>);
+
+/// The form of the run: a task run has none stored; a workflow run names the
+/// form of its workflow.
+fn decode_form(
+    statement: &TypedStatement,
+    row: &Row,
+    run_id: Uuid,
+    kind: i16,
+) -> Result<RunForm, BrokerError> {
+    let stored: Option<i16> = column(row, statement, "form")?;
+    match (kind, stored) {
+        (1, None) => Ok(RunForm::Task),
+        (2, Some(code)) => WorkflowForm::from_i16(code)
+            .map(RunForm::of_workflow)
+            .map_err(|cause| shape(statement, format!("run {run_id}: {cause}"))),
+        (_, stored) => Err(shape(
+            statement,
+            format!("run {run_id}: kind {kind} with the form {stored:?}"),
+        )),
+    }
+}
+
+/// The reason that a run is paused, when it is.
+fn decode_pause_reason(
+    statement: &TypedStatement,
+    row: &Row,
+    run_id: Uuid,
+) -> Result<Option<PauseReason>, BrokerError> {
+    let stored: Option<i16> = column(row, statement, "pause_reason")?;
+    match stored {
+        None => Ok(None),
+        Some(code) => PauseReason::from_db_code(code)
+            .map(Some)
+            .ok_or_else(|| shape(statement, format!("run {run_id}: pause reason {code}"))),
+    }
+}
 
 fn decode_task_state(
     statement: &TypedStatement,

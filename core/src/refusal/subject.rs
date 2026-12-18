@@ -10,6 +10,8 @@
     clippy::unused_result_ok
 )]
 
+use serde::{Deserialize, Serialize};
+
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::operations::CallName;
 use crate::refusal::ids::RunId;
@@ -28,9 +30,25 @@ pub enum RegisteredNameRefused {
 }
 
 /// The name of a task, a workflow, a schedule, a queue, a run limit or a
-/// signal: 1 to [`DEFINITION_NAME_MAX_BYTES`] bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// signal: 1 to [`DEFINITION_NAME_MAX_BYTES`] bytes. Its stored text form is
+/// the name text; reading it applies the bounds of [`RegisteredName::new`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct RegisteredName(String);
+
+impl TryFrom<String> for RegisteredName {
+    type Error = RegisteredNameRefused;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(text)
+    }
+}
+
+impl From<RegisteredName> for String {
+    fn from(name: RegisteredName) -> Self {
+        name.0
+    }
+}
 
 impl RegisteredName {
     /// The registered name `text`.

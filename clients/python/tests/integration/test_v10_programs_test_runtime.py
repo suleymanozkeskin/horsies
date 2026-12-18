@@ -11,7 +11,6 @@ import horsies
 from horsies import (
     CallName,
     Completed,
-    MaybeSent,
     Ok,
     Replied,
     Sent,
@@ -54,7 +53,7 @@ async def test_program_1_quick_start_on_test_runtime(db_url: str) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_url: str) -> None:
-    """Program 2 (`keyed_send`): a lost reply of a keyed send is `MaybeSent` that the same call repairs, then a replay."""
+    """Program 2 (`keyed_send`): a reply of a keyed send that is lost once is repaired inside the call, then a replay."""
     install_all_fake_clients(database_url=db_url)
     from keyed_send.app import DEFINITIONS  # type: ignore[import-not-found]
     from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]
@@ -67,10 +66,8 @@ async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_u
         key = horsies.Once('report-q4-2026', keep=timedelta(days=1))
 
         rt.lose_next_reply(CallName.SEND)
-        first = await rt.app.send_keyed(generate_report, request, key=key)
-        assert isinstance(first, MaybeSent), first
-        assert first.reason.retry is horsies.RetryCondition.SAME_CALL_AGAIN
-
+        # The reply of the first copy is lost once: the call runs the same keyed call again inside its bound, and the
+        # key holds the run of the first copy.
         repaired = await rt.app.send_keyed(generate_report, request, key=key)
         assert isinstance(repaired, Sent), repaired
         assert repaired.already_sent
@@ -201,13 +198,7 @@ async def test_program_6_acme_billing_on_test_runtime(db_url: str, monkeypatch: 
     from billing.shared import ReconcileInput  # type: ignore[import-not-found]
     from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]
 
-    # This test arms `lose_next_reply(CallName.START)` and expects the call to repair it inside itself. WAITS FOR a core
-    # fix: the test runtime judges the armed lost reply in `operations::dispatch::settle`, after the in-call repair
-    # of `give_up_after` has ended, so the call still answers `MaybeStarted(LOST_REPLY)`.
-    waits_for_lost_reply_inside_the_repair = {'test_high_value_invoice_expires_after_24h'}
-    names = [
-        name for name in dir(acme_tests) if name.startswith('test_') and name not in waits_for_lost_reply_inside_the_repair
-    ]
+    names = [name for name in dir(acme_tests) if name.startswith('test_')]
     databases = [create_temp_database() for _ in names]
     admin3, name3, url3 = create_temp_database()
     try:

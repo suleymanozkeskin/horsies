@@ -44,6 +44,7 @@ pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem
             out.push(2);
             out.extend_from_slice(&duration.as_micros().to_be_bytes());
         }
+        WorkflowStartDeadline::NoDeadline => out.push(3),
     }
     match &item.declared_run_limit {
         None => out.push(0),
@@ -118,6 +119,14 @@ mod tests {
         let mut with_deadline = base.clone();
         with_deadline.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(60));
         assert_ne!(d_base, compute_workflow_start_digest(&with_deadline));
+
+        let mut without_deadline = base.clone();
+        without_deadline.deadline = WorkflowStartDeadline::NoDeadline;
+        assert_ne!(d_base, compute_workflow_start_digest(&without_deadline));
+        assert_ne!(
+            compute_workflow_start_digest(&with_deadline),
+            compute_workflow_start_digest(&without_deadline)
+        );
 
         let mut with_limit = base.clone();
         with_limit.declared_run_limit = Some(DeclaredRunLimit::whole("orders.limit"));

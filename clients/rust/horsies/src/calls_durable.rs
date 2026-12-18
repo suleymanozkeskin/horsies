@@ -929,6 +929,7 @@ fn absence_to_recorded_read(
 
 fn read_refusal_of_core(
     call: CallName,
+    kind: NameKind,
     subject: RefusalSubject,
     refusal: CoreRecordedReadRefusal,
 ) -> RecordedReadRefusal {
@@ -949,11 +950,11 @@ fn read_refusal_of_core(
                 detail: "run was dropped by retention".to_owned(),
             })
         }
-        CoreRecordedReadRefusal::RunOfAnotherDefinition => {
+        CoreRecordedReadRefusal::RunOfAnotherDefinition { found } => {
             RecordedReadRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
                 found: NamedTarget {
-                    kind: NameKind::Workflow,
-                    name: String::new(),
+                    kind,
+                    name: found.as_str().to_owned(),
                 },
                 subject,
                 detail: format!("{call:?}: target run belongs to another definition"),
@@ -1700,11 +1701,11 @@ fn recorded_signal_refusal_of(
                 detail: "target workflow run has ended".to_owned(),
             })
         }
-        RecordedSignalRefusal::Signal(CoreSignalRefusal::RunOfAnotherDefinition) => {
+        RecordedSignalRefusal::Signal(CoreSignalRefusal::RunOfAnotherDefinition { found }) => {
             RecordedSignalError::RunOfAnotherDefinition(RunOfAnotherDefinition {
                 found: NamedTarget {
                     kind: NameKind::Workflow,
-                    name: String::new(),
+                    name: found.as_str().to_owned(),
                 },
                 subject,
                 detail: "target workflow run belongs to another definition".to_owned(),
@@ -2021,7 +2022,7 @@ pub(crate) async fn published_task<In, T, E, V: Value>(
             Ok(Some(decoded))
         }
         ContextAnswer::Read(RecordedRead::Refused(refusal)) => Err(ValueReadError::Refused(
-            read_refusal_of_core(call, subject_task(call, id), refusal),
+            read_refusal_of_core(call, NameKind::Task, subject_task(call, id), refusal),
         )),
         other => unexpected_answer(call, &other),
     }
@@ -2083,7 +2084,7 @@ pub(crate) async fn published_workflow<In, T, E, V: Value>(
             Ok(Some(decoded))
         }
         ContextAnswer::Read(RecordedRead::Refused(refusal)) => Err(ValueReadError::Refused(
-            read_refusal_of_core(call, subject_wf(call, id), refusal),
+            read_refusal_of_core(call, NameKind::Workflow, subject_wf(call, id), refusal),
         )),
         other => unexpected_answer(call, &other),
     }
@@ -3610,6 +3611,7 @@ fn decode_change_published<V: Value>(
         },
         ChangeAnswer::Observed(ObservedFact::WorkflowPublished {
             publish_count,
+            value_name_id,
             stored_value,
             codec_root,
             ..
@@ -3629,7 +3631,7 @@ fn decode_change_published<V: Value>(
                 )
             });
             let token = ChangeToken::of_core(ChangeTokenText(
-                CoreChangeToken::of_published(target_id, 1, publish_count)
+                CoreChangeToken::of_published(target_id, value_name_id, publish_count)
                     .to_bytes()
                     .to_vec(),
             ));
@@ -3645,6 +3647,7 @@ fn decode_change_published<V: Value>(
         }
         ChangeAnswer::Observed(ObservedFact::TaskPublished {
             publish_count,
+            value_name_id,
             stored_value,
         }) => {
             let ctx = CoreCodecContext {
@@ -3660,7 +3663,7 @@ fn decode_change_published<V: Value>(
                 )
             });
             let token = ChangeToken::of_core(ChangeTokenText(
-                CoreChangeToken::of_published(target_id, 1, publish_count)
+                CoreChangeToken::of_published(target_id, value_name_id, publish_count)
                     .to_bytes()
                     .to_vec(),
             ));
@@ -3709,9 +3712,12 @@ pub(crate) async fn state_task<In, T, E>(
         ContextAnswer::Read(RecordedRead::TaskState { state }) => {
             Ok(crate::calls::task_run_state_of(&state))
         }
-        ContextAnswer::Read(RecordedRead::Refused(refusal)) => {
-            Err(read_refusal_of_core(call, subject_task(call, id), refusal))
-        }
+        ContextAnswer::Read(RecordedRead::Refused(refusal)) => Err(read_refusal_of_core(
+            call,
+            NameKind::Task,
+            subject_task(call, id),
+            refusal,
+        )),
         other => unexpected_answer(call, &other),
     }
 }
@@ -3746,9 +3752,12 @@ pub(crate) async fn state_workflow<In, T, E>(
         ContextAnswer::Read(RecordedRead::WorkflowState { state }) => {
             Ok(crate::calls_workflow::state_of(&state))
         }
-        ContextAnswer::Read(RecordedRead::Refused(refusal)) => {
-            Err(read_refusal_of_core(call, subject_wf(call, id), refusal))
-        }
+        ContextAnswer::Read(RecordedRead::Refused(refusal)) => Err(read_refusal_of_core(
+            call,
+            NameKind::Workflow,
+            subject_wf(call, id),
+            refusal,
+        )),
         other => unexpected_answer(call, &other),
     }
 }

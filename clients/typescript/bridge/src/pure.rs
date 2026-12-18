@@ -14,9 +14,9 @@ use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
 use horsies_core::text_forms::{
-    subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin,
-    LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
-    WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText,
+    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
+    TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
 use napi::bindgen_prelude::{BigInt, Object};
@@ -90,6 +90,17 @@ pub struct NativeFeedPosition {
 pub struct NativeFireTimesOutcome {
     pub ok: bool,
     pub times_us: Option<Vec<BigInt>>,
+    pub code: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// The runs that a lost call text names: `form` is `"TASK"` or `"WORKFLOW"`,
+/// `runs` the run ids as hyphenated UUID texts in call order.
+#[napi(object)]
+pub struct NativeLostCallRunsOutcome {
+    pub ok: bool,
+    pub form: Option<String>,
+    pub runs: Option<Vec<String>>,
     pub code: Option<String>,
     pub detail: Option<String>,
 }
@@ -359,6 +370,38 @@ pub fn lost_call_subtag(text: String) -> Envelope<NativeTextOutcome> {
             text_ok(name.to_owned())
         }
         Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+    })
+}
+
+#[napi(ts_return_type = "NativeEnvelope<NativeLostCallRunsOutcome>")]
+pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
+    sync_call("lost_call_runs", || match runs_of_text(&text) {
+        Ok(found) => {
+            let (form, runs) = match found {
+                LostCallRuns::Task(runs) => (
+                    "TASK",
+                    runs.iter().map(|run| run.uuid().to_string()).collect(),
+                ),
+                LostCallRuns::Workflow(runs) => (
+                    "WORKFLOW",
+                    runs.iter().map(|run| run.uuid().to_string()).collect(),
+                ),
+            };
+            Envelope::Value(NativeLostCallRunsOutcome {
+                ok: true,
+                form: Some(form.to_owned()),
+                runs: Some(runs),
+                code: None,
+                detail: None,
+            })
+        }
+        Err(err) => Envelope::Value(NativeLostCallRunsOutcome {
+            ok: false,
+            form: None,
+            runs: None,
+            code: Some(err.invalid_call_code().as_str().to_owned()),
+            detail: Some(err.to_string()),
+        }),
     })
 }
 

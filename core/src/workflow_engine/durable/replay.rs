@@ -118,6 +118,20 @@ pub fn encode_recorded_now(ts: DateTime<Utc>) -> Vec<u8> {
     ts.timestamp_micros().to_string().into_bytes()
 }
 
+/// The name that the record of a refused `new_segment` call carries.
+pub const SEGMENT_REFUSAL_NAME: &str = "new_segment_refused";
+
+/// The plain payload of a recorded refusal of `new_segment`: the number of
+/// open steps that the call met.
+pub fn encode_segment_refusal(open_steps: i32) -> Vec<u8> {
+    open_steps.to_string().into_bytes()
+}
+
+/// Decodes the open steps of a recorded refusal of `new_segment`.
+pub fn decode_segment_refusal(plain_bytes: &[u8]) -> Option<i32> {
+    std::str::from_utf8(plain_bytes).ok()?.parse().ok()
+}
+
 /// Decodes a recorded `now()` UTC timestamp.
 pub fn decode_recorded_now(plain_bytes: &[u8]) -> Option<DateTime<Utc>> {
     let text = std::str::from_utf8(plain_bytes).ok()?;
@@ -209,6 +223,8 @@ pub enum DurableReplayOp {
     },
     Now,
     NewId,
+    /// The recorded refusal of a `new_segment` call.
+    SegmentRefusal,
     Publish {
         name: String,
         input_digest: Uuid,
@@ -239,7 +255,7 @@ impl DurableReplayOp {
             Self::Sleep { .. } => DurableStepKind::Sleep,
             Self::InlineStep { .. } => DurableStepKind::InlineTask,
             Self::DatabaseStep { .. } => DurableStepKind::DatabaseTask,
-            Self::Record | Self::Patch { .. } | Self::Now | Self::NewId => {
+            Self::Record | Self::Patch { .. } | Self::Now | Self::NewId | Self::SegmentRefusal => {
                 DurableStepKind::RecordedValue
             }
             Self::Publish { .. } => DurableStepKind::PublishedValue,
@@ -442,6 +458,15 @@ impl ReplayCursor {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the recorded history holds the record of a refused
+    /// `new_segment` call at the cursor. Pure.
+    pub fn is_segment_refusal_at_cursor(&self) -> bool {
+        self.recorded_steps
+            .get(&self.next_seq)
+            .and_then(|recorded| recorded.metadata.as_ref())
+            .is_some_and(|meta| meta.record_subtype == DurableRecordSubtype::SegmentRefusal)
     }
 
     /// What the recorded history holds at the cursor for the patch
@@ -824,6 +849,12 @@ fn verify_replay_match(
         DurableReplayOp::NewId => {
             check_record_identity(seq, DurableRecordSubtype::NewId, "new_id", recorded)
         }
+        DurableReplayOp::SegmentRefusal => check_record_identity(
+            seq,
+            DurableRecordSubtype::SegmentRefusal,
+            SEGMENT_REFUSAL_NAME,
+            recorded,
+        ),
         DurableReplayOp::Publish { name, input_digest } => {
             if let Some(meta) = &recorded.metadata {
                 if meta.target_name != *name {

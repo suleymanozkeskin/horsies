@@ -41,7 +41,7 @@ mod tests;
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::{AttemptApp, AttemptHandle, CallForm};
+use crate::client::{AttemptApp, AttemptHandle, CallForm, CallGiveUp};
 use crate::operations::attempts::{PublishFromAttempt, ReadPublishedFromAttempt, WriteOutput};
 use crate::operations::list::client_operation_of;
 use crate::operations::wire::operation::{
@@ -168,6 +168,7 @@ async fn run_app_operation(
         args,
         area,
         form: CallForm::Async,
+        give_up: CallGiveUp::AppDefault,
     };
     operation.run(request).await
 }

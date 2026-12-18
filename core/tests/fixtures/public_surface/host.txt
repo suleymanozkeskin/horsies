@@ -263,6 +263,7 @@ use TaskRunFact
 use TaskRunLocation
 use TaskSendItem
 use TaskSendTrace
+use TestRunPlace
 use TextGraphBuilder
 use TypeMismatch
 use UnhandledFailedOutcome

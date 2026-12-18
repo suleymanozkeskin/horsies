@@ -264,6 +264,7 @@ __all__ = [
     'StartWorkflowReqItemDeadlineOfVersion',
     'StartWorkflowReqItemDeadlineAt',
     'StartWorkflowReqItemDeadlineAfterDue',
+    'StartWorkflowReqItemDeadlineNoDeadline',
     'StartWorkflowReqItemDeadline',
     'StartWorkflowReqItemKeyKeepWindow',
     'StartWorkflowReqItemKeyKeepForever',
@@ -304,6 +305,7 @@ __all__ = [
     'StartWorkflowBatchReqItemsItemDeadlineOfVersion',
     'StartWorkflowBatchReqItemsItemDeadlineAt',
     'StartWorkflowBatchReqItemsItemDeadlineAfterDue',
+    'StartWorkflowBatchReqItemsItemDeadlineNoDeadline',
     'StartWorkflowBatchReqItemsItemDeadline',
     'StartWorkflowBatchReqItemsItemKeyKeepWindow',
     'StartWorkflowBatchReqItemsItemKeyKeepForever',
@@ -382,6 +384,7 @@ __all__ = [
     'SignalOrStartWorkflowReqItemDeadlineOfVersion',
     'SignalOrStartWorkflowReqItemDeadlineAt',
     'SignalOrStartWorkflowReqItemDeadlineAfterDue',
+    'SignalOrStartWorkflowReqItemDeadlineNoDeadline',
     'SignalOrStartWorkflowReqItemDeadline',
     'SignalOrStartWorkflowReqItemKeyKeepWindow',
     'SignalOrStartWorkflowReqItemKeyKeepForever',
@@ -529,15 +532,21 @@ __all__ = [
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun',
-    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart',
+    'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound',
     'SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem',
@@ -547,15 +556,21 @@ __all__ = [
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorageSameDatabaseHeld',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorageSeparateAppOutbox',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun',
-    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart',
+    'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItemNotYetFound',
     'SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItem',
@@ -567,15 +582,21 @@ __all__ = [
     'SendTaskInCallerAnsQueuedCallStorageSameDatabaseHeld',
     'SendTaskInCallerAnsQueuedCallStorageSeparateAppOutbox',
     'SendTaskInCallerAnsQueuedCallStorage',
-    'SendTaskInCallerAnsQueuedCallKindWorkflowStart',
-    'SendTaskInCallerAnsQueuedCallKindSignal',
-    'SendTaskInCallerAnsQueuedCallKindTaskSend',
-    'SendTaskInCallerAnsQueuedCallKindTaskRerun',
-    'SendTaskInCallerAnsQueuedCallKindSignalOrStart',
-    'SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch',
-    'SendTaskInCallerAnsQueuedCallKindTaskSendBatch',
-    'SendTaskInCallerAnsQueuedCallKindWorkflowRerun',
-    'SendTaskInCallerAnsQueuedCallKind',
+    'SendTaskInCallerAnsQueuedCallVerbTaskSend',
+    'SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed',
+    'SendTaskInCallerAnsQueuedCallVerbTaskSendBatch',
+    'SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed',
+    'SendTaskInCallerAnsQueuedCallVerbTaskRerun',
+    'SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed',
+    'SendTaskInCallerAnsQueuedCallVerbWorkflowStart',
+    'SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed',
+    'SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch',
+    'SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed',
+    'SendTaskInCallerAnsQueuedCallVerbWorkflowRerun',
+    'SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed',
+    'SendTaskInCallerAnsQueuedCallVerbSignal',
+    'SendTaskInCallerAnsQueuedCallVerbSignalOrStart',
+    'SendTaskInCallerAnsQueuedCallVerb',
     'SendTaskInCallerAnsQueuedCallRunsItemInClass',
     'SendTaskInCallerAnsQueuedCallRunsItemNotYetFound',
     'SendTaskInCallerAnsQueuedCallRunsItem',
@@ -621,15 +642,21 @@ __all__ = [
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound',
     'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItem',
@@ -639,15 +666,21 @@ __all__ = [
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorageSameDatabaseHeld',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorageSeparateAppOutbox',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun',
-    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart',
+    'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItemNotYetFound',
     'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItem',
@@ -659,15 +692,21 @@ __all__ = [
     'SendTaskBatchInCallerAnsQueuedCallStorageSameDatabaseHeld',
     'SendTaskBatchInCallerAnsQueuedCallStorageSeparateAppOutbox',
     'SendTaskBatchInCallerAnsQueuedCallStorage',
-    'SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart',
-    'SendTaskBatchInCallerAnsQueuedCallKindSignal',
-    'SendTaskBatchInCallerAnsQueuedCallKindTaskSend',
-    'SendTaskBatchInCallerAnsQueuedCallKindTaskRerun',
-    'SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart',
-    'SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch',
-    'SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch',
-    'SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun',
-    'SendTaskBatchInCallerAnsQueuedCallKind',
+    'SendTaskBatchInCallerAnsQueuedCallVerbTaskSend',
+    'SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed',
+    'SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch',
+    'SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed',
+    'SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun',
+    'SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed',
+    'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart',
+    'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed',
+    'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch',
+    'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed',
+    'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun',
+    'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed',
+    'SendTaskBatchInCallerAnsQueuedCallVerbSignal',
+    'SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart',
+    'SendTaskBatchInCallerAnsQueuedCallVerb',
     'SendTaskBatchInCallerAnsQueuedCallRunsItemInClass',
     'SendTaskBatchInCallerAnsQueuedCallRunsItemNotYetFound',
     'SendTaskBatchInCallerAnsQueuedCallRunsItem',
@@ -697,15 +736,21 @@ __all__ = [
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorageSameDatabaseHeld',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorageSeparateAppOutbox',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItemNotYetFound',
     'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItem',
@@ -716,15 +761,21 @@ __all__ = [
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorageSameDatabaseHeld',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorageSeparateAppOutbox',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun',
-    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart',
+    'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItemNotYetFound',
     'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItem',
@@ -737,15 +788,21 @@ __all__ = [
     'RerunTaskRunInCallerAnsQueuedCallStorageSameDatabaseHeld',
     'RerunTaskRunInCallerAnsQueuedCallStorageSeparateAppOutbox',
     'RerunTaskRunInCallerAnsQueuedCallStorage',
-    'RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart',
-    'RerunTaskRunInCallerAnsQueuedCallKindSignal',
-    'RerunTaskRunInCallerAnsQueuedCallKindTaskSend',
-    'RerunTaskRunInCallerAnsQueuedCallKindTaskRerun',
-    'RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart',
-    'RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch',
-    'RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch',
-    'RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun',
-    'RerunTaskRunInCallerAnsQueuedCallKind',
+    'RerunTaskRunInCallerAnsQueuedCallVerbTaskSend',
+    'RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed',
+    'RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch',
+    'RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed',
+    'RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun',
+    'RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed',
+    'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart',
+    'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed',
+    'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch',
+    'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed',
+    'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun',
+    'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed',
+    'RerunTaskRunInCallerAnsQueuedCallVerbSignal',
+    'RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart',
+    'RerunTaskRunInCallerAnsQueuedCallVerb',
     'RerunTaskRunInCallerAnsQueuedCallRunsItemInClass',
     'RerunTaskRunInCallerAnsQueuedCallRunsItemNotYetFound',
     'RerunTaskRunInCallerAnsQueuedCallRunsItem',
@@ -767,6 +824,7 @@ __all__ = [
     'StartWorkflowInCallerReqCallItemDeadlineOfVersion',
     'StartWorkflowInCallerReqCallItemDeadlineAt',
     'StartWorkflowInCallerReqCallItemDeadlineAfterDue',
+    'StartWorkflowInCallerReqCallItemDeadlineNoDeadline',
     'StartWorkflowInCallerReqCallItemDeadline',
     'StartWorkflowInCallerReqCallItemKeyKeepWindow',
     'StartWorkflowInCallerReqCallItemKeyKeepForever',
@@ -783,15 +841,21 @@ __all__ = [
     'StartWorkflowInCallerAnsSameDatabaseCallStorageSameDatabaseHeld',
     'StartWorkflowInCallerAnsSameDatabaseCallStorageSeparateAppOutbox',
     'StartWorkflowInCallerAnsSameDatabaseCallStorage',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindSignal',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch',
-    'StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun',
-    'StartWorkflowInCallerAnsSameDatabaseCallKind',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbSignal',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart',
+    'StartWorkflowInCallerAnsSameDatabaseCallVerb',
     'StartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass',
     'StartWorkflowInCallerAnsSameDatabaseCallRunsItemNotYetFound',
     'StartWorkflowInCallerAnsSameDatabaseCallRunsItem',
@@ -801,15 +865,21 @@ __all__ = [
     'StartWorkflowInCallerAnsAppOutboxCallStorageSameDatabaseHeld',
     'StartWorkflowInCallerAnsAppOutboxCallStorageSeparateAppOutbox',
     'StartWorkflowInCallerAnsAppOutboxCallStorage',
-    'StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart',
-    'StartWorkflowInCallerAnsAppOutboxCallKindSignal',
-    'StartWorkflowInCallerAnsAppOutboxCallKindTaskSend',
-    'StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun',
-    'StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart',
-    'StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch',
-    'StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch',
-    'StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun',
-    'StartWorkflowInCallerAnsAppOutboxCallKind',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbSignal',
+    'StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart',
+    'StartWorkflowInCallerAnsAppOutboxCallVerb',
     'StartWorkflowInCallerAnsAppOutboxCallRunsItemInClass',
     'StartWorkflowInCallerAnsAppOutboxCallRunsItemNotYetFound',
     'StartWorkflowInCallerAnsAppOutboxCallRunsItem',
@@ -831,6 +901,7 @@ __all__ = [
     'StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion',
     'StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt',
     'StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue',
+    'StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline',
     'StartWorkflowBatchInCallerReqCallItemsItemDeadline',
     'StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow',
     'StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever',
@@ -847,15 +918,21 @@ __all__ = [
     'StartWorkflowBatchInCallerAnsSameDatabaseCallStorageSameDatabaseHeld',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallStorageSeparateAppOutbox',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallStorage',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun',
-    'StartWorkflowBatchInCallerAnsSameDatabaseCallKind',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart',
+    'StartWorkflowBatchInCallerAnsSameDatabaseCallVerb',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItemInClass',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItemNotYetFound',
     'StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItem',
@@ -865,15 +942,21 @@ __all__ = [
     'StartWorkflowBatchInCallerAnsAppOutboxCallStorageSameDatabaseHeld',
     'StartWorkflowBatchInCallerAnsAppOutboxCallStorageSeparateAppOutbox',
     'StartWorkflowBatchInCallerAnsAppOutboxCallStorage',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun',
-    'StartWorkflowBatchInCallerAnsAppOutboxCallKind',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart',
+    'StartWorkflowBatchInCallerAnsAppOutboxCallVerb',
     'StartWorkflowBatchInCallerAnsAppOutboxCallRunsItemInClass',
     'StartWorkflowBatchInCallerAnsAppOutboxCallRunsItemNotYetFound',
     'StartWorkflowBatchInCallerAnsAppOutboxCallRunsItem',
@@ -899,15 +982,21 @@ __all__ = [
     'RerunWorkflowRunInCallerAnsWrittenCallStorageSameDatabaseHeld',
     'RerunWorkflowRunInCallerAnsWrittenCallStorageSeparateAppOutbox',
     'RerunWorkflowRunInCallerAnsWrittenCallStorage',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindSignal',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch',
-    'RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun',
-    'RerunWorkflowRunInCallerAnsWrittenCallKind',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbSignal',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart',
+    'RerunWorkflowRunInCallerAnsWrittenCallVerb',
     'RerunWorkflowRunInCallerAnsWrittenCallRunsItemInClass',
     'RerunWorkflowRunInCallerAnsWrittenCallRunsItemNotYetFound',
     'RerunWorkflowRunInCallerAnsWrittenCallRunsItem',
@@ -917,15 +1006,21 @@ __all__ = [
     'RerunWorkflowRunInCallerAnsHeldCallStorageSameDatabaseHeld',
     'RerunWorkflowRunInCallerAnsHeldCallStorageSeparateAppOutbox',
     'RerunWorkflowRunInCallerAnsHeldCallStorage',
-    'RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart',
-    'RerunWorkflowRunInCallerAnsHeldCallKindSignal',
-    'RerunWorkflowRunInCallerAnsHeldCallKindTaskSend',
-    'RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun',
-    'RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart',
-    'RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch',
-    'RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch',
-    'RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun',
-    'RerunWorkflowRunInCallerAnsHeldCallKind',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbSignal',
+    'RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart',
+    'RerunWorkflowRunInCallerAnsHeldCallVerb',
     'RerunWorkflowRunInCallerAnsHeldCallRunsItemInClass',
     'RerunWorkflowRunInCallerAnsHeldCallRunsItemNotYetFound',
     'RerunWorkflowRunInCallerAnsHeldCallRunsItem',
@@ -935,15 +1030,21 @@ __all__ = [
     'RerunWorkflowRunInCallerAnsDeferredCallStorageSameDatabaseHeld',
     'RerunWorkflowRunInCallerAnsDeferredCallStorageSeparateAppOutbox',
     'RerunWorkflowRunInCallerAnsDeferredCallStorage',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindSignal',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch',
-    'RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun',
-    'RerunWorkflowRunInCallerAnsDeferredCallKind',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbSignal',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart',
+    'RerunWorkflowRunInCallerAnsDeferredCallVerb',
     'RerunWorkflowRunInCallerAnsDeferredCallRunsItemInClass',
     'RerunWorkflowRunInCallerAnsDeferredCallRunsItemNotYetFound',
     'RerunWorkflowRunInCallerAnsDeferredCallRunsItem',
@@ -960,15 +1061,21 @@ __all__ = [
     'SignalWorkflowInCallerAnsHeldCallStorageSameDatabaseHeld',
     'SignalWorkflowInCallerAnsHeldCallStorageSeparateAppOutbox',
     'SignalWorkflowInCallerAnsHeldCallStorage',
-    'SignalWorkflowInCallerAnsHeldCallKindWorkflowStart',
-    'SignalWorkflowInCallerAnsHeldCallKindSignal',
-    'SignalWorkflowInCallerAnsHeldCallKindTaskSend',
-    'SignalWorkflowInCallerAnsHeldCallKindTaskRerun',
-    'SignalWorkflowInCallerAnsHeldCallKindSignalOrStart',
-    'SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch',
-    'SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch',
-    'SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun',
-    'SignalWorkflowInCallerAnsHeldCallKind',
+    'SignalWorkflowInCallerAnsHeldCallVerbTaskSend',
+    'SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed',
+    'SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch',
+    'SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed',
+    'SignalWorkflowInCallerAnsHeldCallVerbTaskRerun',
+    'SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed',
+    'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart',
+    'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed',
+    'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch',
+    'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed',
+    'SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun',
+    'SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed',
+    'SignalWorkflowInCallerAnsHeldCallVerbSignal',
+    'SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart',
+    'SignalWorkflowInCallerAnsHeldCallVerb',
     'SignalWorkflowInCallerAnsHeldCallRunsItemInClass',
     'SignalWorkflowInCallerAnsHeldCallRunsItemNotYetFound',
     'SignalWorkflowInCallerAnsHeldCallRunsItem',
@@ -978,15 +1085,21 @@ __all__ = [
     'SignalWorkflowInCallerAnsOutboxedCallStorageSameDatabaseHeld',
     'SignalWorkflowInCallerAnsOutboxedCallStorageSeparateAppOutbox',
     'SignalWorkflowInCallerAnsOutboxedCallStorage',
-    'SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart',
-    'SignalWorkflowInCallerAnsOutboxedCallKindSignal',
-    'SignalWorkflowInCallerAnsOutboxedCallKindTaskSend',
-    'SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun',
-    'SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart',
-    'SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch',
-    'SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch',
-    'SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun',
-    'SignalWorkflowInCallerAnsOutboxedCallKind',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbSignal',
+    'SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart',
+    'SignalWorkflowInCallerAnsOutboxedCallVerb',
     'SignalWorkflowInCallerAnsOutboxedCallRunsItemInClass',
     'SignalWorkflowInCallerAnsOutboxedCallRunsItemNotYetFound',
     'SignalWorkflowInCallerAnsOutboxedCallRunsItem',
@@ -1008,6 +1121,7 @@ __all__ = [
     'SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion',
     'SignalOrStartWorkflowInCallerReqCallItemDeadlineAt',
     'SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue',
+    'SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline',
     'SignalOrStartWorkflowInCallerReqCallItemDeadline',
     'SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow',
     'SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever',
@@ -1025,15 +1139,21 @@ __all__ = [
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorageSameDatabaseHeld',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorageSeparateAppOutbox',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun',
-    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart',
+    'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItemNotYetFound',
     'SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItem',
@@ -1043,15 +1163,21 @@ __all__ = [
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallStorageSameDatabaseHeld',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallStorageSeparateAppOutbox',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun',
-    'SignalOrStartWorkflowInCallerAnsAppOutboxCallKind',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart',
+    'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItemInClass',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItemNotYetFound',
     'SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItem',
@@ -2042,7 +2168,7 @@ OPERATIONS: Final[dict[str, OperationMeta]] = {
         rust_type='SendTaskBatch',
         call_name='SEND_BATCH',
         entry='client',
-        reached_from='app_only',
+        reached_from='app_and_attempt',
         refusals=('BATCH_ITEM_REFUSED', 'BATCH_ITEM_KEY_CONFLICT', 'BATCH_ITEM_RUN_LIMIT_FULL', 'OUTCOME_UNKNOWN', 'INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'FEED_START_POSITION_OUT_OF_RANGE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'DATABASE_SERVER_DISK_FULL', 'DATABASE_AUTHENTICATION_REFUSED', 'DATABASE_PERMISSION_DENIED', 'DATABASE_SCHEMA_OBJECT_MISSING', 'DATABASE_SCHEMA_NEWER_THAN_CLIENT', 'DATABASE_SCHEMA_OLDER_THAN_CLIENT', 'SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS', 'DATABASE_SCHEMA_NOT_OWN_CHAIN', 'DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT', 'DATABASE_OF_OTHER_CLIENT_FAMILY', 'DATABASE_READ_ONLY', 'DATABASE_CONFIGURATION_LIMIT_REACHED', 'DATABASE_DROPPED', 'NAME_NEVER_REGISTERED', 'TASK_NOT_REGISTERED', 'WORKFLOW_VERSION_NOT_REGISTERED', 'QUEUE_NOT_REGISTERED', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'RETENTION_CLASS_NOT_REGISTERED', 'RUN_LIMIT_NOT_REGISTERED', 'RUN_LIMIT_OF_DEFINITION_DIFFERS', 'SCHEDULE_NOT_REGISTERED', 'SCHEDULE_TARGET_NOT_REGISTERED', 'CLUSTER_SETTINGS_NOT_REGISTERED', 'SENDS_AND_STARTS_TURNED_OFF', 'CLIENT_CLOCK_SKEW_TOO_LARGE', 'VALUE_OVER_REGISTERED_LIMIT', 'BATCH_TOO_LARGE', 'CALLER_CONNECTION_OTHER_DATABASE', 'APP_DATABASE_READ_REFUSED', 'RUN_VALUE_UNREADABLE', 'RUN_ERROR_CODE_UNKNOWN', 'VALUE_CODEC_REFUSED', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'DATABASE_CONNECTION_SETTINGS_UNREADABLE', 'RUN_LIMIT_DEFINITION_CONFLICT', 'TASK_RUN_LIMIT_CONFLICT', 'WORKFLOW_FORM_CONFLICT', 'VERSION_DEFINITION_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'WORKER_HOST_NAME_INVALID', 'REGISTRY_ID_RANGE_EXHAUSTED', 'WORKER_PLACEMENT_NOT_ON_LINUX', 'WORKER_ALLOWED_CPUS_UNREADABLE', 'WORKER_TOO_FEW_CORES_FOR_OWN_CORE', 'WORKER_CPU_TOPOLOGY_UNREADABLE', 'WORKER_THREADS_UNLISTED', 'WORKER_THREADS_ABOVE_MAXIMUM', 'WORKER_THREAD_CPUS_REFUSED', 'CHILD_START_HOOK_FAILED', 'CHILD_BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_SLOT_DEFECTS_REPEATED', 'CHILD_BASELINE_OVER_LIMIT', 'SESSION_URL_KEEPS_NO_SESSION_STATE', 'APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED', 'LISTENER_SUBSCRIPTION_LIMIT_REACHED', 'DATABASE_UNREACHABLE', 'DATABASE_CONNECTION_LOST', 'DATABASE_POOL_WAIT_TIMED_OUT', 'DATABASE_CONNECTION_LIMIT_REACHED', 'DATABASE_SERVER_RESOURCES_EXHAUSTED', 'DATABASE_SERVER_OUT_OF_MEMORY', 'DATABASE_TRANSACTION_CONFLICT', 'DATABASE_TRANSACTION_ROLLED_BACK', 'DATABASE_LOCK_WAIT_TIMED_OUT', 'DATABASE_STATEMENT_TIMED_OUT', 'DATABASE_SERVER_UNAVAILABLE', 'DATABASE_STATEMENT_COMPLETION_UNKNOWN', 'ID_RANGE_NOT_OPEN', 'KEY_MOVED_DURING_CALL', 'APP_DATABASE_UNREACHABLE',),
     ),
     'rerun_task_run': OperationMeta(
@@ -2066,7 +2192,7 @@ OPERATIONS: Final[dict[str, OperationMeta]] = {
         rust_type='StartWorkflowBatch',
         call_name='START_BATCH',
         entry='client',
-        reached_from='app_only',
+        reached_from='app_and_attempt',
         refusals=('BATCH_ITEM_REFUSED', 'BATCH_ITEM_KEY_CONFLICT', 'BATCH_ITEM_RUN_LIMIT_FULL', 'OUTCOME_UNKNOWN', 'INPUT_REFUSED', 'PAYLOAD_REFUSED', 'VALUE_TOO_LARGE', 'DEADLINE_NOT_AFTER_DUE_TIME', 'DUE_TIME_OVER_MAXIMUM', 'COUNT_OUT_OF_RANGE', 'TEXT_SIZE_OUT_OF_RANGE', 'DURATION_OUT_OF_RANGE', 'BYTE_SIZE_OUT_OF_RANGE', 'TIME_ZONE_MISSING', 'NAME_INVALID', 'TEXT_FORM_MALFORMED', 'TEXT_OF_ANOTHER_KIND', 'TEXT_FROM_NEWER_FORMAT', 'TEXT_OF_ANOTHER_DEFINITION', 'SIGNAL_NOT_DECLARED', 'PUBLISHED_VALUE_NOT_DECLARED', 'NOT_A_FIRE_TIME_OF_PATTERN', 'WORKER_CONFIG_MISSING', 'TEST_DATABASE_IS_PRODUCTION', 'TEST_DATABASE_IN_USE', 'FEED_START_POSITION_OUT_OF_RANGE', 'DURATION_OVER_MAXIMUM', 'STEP_OF_ANOTHER_DEFINITION', 'NODE_ID_ON_DURABLE_FUNCTION_RUN', 'APP_DATABASE_NOT_IN_CONFIG', 'CURSOR_OF_ANOTHER_LIST', 'KEY_REPEATED_IN_BATCH', 'BATCH_ITEM_OF_ANOTHER_DEFINITION', 'CALL_OF_ANOTHER_DATABASE', 'RUN_LIMIT_HAS_NO_KEY_FIELD', 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN', 'STEP_NOT_IN_SEGMENT', 'RUN_LIMIT_KEY_MISSING', 'ERROR_CODE_TEXT_INVALID', 'END_HOOK_TARGET_NOT_QUEUED_TASK', 'RUN_LIMIT_KEY_ON_END_HOOK_TARGET', 'WAIT_NEEDS_UNTIL', 'WAIT_ALL_SIGNAL_NOT_EARLY', 'TIME_BEFORE_MINIMUM', 'TIME_NOT_WHOLE_MICROSECONDS', 'DURATION_NOT_WHOLE_MICROSECONDS', 'DATABASE_SERVER_DISK_FULL', 'DATABASE_AUTHENTICATION_REFUSED', 'DATABASE_PERMISSION_DENIED', 'DATABASE_SCHEMA_OBJECT_MISSING', 'DATABASE_SCHEMA_NEWER_THAN_CLIENT', 'DATABASE_SCHEMA_OLDER_THAN_CLIENT', 'SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS', 'DATABASE_SCHEMA_NOT_OWN_CHAIN', 'DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT', 'DATABASE_OF_OTHER_CLIENT_FAMILY', 'DATABASE_READ_ONLY', 'DATABASE_CONFIGURATION_LIMIT_REACHED', 'DATABASE_DROPPED', 'NAME_NEVER_REGISTERED', 'TASK_NOT_REGISTERED', 'WORKFLOW_VERSION_NOT_REGISTERED', 'QUEUE_NOT_REGISTERED', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'RETENTION_CLASS_NOT_REGISTERED', 'RUN_LIMIT_NOT_REGISTERED', 'RUN_LIMIT_OF_DEFINITION_DIFFERS', 'SCHEDULE_NOT_REGISTERED', 'SCHEDULE_TARGET_NOT_REGISTERED', 'CLUSTER_SETTINGS_NOT_REGISTERED', 'SENDS_AND_STARTS_TURNED_OFF', 'CLIENT_CLOCK_SKEW_TOO_LARGE', 'VALUE_OVER_REGISTERED_LIMIT', 'BATCH_TOO_LARGE', 'CALLER_CONNECTION_OTHER_DATABASE', 'APP_DATABASE_READ_REFUSED', 'RUN_VALUE_UNREADABLE', 'RUN_ERROR_CODE_UNKNOWN', 'VALUE_CODEC_REFUSED', 'END_HOOK_TARGET_MAXIMUM_REACHED', 'DATABASE_CONNECTION_SETTINGS_UNREADABLE', 'RUN_LIMIT_DEFINITION_CONFLICT', 'TASK_RUN_LIMIT_CONFLICT', 'WORKFLOW_FORM_CONFLICT', 'VERSION_DEFINITION_CONFLICT', 'SCHEDULE_NAME_OWNED_BY_DATA', 'WORKER_HOST_NAME_INVALID', 'REGISTRY_ID_RANGE_EXHAUSTED', 'WORKER_PLACEMENT_NOT_ON_LINUX', 'WORKER_ALLOWED_CPUS_UNREADABLE', 'WORKER_TOO_FEW_CORES_FOR_OWN_CORE', 'WORKER_CPU_TOPOLOGY_UNREADABLE', 'WORKER_THREADS_UNLISTED', 'WORKER_THREADS_ABOVE_MAXIMUM', 'WORKER_THREAD_CPUS_REFUSED', 'CHILD_START_HOOK_FAILED', 'CHILD_BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_SLOT_DEFECTS_REPEATED', 'CHILD_BASELINE_OVER_LIMIT', 'SESSION_URL_KEEPS_NO_SESSION_STATE', 'APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED', 'LISTENER_SUBSCRIPTION_LIMIT_REACHED', 'DATABASE_UNREACHABLE', 'DATABASE_CONNECTION_LOST', 'DATABASE_POOL_WAIT_TIMED_OUT', 'DATABASE_CONNECTION_LIMIT_REACHED', 'DATABASE_SERVER_RESOURCES_EXHAUSTED', 'DATABASE_SERVER_OUT_OF_MEMORY', 'DATABASE_TRANSACTION_CONFLICT', 'DATABASE_TRANSACTION_ROLLED_BACK', 'DATABASE_LOCK_WAIT_TIMED_OUT', 'DATABASE_STATEMENT_TIMED_OUT', 'DATABASE_SERVER_UNAVAILABLE', 'DATABASE_STATEMENT_COMPLETION_UNKNOWN', 'ID_RANGE_NOT_OPEN', 'KEY_MOVED_DURING_CALL', 'APP_DATABASE_UNREACHABLE',),
     ),
     'rerun_workflow_run': OperationMeta(
@@ -3142,7 +3268,12 @@ class StartWorkflowReqItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowReqItemDeadline = StartWorkflowReqItemDeadlineOfVersion | StartWorkflowReqItemDeadlineAt | StartWorkflowReqItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowReqItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowReqItemDeadline = StartWorkflowReqItemDeadlineOfVersion | StartWorkflowReqItemDeadlineAt | StartWorkflowReqItemDeadlineAfterDue | StartWorkflowReqItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3352,7 +3483,12 @@ class StartWorkflowBatchReqItemsItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowBatchReqItemsItemDeadline = StartWorkflowBatchReqItemsItemDeadlineOfVersion | StartWorkflowBatchReqItemsItemDeadlineAt | StartWorkflowBatchReqItemsItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchReqItemsItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowBatchReqItemsItemDeadline = StartWorkflowBatchReqItemsItemDeadlineOfVersion | StartWorkflowBatchReqItemsItemDeadlineAt | StartWorkflowBatchReqItemsItemDeadlineAfterDue | StartWorkflowBatchReqItemsItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3773,7 +3909,12 @@ class SignalOrStartWorkflowReqItemDeadlineAfterDue:
     after: timedelta
 
 
-type SignalOrStartWorkflowReqItemDeadline = SignalOrStartWorkflowReqItemDeadlineOfVersion | SignalOrStartWorkflowReqItemDeadlineAt | SignalOrStartWorkflowReqItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowReqItemDeadlineNoDeadline:
+    pass
+
+
+type SignalOrStartWorkflowReqItemDeadline = SignalOrStartWorkflowReqItemDeadlineOfVersion | SignalOrStartWorkflowReqItemDeadlineAt | SignalOrStartWorkflowReqItemDeadlineAfterDue | SignalOrStartWorkflowReqItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4580,46 +4721,76 @@ type SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage = SendTaskInCallerAnsHo
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun:
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed:
     pass
 
 
-type SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind = SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch | SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart:
+    pass
+
+
+type SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb = SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal | SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4641,7 +4812,7 @@ class SendTaskInCallerAnsHorsiesOutcomeWrittenCall:
     text: str
     app_database: str
     storage: SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage
-    kind: SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind
+    verb: SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb
     command_id: uuid.UUID
     runs: tuple[SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItem, ...]
 
@@ -4672,46 +4843,76 @@ type SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage = SendTaskInCallerAnsH
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun:
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed:
     pass
 
 
-type SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind = SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch | SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart:
+    pass
+
+
+type SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb = SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal | SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4733,7 +4934,7 @@ class SendTaskInCallerAnsHorsiesOutcomeDeferredCall:
     text: str
     app_database: str
     storage: SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage
-    kind: SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind
+    verb: SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb
     command_id: uuid.UUID
     runs: tuple[SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItem, ...]
 
@@ -4741,6 +4942,7 @@ class SendTaskInCallerAnsHorsiesOutcomeDeferredCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SendTaskInCallerAnsHorsiesOutcomeDeferred:
     call: SendTaskInCallerAnsHorsiesOutcomeDeferredCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -4771,46 +4973,76 @@ type SendTaskInCallerAnsQueuedCallStorage = SendTaskInCallerAnsQueuedCallStorage
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindWorkflowStart:
+class SendTaskInCallerAnsQueuedCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindSignal:
+class SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindTaskSend:
+class SendTaskInCallerAnsQueuedCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindTaskRerun:
+class SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindSignalOrStart:
+class SendTaskInCallerAnsQueuedCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch:
+class SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindTaskSendBatch:
+class SendTaskInCallerAnsQueuedCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskInCallerAnsQueuedCallKindWorkflowRerun:
+class SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed:
     pass
 
 
-type SendTaskInCallerAnsQueuedCallKind = SendTaskInCallerAnsQueuedCallKindWorkflowStart | SendTaskInCallerAnsQueuedCallKindSignal | SendTaskInCallerAnsQueuedCallKindTaskSend | SendTaskInCallerAnsQueuedCallKindTaskRerun | SendTaskInCallerAnsQueuedCallKindSignalOrStart | SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch | SendTaskInCallerAnsQueuedCallKindTaskSendBatch | SendTaskInCallerAnsQueuedCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskInCallerAnsQueuedCallVerbSignalOrStart:
+    pass
+
+
+type SendTaskInCallerAnsQueuedCallVerb = SendTaskInCallerAnsQueuedCallVerbTaskSend | SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed | SendTaskInCallerAnsQueuedCallVerbTaskSendBatch | SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed | SendTaskInCallerAnsQueuedCallVerbTaskRerun | SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed | SendTaskInCallerAnsQueuedCallVerbWorkflowStart | SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed | SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch | SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed | SendTaskInCallerAnsQueuedCallVerbWorkflowRerun | SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed | SendTaskInCallerAnsQueuedCallVerbSignal | SendTaskInCallerAnsQueuedCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4832,7 +5064,7 @@ class SendTaskInCallerAnsQueuedCall:
     text: str
     app_database: str
     storage: SendTaskInCallerAnsQueuedCallStorage
-    kind: SendTaskInCallerAnsQueuedCallKind
+    verb: SendTaskInCallerAnsQueuedCallVerb
     command_id: uuid.UUID
     runs: tuple[SendTaskInCallerAnsQueuedCallRunsItem, ...]
 
@@ -4840,6 +5072,7 @@ class SendTaskInCallerAnsQueuedCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SendTaskInCallerAnsQueued:
     call: SendTaskInCallerAnsQueuedCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type SendTaskInCallerAns = SendTaskInCallerAnsHorsies | SendTaskInCallerAnsQueued
@@ -5050,46 +5283,76 @@ type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage = SendTaskBatchInC
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun:
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed:
     pass
 
 
-type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind = SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart:
+    pass
+
+
+type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb = SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal | SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5111,7 +5374,7 @@ class SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall:
     text: str
     app_database: str
     storage: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage
-    kind: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind
+    verb: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb
     command_id: uuid.UUID
     runs: tuple[SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItem, ...]
 
@@ -5142,46 +5405,76 @@ type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage = SendTaskBatchIn
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun:
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed:
     pass
 
 
-type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind = SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart:
+    pass
+
+
+type SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb = SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal | SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5203,7 +5496,7 @@ class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall:
     text: str
     app_database: str
     storage: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage
-    kind: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind
+    verb: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb
     command_id: uuid.UUID
     runs: tuple[SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItem, ...]
 
@@ -5211,6 +5504,7 @@ class SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SendTaskBatchInCallerAnsHorsiesOutcomeDeferred:
     call: SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -5241,46 +5535,76 @@ type SendTaskBatchInCallerAnsQueuedCallStorage = SendTaskBatchInCallerAnsQueuedC
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart:
+class SendTaskBatchInCallerAnsQueuedCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindSignal:
+class SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindTaskSend:
+class SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindTaskRerun:
+class SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart:
+class SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch:
+class SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch:
+class SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun:
+class SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed:
     pass
 
 
-type SendTaskBatchInCallerAnsQueuedCallKind = SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart | SendTaskBatchInCallerAnsQueuedCallKindSignal | SendTaskBatchInCallerAnsQueuedCallKindTaskSend | SendTaskBatchInCallerAnsQueuedCallKindTaskRerun | SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart | SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch | SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch | SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart:
+    pass
+
+
+type SendTaskBatchInCallerAnsQueuedCallVerb = SendTaskBatchInCallerAnsQueuedCallVerbTaskSend | SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed | SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch | SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed | SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun | SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun | SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed | SendTaskBatchInCallerAnsQueuedCallVerbSignal | SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5302,7 +5626,7 @@ class SendTaskBatchInCallerAnsQueuedCall:
     text: str
     app_database: str
     storage: SendTaskBatchInCallerAnsQueuedCallStorage
-    kind: SendTaskBatchInCallerAnsQueuedCallKind
+    verb: SendTaskBatchInCallerAnsQueuedCallVerb
     command_id: uuid.UUID
     runs: tuple[SendTaskBatchInCallerAnsQueuedCallRunsItem, ...]
 
@@ -5310,6 +5634,7 @@ class SendTaskBatchInCallerAnsQueuedCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SendTaskBatchInCallerAnsQueued:
     call: SendTaskBatchInCallerAnsQueuedCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type SendTaskBatchInCallerAns = SendTaskBatchInCallerAnsHorsies | SendTaskBatchInCallerAnsQueued
@@ -5438,46 +5763,76 @@ type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage = RerunTaskRunInCal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun:
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed:
     pass
 
 
-type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind = RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart:
+    pass
+
+
+type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb = RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal | RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5499,7 +5854,7 @@ class RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall:
     text: str
     app_database: str
     storage: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage
-    kind: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind
+    verb: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb
     command_id: uuid.UUID
     runs: tuple[RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItem, ...]
 
@@ -5537,46 +5892,76 @@ type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage = RerunTaskRunInCa
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun:
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed:
     pass
 
 
-type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind = RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart:
+    pass
+
+
+type RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb = RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal | RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5598,7 +5983,7 @@ class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall:
     text: str
     app_database: str
     storage: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage
-    kind: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind
+    verb: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb
     command_id: uuid.UUID
     runs: tuple[RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItem, ...]
 
@@ -5607,6 +5992,7 @@ class RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall:
 class RerunTaskRunInCallerAnsHorsiesOutcomeDeferred:
     lineage: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredLineage
     call: RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -5643,46 +6029,76 @@ type RerunTaskRunInCallerAnsQueuedCallStorage = RerunTaskRunInCallerAnsQueuedCal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart:
+class RerunTaskRunInCallerAnsQueuedCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindSignal:
+class RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindTaskSend:
+class RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindTaskRerun:
+class RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart:
+class RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch:
+class RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch:
+class RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun:
+class RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed:
     pass
 
 
-type RerunTaskRunInCallerAnsQueuedCallKind = RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart | RerunTaskRunInCallerAnsQueuedCallKindSignal | RerunTaskRunInCallerAnsQueuedCallKindTaskSend | RerunTaskRunInCallerAnsQueuedCallKindTaskRerun | RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart | RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch | RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch | RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart:
+    pass
+
+
+type RerunTaskRunInCallerAnsQueuedCallVerb = RerunTaskRunInCallerAnsQueuedCallVerbTaskSend | RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed | RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch | RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed | RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun | RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun | RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed | RerunTaskRunInCallerAnsQueuedCallVerbSignal | RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5704,7 +6120,7 @@ class RerunTaskRunInCallerAnsQueuedCall:
     text: str
     app_database: str
     storage: RerunTaskRunInCallerAnsQueuedCallStorage
-    kind: RerunTaskRunInCallerAnsQueuedCallKind
+    verb: RerunTaskRunInCallerAnsQueuedCallVerb
     command_id: uuid.UUID
     runs: tuple[RerunTaskRunInCallerAnsQueuedCallRunsItem, ...]
 
@@ -5713,6 +6129,7 @@ class RerunTaskRunInCallerAnsQueuedCall:
 class RerunTaskRunInCallerAnsQueued:
     lineage: RerunTaskRunInCallerAnsQueuedLineage
     call: RerunTaskRunInCallerAnsQueuedCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type RerunTaskRunInCallerAns = RerunTaskRunInCallerAnsHorsies | RerunTaskRunInCallerAnsQueued
@@ -5789,7 +6206,12 @@ class StartWorkflowInCallerReqCallItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowInCallerReqCallItemDeadline = StartWorkflowInCallerReqCallItemDeadlineOfVersion | StartWorkflowInCallerReqCallItemDeadlineAt | StartWorkflowInCallerReqCallItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerReqCallItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowInCallerReqCallItemDeadline = StartWorkflowInCallerReqCallItemDeadlineOfVersion | StartWorkflowInCallerReqCallItemDeadlineAt | StartWorkflowInCallerReqCallItemDeadlineAfterDue | StartWorkflowInCallerReqCallItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5876,46 +6298,76 @@ type StartWorkflowInCallerAnsSameDatabaseCallStorage = StartWorkflowInCallerAnsS
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindSignal:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun:
+class StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed:
     pass
 
 
-type StartWorkflowInCallerAnsSameDatabaseCallKind = StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart | StartWorkflowInCallerAnsSameDatabaseCallKindSignal | StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend | StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun | StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart | StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch | StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch | StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart:
+    pass
+
+
+type StartWorkflowInCallerAnsSameDatabaseCallVerb = StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun | StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun | StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed | StartWorkflowInCallerAnsSameDatabaseCallVerbSignal | StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5937,7 +6389,7 @@ class StartWorkflowInCallerAnsSameDatabaseCall:
     text: str
     app_database: str
     storage: StartWorkflowInCallerAnsSameDatabaseCallStorage
-    kind: StartWorkflowInCallerAnsSameDatabaseCallKind
+    verb: StartWorkflowInCallerAnsSameDatabaseCallVerb
     command_id: uuid.UUID
     runs: tuple[StartWorkflowInCallerAnsSameDatabaseCallRunsItem, ...]
 
@@ -5945,6 +6397,7 @@ class StartWorkflowInCallerAnsSameDatabaseCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StartWorkflowInCallerAnsSameDatabase:
     call: StartWorkflowInCallerAnsSameDatabaseCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -5967,46 +6420,76 @@ type StartWorkflowInCallerAnsAppOutboxCallStorage = StartWorkflowInCallerAnsAppO
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart:
+class StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindSignal:
+class StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindTaskSend:
+class StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun:
+class StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart:
+class StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch:
+class StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch:
+class StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun:
+class StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed:
     pass
 
 
-type StartWorkflowInCallerAnsAppOutboxCallKind = StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart | StartWorkflowInCallerAnsAppOutboxCallKindSignal | StartWorkflowInCallerAnsAppOutboxCallKindTaskSend | StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun | StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart | StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch | StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch | StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart:
+    pass
+
+
+type StartWorkflowInCallerAnsAppOutboxCallVerb = StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch | StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed | StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun | StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun | StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed | StartWorkflowInCallerAnsAppOutboxCallVerbSignal | StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6028,7 +6511,7 @@ class StartWorkflowInCallerAnsAppOutboxCall:
     text: str
     app_database: str
     storage: StartWorkflowInCallerAnsAppOutboxCallStorage
-    kind: StartWorkflowInCallerAnsAppOutboxCallKind
+    verb: StartWorkflowInCallerAnsAppOutboxCallVerb
     command_id: uuid.UUID
     runs: tuple[StartWorkflowInCallerAnsAppOutboxCallRunsItem, ...]
 
@@ -6036,6 +6519,7 @@ class StartWorkflowInCallerAnsAppOutboxCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StartWorkflowInCallerAnsAppOutbox:
     call: StartWorkflowInCallerAnsAppOutboxCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type StartWorkflowInCallerAns = StartWorkflowInCallerAnsSameDatabase | StartWorkflowInCallerAnsAppOutbox
@@ -6112,7 +6596,12 @@ class StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue:
     after: timedelta
 
 
-type StartWorkflowBatchInCallerReqCallItemsItemDeadline = StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline:
+    pass
+
+
+type StartWorkflowBatchInCallerReqCallItemsItemDeadline = StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt | StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue | StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6199,46 +6688,76 @@ type StartWorkflowBatchInCallerAnsSameDatabaseCallStorage = StartWorkflowBatchIn
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun:
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed:
     pass
 
 
-type StartWorkflowBatchInCallerAnsSameDatabaseCallKind = StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart | StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal | StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend | StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun | StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart | StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch | StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch | StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart:
+    pass
+
+
+type StartWorkflowBatchInCallerAnsSameDatabaseCallVerb = StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal | StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6260,7 +6779,7 @@ class StartWorkflowBatchInCallerAnsSameDatabaseCall:
     text: str
     app_database: str
     storage: StartWorkflowBatchInCallerAnsSameDatabaseCallStorage
-    kind: StartWorkflowBatchInCallerAnsSameDatabaseCallKind
+    verb: StartWorkflowBatchInCallerAnsSameDatabaseCallVerb
     command_id: uuid.UUID
     runs: tuple[StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItem, ...]
 
@@ -6268,6 +6787,7 @@ class StartWorkflowBatchInCallerAnsSameDatabaseCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StartWorkflowBatchInCallerAnsSameDatabase:
     call: StartWorkflowBatchInCallerAnsSameDatabaseCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -6290,46 +6810,76 @@ type StartWorkflowBatchInCallerAnsAppOutboxCallStorage = StartWorkflowBatchInCal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun:
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed:
     pass
 
 
-type StartWorkflowBatchInCallerAnsAppOutboxCallKind = StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart | StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal | StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend | StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun | StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart | StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch | StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch | StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart:
+    pass
+
+
+type StartWorkflowBatchInCallerAnsAppOutboxCallVerb = StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun | StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun | StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed | StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal | StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6351,7 +6901,7 @@ class StartWorkflowBatchInCallerAnsAppOutboxCall:
     text: str
     app_database: str
     storage: StartWorkflowBatchInCallerAnsAppOutboxCallStorage
-    kind: StartWorkflowBatchInCallerAnsAppOutboxCallKind
+    verb: StartWorkflowBatchInCallerAnsAppOutboxCallVerb
     command_id: uuid.UUID
     runs: tuple[StartWorkflowBatchInCallerAnsAppOutboxCallRunsItem, ...]
 
@@ -6359,6 +6909,7 @@ class StartWorkflowBatchInCallerAnsAppOutboxCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StartWorkflowBatchInCallerAnsAppOutbox:
     call: StartWorkflowBatchInCallerAnsAppOutboxCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type StartWorkflowBatchInCallerAns = StartWorkflowBatchInCallerAnsSameDatabase | StartWorkflowBatchInCallerAnsAppOutbox
@@ -6462,46 +7013,76 @@ type RerunWorkflowRunInCallerAnsWrittenCallStorage = RerunWorkflowRunInCallerAns
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindSignal:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun:
+class RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed:
     pass
 
 
-type RerunWorkflowRunInCallerAnsWrittenCallKind = RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart | RerunWorkflowRunInCallerAnsWrittenCallKindSignal | RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend | RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun | RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart | RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch | RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch | RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart:
+    pass
+
+
+type RerunWorkflowRunInCallerAnsWrittenCallVerb = RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun | RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun | RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed | RerunWorkflowRunInCallerAnsWrittenCallVerbSignal | RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6523,7 +7104,7 @@ class RerunWorkflowRunInCallerAnsWrittenCall:
     text: str
     app_database: str
     storage: RerunWorkflowRunInCallerAnsWrittenCallStorage
-    kind: RerunWorkflowRunInCallerAnsWrittenCallKind
+    verb: RerunWorkflowRunInCallerAnsWrittenCallVerb
     command_id: uuid.UUID
     runs: tuple[RerunWorkflowRunInCallerAnsWrittenCallRunsItem, ...]
 
@@ -6557,46 +7138,76 @@ type RerunWorkflowRunInCallerAnsHeldCallStorage = RerunWorkflowRunInCallerAnsHel
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart:
+class RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindSignal:
+class RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindTaskSend:
+class RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun:
+class RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart:
+class RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch:
+class RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch:
+class RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun:
+class RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed:
     pass
 
 
-type RerunWorkflowRunInCallerAnsHeldCallKind = RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart | RerunWorkflowRunInCallerAnsHeldCallKindSignal | RerunWorkflowRunInCallerAnsHeldCallKindTaskSend | RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun | RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart | RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch | RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch | RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart:
+    pass
+
+
+type RerunWorkflowRunInCallerAnsHeldCallVerb = RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch | RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed | RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun | RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun | RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed | RerunWorkflowRunInCallerAnsHeldCallVerbSignal | RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6618,7 +7229,7 @@ class RerunWorkflowRunInCallerAnsHeldCall:
     text: str
     app_database: str
     storage: RerunWorkflowRunInCallerAnsHeldCallStorage
-    kind: RerunWorkflowRunInCallerAnsHeldCallKind
+    verb: RerunWorkflowRunInCallerAnsHeldCallVerb
     command_id: uuid.UUID
     runs: tuple[RerunWorkflowRunInCallerAnsHeldCallRunsItem, ...]
 
@@ -6626,6 +7237,7 @@ class RerunWorkflowRunInCallerAnsHeldCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RerunWorkflowRunInCallerAnsHeld:
     call: RerunWorkflowRunInCallerAnsHeldCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -6648,46 +7260,76 @@ type RerunWorkflowRunInCallerAnsDeferredCallStorage = RerunWorkflowRunInCallerAn
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindSignal:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun:
+class RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed:
     pass
 
 
-type RerunWorkflowRunInCallerAnsDeferredCallKind = RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart | RerunWorkflowRunInCallerAnsDeferredCallKindSignal | RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend | RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun | RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart | RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch | RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch | RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart:
+    pass
+
+
+type RerunWorkflowRunInCallerAnsDeferredCallVerb = RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun | RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun | RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed | RerunWorkflowRunInCallerAnsDeferredCallVerbSignal | RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6709,7 +7351,7 @@ class RerunWorkflowRunInCallerAnsDeferredCall:
     text: str
     app_database: str
     storage: RerunWorkflowRunInCallerAnsDeferredCallStorage
-    kind: RerunWorkflowRunInCallerAnsDeferredCallKind
+    verb: RerunWorkflowRunInCallerAnsDeferredCallVerb
     command_id: uuid.UUID
     runs: tuple[RerunWorkflowRunInCallerAnsDeferredCallRunsItem, ...]
 
@@ -6717,6 +7359,7 @@ class RerunWorkflowRunInCallerAnsDeferredCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RerunWorkflowRunInCallerAnsDeferred:
     call: RerunWorkflowRunInCallerAnsDeferredCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type RerunWorkflowRunInCallerAns = RerunWorkflowRunInCallerAnsWritten | RerunWorkflowRunInCallerAnsHeld | RerunWorkflowRunInCallerAnsDeferred
@@ -6776,46 +7419,76 @@ type SignalWorkflowInCallerAnsHeldCallStorage = SignalWorkflowInCallerAnsHeldCal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindWorkflowStart:
+class SignalWorkflowInCallerAnsHeldCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindSignal:
+class SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindTaskSend:
+class SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindTaskRerun:
+class SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindSignalOrStart:
+class SignalWorkflowInCallerAnsHeldCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch:
+class SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch:
+class SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun:
+class SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed:
     pass
 
 
-type SignalWorkflowInCallerAnsHeldCallKind = SignalWorkflowInCallerAnsHeldCallKindWorkflowStart | SignalWorkflowInCallerAnsHeldCallKindSignal | SignalWorkflowInCallerAnsHeldCallKindTaskSend | SignalWorkflowInCallerAnsHeldCallKindTaskRerun | SignalWorkflowInCallerAnsHeldCallKindSignalOrStart | SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch | SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch | SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart:
+    pass
+
+
+type SignalWorkflowInCallerAnsHeldCallVerb = SignalWorkflowInCallerAnsHeldCallVerbTaskSend | SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed | SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch | SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed | SignalWorkflowInCallerAnsHeldCallVerbTaskRerun | SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch | SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed | SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun | SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed | SignalWorkflowInCallerAnsHeldCallVerbSignal | SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6837,7 +7510,7 @@ class SignalWorkflowInCallerAnsHeldCall:
     text: str
     app_database: str
     storage: SignalWorkflowInCallerAnsHeldCallStorage
-    kind: SignalWorkflowInCallerAnsHeldCallKind
+    verb: SignalWorkflowInCallerAnsHeldCallVerb
     command_id: uuid.UUID
     runs: tuple[SignalWorkflowInCallerAnsHeldCallRunsItem, ...]
 
@@ -6867,46 +7540,76 @@ type SignalWorkflowInCallerAnsOutboxedCallStorage = SignalWorkflowInCallerAnsOut
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart:
+class SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindSignal:
+class SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindTaskSend:
+class SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun:
+class SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart:
+class SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch:
+class SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch:
+class SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun:
+class SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed:
     pass
 
 
-type SignalWorkflowInCallerAnsOutboxedCallKind = SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart | SignalWorkflowInCallerAnsOutboxedCallKindSignal | SignalWorkflowInCallerAnsOutboxedCallKindTaskSend | SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun | SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart | SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch | SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch | SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart:
+    pass
+
+
+type SignalWorkflowInCallerAnsOutboxedCallVerb = SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch | SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed | SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun | SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun | SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed | SignalWorkflowInCallerAnsOutboxedCallVerbSignal | SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6928,7 +7631,7 @@ class SignalWorkflowInCallerAnsOutboxedCall:
     text: str
     app_database: str
     storage: SignalWorkflowInCallerAnsOutboxedCallStorage
-    kind: SignalWorkflowInCallerAnsOutboxedCallKind
+    verb: SignalWorkflowInCallerAnsOutboxedCallVerb
     command_id: uuid.UUID
     runs: tuple[SignalWorkflowInCallerAnsOutboxedCallRunsItem, ...]
 
@@ -7012,7 +7715,12 @@ class SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue:
     after: timedelta
 
 
-type SignalOrStartWorkflowInCallerReqCallItemDeadline = SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion | SignalOrStartWorkflowInCallerReqCallItemDeadlineAt | SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline:
+    pass
+
+
+type SignalOrStartWorkflowInCallerReqCallItemDeadline = SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion | SignalOrStartWorkflowInCallerReqCallItemDeadlineAt | SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue | SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7108,46 +7816,76 @@ type SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage = SignalOrStartWork
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun:
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed:
     pass
 
 
-type SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind = SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch | SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart:
+    pass
+
+
+type SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb = SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal | SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7169,7 +7907,7 @@ class SignalOrStartWorkflowInCallerAnsSameDatabaseCall:
     text: str
     app_database: str
     storage: SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage
-    kind: SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind
+    verb: SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb
     command_id: uuid.UUID
     runs: tuple[SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItem, ...]
 
@@ -7177,6 +7915,7 @@ class SignalOrStartWorkflowInCallerAnsSameDatabaseCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SignalOrStartWorkflowInCallerAnsSameDatabase:
     call: SignalOrStartWorkflowInCallerAnsSameDatabaseCall
+    runs: tuple[uuid.UUID, ...]
     caller_transaction_xid: int
 
 
@@ -7199,46 +7938,76 @@ type SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage = SignalOrStartWorkflo
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart:
     pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun:
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed:
     pass
 
 
-type SignalOrStartWorkflowInCallerAnsAppOutboxCallKind = SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch | SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart:
+    pass
+
+
+type SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb = SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal | SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7260,7 +8029,7 @@ class SignalOrStartWorkflowInCallerAnsAppOutboxCall:
     text: str
     app_database: str
     storage: SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage
-    kind: SignalOrStartWorkflowInCallerAnsAppOutboxCallKind
+    verb: SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb
     command_id: uuid.UUID
     runs: tuple[SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItem, ...]
 
@@ -7268,6 +8037,7 @@ class SignalOrStartWorkflowInCallerAnsAppOutboxCall:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SignalOrStartWorkflowInCallerAnsAppOutbox:
     call: SignalOrStartWorkflowInCallerAnsAppOutboxCall
+    runs: tuple[uuid.UUID, ...]
 
 
 type SignalOrStartWorkflowInCallerAns = SignalOrStartWorkflowInCallerAnsSameDatabase | SignalOrStartWorkflowInCallerAnsAppOutbox
@@ -10937,6 +11707,8 @@ class ListLimitRunsAnsRunsItemSummaryQuarantine:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ListLimitRunsAnsRunsItemSummary:
     run: ListLimitRunsAnsRunsItemSummaryRun
+    form: Literal['TASK', 'DURABLE_FUNCTION', 'GRAPH']
+    pause_reason: Literal['OPERATOR', 'RUN', 'PARENT'] | None = None
     retention_class_id: int
     name: str
     workflow_version: int | None = None
@@ -11261,6 +12033,8 @@ class ListRunsAnsItemsItemQuarantine:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ListRunsAnsItemsItem:
     run: ListRunsAnsItemsItemRun
+    form: Literal['TASK', 'DURABLE_FUNCTION', 'GRAPH']
+    pause_reason: Literal['OPERATOR', 'RUN', 'PARENT'] | None = None
     retention_class_id: int
     name: str
     workflow_version: int | None = None
@@ -13629,6 +14403,11 @@ def _enc_StartWorkflowReqItemDeadlineAfterDue(val: StartWorkflowReqItemDeadlineA
     return obj
 
 
+def _enc_StartWorkflowReqItemDeadlineNoDeadline(val: StartWorkflowReqItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowReqItemDeadlineOfVersion():
@@ -13642,6 +14421,10 @@ def _enc_StartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc: Wi
         case StartWorkflowReqItemDeadlineAfterDue():
             obj = _enc_StartWorkflowReqItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowReqItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowReqItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowReqItemDeadline: {type(val).__name__}')
@@ -14049,6 +14832,11 @@ def _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val: StartWorkflowBatchR
     return obj
 
 
+def _enc_StartWorkflowBatchReqItemsItemDeadlineNoDeadline(val: StartWorkflowBatchReqItemsItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowBatchReqItemsItemDeadlineOfVersion():
@@ -14062,6 +14850,10 @@ def _enc_StartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqItemsI
         case StartWorkflowBatchReqItemsItemDeadlineAfterDue():
             obj = _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowBatchReqItemsItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowBatchReqItemsItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemDeadline: {type(val).__name__}')
@@ -14937,6 +15729,11 @@ def _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val: SignalOrStartWorkflow
     return obj
 
 
+def _enc_SignalOrStartWorkflowReqItemDeadlineNoDeadline(val: SignalOrStartWorkflowReqItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_SignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case SignalOrStartWorkflowReqItemDeadlineOfVersion():
@@ -14950,6 +15747,10 @@ def _enc_SignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqItemD
         case SignalOrStartWorkflowReqItemDeadlineAfterDue():
             obj = _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case SignalOrStartWorkflowReqItemDeadlineNoDeadline():
+            obj = _enc_SignalOrStartWorkflowReqItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemDeadline: {type(val).__name__}')
@@ -16779,66 +17580,108 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: object, dec: W
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage')
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun')
-    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind:
-    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(obj, dec)
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart')
+    return SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(obj, dec)
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind')
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb')
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass:
@@ -16892,10 +17735,10 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: WireDeco
         raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeWrittenCall.command_id')
     raw_v = obj['command_id']
@@ -16908,7 +17751,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: WireDeco
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -16962,66 +17805,108 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage(raw: object, dec: 
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage')
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun')
-    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun()
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed()
 
 
-def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind:
-    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(obj, dec)
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart')
+    return SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart()
+
+
+def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(obj, dec)
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind')
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb')
 
 
 def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass:
@@ -17075,10 +17960,10 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCall(raw: object, dec: WireDec
         raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferredCall.command_id')
     raw_v = obj['command_id']
@@ -17091,7 +17976,7 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCall(raw: object, dec: WireDec
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -17103,12 +17988,17 @@ def _dec_SendTaskInCallerAnsHorsiesOutcomeDeferred(raw: object, dec: WireDecoder
         raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.call')
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsHorsiesOutcomeDeferredCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'SendTaskInCallerAnsHorsiesOutcomeDeferred.runs') for item_0 in dec.expect_list(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeDeferred.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member SendTaskInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'SendTaskInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     return SendTaskInCallerAnsHorsiesOutcomeDeferred(
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -17161,66 +18051,108 @@ def _dec_SendTaskInCallerAnsQueuedCallStorage(raw: object, dec: WireDecoder) -> 
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsQueuedCallStorage')
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindWorkflowStart')
-    return SendTaskInCallerAnsQueuedCallKindWorkflowStart()
+def _dec_SendTaskInCallerAnsQueuedCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbTaskSend')
+    return SendTaskInCallerAnsQueuedCallVerbTaskSend()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindSignal(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindSignal:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindSignal')
-    return SendTaskInCallerAnsQueuedCallKindSignal()
+def _dec_SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed')
+    return SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindTaskSend(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindTaskSend')
-    return SendTaskInCallerAnsQueuedCallKindTaskSend()
+def _dec_SendTaskInCallerAnsQueuedCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbTaskSendBatch')
+    return SendTaskInCallerAnsQueuedCallVerbTaskSendBatch()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindTaskRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindTaskRerun')
-    return SendTaskInCallerAnsQueuedCallKindTaskRerun()
+def _dec_SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed')
+    return SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindSignalOrStart')
-    return SendTaskInCallerAnsQueuedCallKindSignalOrStart()
+def _dec_SendTaskInCallerAnsQueuedCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbTaskRerun')
+    return SendTaskInCallerAnsQueuedCallVerbTaskRerun()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch')
-    return SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch()
+def _dec_SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed')
+    return SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindTaskSendBatch')
-    return SendTaskInCallerAnsQueuedCallKindTaskSendBatch()
+def _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbWorkflowStart')
+    return SendTaskInCallerAnsQueuedCallVerbWorkflowStart()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKindWorkflowRerun')
-    return SendTaskInCallerAnsQueuedCallKindWorkflowRerun()
+def _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed')
+    return SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed()
 
 
-def _dec_SendTaskInCallerAnsQueuedCallKind(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallKind:
-    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsQueuedCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SendTaskInCallerAnsQueuedCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SendTaskInCallerAnsQueuedCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SendTaskInCallerAnsQueuedCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SendTaskInCallerAnsQueuedCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SendTaskInCallerAnsQueuedCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SendTaskInCallerAnsQueuedCallKindWorkflowStartBatch(obj, dec)
+def _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch')
+    return SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed')
+    return SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbWorkflowRerun')
+    return SendTaskInCallerAnsQueuedCallVerbWorkflowRerun()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed')
+    return SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallVerbSignal(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbSignal')
+    return SendTaskInCallerAnsQueuedCallVerbSignal()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerbSignalOrStart')
+    return SendTaskInCallerAnsQueuedCallVerbSignalOrStart()
+
+
+def _dec_SendTaskInCallerAnsQueuedCallVerb(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallVerb:
+    obj = dec.expect_dict(raw, 'SendTaskInCallerAnsQueuedCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskInCallerAnsQueuedCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SendTaskInCallerAnsQueuedCallKindTaskSendBatch(obj, dec)
+        return _dec_SendTaskInCallerAnsQueuedCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SendTaskInCallerAnsQueuedCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsQueuedCallKind')
+        return _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SendTaskInCallerAnsQueuedCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskInCallerAnsQueuedCallVerb')
 
 
 def _dec_SendTaskInCallerAnsQueuedCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskInCallerAnsQueuedCallRunsItemInClass:
@@ -17274,10 +18206,10 @@ def _dec_SendTaskInCallerAnsQueuedCall(raw: object, dec: WireDecoder) -> SendTas
         raise WireDecodeError(f'missing member SendTaskInCallerAnsQueuedCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SendTaskInCallerAnsQueuedCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SendTaskInCallerAnsQueuedCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SendTaskInCallerAnsQueuedCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsQueuedCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SendTaskInCallerAnsQueuedCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SendTaskInCallerAnsQueuedCall.command_id')
     raw_v = obj['command_id']
@@ -17290,7 +18222,7 @@ def _dec_SendTaskInCallerAnsQueuedCall(raw: object, dec: WireDecoder) -> SendTas
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -17302,8 +18234,13 @@ def _dec_SendTaskInCallerAnsQueued(raw: object, dec: WireDecoder) -> SendTaskInC
         raise WireDecodeError(f'missing member SendTaskInCallerAnsQueued.call')
     raw_v = obj['call']
     f_call = _dec_SendTaskInCallerAnsQueuedCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member SendTaskInCallerAnsQueued.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'SendTaskInCallerAnsQueued.runs') for item_0 in dec.expect_list(raw_v, 'SendTaskInCallerAnsQueued.runs'))
     return SendTaskInCallerAnsQueued(
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -17712,66 +18649,108 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: object, d
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage')
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind:
-    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(obj, dec)
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(obj, dec)
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind')
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb')
 
 
 def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass:
@@ -17825,10 +18804,10 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: Wir
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall.command_id')
     raw_v = obj['command_id']
@@ -17841,7 +18820,7 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: Wir
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -17895,66 +18874,108 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage(raw: object, 
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage')
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun')
-    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun()
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind:
-    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(obj, dec)
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart')
+    return SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart()
+
+
+def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(obj, dec)
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind')
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb')
 
 
 def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass:
@@ -18008,10 +19029,10 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall(raw: object, dec: Wi
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall.command_id')
     raw_v = obj['command_id']
@@ -18024,7 +19045,7 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall(raw: object, dec: Wi
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -18036,12 +19057,17 @@ def _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferred(raw: object, dec: WireDe
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.call')
     raw_v = obj['call']
     f_call = _dec_SendTaskBatchInCallerAnsHorsiesOutcomeDeferredCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.runs') for item_0 in dec.expect_list(raw_v, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'SendTaskBatchInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     return SendTaskBatchInCallerAnsHorsiesOutcomeDeferred(
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -18094,66 +19120,108 @@ def _dec_SendTaskBatchInCallerAnsQueuedCallStorage(raw: object, dec: WireDecoder
     raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsQueuedCallStorage')
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart')
-    return SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSend(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbTaskSend')
+    return SendTaskBatchInCallerAnsQueuedCallVerbTaskSend()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindSignal(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindSignal:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindSignal')
-    return SendTaskBatchInCallerAnsQueuedCallKindSignal()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed')
+    return SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindTaskSend(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindTaskSend')
-    return SendTaskBatchInCallerAnsQueuedCallKindTaskSend()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch')
+    return SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindTaskRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindTaskRerun')
-    return SendTaskBatchInCallerAnsQueuedCallKindTaskRerun()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed')
+    return SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart')
-    return SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun')
+    return SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch')
-    return SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed')
+    return SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch')
-    return SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart')
+    return SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun')
-    return SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun()
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed')
+    return SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed()
 
 
-def _dec_SendTaskBatchInCallerAnsQueuedCallKind(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallKind:
-    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsQueuedCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindWorkflowStartBatch(obj, dec)
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch')
+    return SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed')
+    return SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun')
+    return SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed')
+    return SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbSignal(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbSignal')
+    return SendTaskBatchInCallerAnsQueuedCallVerbSignal()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart')
+    return SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart()
+
+
+def _dec_SendTaskBatchInCallerAnsQueuedCallVerb(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallVerb:
+    obj = dec.expect_dict(raw, 'SendTaskBatchInCallerAnsQueuedCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SendTaskBatchInCallerAnsQueuedCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindTaskSendBatch(obj, dec)
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SendTaskBatchInCallerAnsQueuedCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsQueuedCallKind')
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SendTaskBatchInCallerAnsQueuedCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SendTaskBatchInCallerAnsQueuedCallVerb')
 
 
 def _dec_SendTaskBatchInCallerAnsQueuedCallRunsItemInClass(raw: object, dec: WireDecoder) -> SendTaskBatchInCallerAnsQueuedCallRunsItemInClass:
@@ -18207,10 +19275,10 @@ def _dec_SendTaskBatchInCallerAnsQueuedCall(raw: object, dec: WireDecoder) -> Se
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueuedCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SendTaskBatchInCallerAnsQueuedCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueuedCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SendTaskBatchInCallerAnsQueuedCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueuedCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SendTaskBatchInCallerAnsQueuedCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueuedCall.command_id')
     raw_v = obj['command_id']
@@ -18223,7 +19291,7 @@ def _dec_SendTaskBatchInCallerAnsQueuedCall(raw: object, dec: WireDecoder) -> Se
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -18235,8 +19303,13 @@ def _dec_SendTaskBatchInCallerAnsQueued(raw: object, dec: WireDecoder) -> SendTa
         raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueued.call')
     raw_v = obj['call']
     f_call = _dec_SendTaskBatchInCallerAnsQueuedCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member SendTaskBatchInCallerAnsQueued.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'SendTaskBatchInCallerAnsQueued.runs') for item_0 in dec.expect_list(raw_v, 'SendTaskBatchInCallerAnsQueued.runs'))
     return SendTaskBatchInCallerAnsQueued(
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -18500,66 +19573,108 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage(raw: object, de
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage')
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind:
-    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowStartBatch(obj, dec)
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindTaskSendBatch(obj, dec)
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind')
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb')
 
 
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallRunsItemInClass:
@@ -18613,10 +19728,10 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: Wire
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall.command_id')
     raw_v = obj['command_id']
@@ -18629,7 +19744,7 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeWrittenCall(raw: object, dec: Wire
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -18704,66 +19819,108 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage(raw: object, d
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage')
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun')
-    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun()
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind:
-    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowStartBatch(obj, dec)
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart')
+    return RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart()
+
+
+def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindTaskSendBatch(obj, dec)
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind')
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb')
 
 
 def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallRunsItemInClass:
@@ -18817,10 +19974,10 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall(raw: object, dec: Wir
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall.command_id')
     raw_v = obj['command_id']
@@ -18833,7 +19990,7 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall(raw: object, dec: Wir
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -18849,6 +20006,10 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(raw: object, dec: WireDec
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.call')
     raw_v = obj['call']
     f_call = _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferredCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs') for item_0 in dec.expect_list(raw_v, 'RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsHorsiesOutcomeDeferred.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
@@ -18856,6 +20017,7 @@ def _dec_RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(raw: object, dec: WireDec
     return RerunTaskRunInCallerAnsHorsiesOutcomeDeferred(
         lineage=f_lineage,
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -18924,66 +20086,108 @@ def _dec_RerunTaskRunInCallerAnsQueuedCallStorage(raw: object, dec: WireDecoder)
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsQueuedCallStorage')
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart')
-    return RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSend(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbTaskSend')
+    return RerunTaskRunInCallerAnsQueuedCallVerbTaskSend()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindSignal(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindSignal:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindSignal')
-    return RerunTaskRunInCallerAnsQueuedCallKindSignal()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed')
+    return RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindTaskSend(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindTaskSend')
-    return RerunTaskRunInCallerAnsQueuedCallKindTaskSend()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch')
+    return RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindTaskRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindTaskRerun')
-    return RerunTaskRunInCallerAnsQueuedCallKindTaskRerun()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed')
+    return RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart')
-    return RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun')
+    return RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch')
-    return RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed')
+    return RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch')
-    return RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart')
+    return RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun')
-    return RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun()
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed')
+    return RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed()
 
 
-def _dec_RerunTaskRunInCallerAnsQueuedCallKind(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallKind:
-    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsQueuedCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindWorkflowStartBatch(obj, dec)
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch')
+    return RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed')
+    return RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun')
+    return RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed')
+    return RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbSignal(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbSignal:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbSignal')
+    return RerunTaskRunInCallerAnsQueuedCallVerbSignal()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart')
+    return RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart()
+
+
+def _dec_RerunTaskRunInCallerAnsQueuedCallVerb(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallVerb:
+    obj = dec.expect_dict(raw, 'RerunTaskRunInCallerAnsQueuedCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunTaskRunInCallerAnsQueuedCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindTaskSendBatch(obj, dec)
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_RerunTaskRunInCallerAnsQueuedCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsQueuedCallKind')
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_RerunTaskRunInCallerAnsQueuedCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunTaskRunInCallerAnsQueuedCallVerb')
 
 
 def _dec_RerunTaskRunInCallerAnsQueuedCallRunsItemInClass(raw: object, dec: WireDecoder) -> RerunTaskRunInCallerAnsQueuedCallRunsItemInClass:
@@ -19037,10 +20241,10 @@ def _dec_RerunTaskRunInCallerAnsQueuedCall(raw: object, dec: WireDecoder) -> Rer
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueuedCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_RerunTaskRunInCallerAnsQueuedCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueuedCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_RerunTaskRunInCallerAnsQueuedCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueuedCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_RerunTaskRunInCallerAnsQueuedCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueuedCall.command_id')
     raw_v = obj['command_id']
@@ -19053,7 +20257,7 @@ def _dec_RerunTaskRunInCallerAnsQueuedCall(raw: object, dec: WireDecoder) -> Rer
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -19069,9 +20273,14 @@ def _dec_RerunTaskRunInCallerAnsQueued(raw: object, dec: WireDecoder) -> RerunTa
         raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueued.call')
     raw_v = obj['call']
     f_call = _dec_RerunTaskRunInCallerAnsQueuedCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member RerunTaskRunInCallerAnsQueued.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'RerunTaskRunInCallerAnsQueued.runs') for item_0 in dec.expect_list(raw_v, 'RerunTaskRunInCallerAnsQueued.runs'))
     return RerunTaskRunInCallerAnsQueued(
         lineage=f_lineage,
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -19202,6 +20411,11 @@ def _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val: StartWorkflowInCa
     return obj
 
 
+def _enc_StartWorkflowInCallerReqCallItemDeadlineNoDeadline(val: StartWorkflowInCallerReqCallItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowInCallerReqCallItemDeadlineOfVersion():
@@ -19215,6 +20429,10 @@ def _enc_StartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerReqC
         case StartWorkflowInCallerReqCallItemDeadlineAfterDue():
             obj = _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowInCallerReqCallItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowInCallerReqCallItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
@@ -19352,66 +20570,108 @@ def _dec_StartWorkflowInCallerAnsSameDatabaseCallStorage(raw: object, dec: WireD
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsSameDatabaseCallStorage')
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindSignal(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindSignal:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindSignal')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindSignal()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun')
-    return StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun()
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsSameDatabaseCallKind(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallKind:
-    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsSameDatabaseCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(obj, dec)
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbSignal(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbSignal:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbSignal')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbSignal()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart')
+    return StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart()
+
+
+def _dec_StartWorkflowInCallerAnsSameDatabaseCallVerb(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallVerb:
+    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsSameDatabaseCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsSameDatabaseCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(obj, dec)
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_StartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsSameDatabaseCallKind')
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_StartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsSameDatabaseCallVerb')
 
 
 def _dec_StartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass:
@@ -19465,10 +20725,10 @@ def _dec_StartWorkflowInCallerAnsSameDatabaseCall(raw: object, dec: WireDecoder)
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabaseCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_StartWorkflowInCallerAnsSameDatabaseCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabaseCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_StartWorkflowInCallerAnsSameDatabaseCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabaseCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_StartWorkflowInCallerAnsSameDatabaseCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabaseCall.command_id')
     raw_v = obj['command_id']
@@ -19481,7 +20741,7 @@ def _dec_StartWorkflowInCallerAnsSameDatabaseCall(raw: object, dec: WireDecoder)
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -19493,12 +20753,17 @@ def _dec_StartWorkflowInCallerAnsSameDatabase(raw: object, dec: WireDecoder) -> 
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabase.call')
     raw_v = obj['call']
     f_call = _dec_StartWorkflowInCallerAnsSameDatabaseCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabase.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'StartWorkflowInCallerAnsSameDatabase.runs') for item_0 in dec.expect_list(raw_v, 'StartWorkflowInCallerAnsSameDatabase.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsSameDatabase.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'StartWorkflowInCallerAnsSameDatabase.caller_transaction_xid')
     return StartWorkflowInCallerAnsSameDatabase(
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -19530,66 +20795,108 @@ def _dec_StartWorkflowInCallerAnsAppOutboxCallStorage(raw: object, dec: WireDeco
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsAppOutboxCallStorage')
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart')
-    return StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindSignal(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindSignal:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindSignal')
-    return StartWorkflowInCallerAnsAppOutboxCallKindSignal()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindTaskSend')
-    return StartWorkflowInCallerAnsAppOutboxCallKindTaskSend()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun')
-    return StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart')
-    return StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch')
-    return StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch')
-    return StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun')
-    return StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun()
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed()
 
 
-def _dec_StartWorkflowInCallerAnsAppOutboxCallKind(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallKind:
-    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsAppOutboxCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(obj, dec)
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbSignal(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbSignal:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbSignal')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbSignal()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart')
+    return StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart()
+
+
+def _dec_StartWorkflowInCallerAnsAppOutboxCallVerb(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallVerb:
+    obj = dec.expect_dict(raw, 'StartWorkflowInCallerAnsAppOutboxCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowInCallerAnsAppOutboxCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(obj, dec)
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_StartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsAppOutboxCallKind')
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_StartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowInCallerAnsAppOutboxCallVerb')
 
 
 def _dec_StartWorkflowInCallerAnsAppOutboxCallRunsItemInClass(raw: object, dec: WireDecoder) -> StartWorkflowInCallerAnsAppOutboxCallRunsItemInClass:
@@ -19643,10 +20950,10 @@ def _dec_StartWorkflowInCallerAnsAppOutboxCall(raw: object, dec: WireDecoder) ->
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutboxCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_StartWorkflowInCallerAnsAppOutboxCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutboxCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_StartWorkflowInCallerAnsAppOutboxCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutboxCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_StartWorkflowInCallerAnsAppOutboxCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutboxCall.command_id')
     raw_v = obj['command_id']
@@ -19659,7 +20966,7 @@ def _dec_StartWorkflowInCallerAnsAppOutboxCall(raw: object, dec: WireDecoder) ->
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -19671,8 +20978,13 @@ def _dec_StartWorkflowInCallerAnsAppOutbox(raw: object, dec: WireDecoder) -> Sta
         raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutbox.call')
     raw_v = obj['call']
     f_call = _dec_StartWorkflowInCallerAnsAppOutboxCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowInCallerAnsAppOutbox.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'StartWorkflowInCallerAnsAppOutbox.runs') for item_0 in dec.expect_list(raw_v, 'StartWorkflowInCallerAnsAppOutbox.runs'))
     return StartWorkflowInCallerAnsAppOutbox(
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -19803,6 +21115,11 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val: StartWo
     return obj
 
 
+def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline(val: StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflowBatchInCallerReqCallItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion():
@@ -19816,6 +21133,10 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflowBa
         case StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue():
             obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemDeadline: {type(val).__name__}')
@@ -19953,66 +21274,108 @@ def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallStorage(raw: object, dec: 
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsSameDatabaseCallStorage')
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun')
-    return StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun()
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKind(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallKind:
-    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsSameDatabaseCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowStartBatch(obj, dec)
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart')
+    return StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart()
+
+
+def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerb(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallVerb:
+    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsSameDatabaseCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindTaskSendBatch(obj, dec)
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsSameDatabaseCallKind')
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsSameDatabaseCallVerb')
 
 
 def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItemInClass(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsSameDatabaseCallRunsItemInClass:
@@ -20066,10 +21429,10 @@ def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCall(raw: object, dec: WireDec
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_StartWorkflowBatchInCallerAnsSameDatabaseCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabaseCall.command_id')
     raw_v = obj['command_id']
@@ -20082,7 +21445,7 @@ def _dec_StartWorkflowBatchInCallerAnsSameDatabaseCall(raw: object, dec: WireDec
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -20094,12 +21457,17 @@ def _dec_StartWorkflowBatchInCallerAnsSameDatabase(raw: object, dec: WireDecoder
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabase.call')
     raw_v = obj['call']
     f_call = _dec_StartWorkflowBatchInCallerAnsSameDatabaseCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabase.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'StartWorkflowBatchInCallerAnsSameDatabase.runs') for item_0 in dec.expect_list(raw_v, 'StartWorkflowBatchInCallerAnsSameDatabase.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsSameDatabase.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'StartWorkflowBatchInCallerAnsSameDatabase.caller_transaction_xid')
     return StartWorkflowBatchInCallerAnsSameDatabase(
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -20131,66 +21499,108 @@ def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallStorage(raw: object, dec: Wir
     raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsAppOutboxCallStorage')
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun')
-    return StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun()
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed()
 
 
-def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKind(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallKind:
-    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsAppOutboxCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowStartBatch(obj, dec)
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart')
+    return StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart()
+
+
+def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerb(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallVerb:
+    obj = dec.expect_dict(raw, 'StartWorkflowBatchInCallerAnsAppOutboxCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'StartWorkflowBatchInCallerAnsAppOutboxCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindTaskSendBatch(obj, dec)
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsAppOutboxCallKind')
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for StartWorkflowBatchInCallerAnsAppOutboxCallVerb')
 
 
 def _dec_StartWorkflowBatchInCallerAnsAppOutboxCallRunsItemInClass(raw: object, dec: WireDecoder) -> StartWorkflowBatchInCallerAnsAppOutboxCallRunsItemInClass:
@@ -20244,10 +21654,10 @@ def _dec_StartWorkflowBatchInCallerAnsAppOutboxCall(raw: object, dec: WireDecode
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutboxCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_StartWorkflowBatchInCallerAnsAppOutboxCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutboxCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_StartWorkflowBatchInCallerAnsAppOutboxCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutboxCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_StartWorkflowBatchInCallerAnsAppOutboxCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutboxCall.command_id')
     raw_v = obj['command_id']
@@ -20260,7 +21670,7 @@ def _dec_StartWorkflowBatchInCallerAnsAppOutboxCall(raw: object, dec: WireDecode
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -20272,8 +21682,13 @@ def _dec_StartWorkflowBatchInCallerAnsAppOutbox(raw: object, dec: WireDecoder) -
         raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutbox.call')
     raw_v = obj['call']
     f_call = _dec_StartWorkflowBatchInCallerAnsAppOutboxCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member StartWorkflowBatchInCallerAnsAppOutbox.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'StartWorkflowBatchInCallerAnsAppOutbox.runs') for item_0 in dec.expect_list(raw_v, 'StartWorkflowBatchInCallerAnsAppOutbox.runs'))
     return StartWorkflowBatchInCallerAnsAppOutbox(
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -20465,66 +21880,108 @@ def _dec_RerunWorkflowRunInCallerAnsWrittenCallStorage(raw: object, dec: WireDec
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsWrittenCallStorage')
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindSignal(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindSignal:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindSignal')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindSignal()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun')
-    return RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun()
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsWrittenCallKind(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallKind:
-    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsWrittenCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowStartBatch(obj, dec)
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbSignal(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbSignal:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbSignal')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbSignal()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart')
+    return RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart()
+
+
+def _dec_RerunWorkflowRunInCallerAnsWrittenCallVerb(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallVerb:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsWrittenCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsWrittenCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindTaskSendBatch(obj, dec)
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_RerunWorkflowRunInCallerAnsWrittenCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsWrittenCallKind')
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_RerunWorkflowRunInCallerAnsWrittenCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsWrittenCallVerb')
 
 
 def _dec_RerunWorkflowRunInCallerAnsWrittenCallRunsItemInClass(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsWrittenCallRunsItemInClass:
@@ -20578,10 +22035,10 @@ def _dec_RerunWorkflowRunInCallerAnsWrittenCall(raw: object, dec: WireDecoder) -
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsWrittenCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_RerunWorkflowRunInCallerAnsWrittenCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsWrittenCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_RerunWorkflowRunInCallerAnsWrittenCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsWrittenCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_RerunWorkflowRunInCallerAnsWrittenCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsWrittenCall.command_id')
     raw_v = obj['command_id']
@@ -20594,7 +22051,7 @@ def _dec_RerunWorkflowRunInCallerAnsWrittenCall(raw: object, dec: WireDecoder) -
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -20663,66 +22120,108 @@ def _dec_RerunWorkflowRunInCallerAnsHeldCallStorage(raw: object, dec: WireDecode
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsHeldCallStorage')
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart')
-    return RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindSignal(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindSignal:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindSignal')
-    return RerunWorkflowRunInCallerAnsHeldCallKindSignal()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindTaskSend(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindTaskSend')
-    return RerunWorkflowRunInCallerAnsHeldCallKindTaskSend()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun')
-    return RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart')
-    return RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch')
-    return RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch')
-    return RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun')
-    return RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun()
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsHeldCallKind(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallKind:
-    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsHeldCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindWorkflowStartBatch(obj, dec)
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbSignal(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbSignal:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbSignal')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbSignal()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart')
+    return RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart()
+
+
+def _dec_RerunWorkflowRunInCallerAnsHeldCallVerb(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallVerb:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsHeldCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsHeldCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindTaskSendBatch(obj, dec)
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_RerunWorkflowRunInCallerAnsHeldCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsHeldCallKind')
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_RerunWorkflowRunInCallerAnsHeldCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsHeldCallVerb')
 
 
 def _dec_RerunWorkflowRunInCallerAnsHeldCallRunsItemInClass(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsHeldCallRunsItemInClass:
@@ -20776,10 +22275,10 @@ def _dec_RerunWorkflowRunInCallerAnsHeldCall(raw: object, dec: WireDecoder) -> R
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeldCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_RerunWorkflowRunInCallerAnsHeldCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeldCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_RerunWorkflowRunInCallerAnsHeldCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeldCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_RerunWorkflowRunInCallerAnsHeldCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeldCall.command_id')
     raw_v = obj['command_id']
@@ -20792,7 +22291,7 @@ def _dec_RerunWorkflowRunInCallerAnsHeldCall(raw: object, dec: WireDecoder) -> R
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -20804,12 +22303,17 @@ def _dec_RerunWorkflowRunInCallerAnsHeld(raw: object, dec: WireDecoder) -> Rerun
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeld.call')
     raw_v = obj['call']
     f_call = _dec_RerunWorkflowRunInCallerAnsHeldCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeld.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'RerunWorkflowRunInCallerAnsHeld.runs') for item_0 in dec.expect_list(raw_v, 'RerunWorkflowRunInCallerAnsHeld.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsHeld.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'RerunWorkflowRunInCallerAnsHeld.caller_transaction_xid')
     return RerunWorkflowRunInCallerAnsHeld(
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -20841,66 +22345,108 @@ def _dec_RerunWorkflowRunInCallerAnsDeferredCallStorage(raw: object, dec: WireDe
     raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsDeferredCallStorage')
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindSignal(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindSignal:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindSignal')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindSignal()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun')
-    return RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun()
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed()
 
 
-def _dec_RerunWorkflowRunInCallerAnsDeferredCallKind(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallKind:
-    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsDeferredCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowStartBatch(obj, dec)
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbSignal(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbSignal:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbSignal')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbSignal()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart')
+    return RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart()
+
+
+def _dec_RerunWorkflowRunInCallerAnsDeferredCallVerb(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallVerb:
+    obj = dec.expect_dict(raw, 'RerunWorkflowRunInCallerAnsDeferredCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'RerunWorkflowRunInCallerAnsDeferredCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindTaskSendBatch(obj, dec)
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_RerunWorkflowRunInCallerAnsDeferredCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsDeferredCallKind')
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_RerunWorkflowRunInCallerAnsDeferredCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for RerunWorkflowRunInCallerAnsDeferredCallVerb')
 
 
 def _dec_RerunWorkflowRunInCallerAnsDeferredCallRunsItemInClass(raw: object, dec: WireDecoder) -> RerunWorkflowRunInCallerAnsDeferredCallRunsItemInClass:
@@ -20954,10 +22500,10 @@ def _dec_RerunWorkflowRunInCallerAnsDeferredCall(raw: object, dec: WireDecoder) 
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferredCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_RerunWorkflowRunInCallerAnsDeferredCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferredCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_RerunWorkflowRunInCallerAnsDeferredCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferredCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_RerunWorkflowRunInCallerAnsDeferredCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferredCall.command_id')
     raw_v = obj['command_id']
@@ -20970,7 +22516,7 @@ def _dec_RerunWorkflowRunInCallerAnsDeferredCall(raw: object, dec: WireDecoder) 
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -20982,8 +22528,13 @@ def _dec_RerunWorkflowRunInCallerAnsDeferred(raw: object, dec: WireDecoder) -> R
         raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferred.call')
     raw_v = obj['call']
     f_call = _dec_RerunWorkflowRunInCallerAnsDeferredCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member RerunWorkflowRunInCallerAnsDeferred.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'RerunWorkflowRunInCallerAnsDeferred.runs') for item_0 in dec.expect_list(raw_v, 'RerunWorkflowRunInCallerAnsDeferred.runs'))
     return RerunWorkflowRunInCallerAnsDeferred(
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -21079,66 +22630,108 @@ def _dec_SignalWorkflowInCallerAnsHeldCallStorage(raw: object, dec: WireDecoder)
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsHeldCallStorage')
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindWorkflowStart')
-    return SignalWorkflowInCallerAnsHeldCallKindWorkflowStart()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSend(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbTaskSend')
+    return SignalWorkflowInCallerAnsHeldCallVerbTaskSend()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindSignal(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindSignal:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindSignal')
-    return SignalWorkflowInCallerAnsHeldCallKindSignal()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed')
+    return SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindTaskSend(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindTaskSend')
-    return SignalWorkflowInCallerAnsHeldCallKindTaskSend()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch')
+    return SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindTaskRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindTaskRerun')
-    return SignalWorkflowInCallerAnsHeldCallKindTaskRerun()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed')
+    return SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindSignalOrStart')
-    return SignalWorkflowInCallerAnsHeldCallKindSignalOrStart()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbTaskRerun')
+    return SignalWorkflowInCallerAnsHeldCallVerbTaskRerun()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch')
-    return SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed')
+    return SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch')
-    return SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart')
+    return SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun')
-    return SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun()
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed')
+    return SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsHeldCallKind(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallKind:
-    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsHeldCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindWorkflowStartBatch(obj, dec)
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch')
+    return SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed')
+    return SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun')
+    return SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed')
+    return SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbSignal(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbSignal')
+    return SignalWorkflowInCallerAnsHeldCallVerbSignal()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart')
+    return SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart()
+
+
+def _dec_SignalWorkflowInCallerAnsHeldCallVerb(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallVerb:
+    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsHeldCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsHeldCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindTaskSendBatch(obj, dec)
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SignalWorkflowInCallerAnsHeldCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsHeldCallKind')
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SignalWorkflowInCallerAnsHeldCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsHeldCallVerb')
 
 
 def _dec_SignalWorkflowInCallerAnsHeldCallRunsItemInClass(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsHeldCallRunsItemInClass:
@@ -21192,10 +22785,10 @@ def _dec_SignalWorkflowInCallerAnsHeldCall(raw: object, dec: WireDecoder) -> Sig
         raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsHeldCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SignalWorkflowInCallerAnsHeldCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsHeldCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SignalWorkflowInCallerAnsHeldCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsHeldCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SignalWorkflowInCallerAnsHeldCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsHeldCall.command_id')
     raw_v = obj['command_id']
@@ -21208,7 +22801,7 @@ def _dec_SignalWorkflowInCallerAnsHeldCall(raw: object, dec: WireDecoder) -> Sig
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -21257,66 +22850,108 @@ def _dec_SignalWorkflowInCallerAnsOutboxedCallStorage(raw: object, dec: WireDeco
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsOutboxedCallStorage')
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart')
-    return SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindSignal(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindSignal:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindSignal')
-    return SignalWorkflowInCallerAnsOutboxedCallKindSignal()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindTaskSend(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindTaskSend')
-    return SignalWorkflowInCallerAnsOutboxedCallKindTaskSend()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun')
-    return SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart')
-    return SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch')
-    return SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch')
-    return SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun')
-    return SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun()
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed()
 
 
-def _dec_SignalWorkflowInCallerAnsOutboxedCallKind(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallKind:
-    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsOutboxedCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindWorkflowStartBatch(obj, dec)
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbSignal(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbSignal')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbSignal()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart')
+    return SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart()
+
+
+def _dec_SignalWorkflowInCallerAnsOutboxedCallVerb(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallVerb:
+    obj = dec.expect_dict(raw, 'SignalWorkflowInCallerAnsOutboxedCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalWorkflowInCallerAnsOutboxedCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindTaskSendBatch(obj, dec)
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SignalWorkflowInCallerAnsOutboxedCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsOutboxedCallKind')
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SignalWorkflowInCallerAnsOutboxedCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalWorkflowInCallerAnsOutboxedCallVerb')
 
 
 def _dec_SignalWorkflowInCallerAnsOutboxedCallRunsItemInClass(raw: object, dec: WireDecoder) -> SignalWorkflowInCallerAnsOutboxedCallRunsItemInClass:
@@ -21370,10 +23005,10 @@ def _dec_SignalWorkflowInCallerAnsOutboxedCall(raw: object, dec: WireDecoder) ->
         raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsOutboxedCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SignalWorkflowInCallerAnsOutboxedCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsOutboxedCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SignalWorkflowInCallerAnsOutboxedCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsOutboxedCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SignalWorkflowInCallerAnsOutboxedCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SignalWorkflowInCallerAnsOutboxedCall.command_id')
     raw_v = obj['command_id']
@@ -21386,7 +23021,7 @@ def _dec_SignalWorkflowInCallerAnsOutboxedCall(raw: object, dec: WireDecoder) ->
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -21530,6 +23165,11 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val: SignalOrS
     return obj
 
 
+def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline(val: SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
     match val:
         case SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion():
@@ -21543,6 +23183,10 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartWork
         case SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue():
             obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
             obj['kind'] = 'after_due'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineNoDeadline(val, enc)
+            obj['kind'] = 'no_deadline'
             return obj
         case _:
             raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
@@ -21692,66 +23336,108 @@ def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage(raw: object, de
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage')
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun')
-    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun()
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind:
-    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowStartBatch(obj, dec)
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart')
+    return SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindTaskSendBatch(obj, dec)
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind')
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb')
 
 
 def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsSameDatabaseCallRunsItemInClass:
@@ -21805,10 +23491,10 @@ def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCall(raw: object, dec: Wire
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabaseCall.command_id')
     raw_v = obj['command_id']
@@ -21821,7 +23507,7 @@ def _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCall(raw: object, dec: Wire
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -21833,12 +23519,17 @@ def _dec_SignalOrStartWorkflowInCallerAnsSameDatabase(raw: object, dec: WireDeco
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabase.call')
     raw_v = obj['call']
     f_call = _dec_SignalOrStartWorkflowInCallerAnsSameDatabaseCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabase.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'SignalOrStartWorkflowInCallerAnsSameDatabase.runs') for item_0 in dec.expect_list(raw_v, 'SignalOrStartWorkflowInCallerAnsSameDatabase.runs'))
     if 'caller_transaction_xid' not in obj:
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsSameDatabase.caller_transaction_xid')
     raw_v = obj['caller_transaction_xid']
     f_caller_transaction_xid = dec.expect_decimal_int(raw_v, 'SignalOrStartWorkflowInCallerAnsSameDatabase.caller_transaction_xid')
     return SignalOrStartWorkflowInCallerAnsSameDatabase(
         call=f_call,
+        runs=f_runs,
         caller_transaction_xid=f_caller_transaction_xid,
     )
 
@@ -21870,66 +23561,108 @@ def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage(raw: object, dec: 
     raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage')
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun:
-    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun')
-    return SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun()
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed()
 
 
-def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKind(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallKind:
-    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKind')
-    tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsAppOutboxCallKind.kind')
-    if tag_val == 'workflow_start':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStart(obj, dec)
-    elif tag_val == 'signal':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignal(obj, dec)
-    elif tag_val == 'task_send':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSend(obj, dec)
-    elif tag_val == 'task_rerun':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskRerun(obj, dec)
-    elif tag_val == 'signal_or_start':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindSignalOrStart(obj, dec)
-    elif tag_val == 'workflow_start_batch':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowStartBatch(obj, dec)
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart:
+    _ = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart')
+    return SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart()
+
+
+def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb:
+    obj = dec.expect_dict(raw, 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb')
+    tag_val = dec.expect_str(obj.get('kind'), 'SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb.kind')
+    if tag_val == 'task_send':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSend(obj, dec)
+    elif tag_val == 'task_send_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendKeyed(obj, dec)
     elif tag_val == 'task_send_batch':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindTaskSendBatch(obj, dec)
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatch(obj, dec)
+    elif tag_val == 'task_send_batch_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskSendBatchKeyed(obj, dec)
+    elif tag_val == 'task_rerun':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerun(obj, dec)
+    elif tag_val == 'task_rerun_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbTaskRerunKeyed(obj, dec)
+    elif tag_val == 'workflow_start':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStart(obj, dec)
+    elif tag_val == 'workflow_start_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartKeyed(obj, dec)
+    elif tag_val == 'workflow_start_batch':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatch(obj, dec)
+    elif tag_val == 'workflow_start_batch_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowStartBatchKeyed(obj, dec)
     elif tag_val == 'workflow_rerun':
-        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKindWorkflowRerun(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsAppOutboxCallKind')
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerun(obj, dec)
+    elif tag_val == 'workflow_rerun_keyed':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbWorkflowRerunKeyed(obj, dec)
+    elif tag_val == 'signal':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignal(obj, dec)
+    elif tag_val == 'signal_or_start':
+        return _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerbSignalOrStart(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb')
 
 
 def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItemInClass(raw: object, dec: WireDecoder) -> SignalOrStartWorkflowInCallerAnsAppOutboxCallRunsItemInClass:
@@ -21983,10 +23716,10 @@ def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCall(raw: object, dec: WireDec
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.storage')
     raw_v = obj['storage']
     f_storage = _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallStorage(raw_v, dec)
-    if 'kind' not in obj:
-        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.kind')
-    raw_v = obj['kind']
-    f_kind = _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallKind(raw_v, dec)
+    if 'verb' not in obj:
+        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.verb')
+    raw_v = obj['verb']
+    f_verb = _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCallVerb(raw_v, dec)
     if 'command_id' not in obj:
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutboxCall.command_id')
     raw_v = obj['command_id']
@@ -21999,7 +23732,7 @@ def _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCall(raw: object, dec: WireDec
         text=f_text,
         app_database=f_app_database,
         storage=f_storage,
-        kind=f_kind,
+        verb=f_verb,
         command_id=f_command_id,
         runs=f_runs,
     )
@@ -22011,8 +23744,13 @@ def _dec_SignalOrStartWorkflowInCallerAnsAppOutbox(raw: object, dec: WireDecoder
         raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutbox.call')
     raw_v = obj['call']
     f_call = _dec_SignalOrStartWorkflowInCallerAnsAppOutboxCall(raw_v, dec)
+    if 'runs' not in obj:
+        raise WireDecodeError(f'missing member SignalOrStartWorkflowInCallerAnsAppOutbox.runs')
+    raw_v = obj['runs']
+    f_runs = tuple(dec.expect_uuid(item_0, 'SignalOrStartWorkflowInCallerAnsAppOutbox.runs') for item_0 in dec.expect_list(raw_v, 'SignalOrStartWorkflowInCallerAnsAppOutbox.runs'))
     return SignalOrStartWorkflowInCallerAnsAppOutbox(
         call=f_call,
+        runs=f_runs,
     )
 
 
@@ -31161,6 +32899,12 @@ def _dec_ListLimitRunsAnsRunsItemSummary(raw: object, dec: WireDecoder) -> ListL
         raise WireDecodeError(f'missing member ListLimitRunsAnsRunsItemSummary.run')
     raw_v = obj['run']
     f_run = _dec_ListLimitRunsAnsRunsItemSummaryRun(raw_v, dec)
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member ListLimitRunsAnsRunsItemSummary.form')
+    raw_v = obj['form']
+    f_form = cast('Literal[\'TASK\', \'DURABLE_FUNCTION\', \'GRAPH\']', dec.expect_choice(raw_v, ('TASK', 'DURABLE_FUNCTION', 'GRAPH',), 'ListLimitRunsAnsRunsItemSummary.form'))
+    raw_v = obj.get('pause_reason')
+    f_pause_reason = None if raw_v is None else cast('Literal[\'OPERATOR\', \'RUN\', \'PARENT\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN', 'PARENT',), 'ListLimitRunsAnsRunsItemSummary.pause_reason'))
     if 'retention_class_id' not in obj:
         raise WireDecodeError(f'missing member ListLimitRunsAnsRunsItemSummary.retention_class_id')
     raw_v = obj['retention_class_id']
@@ -31185,6 +32929,8 @@ def _dec_ListLimitRunsAnsRunsItemSummary(raw: object, dec: WireDecoder) -> ListL
     f_quarantine = None if raw_v is None else _dec_ListLimitRunsAnsRunsItemSummaryQuarantine(raw_v, dec)
     return ListLimitRunsAnsRunsItemSummary(
         run=f_run,
+        form=f_form,
+        pause_reason=f_pause_reason,
         retention_class_id=f_retention_class_id,
         name=f_name,
         workflow_version=f_workflow_version,
@@ -31839,6 +33585,12 @@ def _dec_ListRunsAnsItemsItem(raw: object, dec: WireDecoder) -> ListRunsAnsItems
         raise WireDecodeError(f'missing member ListRunsAnsItemsItem.run')
     raw_v = obj['run']
     f_run = _dec_ListRunsAnsItemsItemRun(raw_v, dec)
+    if 'form' not in obj:
+        raise WireDecodeError(f'missing member ListRunsAnsItemsItem.form')
+    raw_v = obj['form']
+    f_form = cast('Literal[\'TASK\', \'DURABLE_FUNCTION\', \'GRAPH\']', dec.expect_choice(raw_v, ('TASK', 'DURABLE_FUNCTION', 'GRAPH',), 'ListRunsAnsItemsItem.form'))
+    raw_v = obj.get('pause_reason')
+    f_pause_reason = None if raw_v is None else cast('Literal[\'OPERATOR\', \'RUN\', \'PARENT\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN', 'PARENT',), 'ListRunsAnsItemsItem.pause_reason'))
     if 'retention_class_id' not in obj:
         raise WireDecodeError(f'missing member ListRunsAnsItemsItem.retention_class_id')
     raw_v = obj['retention_class_id']
@@ -31863,6 +33615,8 @@ def _dec_ListRunsAnsItemsItem(raw: object, dec: WireDecoder) -> ListRunsAnsItems
     f_quarantine = None if raw_v is None else _dec_ListRunsAnsItemsItemQuarantine(raw_v, dec)
     return ListRunsAnsItemsItem(
         run=f_run,
+        form=f_form,
+        pause_reason=f_pause_reason,
         retention_class_id=f_retention_class_id,
         name=f_name,
         workflow_version=f_workflow_version,

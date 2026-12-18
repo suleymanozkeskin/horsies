@@ -1536,7 +1536,8 @@ fn a_preload_frame_carries_no_body() {
 
 #[test]
 fn metadata_over_its_bound_is_not_sent() {
-    let long_argv = vec!["a".repeat(1024); 1100];
+    let argument_count = MAX_META_BYTES as usize / 1024 + 100;
+    let long_argv = vec!["a".repeat(1024); argument_count];
     let frame = ParentFrame::Init(InitFrame {
         program: ChildProgram::Python(PythonProgram {
             app_locator: "app:app".to_owned(),

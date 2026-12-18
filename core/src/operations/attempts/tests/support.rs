@@ -103,7 +103,7 @@ impl TestFaultHooks for LostReplies {
             Some(index) => {
                 armed.remove(index);
                 self.fired.store(true, Ordering::SeqCst);
-                LostReplyArm::Armed
+                LostReplyArm::ArmedForNextTry
             }
             None => LostReplyArm::NotArmed,
         }

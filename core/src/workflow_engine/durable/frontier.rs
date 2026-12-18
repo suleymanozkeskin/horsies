@@ -87,9 +87,10 @@ use crate::workflow_engine::durable::origin::{
 use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
-    decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
-    DurableReplayOp, PatchAtCursor, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor,
-    ReplayDecision, ReplayMismatch, PATCH_MARKER_PAYLOAD, USER_RECORD_NAME,
+    decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
+    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, PatchAtCursor,
+    RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
+    PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
@@ -1077,6 +1078,27 @@ impl LeafNames {
 
 /// Live deterministic execution context passed to a durable function body
 /// during one begun wake-up turn.
+/// A refusal of `new_segment` whose record is not written yet: the step that
+/// the refused call took and the open steps that it met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StagedSegmentRefusal {
+    pub(super) step_seq: i32,
+    pub(super) open_steps: i32,
+}
+
+/// The error of a `new_segment` call that met `open_steps` open steps. Pure.
+fn segment_refusal_of(open_steps: i32) -> DurableBodyError {
+    DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps { open_steps })
+}
+
+/// The quarantine of a record of a refused `new_segment` that cannot be read.
+fn unreadable_segment_refusal(step_seq: i32) -> DurableBodyError {
+    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+        UnreadableRecord::RecordedValue,
+        &format!("recorded refusal of new_segment at step {step_seq} is unreadable"),
+    ))
+}
+
 pub struct DurableContext {
     pub(super) pool: Arc<CorePool>,
     pub(super) log: StatementLog,
@@ -1108,6 +1130,11 @@ pub struct DurableContext {
     pub(super) dry_replay: bool,
     /// The step of a `record_begin` that awaits its `record_finish`.
     pub(super) pending_record: Option<i32>,
+    /// The refusals of `new_segment` whose records are not written yet, in the
+    /// order of their steps. A refusal takes its step when the call refuses;
+    /// the next call writes the records, or the end of the body does. The
+    /// step cap of the segment bounds the list.
+    pub(super) staged_segment_refusals: Vec<StagedSegmentRefusal>,
     /// Who made the run.
     origin: WorkflowRunOrigin,
     /// Who made the root run of the run's tree (the run's own origin for a
@@ -4107,28 +4134,114 @@ impl DurableContext {
     /// - Returns `Ok(DurableBodyResult::NewSegment { carry_bytes, target_version })`
     ///   for the wake-up driver to commit atomically after body exit.
     pub fn new_segment(
-        &self,
+        &mut self,
         carry_bytes: Vec<u8>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         if let Err(mismatch) = self.cursor.guard_not_suspended() {
             return Err(DurableBodyError::Quarantine(mismatch.detail));
         }
+        if self.cursor.is_segment_refusal_at_cursor() {
+            return Err(segment_refusal_of(self.replay_segment_refusal()?));
+        }
         let open_in_cursor = self.cursor.steps().filter(|s| !s.state.is_ended()).count();
         let total_open = self
             .open_steps
             .max(i32::try_from(open_in_cursor).unwrap_or(i32::MAX));
         if total_open > 0 {
-            return Err(DurableBodyError::NewSegment(
-                NewSegmentError::NewSegmentWithOpenSteps {
-                    open_steps: total_open,
-                },
-            ));
+            self.stage_segment_refusal(total_open)?;
+            return Err(segment_refusal_of(total_open));
         }
         Ok(DurableBodyResult::NewSegment {
             carry_bytes,
             target_version,
         })
+    }
+
+    /// Takes the step of a refusal of `new_segment` that met `open_steps`
+    /// open steps, and keeps it for the record. A wake-up that replays a
+    /// pending version move, and a replay test, take no step: the refusal
+    /// is not recorded there.
+    ///
+    /// Errors: a journal that holds another step at the cursor, or a full
+    /// segment, quarantines the run.
+    fn stage_segment_refusal(&mut self, open_steps: i32) -> Result<(), DurableBodyError> {
+        let recorded = !self.dry_replay
+            && matches!(
+                self.version_move,
+                MoveReplay::OwnVersion | MoveReplay::Moved
+            );
+        if !recorded {
+            return Ok(());
+        }
+        match self.cursor.advance(&DurableReplayOp::SegmentRefusal) {
+            Ok(ReplayDecision::NewStep { step_seq }) => {
+                self.staged_segment_refusals.push(StagedSegmentRefusal {
+                    step_seq,
+                    open_steps,
+                });
+                Ok(())
+            }
+            Ok(ReplayDecision::Replayed(row)) => Err(unreadable_segment_refusal(row.step_seq)),
+            Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
+        }
+    }
+
+    /// Takes the recorded refusal that the cursor holds, and answers its open
+    /// steps. The record decides: the steps that were open when the body
+    /// first called `new_segment` are not open in the replay any more.
+    ///
+    /// Errors: a record that cannot be read quarantines the run.
+    fn replay_segment_refusal(&mut self) -> Result<i32, DurableBodyError> {
+        let row = match self.cursor.advance(&DurableReplayOp::SegmentRefusal) {
+            Ok(ReplayDecision::Replayed(row)) => row,
+            Ok(ReplayDecision::NewStep { step_seq }) => {
+                return Err(unreadable_segment_refusal(step_seq))
+            }
+            Err(mismatch) => return Err(DurableBodyError::Quarantine(mismatch.detail)),
+        };
+        let decoded = self
+            .cursor
+            .decode_outcome(
+                row.step_seq,
+                self.codec.as_ref(),
+                self.root_workflow_run_id,
+                CodecRole::RecordedValue,
+            )
+            .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
+        let open_steps = match decoded {
+            Some(DurableStepOutcome::Succeeded(bytes)) => decode_segment_refusal(&bytes),
+            _ => None,
+        };
+        let Some(open_steps) = open_steps else {
+            return Err(unreadable_segment_refusal(row.step_seq));
+        };
+        Ok(open_steps)
+    }
+
+    /// Writes the records of the refusals that `new_segment` gave and no
+    /// record holds yet, each at the step that its call took. It runs before
+    /// the next call writes its own step, and when the body ends.
+    ///
+    /// Errors: as [`Self::record`]. A refusal that was not written stays
+    /// staged.
+    pub(super) async fn write_staged_segment_refusals(&mut self) -> Result<(), DurableBodyError> {
+        while let Some(refusal) = self.staged_segment_refusals.first().copied() {
+            let meta = DurableStepMetadata::for_record(
+                SEGMENT_REFUSAL_NAME,
+                DurableRecordSubtype::SegmentRefusal,
+            );
+            let _ = self
+                .persist_recorded_value(
+                    refusal.step_seq,
+                    meta,
+                    &encode_segment_refusal(refusal.open_steps),
+                    RECORDED_VALUE_MAXIMUM,
+                )
+                .await?;
+            let _written = self.staged_segment_refusals.remove(0);
+        }
+        Ok(())
     }
 
     // --- internal context helpers ---
@@ -4160,6 +4273,7 @@ impl DurableContext {
         &mut self,
         op: &DurableReplayOp,
     ) -> Result<ReplayDecision, DurableBodyError> {
+        self.write_staged_segment_refusals().await?;
         if self.pending_record.is_some() {
             return Err(crate::host::CallWhileAnotherRuns.body_error());
         }
@@ -5044,6 +5158,7 @@ where
         version_move: MoveReplay::of_begun(begun),
         dry_replay: false,
         pending_record: None,
+        staged_segment_refusals: Vec::new(),
         origin,
         root_origin,
     };
@@ -5056,6 +5171,12 @@ where
     };
     let body_res = settle_raw_body_end(&handle, raw_end).await;
     let mut ctx = handle.context().lock().await;
+    // A refusal of `new_segment` that no call wrote yet is written now.
+    let body_res = match (ctx.write_staged_segment_refusals().await, body_res) {
+        (Ok(()), ended) => ended,
+        (Err(error), Ok(_) | Err(DurableBodyError::Suspend(_))) => Err(error),
+        (Err(_), failed @ Err(_)) => failed,
+    };
     // A wake-up that replays a pending version settles the move first.
     let body_res = settle_move_replay(&mut ctx, body_res).await;
     let body_res = refuse_undeclarable_end_code(body_res);

@@ -127,7 +127,7 @@ impl SignalOrStartAnswer {
 }
 
 /// A signal-or-start that the key's run refuses; nothing is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SignalOrStartRefusal {
     /// The key's run is ending; after it ends, a call with a window of 0 starts a new run.
     KeyRunEnding { workflow_run_id: Uuid },

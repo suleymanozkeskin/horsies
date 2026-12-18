@@ -5,6 +5,7 @@ use std::io::{self, IoSlice, Write};
 use serde::Serialize;
 
 use crate::core::codec::to_json_bytes;
+use crate::operations::wire::WIRE_META_MAXIMUM;
 
 use super::values::ResultEnvelopeText;
 
@@ -13,8 +14,23 @@ use super::values::ResultEnvelopeText;
 pub const HEADER_BYTES: usize = 12;
 /// Metadata is a JSON object, so `{}` is the smallest valid value.
 pub const MIN_META_BYTES: u32 = 2;
-/// The largest metadata of one frame: 1 MiB.
-pub const MAX_META_BYTES: u32 = 1 << 20;
+/// The largest metadata of one frame: the widest legal call of the operation
+/// list ([`WIRE_META_MAXIMUM`]), so a call that the operation schema admits
+/// travels in one frame. It follows the batch bound: a batch of
+/// `BATCH_ITEM_MAXIMUM` items at their widest is about 7.2 MiB. The metadata is
+/// read into a buffer only after its header passed this bound.
+pub const MAX_META_BYTES: u32 = {
+    assert!(
+        WIRE_META_MAXIMUM <= u32::MAX as usize,
+        "the widest call fits the 32-bit metadata length of the header"
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the assert above bounds the value by u32::MAX"
+    )]
+    let bound = WIRE_META_MAXIMUM as u32;
+    bound
+};
 /// PostgreSQL cannot store a field of 1 GiB or more, so a larger input or
 /// result could never be saved. This bound changes no outcome: it only fails
 /// earlier.

@@ -18,6 +18,11 @@ fn read_refusal<T: ReadWire + std::fmt::Debug>(value: &Value) -> ValueRefused {
     }
 }
 
+/// The reader of `T` accepts `value`.
+fn read_ok<T: ReadWire + std::fmt::Debug>(value: &Value) -> bool {
+    T::read(&Reader::root(value, ValueArea::new(&[]))).is_ok()
+}
+
 #[test]
 fn a_hand_built_integer_outside_its_bound_is_refused_at_its_constructor_as_the_reader_refuses_it() {
     let refused = Int::<1, 100>::new(500).expect_err("500 is outside 1..=100");
@@ -109,11 +114,18 @@ fn a_hand_built_user_value_that_is_not_json_is_refused_with_input_refused() {
 
 #[test]
 fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
-    let wait = MaxWait::new(Duration::ZERO).expect_err("a wait of zero");
-    assert_eq!(wait.invalid_call(), InvalidCallCode::DurationOutOfRange);
-    let read = read_refusal::<MaxWait>(&json!(0));
-    assert_eq!(read.code, wait.invalid_call());
-    assert_eq!(read.detail, format!("args: {wait}"));
+    let wait = MaxWait::new(Duration::from_nanos(1_500)).expect_err("a part below a microsecond");
+    assert_eq!(
+        wait.invalid_call(),
+        InvalidCallCode::DurationNotWholeMicroseconds
+    );
+    assert!(
+        MaxWait::new(Duration::ZERO).is_ok(),
+        "a wait of zero is a wait"
+    );
+    assert!(read_ok::<MaxWait>(&json!(0)), "0 microseconds reads once");
+    let read = read_refusal::<MaxWait>(&json!(-1));
+    assert_eq!(read.code, InvalidCallCode::DurationOutOfRange);
     let page = PageSize::new(0).expect_err("a page of 0 items");
     assert_eq!(page.invalid_call(), InvalidCallCode::CountOutOfRange);
     let after = OutputStartWire::after(1, -1).expect_err("a negative position");

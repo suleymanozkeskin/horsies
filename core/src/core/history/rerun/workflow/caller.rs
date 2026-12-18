@@ -39,8 +39,8 @@ use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
-    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, HeldWrite, HeldWriteError,
-    WorkflowRerunCommand,
+    CallerCommandKind, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldWrite,
+    HeldWriteError, Keying, WorkflowRerunCommand,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::CallerTransaction;
@@ -173,10 +173,18 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
     }
 }
 
+/// The verb of the rerun `command`: keyed when its request names a key. Pure.
+fn verb_of(command: &WorkflowRerunCommand) -> DeferredVerb {
+    DeferredVerb::of(
+        CallerCommandKind::WorkflowRerun,
+        Keying::of_once(&command.start.once),
+    )
+}
+
 fn held_write_of<'a>(command: &WorkflowRerunCommand, payload: &'a [u8]) -> HeldWrite<'a> {
     HeldWrite {
         command_id: command.start.workflow_run_id,
-        kind: CallerCommandKind::WorkflowRerun,
+        verb: verb_of(command),
         payload,
     }
 }
@@ -195,7 +203,7 @@ async fn hold_rerun<T: CallerTransaction>(
         call: DeferredCallRecord {
             app_database,
             storage: DeferredCallStorage::SameDbHeld,
-            kind: CallerCommandKind::WorkflowRerun,
+            verb: verb_of(command),
             command_id: held.command_id,
             run_entries: command.run_entries(),
         },
@@ -230,7 +238,7 @@ async fn write_inline_rerun<T: CallerTransaction>(
         call: DeferredCallRecord {
             app_database,
             storage: DeferredCallStorage::SameDbInline,
-            kind: CallerCommandKind::WorkflowRerun,
+            verb: verb_of(command),
             command_id: new_run,
             run_entries: command.run_entries(),
         },

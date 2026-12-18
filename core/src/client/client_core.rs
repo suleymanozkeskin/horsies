@@ -27,11 +27,11 @@ use crate::client::connect_stage::{
 };
 use crate::client::connected::OwnPoolsClosed;
 use crate::client::creating::{run_creation_of, RunCreation};
-use crate::client::give_up::{RepairCounts, RepairCountsSnapshot};
+use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::rerun::CallerTransaction;
-use crate::operations::caller::rollback_only::make_rollback_only;
+use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
 use crate::operations::{dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation};
@@ -169,48 +169,80 @@ impl ClientCore {
     /// of `give_up_after` ([`dispatch_within_bound`]). A refusal is a value. A
     /// defect panics with a [`HorsiesDefect`] payload.
     pub async fn run<O: CoreOperation>(&self, op: O, form: CallForm) -> Result<O::Answer, Refusal> {
-        self.run_waiting(op, form, ConnectWait::ForConnectBound)
+        self.run_waiting(
+            op,
+            form,
+            ConnectWait::ForConnectBound,
+            CallGiveUp::AppDefault,
+        )
+        .await
+    }
+
+    /// [`ClientCore::run`] for a call that names its own `give_up_after`.
+    pub async fn run_within<O: CoreOperation>(
+        &self,
+        op: O,
+        form: CallForm,
+        give_up: CallGiveUp,
+    ) -> Result<O::Answer, Refusal> {
+        self.run_waiting(op, form, ConnectWait::ForConnectBound, give_up)
             .await
     }
 
-    /// The bound of a call that waits for its connect as `wait` says: a call
-    /// with a bound of its own, shorter than `give_up_after`, keeps its own.
-    fn bound_of_call(&self, wait: ConnectWait) -> crate::client::GiveUpAfter {
-        let configured = self.shared.checked.config().give_up_after();
+    /// The bound of a call: the bound that the call names, or the
+    /// `give_up_after` of the app; a call that waits for its connect as
+    /// `wait` says keeps its own length when that is shorter.
+    fn bound_of_call(&self, wait: ConnectWait, give_up: CallGiveUp) -> crate::client::GiveUpAfter {
+        let base = give_up.bound_given(self.shared.checked.config().give_up_after());
         match wait {
-            ConnectWait::ForConnectBound => configured,
-            ConnectWait::UpTo(length) => configured.shortened_to(length),
+            ConnectWait::ForConnectBound => base,
+            ConnectWait::UpTo(length) => base.shortened_to(length),
         }
     }
 
     /// [`ClientCore::run`] for a call with a bound of its own: the call waits
-    /// for a connect that runs at most as `wait` says.
+    /// for a connect that runs at most as `wait` says, and gives up as
+    /// `give_up` says.
     pub async fn run_waiting<O: CoreOperation>(
         &self,
         op: O,
         form: CallForm,
         wait: ConnectWait,
+        give_up: CallGiveUp,
     ) -> Result<O::Answer, Refusal> {
-        let subject = self.guarded_subject(O::CALL, op.target(), form)?;
+        let subject = match self.guarded_subject(O::CALL, op.target(), form) {
+            Ok(subject) => subject,
+            Err(refusal) => {
+                self.faults.end_of_call(O::CALL);
+                return Err(refusal);
+            }
+        };
         let within = CallBound {
-            bound: self.bound_of_call(wait),
+            bound: self.bound_of_call(wait, give_up),
             started: tokio::time::Instant::now(),
             counts: &self.repairs,
         };
-        let connected = connect_within_bound(
+        let result = match connect_within_bound(
             || self.connected(O::CALL, &subject, O::REFUSALS, wait),
             &subject,
             &within,
         )
-        .await?;
-        dispatch_within_bound(
-            &connected,
-            op,
-            CallMode::FIRST_FROM_APP,
-            &self.faults,
-            &within,
-        )
         .await
+        {
+            Ok(connected) => {
+                dispatch_within_bound(
+                    &connected,
+                    op,
+                    CallMode::FIRST_FROM_APP,
+                    &self.faults,
+                    &within,
+                )
+                .await
+            }
+            Err(refusal) => Err(refusal),
+        };
+        self.faults.end_of_call(O::CALL);
+        result
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of
@@ -269,7 +301,7 @@ impl ClientCore {
         match result {
             Ok(_answer) => {}
             Err(refusal) => {
-                let _state = make_rollback_only(caller, &refusal.subject).await;
+                let _confirmed = end_failed_call(caller, &refusal.subject).await;
             }
         }
     }

@@ -91,6 +91,19 @@ pub enum ConnectWait {
     UpTo(Duration),
 }
 
+impl ConnectWait {
+    /// The connect wait of a call that waits `length` for its answer: it
+    /// waits for the connect at most that long. A wait of zero reads the
+    /// current answer once, which needs the connect, so it keeps the
+    /// connect bounds of the pools. Pure.
+    pub const fn of_wait(length: Duration) -> Self {
+        match length.is_zero() {
+            true => Self::ForConnectBound,
+            false => Self::UpTo(length),
+        }
+    }
+}
+
 /// Why a call has no connected client.
 #[derive(Debug)]
 pub(crate) enum NotConnected {

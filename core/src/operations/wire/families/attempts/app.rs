@@ -35,8 +35,8 @@ use crate::operations::reads::{
 };
 use crate::operations::repeat::Repeat;
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
-use crate::operations::sends::task_send::SendTask;
-use crate::operations::sends::workflow_start::StartWorkflow;
+use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
+use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch};
 use crate::operations::wire::operation::{AttemptAppOperation, BuildContext, WireOperation};
 use crate::operations::wire::run::refusal_of_build;
 use crate::refusal::{
@@ -60,7 +60,9 @@ macro_rules! attempt_app_operations {
 
 attempt_app_operations!(
     SendTask,
+    SendTaskBatch,
     StartWorkflow,
+    StartWorkflowBatch,
     SignalWorkflow,
     SignalOrStartWorkflow,
     ReadTaskState,

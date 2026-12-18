@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use crate::broker::history_reads::KeyedTaskRunRead;
 use crate::broker::outbox::{
-    AppliedCommandOutcome, BatchAppliedItem, CallerCommandKind, DeferredCallRecord,
-    DeferredCallStorage, DeferredRunEntry, WorkflowBatchAppliedItem,
+    AppliedCommandOutcome, BatchAppliedItem, DeferredCallRecord, DeferredCallStorage,
+    DeferredRunEntry, DeferredVerb, WorkflowBatchAppliedItem,
 };
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
@@ -60,15 +60,21 @@ unit_union!(DeferredCallStorage, {
     DeferredCallStorage::SeparateAppOutbox => "separate_app_outbox",
 });
 
-unit_union!(CallerCommandKind, {
-    CallerCommandKind::WorkflowStart => "workflow_start",
-    CallerCommandKind::Signal => "signal",
-    CallerCommandKind::TaskSend => "task_send",
-    CallerCommandKind::TaskRerun => "task_rerun",
-    CallerCommandKind::SignalOrStart => "signal_or_start",
-    CallerCommandKind::WorkflowStartBatch => "workflow_start_batch",
-    CallerCommandKind::TaskSendBatch => "task_send_batch",
-    CallerCommandKind::WorkflowRerun => "workflow_rerun",
+unit_union!(DeferredVerb, {
+    DeferredVerb::TaskSend => "task_send",
+    DeferredVerb::TaskSendKeyed => "task_send_keyed",
+    DeferredVerb::TaskSendBatch => "task_send_batch",
+    DeferredVerb::TaskSendBatchKeyed => "task_send_batch_keyed",
+    DeferredVerb::TaskRerun => "task_rerun",
+    DeferredVerb::TaskRerunKeyed => "task_rerun_keyed",
+    DeferredVerb::WorkflowStart => "workflow_start",
+    DeferredVerb::WorkflowStartKeyed => "workflow_start_keyed",
+    DeferredVerb::WorkflowStartBatch => "workflow_start_batch",
+    DeferredVerb::WorkflowStartBatchKeyed => "workflow_start_batch_keyed",
+    DeferredVerb::WorkflowRerun => "workflow_rerun",
+    DeferredVerb::WorkflowRerunKeyed => "workflow_rerun_keyed",
+    DeferredVerb::Signal => "signal",
+    DeferredVerb::SignalOrStart => "signal_or_start",
 });
 
 wire_union!(DeferredRunEntry, "kind", {
@@ -96,7 +102,7 @@ wire_answer!(DeferredCallRecord {
     app_database: Text<APP_DATABASE_NAME_MAX_BYTES> =
         |call| Text(call.app_database.as_str().to_owned()),
     storage: DeferredCallStorage = |call| call.storage,
-    kind: CallerCommandKind = |call| call.kind,
+    verb: DeferredVerb = |call| call.verb,
     command_id: Uuid = |call| call.command_id,
     runs: Items<DeferredRunEntry, BATCH_ITEM_MAXIMUM> = |call| Items(call.run_entries.clone()),
 });

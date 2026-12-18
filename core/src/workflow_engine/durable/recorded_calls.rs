@@ -76,7 +76,7 @@ static RECORDED_CALL_CHECKOUT: TypedStatement =
     TypedStatement::new("durable_recorded_call_checkout", "SELECT 1", &[]);
 
 /// The recorded answer of a recorded signal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedSignal {
     /// The target took the signal (or an earlier request of the same dedup key);
     /// `sent` names it for a reply wait.
@@ -89,7 +89,7 @@ pub enum RecordedSignal {
 }
 
 /// A recorded signal refusal: a refusal that does not depend on the deployment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedSignalRefusal {
     Signal(SignalRefusal),
     Absent(WorkflowAbsenceReason),

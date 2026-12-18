@@ -19,9 +19,11 @@
 //!
 //! What it does not do: it runs no caller-transaction call, no call of an
 //! attempt and no call of a durable context (the commit of the caller and
-//! the journal decide there). A crash of the test runtime and a lost reply
-//! that it arms end the call as they did before: they stand for a loss that
-//! outlasts the bound.
+//! the journal decide there). A crash of the test runtime ends the call as
+//! it did before: it stands for a loss that outlasts the bound. A lost reply
+//! that the test runtime arms is judged inside the repair: one lost reply
+//! (`lose_next_reply`) is repaired like a real one, and a lost reply of every
+//! try (`lose_reply_until_give_up`) lasts until the bound passes.
 //!
 //! A read has no lost reply: it retries a transient fault inside the bound.
 
@@ -43,7 +45,7 @@ use tokio::time::{sleep, Instant};
 use crate::catalog::{RetryCondition, TransientCode};
 use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
-use crate::operations::dispatch::{apply_under_seam, settle, Applied};
+use crate::operations::dispatch::{apply_losing_armed_reply, settle, Applied};
 use crate::operations::{CallCopy, CallMode, CoreOperation};
 use crate::refusal::{Failure, Refusal, RefusalCode, RefusalKind, RefusalSubject};
 
@@ -277,7 +279,7 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
             origin: mode.origin,
             copy,
         };
-        let applied = apply_under_seam(on, op.clone(), run_mode, faults).await;
+        let applied = apply_losing_armed_reply(on, op.clone(), run_mode, faults).await;
         tries = tries.saturating_add(1);
         let again = match judge(applied, copy, reach) {
             Judged::Finished(applied) => return applied,

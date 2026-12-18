@@ -26,7 +26,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
-    CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, SignalRefusedAtApply,
+    CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredVerb, Keying,
+    SignalRefusedAtApply,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::Connected;
@@ -140,6 +141,152 @@ const fn names_task_runs(kind: CallerCommandKind) -> bool {
         | CallerCommandKind::SignalOrStart
         | CallerCommandKind::WorkflowStartBatch
         | CallerCommandKind::WorkflowRerun => false,
+    }
+}
+
+/// The refusals that the apply of a send, a start or a rerun of one run can
+/// store, whatever the verb: the run limit, the id range, the apply itself.
+const SINGLE_RUN_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::RunLimitFull,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const BATCH_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::BatchItemRunLimitFull,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const BATCH_KEYED_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::BatchItemRefused,
+    RefusalCode::BatchItemRunLimitFull,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const SEND_OR_START_KEYED_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::KeyConflict,
+    RefusalCode::RunLimitFull,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const RERUN_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::RerunRefusedSourceCompleted,
+    RefusalCode::RerunRefusedSourceNotEnded,
+    RefusalCode::RerunSourceIsChild,
+    RefusalCode::RunLimitFull,
+    RefusalCode::RunNotFound,
+    RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunOfAnotherDefinition,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::KeyConflict,
+    RefusalCode::RerunRefusedSourceCompleted,
+    RefusalCode::RerunRefusedSourceNotEnded,
+    RefusalCode::RerunSourceIsChild,
+    RefusalCode::RunLimitFull,
+    RefusalCode::RunNotFound,
+    RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunOfAnotherDefinition,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const SIGNAL_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::RunNotFound,
+    RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunNotFoundMayStillCommit,
+    RefusalCode::RunOfAnotherDefinition,
+    RefusalCode::RunAlreadyEnded,
+    RefusalCode::SignalRefusedWorkflowRunEnding,
+    RefusalCode::SignalBufferFull,
+    RefusalCode::SignalDedupKeyConflict,
+    RefusalCode::ValueErased,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+const SIGNAL_OR_START_REFUSALS: &[RefusalCode] = &[
+    RefusalCode::KeyConflict,
+    RefusalCode::KeyRunEnding,
+    RefusalCode::KeyRunEndedInsideWindow,
+    RefusalCode::KeyRunEndedKeyKeptForever,
+    RefusalCode::RunLimitFull,
+    RefusalCode::SignalBufferFull,
+    RefusalCode::SignalDedupKeyConflict,
+    RefusalCode::IdRangeClosed,
+    RefusalCode::ValueErased,
+    RefusalCode::ApplyRefused,
+    RefusalCode::OutcomeUnknowable,
+];
+
+/// The refusals that the held answer of `verb` can hold, beyond the codes of
+/// an unread answer (invalid call, deploy, transient). Pure.
+pub const fn held_refusals(verb: DeferredVerb) -> &'static [RefusalCode] {
+    match verb {
+        DeferredVerb::TaskSend | DeferredVerb::WorkflowStart => SINGLE_RUN_REFUSALS,
+        DeferredVerb::TaskSendKeyed | DeferredVerb::WorkflowStartKeyed => {
+            SEND_OR_START_KEYED_REFUSALS
+        }
+        DeferredVerb::TaskSendBatch | DeferredVerb::WorkflowStartBatch => BATCH_REFUSALS,
+        DeferredVerb::TaskSendBatchKeyed | DeferredVerb::WorkflowStartBatchKeyed => {
+            BATCH_KEYED_REFUSALS
+        }
+        DeferredVerb::TaskRerun | DeferredVerb::WorkflowRerun => RERUN_REFUSALS,
+        DeferredVerb::TaskRerunKeyed | DeferredVerb::WorkflowRerunKeyed => RERUN_KEYED_REFUSALS,
+        DeferredVerb::Signal => SIGNAL_REFUSALS,
+        DeferredVerb::SignalOrStart => SIGNAL_OR_START_REFUSALS,
+    }
+}
+
+/// The applied answer `applied`, when the verb of the call answers it: a
+/// call with no key never replays the run of a key.
+///
+/// Errors: the defect `HeldRefusalOutsideItsVerb` for a replay in the answer
+/// of an unkeyed verb: the stored answer is wrong.
+pub(super) fn applied_within_verb(
+    verb: DeferredVerb,
+    applied: AppliedCommandOutcome,
+) -> Result<AppliedCommandOutcome, Failure> {
+    let replays = match &applied {
+        AppliedCommandOutcome::TaskKeyReplayed { .. }
+        | AppliedCommandOutcome::WorkflowKeyReplayed { .. } => true,
+        AppliedCommandOutcome::TaskBatchApplied { replayed_count, .. }
+        | AppliedCommandOutcome::WorkflowBatchApplied { replayed_count, .. } => *replayed_count > 0,
+        AppliedCommandOutcome::TaskSent { .. }
+        | AppliedCommandOutcome::TaskRerunApplied { .. }
+        | AppliedCommandOutcome::WorkflowStarted { .. }
+        | AppliedCommandOutcome::WorkflowRerunApplied { .. }
+        | AppliedCommandOutcome::SignalSent { .. }
+        | AppliedCommandOutcome::RunStartedWithSignal { .. }
+        | AppliedCommandOutcome::SignaledOpenRun { .. } => false,
+    };
+    match (replays, verb.keying()) {
+        (true, Keying::Unkeyed) => Err(defect_of(ContractDefect::HeldRefusalOutsideItsVerb)),
+        (true, Keying::Keyed) | (false, Keying::Keyed | Keying::Unkeyed) => Ok(applied),
+    }
+}
+
+/// The class `kind` of a stored refusal, when the verb of the call answers
+/// it.
+///
+/// Errors: the defect `HeldRefusalOutsideItsVerb` for a class that the verb
+/// never answers: the stored answer is wrong.
+pub(super) fn within_verb(verb: DeferredVerb, kind: RefusalKind) -> Result<RefusalKind, Failure> {
+    match held_refusals(verb).contains(&kind.code()) {
+        true => Ok(kind),
+        false => Err(defect_of(ContractDefect::HeldRefusalOutsideItsVerb)),
     }
 }
 
@@ -349,12 +496,12 @@ pub(crate) async fn stored_refusal_kind(
     call: &DeferredCallRecord,
     refusal: CallRefusedAtApply,
 ) -> Result<RefusalKind, Failure> {
-    match classify(call.kind, refusal) {
+    match classify(call.verb.kind(), refusal) {
         Stored::Ready(class) => class,
         Stored::RunLimit {
             item_index,
             run_limit_id,
-        } => limit_full(pool, log, call.kind, item_index, run_limit_id).await,
+        } => limit_full(pool, log, call.verb.kind(), item_index, run_limit_id).await,
         Stored::OtherDefinition { target_id } => {
             another_definition(pool, log, call, target_id).await
         }
@@ -371,7 +518,7 @@ pub(crate) async fn stored_refusal_kind(
 
 /// The ids of the runs of `call`, for the refusal `OutcomeUnknowable`.
 fn run_ids_of(call: &DeferredCallRecord) -> Result<NonEmptyRunIds, Failure> {
-    let task_runs = names_task_runs(call.kind);
+    let task_runs = names_task_runs(call.verb.kind());
     let ids = call
         .run_entries
         .iter()
@@ -391,12 +538,17 @@ async fn state_of(
     outcome: CallAnswerOutcome,
 ) -> Result<CallAnswerState, Failure> {
     match outcome {
-        CallAnswerOutcome::Applied(applied) => Ok(CallAnswerState::Applied(applied)),
+        CallAnswerOutcome::Applied(applied) => Ok(CallAnswerState::Applied(applied_within_verb(
+            call.verb, applied,
+        )?)),
         CallAnswerOutcome::NotYetApplied => Ok(CallAnswerState::NotYetApplied),
         CallAnswerOutcome::NotCommittedYet => Ok(CallAnswerState::NotCommittedYet),
         CallAnswerOutcome::NotCommitted => Ok(CallAnswerState::NotCommitted),
         CallAnswerOutcome::RefusedAtApply(refusal) => {
-            let kind = stored_refusal_kind(pool, log, call, refusal).await?;
+            let kind = within_verb(
+                call.verb,
+                stored_refusal_kind(pool, log, call, refusal).await?,
+            )?;
             Err(Failure::refused(
                 kind,
                 "the apply of the deferred call refused it",

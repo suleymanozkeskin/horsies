@@ -952,7 +952,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
     let rb_run_id = match rb_out {
         CallerRerunOutcome::Written { call, .. } => {
             assert_eq!(call.storage, DeferredCallStorage::SameDbInline);
-            assert_eq!(call.kind, CallerCommandKind::TaskRerun);
+            assert_eq!(call.verb.kind(), CallerCommandKind::TaskRerun);
             call.run_entries[0].id()
         }
         other => panic!("expected Written, got {other:?}"),
@@ -1127,7 +1127,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     let held_call = match held_out {
         CallerRerunOutcome::Deferred { call, .. } => {
             assert_eq!(call.storage, DeferredCallStorage::SameDbHeld);
-            assert_eq!(call.kind, CallerCommandKind::TaskRerun);
+            assert_eq!(call.verb.kind(), CallerCommandKind::TaskRerun);
             call
         }
         other => panic!("expected Deferred, got {other:?}"),

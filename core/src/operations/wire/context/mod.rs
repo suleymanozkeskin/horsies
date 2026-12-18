@@ -54,6 +54,8 @@ pub use calls::{
 };
 pub use dispatch::{NewSegmentCall, NEW_SEGMENT_SCHEMA, SEGMENT_STEPS_LEFT_SCHEMA};
 pub use failures::{BodyErrorWire, BodyResultWire, UnansweredReply};
+#[cfg(test)]
+pub(crate) use resolve::{prepare_answer, PreparedAnswer};
 
 use crate::core::value_codec::STORED_VALUE_MAXIMUM;
 

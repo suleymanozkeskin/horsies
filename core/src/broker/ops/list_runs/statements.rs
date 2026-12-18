@@ -9,8 +9,10 @@
 //! The columns after `feed_position`: `phase`, `key_xact`, `key_seq` (the
 //! keyset of the driver; NULL where a list has none), `kind` (1 task run, 2
 //! workflow run), `run_id`, `class`, `name`, `version`, `sent_at`,
-//! `task_live_state`, `task_end_outcome`, `wf_state`, and the quarantine
-//! columns `q_reason`, `q_event_seq`, `q_at`, `q_detail`.
+//! `task_live_state`, `task_end_outcome`, `wf_state`, `form` (the stored form
+//! of a workflow; NULL for a task run), `pause_reason` (NULL for a run that is
+//! not paused), and the quarantine columns `q_reason`, `q_event_seq`, `q_at`,
+//! `q_detail`.
 
 use crate::db::{ParameterType, TypedStatement};
 
@@ -28,6 +30,7 @@ macro_rules! task_tail {
                     t.retention_class_id AS class, tn.name AS name, NULL::smallint AS version, \
                     t.sent_at AS sent_at, q.state AS task_live_state, \
                     e.outcome AS task_end_outcome, NULL::smallint AS wf_state, \
+                    NULL::smallint AS form, NULL::smallint AS pause_reason, \
                     NULL::smallint AS q_reason, NULL::bigint AS q_event_seq, \
                     NULL::timestamptz AS q_at, NULL::bytea AS q_detail \
              FROM d \
@@ -48,6 +51,7 @@ macro_rules! workflow_tail {
                     w.retention_class_id AS class, wf.name AS name, v.version AS version, \
                     w.started_at AS sent_at, NULL::smallint AS task_live_state, \
                     NULL::smallint AS task_end_outcome, w.state AS wf_state, \
+                    wf.form AS form, w.pause_reason AS pause_reason, \
                     w.quarantine_reason AS q_reason, w.quarantine_event_seq AS q_event_seq, \
                     w.quarantined_at AS q_at, w.quarantine_detail AS q_detail \
              FROM d \

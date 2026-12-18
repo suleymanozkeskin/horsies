@@ -26,8 +26,8 @@ use crate::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
 use crate::operations::wire::families::sends::test_support::{
-    call, client_under, failed_task_run, key, run_of, slot, task, task_item, task_runs_of, whole,
-    workflow_item,
+    call, call_giving_up_soon, client_under, failed_task_run, key, run_of, slot, task, task_item,
+    task_runs_of, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::{CallName, CoreOperation};
@@ -51,8 +51,8 @@ pub(super) async fn lose_reply(
     args: Value,
     values: &[u8],
 ) -> Vec<u8> {
-    hooks.arm(lost);
-    let record = refused(call(client, op, args, values).await);
+    hooks.arm_until_give_up(lost);
+    let record = refused(call_giving_up_soon(client, op, args, values).await);
     assert_eq!(record["class"], "OutcomeUnknown", "{record}");
     record["lost_call"]["text"]
         .as_str()

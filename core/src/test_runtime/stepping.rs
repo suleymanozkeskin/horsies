@@ -37,12 +37,16 @@ use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{RawTaskResult, RegisteredTask};
 use crate::core::OperationalCode;
+use crate::events::{AttemptNumber, MaxRetries};
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
+use crate::worker::executor::child_host::{
+    with_test_blocking_run_scope, with_test_run_scope, TestRunFacts,
+};
 use crate::worker::executor::slots::dispatch::RetryPlacement;
 use crate::worker::executor::slots::outcome::{compute_retry_delay, ReadEnd};
 use crate::worker::executor::slots::{ClaimedTask, Settlement};
@@ -570,14 +574,20 @@ async fn run_registered_task(
     view: &AttemptView,
 ) -> StandInResult {
     let input = view.input.clone();
+    let facts = test_run_facts_of(view);
     let raw = match task {
         RegisteredTask::Async { task, .. } => {
-            let run = with_async_attempt(handle, async move { task.execute(&input).await });
+            let run = with_test_run_scope(
+                facts,
+                with_async_attempt(handle, async move { task.execute(&input).await }),
+            );
             crate::caught_future::caught(run).await
         }
         RegisteredTask::Blocking { task, .. } => {
             let joined = tokio::task::spawn_blocking(move || {
-                with_blocking_attempt(handle, || task.execute(&input))
+                with_test_blocking_run_scope(facts, || {
+                    with_blocking_attempt(handle, || task.execute(&input))
+                })
             })
             .await;
             joined.map_err(|failed| crate::caught_future::Panicked(failed.to_string()))
@@ -591,6 +601,25 @@ async fn run_registered_task(
             error_data: None,
         }),
     }
+}
+
+/// The facts of the run of `view` that its body reads in the scope of the
+/// test run: the attempt, the retry budget and the retention class of its
+/// row. Pure.
+///
+/// A view that holds a number outside its bound is a defect of the claim
+/// that built it: the claim checked the number when it read the row.
+fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
+    let attempt = u32::try_from(view.attempt)
+        .ok()
+        .and_then(|number| AttemptNumber::try_from(number).ok())
+        .expect("the claimed attempt number is inside its bound");
+    let max_retries = u32::try_from(view.max_attempts.saturating_sub(1))
+        .ok()
+        .and_then(|retries| MaxRetries::try_from(retries).ok())
+        .expect("the claimed retry budget is inside its bound");
+    TestRunFacts::new(view.task_run_id, attempt, max_retries)
+        .of_runtime_run(view.retention_class_id)
 }
 
 /// The result of a body in the terms of a stand-in result. Pure.

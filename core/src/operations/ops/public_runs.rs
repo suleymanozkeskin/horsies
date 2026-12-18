@@ -23,16 +23,20 @@ use uuid::Uuid;
 
 use crate::broker::ops::limits::{LimitRunsCursor, LimitRunsPage, LimitStanding, LimitedRun};
 use crate::broker::ops::list_runs::{
-    RunListCursor, RunPage, RunPageScan, RunState, RunSubject, RunSummary,
+    RunForm, RunListCursor, RunPage, RunPageScan, RunState, RunSubject, RunSummary,
 };
 use crate::broker::repeat::FeedPositionText;
-use crate::catalog::RunEndKind;
+use crate::catalog::{PauseReason, RunEndKind};
 use crate::operations::reads::public_state::PublicQuarantine;
 
 /// One run of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicRunSummary {
     pub subject: RunSubject,
+    /// The form of the run: a task run, a durable function run or a graph run.
+    pub form: RunForm,
+    /// Why a paused run is paused; `None` for a run that is not paused.
+    pub pause_reason: Option<PauseReason>,
     pub retention_class_id: i16,
     pub name: String,
     /// The workflow version; `None` for a task run.
@@ -78,6 +82,8 @@ impl From<&RunSummary> for PublicRunSummary {
     fn from(summary: &RunSummary) -> Self {
         Self {
             subject: summary.subject,
+            form: summary.form,
+            pause_reason: summary.pause_reason,
             retention_class_id: summary.retention_class_id,
             name: summary.name.clone(),
             workflow_version: summary.workflow_version,

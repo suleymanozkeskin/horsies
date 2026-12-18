@@ -21,7 +21,6 @@ import {
   h,
   implement,
   ok,
-  parseLostCall,
 } from "../../horsies/src/index.ts";
 import type { Horsies as HorsiesApp } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -177,49 +176,32 @@ describe("lost reply and repeat", () => {
     });
   });
 
-  test("MAYBE_SENT without a key: ONLY_AS_REPEAT with the run; repeat gives SENT of the same run", async () => {
+  test("a reply lost once is repaired inside the call: SENT with its run (the Maybe form needs loseReplyUntilGiveUp)", async () => {
     await withApp("lost", async (app, rt) => {
       rt.loseNextReply("SEND");
 
-      const lost = await app.send(echo, { text: "a" });
+      const sent = await app.send(echo, { text: "a" });
 
-      assert.equal(lost.kind, "MAYBE_SENT");
+      assert.equal(sent.kind, "SENT");
 
-      if (lost.kind === "MAYBE_SENT") {
-        assert.equal(lost.reason.kind, "LOST_REPLY");
-        assert.equal(lost.reason.retry, "ONLY_AS_REPEAT");
-        assert.match(lost.run.id.toText(), /^tr_/);
-        assert.equal(typeof lost.toText(), "string");
-
-        const repaired = await app.repeat(lost as never);
-
-        assert.equal((repaired as { kind: string }).kind, "SENT");
-        assert.equal((repaired as unknown as { run: { id: { toText(): string } } }).run.id.toText(), lost.run.id.toText());
+      if (sent.kind === "SENT") {
+        assert.match(sent.run.id.toText(), /^tr_/);
       }
     });
   });
 
-  test("MAYBE_SENT with a key: SAME_CALL_AGAIN; the same call again gives the run, alreadySent", async () => {
+  test("a reply of a keyed send lost once is repaired inside the call: the same call again gives the run, alreadySent", async () => {
     await withApp("lostkey", async (app, rt) => {
       const key = Once("writes-lost-key", { keep: Duration.days(1) });
 
       rt.loseNextReply("SEND");
 
-      const lost = await app.sendKeyed(echo, { text: "a" }, { key });
+      const sent = await app.sendKeyed(echo, { text: "a" }, { key });
 
-      assert.equal(lost.kind, "MAYBE_SENT");
+      assert.equal(sent.kind, "SENT");
 
-      if (lost.kind === "MAYBE_SENT") {
-        assert.equal(lost.reason.retry, "SAME_CALL_AGAIN");
-
-        const again = await app.sendKeyed(echo, { text: "a" }, { key });
-
-        assert.equal(again.kind, "SENT");
-
-        if (again.kind === "SENT") {
-          assert.equal(again.alreadySent, true);
-          assert.equal(again.run.id.toText(), lost.run.id.toText());
-        }
+      if (sent.kind === "SENT") {
+        assert.equal(sent.alreadySent, true);
       }
     });
   });
@@ -239,20 +221,16 @@ describe("batches", () => {
     });
   });
 
-  test("MAYBE_BATCH_SENT: a lost batch holds the runs and repeat gives BATCH_SENT", async () => {
+  test("a batch reply lost once is repaired inside the call: BATCH_SENT with the runs", async () => {
     await withApp("lostbatch", async (app, rt) => {
       rt.loseNextReply("SEND_BATCH");
 
-      const lost = await app.sendBatch(echo, [{ input: { text: "a" } }, { input: { text: "b" } }]);
+      const sent = await app.sendBatch(echo, [{ input: { text: "a" } }, { input: { text: "b" } }]);
 
-      assert.equal(lost.kind, "MAYBE_BATCH_SENT");
+      assert.equal(sent.kind, "BATCH_SENT");
 
-      if (lost.kind === "MAYBE_BATCH_SENT") {
-        assert.equal(lost.runs.length, 2);
-
-        const repaired = await app.repeat(lost as never);
-
-        assert.equal((repaired as { kind: string }).kind, "BATCH_SENT");
+      if (sent.kind === "BATCH_SENT") {
+        assert.equal(sent.answers.length, 2);
       }
     });
   });
@@ -399,7 +377,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 });
 
 describe("lost replies of signals and commands, parsed lost calls, create", () => {
-  test("a lost signal: ONLY_AS_REPEAT without a dedup key, SAME_CALL_AGAIN with one", async () => {
+  test("a reply of a signal lost once is repaired inside the call, with and without a dedup key", async () => {
     await withApp("lostsig", async (app, rt) => {
       const started = await app.start(flow, { id: "1" });
 
@@ -409,31 +387,18 @@ describe("lost replies of signals and commands, parsed lost calls, create", () =
 
       rt.loseNextReply("SIGNAL");
 
-      const plain = await app.signal(started.run, nudge, { note: "a" });
-
-      assert.equal(plain.kind, "MAYBE_SIGNALED");
-
-      if (plain.kind === "MAYBE_SIGNALED") {
-        assert.equal(plain.reason.retry, "ONLY_AS_REPEAT");
-
-        const repaired = await app.repeat(plain as never);
-
-        assert.equal((repaired as { kind: string }).kind, "SIGNALED");
-      }
+      assert.equal((await app.signal(started.run, nudge, { note: "a" })).kind, "SIGNALED");
 
       rt.loseNextReply("SIGNAL");
 
-      const keyed = await app.signal(started.run, nudge, { note: "b" }, { dedupKey: "writes-dedup" });
-
-      assert.equal(keyed.kind, "MAYBE_SIGNALED");
-
-      if (keyed.kind === "MAYBE_SIGNALED") {
-        assert.equal(keyed.reason.retry, "SAME_CALL_AGAIN");
-      }
+      assert.equal(
+        (await app.signal(started.run, nudge, { note: "b" }, { dedupKey: "writes-dedup" })).kind,
+        "SIGNALED",
+      );
     });
   });
 
-  test("a lost command is MAYBE_APPLIED with SAME_CALL_AGAIN; the same command again is APPLIED or already there", async () => {
+  test("a reply of a command lost once is repaired inside the call; the same command again is already there", async () => {
     await withApp("lostcmd", async (app, rt) => {
       const started = await app.start(flow, { id: "1" });
 
@@ -443,39 +408,18 @@ describe("lost replies of signals and commands, parsed lost calls, create", () =
 
       rt.loseNextReply("PAUSE_WORKFLOW_RUN");
 
-      const lost = await app.pause(started.run, { reason: "p" });
+      const repaired = await app.pause(started.run, { reason: "p" });
 
-      assert.equal(lost.kind, "MAYBE_APPLIED");
-
-      if (lost.kind === "MAYBE_APPLIED") {
-        assert.equal(lost.reason.retry, "SAME_CALL_AGAIN");
-      }
-
+      assert.ok(repaired.kind === "APPLIED" || repaired.kind === "ALREADY_IN_TARGET_STATE", repaired.kind);
       assert.equal((await app.pause(started.run, { reason: "p" })).kind, "ALREADY_IN_TARGET_STATE");
     });
   });
 
-  test("a lost start repeats to STARTED; a lost call parsed from its text repeats too", async () => {
+  test("a reply of a start lost once is repaired inside the call: STARTED", async () => {
     await withApp("lostparse", async (app, rt) => {
       rt.loseNextReply("START");
 
-      const lost = await app.start(flow, { id: "1" });
-
-      assert.equal(lost.kind, "MAYBE_STARTED");
-
-      if (lost.kind !== "MAYBE_STARTED") {
-        return;
-      }
-
-      const parsed = parseLostCall(lost.toText());
-
-      assert.equal(parsed.kind, "OK");
-
-      if (parsed.kind === "OK") {
-        const repaired = await app.repeat(parsed.value as never);
-
-        assert.equal((repaired as { kind: string }).kind, "STARTED");
-      }
+      assert.equal((await app.start(flow, { id: "1" })).kind, "STARTED");
     });
   });
 

@@ -922,6 +922,7 @@ pub(crate) fn write_prepared_workflow_start(
             buf.extend_from_slice(&duration.as_secs().to_be_bytes());
             buf.extend_from_slice(&duration.subsec_nanos().to_be_bytes());
         }
+        WorkflowStartDeadline::NoDeadline => buf.push(3),
     }
     match &item.once {
         None => buf.push(0),
@@ -1002,6 +1003,7 @@ pub(crate) fn read_prepared_workflow_start(
         0 => WorkflowStartDeadline::OfVersion,
         1 => WorkflowStartDeadline::At(reader.read_timestamp()?),
         2 => WorkflowStartDeadline::AfterDue(reader.read_duration()?),
+        3 => WorkflowStartDeadline::NoDeadline,
         _ => {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::OutcomeUnknown,

@@ -134,22 +134,16 @@ describe("subsurfaces give v10 outcomes", () => {
     });
   });
 
-  test("a lost reply of a schedule create is MAYBE_CREATED with retry SAME_CALL_AGAIN", async () => {
+  test("a reply of a schedule create lost once is repaired inside the call: CREATED", async () => {
     await withTempDatabase("subs_lost", async (dbUrl) => {
       const rt = await openRuntime(dbUrl);
 
       try {
         rt.loseNextReply("CREATE_SCHEDULE");
 
-        const maybe = await rt.app.schedules.create(scheduleDeclaration("s_lost", "a"));
+        const created = await rt.app.schedules.create(scheduleDeclaration("s_lost", "a"));
 
-        assert.equal(maybe.kind, "MAYBE_CREATED");
-        assert.ok(maybe.kind === "MAYBE_CREATED" && maybe.reason.kind === "LOST_REPLY");
-        assert.ok(maybe.kind === "MAYBE_CREATED" && maybe.reason.retry === "SAME_CALL_AGAIN");
-
-        const again = await rt.app.schedules.create(scheduleDeclaration("s_lost", "a"));
-
-        assert.ok(again.kind === "CREATED" || again.kind === "SCHEDULE_NAME_TAKEN", again.kind);
+        assert.ok(created.kind === "CREATED" || created.kind === "SCHEDULE_NAME_TAKEN", created.kind);
       } finally {
         await rt.close();
       }
