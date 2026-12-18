@@ -828,7 +828,12 @@ async fn claim_wake_ups_of(
         return 0;
     }
     let modes = serving.claim_plan.served_by(budget);
-    let held = dispatch.dispatched.wake_ups.held_runs().into_iter().collect();
+    let held = dispatch
+        .dispatched
+        .wake_ups
+        .held_runs()
+        .into_iter()
+        .collect();
     let turn = match serving
         .coordinator
         .run_wake_up_claim_turn(&modes, open, held, stop)

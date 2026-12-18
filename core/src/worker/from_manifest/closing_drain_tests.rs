@@ -20,13 +20,11 @@ use uuid::Uuid;
 
 use super::forget_hold;
 use super::loss_tests::{send_attempts_when_open, until_begun};
-use super::serve_tests::{
-    assert_stopped_clean, operator_cancel, send_owed_notices, RunningWorker,
-};
+use super::serve_tests::{assert_stopped_clean, operator_cancel, send_owed_notices, RunningWorker};
 use super::test_child::loss_bodies::{BLOCKING_TASK, NEIGHBOUR_BLOCKING_TASK};
 use super::test_child::{
-    core_test_child_command, DURABLE_FLOW, ECHO_TASK, FLOW_OUTPUT, HELD_CRASH_ONCE_FLOW,
-    LEAF_FLOW, PAUSE_TASK,
+    core_test_child_command, DURABLE_FLOW, ECHO_TASK, FLOW_OUTPUT, HELD_CRASH_ONCE_FLOW, LEAF_FLOW,
+    PAUSE_TASK,
 };
 use super::tests::{ended_run, parsed, registered_class, worker_document_on, END_WAIT};
 use super::wake_up_seat_tests::{
@@ -36,18 +34,18 @@ use super::wake_up_tests::{
     durable_definitions, durable_version, ended_workflow_run, start_when_open, wake_up_records,
     workflow_class,
 };
+use super::UnhostedWakeUps;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     ExecutionMode, TaskOptionsSpec, WaitTarget, WorkflowDeclaration, WorkflowForm,
 };
-use crate::AppDefinitions;
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::catalog::{RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
-use super::UnhostedWakeUps;
+use crate::AppDefinitions;
 
 /// The stored options of the tasks of the tests: a timeout far past every
 /// bound of the tests (so no task is stuck), and on an async seat a cancel

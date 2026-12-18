@@ -2029,11 +2029,12 @@ mod tests {
             queue_priority: 20,
             execution_mode: ExecutionMode::SharedAsync,
         };
-        for (name, route) in [("wu.unlimited", unlimited_route), ("wu.capped", capped_route)] {
-            let held =
-                start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
-            let other =
-                start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
+        for (name, route) in [
+            ("wu.unlimited", unlimited_route),
+            ("wu.capped", capped_route),
+        ] {
+            let held = start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
+            let other = start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
             let claim = |runs_held_by_worker: Vec<Uuid>| ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![route],

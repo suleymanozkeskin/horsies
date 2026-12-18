@@ -43,8 +43,8 @@ use super::super::defects::{
 use super::super::replacement::{tell_replaced, ChildLeave, GenerationChild};
 use super::super::shared::{SharedPoolShared, SlotRole};
 use super::{
-    end_generation, note_finished, serve_step, ChildService, DrainSeat, Flow,
-    Generation, GenerationExit, GenerationRole, KillSent,
+    end_generation, note_finished, serve_step, ChildService, DrainSeat, Flow, Generation,
+    GenerationExit, GenerationRole, KillSent,
 };
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::ProcessId;
