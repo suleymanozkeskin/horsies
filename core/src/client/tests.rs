@@ -273,6 +273,7 @@ async fn a_client_scope_has_its_listener_its_pools_and_its_token() {
 
 fn empty_definitions() -> AppDefinitions {
     AppDefinitions {
+        queues: Vec::new(),
         retention_classes: Vec::new(),
         error_codes: Vec::new(),
         run_limits: Vec::new(),

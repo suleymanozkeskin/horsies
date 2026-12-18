@@ -3289,6 +3289,7 @@ fn offline_definitions(
     request: &RegistrationRequest,
 ) -> crate::worker::from_manifest::AppDefinitions {
     crate::worker::from_manifest::AppDefinitions {
+        queues: Vec::new(),
         retention_classes: request.retention_classes.clone(),
         error_codes: request.error_codes.clone(),
         run_limits: request.run_limits.clone(),

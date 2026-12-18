@@ -45,9 +45,9 @@ use crate::operations::reads::{
     WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun, WaitWorkflowPublished,
     WaitWorkflowPublishedAfter, WaitWorkflowRun,
 };
-use crate::operations::wire::operation::{ReachedFrom, WireOperation};
+use crate::operations::wire::operation::{ReachedFrom, WireCallKind, WireOperation};
 use crate::operations::NoWaitOperation;
-use crate::refusal::{CallField, RegisteredName, TaskRunId, WorkflowRunId};
+use crate::refusal::{CallField, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId};
 use crate::wire_request;
 
 impl From<ExpectedDefinition> for Option<RegisteredName> {
@@ -76,6 +76,11 @@ macro_rules! wire_read {
             const NAME: &'static str = $name;
             const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
             type Request = Self;
+            const KIND: WireCallKind = WireCallKind::Read;
+
+            fn target_of(request: &Self) -> SubjectTarget {
+                crate::operations::CoreOperation::target(request)
+            }
 
             fn connect_wait(request: &Self) -> crate::client::ConnectWait {
                 crate::client::ConnectWait::of_wait(request.max_wait.get())
@@ -94,6 +99,11 @@ macro_rules! wire_read {
             const NAME: &'static str = $name;
             const REACHED_FROM: ReachedFrom = $reached;
             type Request = Self;
+            const KIND: WireCallKind = WireCallKind::Read;
+
+            fn target_of(request: &Self) -> SubjectTarget {
+                crate::operations::CoreOperation::target(request)
+            }
 
             fn build<'a>(
                 request: Self,

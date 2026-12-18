@@ -16,6 +16,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
+use horsies_core::operations::wire::WireCallKind;
 use horsies_core::refusal::HorsiesDefect;
 use tracing::instrument::WithSubscriber;
 
@@ -56,6 +57,15 @@ pub enum CallKind {
     Read,
     /// Writes: the write may have committed or not.
     Write,
+}
+
+impl From<WireCallKind> for CallKind {
+    fn from(kind: WireCallKind) -> Self {
+        match kind {
+            WireCallKind::Read => Self::Read,
+            WireCallKind::Write => Self::Write,
+        }
+    }
 }
 
 impl CallKind {

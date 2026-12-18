@@ -115,6 +115,16 @@ pub enum SubjectTarget {
     SchemaVersions(SchemaVersions),
 }
 
+impl SubjectTarget {
+    /// The target of a call on the registered name `name` of `kind`.
+    pub fn named(kind: NameKind, name: &RegisteredName) -> Self {
+        Self::Named(NamedTarget {
+            kind,
+            name: name.clone(),
+        })
+    }
+}
+
 /// What was refused: the call and its target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusalSubject {

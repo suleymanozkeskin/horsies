@@ -25,14 +25,16 @@ use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, TEXT_FORM_M
 use crate::operations::commands::ListScheduleFires;
 use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
-    built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
+    built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::shared::{cursor_text, INT2_MAXIMUM, INT4_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{CallField, RegisteredName, TaskRunId, WorkflowRunId};
+use crate::refusal::{
+    CallField, NameKind, RegisteredName, SubjectTarget, TaskRunId, WorkflowRunId,
+};
 use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
 /// The cursor of the next page of a fire list: its text form.
@@ -87,6 +89,11 @@ impl WireOperation for ListScheduleFires {
     const NAME: &'static str = "list_schedule_fires";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = FiresArgs;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Schedule, &request.name)
+    }
 
     fn build<'a>(request: FiresArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(ListScheduleFires {

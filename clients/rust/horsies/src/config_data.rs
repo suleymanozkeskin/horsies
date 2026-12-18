@@ -57,9 +57,17 @@ fn database_settings(database: &Database) -> DatabaseSettings {
 
 fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusal> {
     let telemetry = &config.telemetry;
-    let metrics = match telemetry.metrics_port.and_then(std::num::NonZeroU16::new) {
-        Some(port) => MetricsPort::Port(port),
+    let metrics = match telemetry.metrics_port {
         None => MetricsPort::Off,
+        Some(port) => match std::num::NonZeroU16::new(port) {
+            Some(port) => MetricsPort::Port(port),
+            None => {
+                return Err(ConfigRefusal::new(
+                    "telemetry.metrics_port",
+                    "metrics_port is 0; it is 1 to 65535",
+                ));
+            }
+        },
     };
     let otlp_trace = match &telemetry.otlp_trace_endpoint {
         None => OtlpEndpoint::Off,
@@ -401,8 +409,10 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_port_zero_is_no_endpoint_and_another_port_is_one() {
-        let off = accepted(&base().telemetry(Telemetry::new().metrics_port(0)));
+    fn telemetry_port_zero_is_refused_and_another_port_is_an_endpoint() {
+        let refused = refusal(&base().telemetry(Telemetry::new().metrics_port(0)));
+        assert_eq!(refused.subject, "telemetry.metrics_port");
+        let off = accepted(&base());
         assert!(matches!(off.telemetry.metrics, MetricsPort::Off));
         let on = accepted(&base().telemetry(Telemetry::new().metrics_port(9100)));
         assert!(matches!(on.telemetry.metrics, MetricsPort::Port(port) if port.get() == 9100));

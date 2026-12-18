@@ -370,11 +370,6 @@ def test_a_negative_setting_is_refused_as_an_invalid_config_and_create_does_not_
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a queue priority outside 1 to 100 is refused at create (InvalidConfig): create accepts it, and the first '
-    'registration of the queue panics in the core (core/src/refusal/defect.rs:508) and does not answer',
-)
 @pytest.mark.parametrize('priority', [0, 101, -1])
 def test_a_queue_priority_outside_1_to_100_is_refused_at_create(priority: int) -> None:
     @horsies.task(

@@ -144,7 +144,7 @@ use crate::broker::connect::ProcessConnectError;
 use crate::broker::pools::{CloseOutcome, PoolSettingsError};
 use crate::broker::process_listener::ChannelSubscriptionRefused;
 use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, RegistrationError,
+    ClusterSettingsDeclaration, CodeScheduleDeclaration, QueueDeclaration, RegistrationError,
     RetentionClassDeclaration, RunLimitDeclaration, TaskDeclaration, WorkflowDeclaration,
     WorkflowVersionDeclaration,
 };
@@ -177,6 +177,10 @@ pub const WORKER_BOOT: &str = "horsies::worker::boot";
 /// build it from their `Definitions`; the API passes them at run time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppDefinitions {
+    /// The queues that the tasks and the workflows of the app declare: name,
+    /// priority and cap. The check refuses a priority outside 1 to 100 for
+    /// each of them, with or without a worker.
+    pub queues: Vec<QueueDeclaration>,
     pub retention_classes: Vec<RetentionClassDeclaration>,
     pub error_codes: Vec<String>,
     pub run_limits: Vec<RunLimitDeclaration>,

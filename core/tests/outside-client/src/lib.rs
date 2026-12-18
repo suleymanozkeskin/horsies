@@ -391,6 +391,7 @@ pub fn definitions() -> Result<AppDefinitions, OutsideAppRefused> {
         },
     };
     Ok(AppDefinitions {
+        queues: Vec::new(),
         retention_classes: vec![
             retention(RetentionFamily::Task),
             retention(RetentionFamily::Workflow),

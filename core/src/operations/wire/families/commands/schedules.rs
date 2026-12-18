@@ -46,7 +46,7 @@ use crate::operations::commands::{
 };
 use crate::operations::wire::families::sends::answers::u32_of;
 use crate::operations::wire::operation::{
-    built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
+    built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::run::raise_unwritable;
@@ -54,7 +54,9 @@ use crate::operations::wire::scalars::{Int, SmallInt, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
-use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RefusalOf, RegisteredName, RunId};
+use crate::refusal::{
+    CallField, Failure, NameKind, RefusalKind, RefusalOf, RegisteredName, RunId, SubjectTarget,
+};
 use crate::worker::scheduler::calculator::{
     canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
     SCHEDULE_TIMEZONE_MAX_BYTES,
@@ -503,6 +505,11 @@ impl WireOperation for CreateSchedule {
     const NAME: &'static str = "create_schedule";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = DefinitionArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Schedule, &request.name)
+    }
 
     fn build<'a>(request: DefinitionArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -521,6 +528,11 @@ impl WireOperation for ChangeSchedule {
     const NAME: &'static str = "change_schedule";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = DefinitionArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Schedule, &request.name)
+    }
 
     fn build<'a>(request: DefinitionArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -543,6 +555,11 @@ macro_rules! named_schedule_command {
             const NAME: &'static str = $name;
             const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
             type Request = NamedCommandArgs;
+            const KIND: WireCallKind = WireCallKind::Write;
+
+            fn target_of(request: &Self::Request) -> SubjectTarget {
+                SubjectTarget::named(NameKind::Schedule, &request.name)
+            }
 
             fn build<'a>(
                 request: NamedCommandArgs,
@@ -570,6 +587,11 @@ impl WireOperation for FireSchedule {
     const NAME: &'static str = "fire_schedule";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = FireArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Schedule, &request.name)
+    }
 
     fn build<'a>(request: FireArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -589,6 +611,11 @@ impl WireOperation for ReadScheduleState {
     const NAME: &'static str = "read_schedule_state";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NameArgs;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Schedule, &request.name)
+    }
 
     fn build<'a>(request: NameArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(ReadScheduleState { name: request.name })

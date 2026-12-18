@@ -12,10 +12,10 @@
 
 use super::found::Found;
 use crate::broker::registries::{
-    QueueDeclaration, HookTargetSpec, RunLimitWhenFull, ScheduleTargetSpec, StoredLengthError, WorkflowRunDeadline,
-    BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS,
-    MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM,
-    STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
+    HookTargetSpec, QueueDeclaration, RunLimitWhenFull, ScheduleTargetSpec, StoredLengthError,
+    WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM,
+    MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
+    MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::check::{CheckProblem, CheckProblemCode};
 use crate::core::workflow::WorkflowVersionNumber;
@@ -62,19 +62,18 @@ fn length_problem(found: &mut Found, owner: &str, field: &str, refusal: Option<S
 /// `VALUE_OUT_OF_BOUND` for each queue whose priority is outside
 /// `MIN_PRIORITY..=MAX_PRIORITY`. A queue that registration would refuse for
 /// its priority is found here first. Pure.
-pub(crate) fn queue_priority_problems(queues: &[QueueDeclaration]) -> Vec<CheckProblem> {
-    let mut found = Found::none();
+fn queue_priority_problems(queues: &[QueueDeclaration], found: &mut Found) {
     for queue in queues {
         let owner = format!("queue {}", queue.name);
         let range = (i64::from(MIN_PRIORITY), i64::from(MAX_PRIORITY));
-        in_range(&mut found, &owner, "priority", i64::from(queue.priority), range);
+        in_range(found, &owner, "priority", i64::from(queue.priority), range);
     }
-    found.into_problems()
 }
 
 /// The bounds of the numbers of tasks, workflow versions, run limits, signals
-/// and schedules.
+/// and schedules, and of the priority of each queue.
 pub(crate) fn bound_problems(defs: &AppDefinitions, found: &mut Found) {
+    queue_priority_problems(&defs.queues, found);
     for workflow in &defs.workflows {
         let owner = format!("workflow {}", workflow.name);
         for signal in &workflow.signals {

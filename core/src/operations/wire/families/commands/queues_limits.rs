@@ -38,20 +38,27 @@ use crate::operations::ops::public_runs::{
 };
 use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
-    built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
+    built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::shared::{count_text, cursor_text, INT8_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId};
+use crate::refusal::{
+    CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId, SubjectTarget,
+};
 use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union, wire_union_rw};
 
 impl WireOperation for ReadQueueState {
     const NAME: &'static str = "read_queue_state";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NameArgs;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Queue, &request.name)
+    }
 
     fn build<'a>(request: NameArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(ReadQueueState {
@@ -67,6 +74,11 @@ macro_rules! queue_command {
             const NAME: &'static str = $name;
             const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
             type Request = NamedCommandArgs;
+            const KIND: WireCallKind = WireCallKind::Write;
+
+            fn target_of(request: &Self::Request) -> SubjectTarget {
+                SubjectTarget::named(NameKind::Queue, &request.name)
+            }
 
             fn build<'a>(
                 request: NamedCommandArgs,
@@ -117,6 +129,11 @@ impl WireOperation for SetMaxOpen {
     const NAME: &'static str = "set_max_open";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = SetMaxOpenArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::RunLimit, &request.name)
+    }
 
     fn build<'a>(request: SetMaxOpenArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -155,6 +172,11 @@ impl WireOperation for ReadLimitState {
     const NAME: &'static str = "read_limit_state";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NameArgs;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::RunLimit, &request.name)
+    }
 
     fn build<'a>(request: NameArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(ReadLimitState {
@@ -442,6 +464,11 @@ impl WireOperation for ListLimitRuns {
     const NAME: &'static str = "list_limit_runs";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = LimitRunsArgs;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::RunLimit, &request.name)
+    }
 
     fn build<'a>(request: LimitRunsArgs, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         let page = LimitRunsRequest::new(

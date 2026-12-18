@@ -151,6 +151,7 @@ fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
     durable.body = test_durable_body();
     AppDefinitions {
+        queues: Vec::new(),
         retention_classes: Vec::new(),
         error_codes: vec!["MY_ERROR".to_owned()],
         run_limits: Vec::new(),
@@ -2072,15 +2073,55 @@ fn a_queue_priority_outside_1_to_100_is_value_out_of_bound() {
         permit_limit: None,
         stripe_count: None,
     };
+    let problems_of = |priority: i16| {
+        let mut fixture = Fixture::clean();
+        fixture.defs.queues = vec![queue(priority)];
+        fixture.problems()
+    };
     for priority in [i16::MIN, -1, 0, 101, i16::MAX] {
-        let found = super::rules::queue_priority_problems(&[queue(priority)]);
-        assert_eq!(found.len(), 1, "priority {priority}");
-        assert_eq!(found[0].code, CheckProblemCode::ValueOutOfBound);
-    }
-    for priority in [1, 50, 100] {
-        assert!(
-            super::rules::queue_priority_problems(&[queue(priority)]).is_empty(),
+        assert_eq!(
+            problems_of(priority),
+            vec![CheckProblemCode::ValueOutOfBound],
             "priority {priority}"
         );
+    }
+    for priority in [1, 50, 100] {
+        assert_eq!(problems_of(priority), Vec::new(), "priority {priority}");
+    }
+}
+
+#[test]
+fn a_cluster_record_window_outside_1_to_1825_days_is_value_out_of_bound() {
+    for days in [0_i16, -1, 1_826] {
+        for field in ["worker_snapshot_days", "incident_record_days", "request_record_days"] {
+            let mut fixture = Fixture::clean();
+            let settings = &mut fixture.defs.cluster_settings;
+            match field {
+                "worker_snapshot_days" => settings.worker_snapshot_days = days,
+                "incident_record_days" => settings.incident_record_days = days,
+                _ => settings.request_record_days = days,
+            }
+            assert!(
+                fixture
+                    .problems()
+                    .contains(&CheckProblemCode::ValueOutOfBound),
+                "{field} {days}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_by_the_check() {
+    for interval in [
+        std::time::Duration::ZERO,
+        std::time::Duration::from_secs(61),
+        std::time::Duration::from_millis(1_500),
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: interval,
+        };
+        assert!(!fixture.problems().is_empty(), "{interval:?}");
     }
 }

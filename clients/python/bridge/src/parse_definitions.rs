@@ -42,6 +42,7 @@ use crate::parse_config::{
 
 /// Parse `AppDefinitions` from Python dict.
 pub fn parse_app_definitions(dict: &Bound<'_, PyDict>) -> PyResult<AppDefinitions> {
+    let queues = parse_queue_declarations(&req_list(dict, "queues")?)?;
     let retention_classes = parse_retention_classes(&req_list(dict, "retention_classes")?)?;
     let error_codes = extract_str_list(&req_list(dict, "error_codes")?)?;
     let run_limits = parse_run_limits(&req_list(dict, "run_limits")?)?;
@@ -51,6 +52,7 @@ pub fn parse_app_definitions(dict: &Bound<'_, PyDict>) -> PyResult<AppDefinition
     let code_schedules = parse_code_schedules(&req_list(dict, "code_schedules")?)?;
     let cluster_settings = parse_cluster_settings(&req_dict(dict, "cluster_settings")?)?;
     Ok(AppDefinitions {
+        queues,
         retention_classes,
         error_codes,
         run_limits,
@@ -62,8 +64,8 @@ pub fn parse_app_definitions(dict: &Bound<'_, PyDict>) -> PyResult<AppDefinition
     })
 }
 
-/// Parse optional queue declarations for `TestRuntimeInputs`.
-pub fn parse_queue_declarations(list: &Bound<'_, PyList>) -> PyResult<Vec<QueueDeclaration>> {
+/// Parse the queue declarations of the `queues` member of the definitions.
+fn parse_queue_declarations(list: &Bound<'_, PyList>) -> PyResult<Vec<QueueDeclaration>> {
     let mut out = Vec::with_capacity(list.len());
     for item in list.iter() {
         let d = item

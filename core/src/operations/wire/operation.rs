@@ -19,7 +19,7 @@ use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock};
 use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallerOperation, CoreOperation};
-use crate::refusal::{Failure, Refusal};
+use crate::refusal::{Failure, Refusal, SubjectTarget};
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// Who may run an operation.
@@ -30,6 +30,17 @@ pub enum ReachedFrom {
     /// The app, and the body of an attempt through the relay (a
     /// `NoWaitOperation`).
     AppAndAttempt,
+}
+
+/// Whether a wire operation changes database state. A client reads it to
+/// decide what the cancel of a caller does: a read is dropped (nothing
+/// changed); a write runs on to its end (its outcome is not lost).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireCallKind {
+    /// Reads and waits: no statement of the operation changes database state.
+    Read,
+    /// Commands and sends: the operation may change database state.
+    Write,
 }
 
 /// What a build of an operation reads: the connected client, its checked
@@ -83,6 +94,14 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     const REACHED_FROM: ReachedFrom;
     /// The members of `args`.
     type Request: ReadWire + WriteWire + Send;
+    /// Whether the operation changes database state.
+    const KIND: WireCallKind;
+
+    /// The target that a refusal of the call names before the operation is
+    /// built: the refusal of the lazy connect and of the guards. It reads the
+    /// request only; a send names its task or workflow because the run id is
+    /// minted by the build.
+    fn target_of(request: &Self::Request) -> SubjectTarget;
 
     /// How long a call waits for the lazy connect: a wait with its own bound
     /// waits at most that long.
@@ -132,6 +151,11 @@ pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
     const NAME: &'static str;
     /// The members of `args`.
     type Request: ReadWire + WriteWire + Send;
+
+    /// The target that a refusal of the call names before the operation is
+    /// built: the refusal of the lazy connect and of the guards. It reads the
+    /// request only.
+    fn target_of(request: &Self::Request) -> SubjectTarget;
 
     /// Builds the operation from its request.
     ///

@@ -374,6 +374,9 @@ fn wait_target_of(target: WaitTargetData) -> WaitTarget {
     }
 }
 
+/// The queue problems that only the Rust host sees: a cap of zero and a queue
+/// name that is declared with conflicting settings. The priority bound is the
+/// core rule over `AppDefinitions::queues`.
 fn check_queues(registry: &Registry, problems: &mut Vec<CheckProblem>) {
     let mut seen: BTreeMap<&'static str, (u8, Option<u32>)> = BTreeMap::new();
     let mut check_one = |queue: crate::definitions::Queue| {
@@ -381,13 +384,6 @@ fn check_queues(registry: &Registry, problems: &mut Vec<CheckProblem>) {
         let priority = queue.priority();
         let cap = queue.cap_limit();
         let subject = format!("queue {name}");
-        if priority == 0 || priority > 100 {
-            problems.push(problem(
-                CoreCheckCode::ValueOutOfBound,
-                &subject,
-                format!("queue priority {priority} is outside 1..=100"),
-            ));
-        }
         if cap == Some(0) {
             problems.push(problem(
                 CoreCheckCode::ValueOutOfBound,
@@ -1159,6 +1155,7 @@ pub(crate) fn compile(
 
     let retention_classes = retention_classes(registry, &code_schedules, &mut problems);
     let definitions = AppDefinitions {
+        queues: registry.queues().iter().map(queue_declaration).collect(),
         retention_classes,
         error_codes,
         run_limits,

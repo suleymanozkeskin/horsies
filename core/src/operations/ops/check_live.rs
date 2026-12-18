@@ -403,6 +403,7 @@ mod tests {
 
     fn definitions_keeping_free(lock_entries_for_other_apps: u32) -> AppDefinitions {
         AppDefinitions {
+            queues: Vec::new(),
             retention_classes: Vec::new(),
             error_codes: Vec::new(),
             run_limits: Vec::new(),

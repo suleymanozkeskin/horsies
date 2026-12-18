@@ -324,17 +324,19 @@ impl ClientCore {
     /// The connected client for a call that the wire builds from its
     /// metadata: the guards, the check of turned-off sends and starts and the
     /// lazy connect of [`ClientCore::run`], with no operation yet (so the
-    /// subject names no target).
+    /// subject names the `target` that the request gives).
     ///
-    /// Errors: the refusals of those steps for the subject of `call`.
+    /// Errors: the refusals of those steps for the subject of `call` and
+    /// `target`.
     pub(crate) async fn connected_for_wire(
         &self,
         call: CallName,
+        target: crate::refusal::SubjectTarget,
         allowed: &[crate::refusal::RefusalCode],
         form: CallForm,
         wait: ConnectWait,
     ) -> Result<Arc<crate::client::Connected>, Refusal> {
-        let subject = self.guarded_subject(call, crate::refusal::SubjectTarget::NoTarget, form)?;
+        let subject = self.guarded_subject(call, target, form)?;
         self.connected(call, &subject, allowed, wait).await
     }
 

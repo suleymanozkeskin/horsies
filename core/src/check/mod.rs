@@ -24,7 +24,6 @@ pub mod types;
 
 pub use blueprint::BuiltBlueprint;
 pub use client::{check_client, check_definitions, DefinitionInputs};
-pub(crate) use client::check_client_with_queues;
 pub use client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
 };

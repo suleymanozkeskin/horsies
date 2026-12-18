@@ -618,3 +618,32 @@ async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its
         "the chain root is the source: a send of a caller"
     );
 }
+
+#[tokio::test]
+async fn a_send_and_a_rerun_name_their_task_and_their_run_when_the_database_does_not_answer() {
+    let client = crate::operations::wire::test_support::unreachable_client();
+    let input = b"{\"n\":7}";
+    let sent = crate::operations::wire::test_support::refusal_target_of(
+        &client,
+        "send_task",
+        send_args(task_item(whole(input))),
+        input,
+    )
+    .await;
+    assert_eq!(
+        sent,
+        json!({"kind": "named", "named": {"name_kind": "TASK", "name": "plain_task"}})
+    );
+    let source = "0192f6b0-0000-7000-8000-000000000000";
+    let rerun = crate::operations::wire::test_support::refusal_target_of(
+        &client,
+        "rerun_task_run",
+        json!({"source": source, "reason": "again", "key": null, "trace": null, "run": null}),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        rerun,
+        json!({"kind": "run", "run": {"kind": "task", "id": source}})
+    );
+}
