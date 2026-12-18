@@ -97,6 +97,21 @@ def token_task_retried(attempt: horsies.Attempt, value: Token) -> horsies.TaskRe
     return horsies.Ok(value.token)
 
 
+@horsies.task(
+    'ig_hold_killable',
+    execution=horsies.Execution.ISOLATED,
+    timeout=timedelta(seconds=120),
+    cancel_grace=timedelta(milliseconds=500),
+    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
+    retention=horsies.Retention.days(7),
+)
+def hold_killable(attempt: horsies.Attempt, value: Token) -> horsies.TaskResult[str]:
+    _ = attempt
+    append_line(value.path, f'{value.token}:{os.getpid()}')
+    time.sleep(value.seconds)
+    return horsies.Ok(value.token)
+
+
 @_isolated('ig_fail_unlimited', 60)
 def fail_cluster_cap(attempt: horsies.Attempt, value: Slow) -> horsies.TaskResult[int, Boom]:
     _ = attempt
@@ -184,6 +199,7 @@ IG_DEFS = horsies.Definitions(
         slow_cap_two,
         token_task,
         token_task_retried,
+        hold_killable,
         fail_cluster_cap,
         always_fails,
         slow_retried_when_lost,
