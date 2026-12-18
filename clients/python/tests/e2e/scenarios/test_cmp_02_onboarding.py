@@ -1,0 +1,180 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CMP-02 (composition): tenant onboarding three levels deep, through a worker kill."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import (
+    RECOVERY_BOUND,
+    check_fresh_app_reads,
+    last_wake_up_suspended,
+    live_worker_id,
+    suspended_in_step_of_kind,
+)
+from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.onboarding import (
+    PHASE,
+    PHASE_PROVISIONED,
+    SERVICE_GATE,
+    Migrated,
+    Onboarded,
+    Program,
+    ServiceReady,
+    Smoked,
+    Tenant,
+    host_of,
+    install_tenant_rows,
+    program,
+    tenant_rows,
+)
+
+MODES: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
+TENANT: Final = Tenant(tenant_id='t1', services=('db', 'cache'))
+END_BOUND: Final = RECOVERY_BOUND + timedelta(seconds=30)
+"""From the opening of the gate to the end of the root: the retries of four steps, two child graphs, the 2 s sleep."""
+
+# The specification of CMP-02, written out from the scenario (never read from the program).
+EXPECTED_ROOT: Final = horsies.Completed(Onboarded(tenant_id='t1', services=('db', 'cache')))
+EXPECTED_PROVISION: Final = horsies.Completed(Smoked(tenant_id='t1', services=('db', 'cache')))
+
+
+def expected_service(name: str) -> object:
+    return horsies.Completed(ServiceReady(tenant_id='t1', name=name, host=host_of('t1')))
+
+
+def expected_migrate(name: str) -> object:
+    return horsies.Completed(Migrated(tenant_id='t1', name=name))
+
+
+def expected_effects() -> dict[str, set[str]]:
+    keys = {'t1:db', 't1:cache'}
+    return {
+        'validate': {'t1'}, 'dns': {'t1'}, 'schema': keys, 'seed': keys, 'migrate_up': keys, 'verify': keys,
+        'smoke': {'t1'}, 'notify': {'t1'},
+    }
+
+
+def expected_body_starts() -> dict[tuple[str, str], int]:
+    starts: dict[tuple[str, str], int] = {('validate', 't1'): 1, ('dns', 't1'): 1, ('smoke', 't1'): 1, ('notify', 't1'): 1}
+    for key in ('t1:db', 't1:cache'):
+        starts[('schema', key)] = 2  # the attempt that the kill ended, and its retry
+        starts[('seed', key)] = 2
+        starts[('migrate_up', key)] = 1
+        starts[('verify', key)] = 1
+    return starts
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_cmp_02_onboarding_three_levels_deep_survives_a_worker_kill(scenario: Scenario, mode: Mode) -> None:
+    prog: Program = program(mode)
+    install_tenant_rows(scenario.url)
+    locator = f'tests.e2e.scenarios.programs.onboarding:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+        started = await when_range_open(lambda: app.start(prog.onboard_tenant, TENANT))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+
+        # The tree: the root, the graph, one durable function per service, one child graph per service.
+        provision = await child_run(app, root, 3, prog.provision, what='the run of the child graph provision')
+        services = {
+            name: await child_run(app, provision, f'svc_{name}', prog.configure_service, what=f'the run of svc_{name}')
+            for name in TENANT.services
+        }
+
+        # Deterministic kill place: four step bodies stand at the gate; both durable functions wait for them; the graph
+        # and the root are suspended.
+        await wait_body_keys(scenario.url, 'schema', {'t1:db', 't1:cache'})
+        await wait_body_keys(scenario.url, 'seed', {'t1:db', 't1:cache'})
+
+        async def tree_suspended() -> bool | None:
+            for run in services.values():
+                if not await suspended_in_step_of_kind(app, run, horsies.StepKind.WAIT_FOR_ALL):
+                    return None
+            if not await last_wake_up_suspended(app, provision):
+                return None
+            return True if await suspended_in_step_of_kind(app, root, horsies.StepKind.CHILD) else None
+
+        await wait_until(tree_suspended, bound=STEP_BOUND, what='the root, the graph and both services suspended')
+        killed_pids = {p.pid for p in first.descendants()} | {first.pid}
+        first.kill_tree()
+        at_kill = {(s.body, s.key) for s in ledger.body_starts(scenario.url) if s.pid in killed_pids}
+        assert {('schema', 't1:db'), ('schema', 't1:cache'), ('seed', 't1:db'), ('seed', 't1:cache')} <= at_kill
+
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        ledger.open_gate(scenario.url, SERVICE_GATE)
+        end = await app.wait(root, max_wait=END_BOUND)
+        assert end == EXPECTED_ROOT, end
+
+        # outcome_everywhere: every run of the tree reads its end through its own wait and state, and the parent's step.
+        migrates: dict[str, Any] = {}
+        for name, run in services.items():
+            migrates[name] = await child_run(app, run, 4, prog.migrate, what=f'the run of the migrate graph of {name}')
+        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, EXPECTED_ROOT)
+        await inv.check_workflow_end(app, provision, horsies.RunEndKind.COMPLETED, EXPECTED_PROVISION)
+        root_node = await app.step(root, 3, prog.provision)
+        assert isinstance(root_node, horsies.Found) and root_node.value.outcome == EXPECTED_PROVISION, root_node
+        for name in TENANT.services:
+            await inv.check_workflow_end(app, services[name], horsies.RunEndKind.COMPLETED, expected_service(name))
+            await inv.check_workflow_end(app, migrates[name], horsies.RunEndKind.COMPLETED, expected_migrate(name))
+            node = await app.step(provision, f'svc_{name}', prog.configure_service)
+            assert isinstance(node, horsies.Found) and node.value.outcome == expected_service(name), node
+            step = await app.step(services[name], 4, prog.migrate)
+            assert isinstance(step, horsies.Found) and step.value.outcome == expected_migrate(name), step
+        await check_fresh_app_reads(
+            prog.definitions, scenario.url,
+            [(root, EXPECTED_ROOT), (provision, EXPECTED_PROVISION)]
+            + [(services[n], expected_service(n)) for n in TENANT.services]
+            + [(migrates[n], expected_migrate(n)) for n in TENANT.services],
+        )
+
+        # The published phase and the tenant row (the database step wrote it in its step transaction, once).
+        phase = await app.published(root, PHASE)
+        assert phase == horsies.Published(PHASE_PROVISIONED), phase
+        assert tenant_rows(scenario.url) == ['t1']
+
+        # effects_once, bodies_bounded, no_overlap.
+        inv.check_effects_once(scenario.url, expected_effects())
+        inv.check_body_starts(scenario.url, expected_body_starts())
+        for body in ('schema', 'seed'):
+            inv.check_tokens_grow(scenario.url, body)
+
+        # history_matches_effects and crash_traceable: each step that stood at the gate lost one attempt on the killed
+        # worker and completed on the retry; no other attempt is a loss.
+        for name, run in services.items():
+            for number, task in ((1, prog.create_schema), (2, prog.seed_data)):
+                task_run = await child_run(app, run, number, task, what=f'the run of step {number} of {name}')
+                facts = await inv.attempts(app, task_run)
+                lost = inv.check_lost_then_retried(facts, worker=killed_worker, subject=f'{name} step {number}')
+                assert lost == 1, f'{name} step {number}: {lost} lost attempts'
+                assert len(facts) == 2
+        for run in (root, provision, *services.values(), *migrates.values()):
+            await inv.check_lost_wake_ups(app, run, killed_worker)
+
+        # lineage: each level names the step or node that made it.
+        await inv.check_origin(app, root, horsies.SentByCaller())
+        await inv.check_origin(app, provision, horsies.SentByRun(run=root.id, step=3))
+        for name, run in services.items():
+            node = await app.step(provision, f'svc_{name}', prog.configure_service)
+            assert isinstance(node, horsies.Found)
+            await inv.check_origin(app, run, horsies.SentByRun(run=provision.id, step=node.value.facts.number))
+            await inv.check_origin(app, migrates[name], horsies.SentByRun(run=run.id, step=4))
+            created = await child_run(app, run, 1, prog.create_schema, what='create_schema run')
+            await inv.check_origin(app, created, horsies.SentByRun(run=run.id, step=1))
+            first_node = await child_run(app, migrates[name], 'migrate_up', prog.migrate_up, what='migrate_up run')
+            await inv.check_origin(app, first_node, horsies.SentByRun(run=migrates[name].id, step=1))
+        await inv.check_no_stuck_run(app)
