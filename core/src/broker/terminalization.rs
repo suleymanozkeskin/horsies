@@ -1945,13 +1945,23 @@ mod tests {
         assert!(err_data.is_none());
     }
 
-    /// Every code that the engine writes is registered by a worker
+    /// Every code that a task end can carry is registered by a worker
     /// registration, so an attempt that ends failed with any of them is ended,
-    /// not refused with "error code is not registered".
+    /// not refused with "error code is not registered". The codes come from
+    /// the code enums themselves, not from `engine_written_error_codes`, so a
+    /// family that the registration leaves out fails here.
     #[tokio::test]
     async fn a_failed_end_with_each_engine_written_code_ends_the_attempt() {
+        use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode, RetrievalCode};
         let fx = TaskSendFixture::new().await;
-        let codes = crate::catalog::engine_written_error_codes();
+        let codes: Vec<&'static str> = BuiltInCode::ALL
+            .iter()
+            .map(|code| code.as_str())
+            .chain(OperationalCode::ALL.iter().map(|code| code.wire_value()))
+            .chain(ContractCode::ALL.iter().map(|code| code.wire_value()))
+            .chain(RetrievalCode::ALL.iter().map(|code| code.wire_value()))
+            .chain(OutcomeCode::ALL.iter().map(|code| code.wire_value()))
+            .collect();
         for (index, code) in codes.iter().enumerate() {
             let fence = send_and_begin(&fx, &format!("engine-code-{index}"), 1, None, None).await;
             let item = EndTaskRunItem::worker_failed(
