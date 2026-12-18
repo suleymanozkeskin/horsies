@@ -36,6 +36,7 @@ def build_worker(
     shared_thread: SharedSeats | None,
     workflows: horsies.WorkflowPolicy,
     max_drain_time: timedelta = MAX_DRAIN_TIME,
+    child_process_start: horsies.ChildProcessStart | None = None,
 ) -> horsies.Worker:
     """A worker with the child groups that are not None (`isolated` is the number of isolated children)."""
     groups: dict[str, object] = {}
@@ -52,6 +53,7 @@ def build_worker(
     return horsies.Worker(
         name,
         workflows=workflows,
+        child_process_start=child_process_start,
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

@@ -14,7 +14,7 @@ import pytest
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
-from tests.e2e.scenarios.harness import wait_until
+from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, WorkerProcess, wait_until
 from tests.e2e.scenarios.mix import STEP_BOUND
 from tests.e2e.scenarios.programs.common import Mode
 
@@ -57,3 +57,47 @@ async def attempts_of_run(app: horsies.AsyncHorsies, run: Any) -> tuple[horsies.
     for attempt in found:
         assert isinstance(attempt, horsies.AttemptEnded), f'{run.id}: an attempt is not ended: {attempt}'
     return tuple(a for a in found if isinstance(a, horsies.AttemptEnded))
+
+
+SNAPSHOT_BOUND: Final = WORKER_BOOT_BOUND * 2
+"""How long a worker may take to write its first snapshot (children listed): the worker writes it at its boot and then
+about every 30 s; twice the boot bound covers a loaded machine."""
+
+
+async def children_modes(app: horsies.AsyncHorsies, pid: int) -> frozenset[horsies.ExecutionKind]:
+    """The seat kinds of the child processes that the snapshot of the worker `pid` lists, once it lists any."""
+
+    async def read() -> frozenset[horsies.ExecutionKind] | None:
+        health = await app.ops.health()
+        assert isinstance(health, horsies.Found), health
+        for facts in health.value.workers:
+            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.child_processes:
+                return frozenset(child.mode for child in facts.child_processes)
+        return None
+
+    return await wait_until(read, bound=SNAPSHOT_BOUND, what=f'the snapshot of worker {pid} with its child processes')
+
+
+def drain_worker(worker: WorkerProcess) -> None:
+    """Stop the worker with a drain (SIGTERM); it must exit with code 0."""
+    assert worker.terminate() == 0, f'{worker.name} did not stop cleanly: {worker.log_tail()}'
+
+
+async def stop_worker(app: horsies.AsyncHorsies, worker: WorkerProcess) -> None:
+    """Drain the worker and wait until no worker is live: the next topology starts alone. Use `drain_worker` when a worker
+    that crashed earlier is still listed live (only a live worker's reaper declares it dead)."""
+    drain_worker(worker)
+
+    async def none_live() -> bool | None:
+        health = await app.ops.health()
+        assert isinstance(health, horsies.Found), health
+        return True if not any(getattr(w, 'state', None) is horsies.WorkerStateCode.LIVE for w in health.value.workers) else None
+
+    await wait_until(none_live, bound=WORKER_BOOT_BOUND, what=f'{worker.name} no longer live')
+
+
+async def run_states(app: horsies.AsyncHorsies, state: horsies.TaskRunStateCode) -> list[str]:
+    """The task names of the task runs that are in `state` now."""
+    found = await app.ops.list_runs(horsies.RunFilter.task_runs(state=state), page_size=inv.PAGE_SIZE)
+    assert isinstance(found, horsies.Found), found
+    return sorted(item.name for item in found.value.items)
