@@ -78,7 +78,7 @@ function isTypeofTest(test: TSESTree.BinaryExpression): boolean {
 
 /** What `typeof x === "T"` asks: `present` for a type name, `missing` for `"undefined"`; the `!==` forms invert. Pure. */
 function askedByTypeof(test: TSESTree.BinaryExpression): "missing" | "present" | "other" {
-  const named = [test.left, test.right].find((side) => side.type === AST_NODE_TYPES.Literal && typeof side.value === "string");
+  const named = [test.left, test.right].find((side) => side.type === AST_NODE_TYPES.Literal && (side.raw.startsWith('"') || side.raw.startsWith("'")));
   const equal = test.operator === "===" || test.operator === "==";
   const unequal = test.operator === "!==" || test.operator === "!=";
 

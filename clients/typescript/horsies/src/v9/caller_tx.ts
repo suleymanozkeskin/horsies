@@ -178,7 +178,11 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
     | { readonly name?: string }
     | undefined;
 
-  return def?.name ?? "";
+  if (def?.name === undefined) {
+    throw new HorsiesDefect("caller_tx", "core fact missing: a workflow run reference has neither a workflow name nor a definition");
+  }
+
+  return def.name;
 }
 
 function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: string): TaskRunRef<I, O, E> {
@@ -330,9 +334,7 @@ function encodeRunLimit(
     return null;
   }
 
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const withLimit = limit as unknown as { readonly limit?: { readonly name?: string } | undefined };
-  const limitName = limit.name ?? withLimit.limit?.name ?? "";
+  const limitName = limit.name;
 
   if (limit._scope === "WHOLE_LIMIT") {
     return { kind: "whole", limit: limitName };
@@ -342,8 +344,13 @@ function encodeRunLimit(
     return { kind: "creating_run", limit: limitName };
   }
 
-  const field = limit._keyField ?? "key";
-  const keyVal = limit._keyFn !== undefined ? limit._keyFn(input) : "";
+  // `perKey` always sets the key field and the key function of an INPUT_FIELD limit.
+  if (limit._keyField === undefined || limit._keyFn === undefined) {
+    throw new HorsiesDefect("caller_tx", `the run limit ${limit.name} has scope INPUT_FIELD and no key field or key function`);
+  }
+
+  const field = limit._keyField;
+  const keyVal = limit._keyFn(input);
 
   return {
     kind: "input_field",
@@ -393,16 +400,16 @@ function convertNativeCallerParam(param: NativeCallerParam): unknown {
         : null;
     case "INT2_ARRAY":
     case "INT4_ARRAY":
-      return (param.intArray ?? []).map((v) => Number(v));
+      return bridgeSlot(param.intArray, "intArray", param.kind).map((v) => Number(v));
     case "INT8_ARRAY":
-      return (param.intArray ?? []).map(safeBigIntParam);
+      return bridgeSlot(param.intArray, "intArray", param.kind).map(safeBigIntParam);
     case "TEXT_ARRAY":
     case "UUID_ARRAY":
-      return [...(param.textArray ?? [])];
+      return [...bridgeSlot(param.textArray, "textArray", param.kind)];
     case "BYTEA_ARRAY":
-      return (param.bytesArray ?? []).map(toNodeBuffer);
+      return bridgeSlot(param.bytesArray, "bytesArray", param.kind).map(toNodeBuffer);
     case "TIMESTAMPTZ_ARRAY":
-      return (param.intArray ?? []).map((v) => new Date(Number(v / 1_000n)));
+      return bridgeSlot(param.intArray, "intArray", param.kind).map((v) => new Date(Number(v / 1_000n)));
     default:
       throw new HorsiesDefect("caller_tx", `unsupported NativeCallerParam kind ${param.kind}`);
   }
@@ -780,29 +787,39 @@ function encodeStepParam(val: unknown): NativeStepParam {
   throw new TypeError(`unsupported database step parameter type ${typeof val}`);
 }
 
+/** The member `slot` of a record of the native bridge that the bridge always sets for `kind` (`bridge/src/durable_context.rs`
+ * and `bridge/src/caller_tx.rs` fill the member of each kind). A member that is not there is a defect. */
+function bridgeSlot<T>(value: T | null | undefined, slot: string, kind: string): T {
+  if (value === null || value === undefined) {
+    throw new HorsiesDefect("caller_tx", `core fact missing: the record of the bridge for kind ${kind} has no ${slot}`);
+  }
+
+  return value;
+}
+
 function decodeStepCell(cell: NativeStepCell): unknown {
   switch (cell.kind) {
     case "NULL":
       return null;
     case "TEXT":
     case "UUID":
-      return cell.textValue ?? "";
+      return bridgeSlot(cell.textValue, "textValue", cell.kind);
     case "BYTES":
-      return cell.bytesValue ?? new Uint8Array(0);
+      return bridgeSlot(cell.bytesValue, "bytesValue", cell.kind);
     case "INT64": {
-      const v = cell.intValue ?? 0n;
+      const v = bridgeSlot(cell.intValue, "intValue", cell.kind);
 
       return v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT ? Number(v) : v;
     }
 
     case "FLOAT64":
-      return cell.floatValue ?? 0;
+      return bridgeSlot(cell.floatValue, "floatValue", cell.kind);
     case "BOOL":
-      return cell.boolValue ?? false;
+      return bridgeSlot(cell.boolValue, "boolValue", cell.kind);
     case "JSON":
       return cell.textValue !== null && cell.textValue !== undefined ? JSON.parse(cell.textValue) : null;
     case "TIMESTAMP": {
-      const micros = cell.intValue ?? 0n;
+      const micros = bridgeSlot(cell.intValue, "intValue", cell.kind);
 
       return new Date(Number(micros / 1_000n));
     }
@@ -825,14 +842,14 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
       );
 
       if (outcome.kind === "ROWS") {
-        const rows = (outcome.rows ?? []).map((row) => row.map(decodeStepCell));
+        const rows = bridgeSlot(outcome.rows, "rows", outcome.kind).map((row) => row.map(decodeStepCell));
 
         return { rows, rowCount: rows.length };
       }
 
       if (outcome.kind === "FAILED") {
         const sqlstate = outcome.sqlstate ?? undefined;
-        const msg = outcome.message ?? "database step statement failed";
+        const msg = bridgeSlot(outcome.message, "message", outcome.kind);
 
         // SAFETY: declared/system error union matches the validated error payload.
         const err = new Error(sqlstate !== undefined ? `${sqlstate}: ${msg}` : msg) as Error & {
@@ -846,8 +863,8 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
         throw err;
       }
 
-      const refusal = outcome.refusal ?? "REFUSED";
-      const msg = outcome.message ?? "database step statement refused";
+      const refusal = bridgeSlot(outcome.refusal, "refusal", outcome.kind);
+      const msg = bridgeSlot(outcome.message, "message", outcome.kind);
       // SAFETY: declared/system error union matches the validated error payload.
       const err = new Error(`${refusal}: ${msg}`) as Error & { code?: string };
       err.code = refusal;

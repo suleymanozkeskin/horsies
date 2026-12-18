@@ -379,15 +379,24 @@ export function makeDeferredCall<A>(
   return Object.freeze(call) as unknown as DeferredCallInternal<A>;
 }
 
+/** The code or the detail that the core gives with a refused text form. A missing one is a defect. */
+function requiredParseFact(value: string | null | undefined, fact: string): string {
+  if (value === null || value === undefined) {
+    throw new HorsiesDefect("ids.parse", `core fact missing: the answer of a refused text form has no ${fact}`);
+  }
+
+  return value;
+}
+
 function invalidTextCall<C extends string>(
   code: string | null | undefined,
   detail: string | null | undefined,
 ): Err<InvalidCall<C & InvalidCallCode>> {
   // SAFETY: the core names the code of the text form check; the call site types it as the codes of its call.
   const invalid = makeInvalidCall(
-    (code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
+    requiredParseFact(code, "code") as InvalidCallCode,
     "PARSE",
-    detail ?? "invalid text form",
+    requiredParseFact(detail, "detail"),
     "text",
   ) as InvalidCall<C & InvalidCallCode>;
 
