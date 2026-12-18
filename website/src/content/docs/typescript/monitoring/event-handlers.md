@@ -83,7 +83,7 @@ function lineOf(event: FeedEvent): string | undefined {
     case "TASK_RUN_SENT_EVENT":
       return `sent ${event.taskName}`;
     case "ATTEMPT_SUPERSEDED_EVENT":
-      return `attempt ${event.attempt} superseded: ${event.code.kind === "DECLARED_ERROR_CODE" ? event.code.code : event.code}`;
+      return `attempt ${event.attempt} superseded: ${typeof event.code === "string" ? event.code : event.code.code}`;
     case "TASK_RUN_ENDED_EVENT":
       return `ended ${event.ended.end}`;
     default:

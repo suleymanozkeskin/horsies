@@ -429,7 +429,7 @@ export default defineConfig({
 						{
 							label: 'Observability',
 							items: [
-								{ label: 'Tracing Setup', slug: 'typescript/observability/tracing-setup' },
+								{ label: 'Telemetry Setup', slug: 'typescript/observability/tracing-setup' },
 							],
 						},
 						{
