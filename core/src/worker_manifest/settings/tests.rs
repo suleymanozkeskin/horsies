@@ -89,15 +89,28 @@ fn built_with_scheduler(
     worker: &WorkerSettings,
     scheduler: &SchedulerSettings,
 ) -> Result<WorkerManifest, WorkerSettingRefused> {
+    built_with_trace_endpoint(
+        worker,
+        scheduler,
+        OtlpEndpoint::Endpoint(
+            OtlpEndpointText::new("http://collector:4317".to_owned()).expect("an endpoint"),
+        ),
+    )
+}
+
+/// [`built`] with `scheduler` and the trace export `otlp_trace`.
+fn built_with_trace_endpoint(
+    worker: &WorkerSettings,
+    scheduler: &SchedulerSettings,
+    otlp_trace: OtlpEndpoint,
+) -> Result<WorkerManifest, WorkerSettingRefused> {
     let database = DatabaseSettings::with_defaults(core_database_url("postgresql://u@h/d"));
     let connect =
         ConnectInputs::parse(&database, PoolProfile::Producer).expect("the settings parse");
     let telemetry = TelemetrySettings {
         logs: LogFormat::Text,
         metrics: MetricsPort::Port(NonZeroU16::new(9100).expect("a port above 0")),
-        otlp_trace: OtlpEndpoint::Endpoint(
-            OtlpEndpointText::new("http://collector:4317".to_owned()).expect("an endpoint"),
-        ),
+        otlp_trace,
     };
     WorkerManifest::of_settings(&WorkerManifestParts {
         worker,
@@ -412,4 +425,91 @@ fn the_worker_manifest_keeps_subsecond_database_durations() {
         broker_config.pool_recycle,
         crate::manifest::PoolRecycle::after_micros(1_500_000)
     );
+}
+
+#[test]
+fn a_process_class_with_no_recycle_setting_has_no_recycle_in_the_manifest() {
+    let shared = || {
+        SharedProcessesSettings::Processes(SharedProcessSettings {
+            recycle: RecycleSettings::NO_RECYCLE,
+            ..SharedProcessSettings::of_spec(1, 20, Duration::from_secs(15))
+        })
+    };
+    let mut worker = settings();
+    worker.isolated = IsolatedProcessesSettings::Processes {
+        count: 1,
+        recycle: RecycleSettings::NO_RECYCLE,
+    };
+    worker.shared_async = shared();
+    worker.shared_thread = shared();
+    let manifest = built(&worker).expect("the settings have a manifest");
+    let profile = &manifest.profiles["batch"];
+    let Isolated::Children { recycle, .. } = profile.isolated else {
+        panic!("the profile has isolated children: {:?}", profile.isolated);
+    };
+    assert_eq!(
+        recycle,
+        IsolatedRecycleManifest {
+            after: TaskLimit::NoLimit,
+            above: MemoryLimit::NoLimit,
+        }
+    );
+    let SharedAsync::Children { recycle, .. } = profile.shared_async else {
+        panic!("the profile has shared async children");
+    };
+    assert_eq!(
+        recycle,
+        SharedRecycleManifest {
+            after: TaskLimit::NoLimit,
+            above: MemoryLimit::NoLimit,
+        }
+    );
+    let SharedThread::Children { recycle, .. } = profile.shared_thread else {
+        panic!("the profile has shared thread children");
+    };
+    assert_eq!(
+        recycle,
+        SharedRecycleManifest {
+            after: TaskLimit::NoLimit,
+            above: MemoryLimit::NoLimit,
+        }
+    );
+}
+
+#[test]
+fn an_isolated_process_has_a_pool_that_opens_when_needed_and_is_not_checked() {
+    let manifest = built(&settings()).expect("the settings have a manifest");
+    let Isolated::Children { pool, .. } = manifest.profiles["batch"].isolated else {
+        panic!("the profile has isolated children");
+    };
+    assert_eq!(
+        pool,
+        IsolatedPoolManifest {
+            min_size: ChildPoolMinSize(bounded_count(0)),
+            max_size: ChildPoolConnections(bounded_count(1)),
+            pre_ping: false,
+        }
+    );
+}
+
+#[test]
+fn the_worker_manifest_carries_the_trace_switch_as_its_worker_ended_spans() {
+    let endpoint = OtlpEndpointText::new("http://collector:4317".to_owned()).expect("an endpoint");
+    let with = built_with_trace_endpoint(
+        &settings(),
+        &SchedulerSettings::NoScheduler,
+        OtlpEndpoint::Endpoint(endpoint.clone()),
+    )
+    .expect("the settings have a manifest");
+    assert_eq!(
+        with.worker_ended_spans,
+        WorkerEndedSpans::MakeSpans { endpoint }
+    );
+    let without = built_with_trace_endpoint(
+        &settings(),
+        &SchedulerSettings::NoScheduler,
+        OtlpEndpoint::Off,
+    )
+    .expect("the settings have a manifest");
+    assert_eq!(without.worker_ended_spans, WorkerEndedSpans::NoSpans);
 }

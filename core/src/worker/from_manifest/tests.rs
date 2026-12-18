@@ -552,6 +552,45 @@ fn a_stored_trace_carrier_reaches_the_task_only_within_its_bound_and_shape() {
     assert_eq!(trace_of(r#"{"k":1}"#.to_owned()), RunTrace::NoCarrier);
 }
 
+/// A stored carrier that is not one JSON object of texts gives the run no
+/// carrier, and the log line names the task run.
+#[test]
+fn a_stored_carrier_that_is_not_an_object_of_texts_gives_no_parent_and_logs_the_task_run() {
+    use crate::events::RunTrace;
+    use crate::test_support::LogCapture;
+
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+    for stored in [
+        "[1,2]",
+        "7",
+        "not json",
+        r#"{"a":"1","a":"2"}"#,
+        r#"{"a":1}"#,
+        r#"{"a":"1""#,
+    ] {
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let attempt = PreparedBegunAttempt {
+            trace_carrier: Some(stored.to_owned()),
+            ..begun_attempt()
+        };
+        let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}", &queues) else {
+            panic!("a UTF-8 input reaches a child");
+        };
+        assert_eq!(claimed.task.trace, RunTrace::NoCarrier, "{stored}");
+        let lines = capture.lines_starting(
+            tracing::Level::WARN,
+            "the stored trace carrier of the task run is not one JSON object of texts",
+        );
+        assert_eq!(lines.len(), 1, "{stored}: {lines:?}");
+        assert_eq!(
+            lines[0].field("task_run_id"),
+            Some(attempt.task_run_id.to_string().as_str()),
+            "{stored}"
+        );
+    }
+}
+
 /// The capabilities name the execution modes of the worker's children, one
 /// stored code each.
 #[test]
