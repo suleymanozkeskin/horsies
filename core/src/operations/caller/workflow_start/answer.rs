@@ -11,6 +11,8 @@
 )]
 
 use crate::broker::outbox::{DeferredCallRecord, HeldWriteError};
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
+use crate::core::history::rerun::CallerCommit;
 use crate::operations::CallName;
 use crate::operations::LostReplyRepair;
 use crate::operations::{CallSite, StatementAccess};
@@ -28,6 +30,23 @@ pub enum HeldCallAnswer {
     },
     /// Deferred into the outbox of a separate app database.
     AppOutbox { call: DeferredCallRecord },
+}
+
+impl HeldCallAnswer {
+    /// The answer with what the caller's transaction owes at its commit: the
+    /// relay notice of a row held on the horsies database (under the id of
+    /// the caller's transaction that the answer carries), nothing for an
+    /// outbox row of a separate app database. Pure.
+    pub(crate) fn with_owed_notices(self) -> CallerCommit<HeldCallAnswer> {
+        let owed = match &self {
+            Self::SameDatabase {
+                caller_transaction_xid,
+                ..
+            } => OwedAtCommit::Notices(CallerTransactionId::from_i64(*caller_transaction_xid)),
+            Self::AppOutbox { .. } => OwedAtCommit::Nothing,
+        };
+        CallerCommit::new(self, owed)
+    }
 }
 
 /// The site of the statements on the caller's transaction.

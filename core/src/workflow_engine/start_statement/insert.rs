@@ -229,15 +229,25 @@ static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
          SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id::text, 'start') \
          FROM unnest($1::integer[]) AS r(route_id) \
      ) \
-     SELECT count(*)::bigint AS owed FROM owed",
+     SELECT count(*)::bigint AS owed, \
+            pg_current_xact_id()::text::bigint AS caller_transaction \
+     FROM owed",
     &[ParameterType::Int4Array],
 );
 
-/// The result column of [`OWE_ROUTE_NOTICES`]: the notices that it owed.
-static OWE_ROUTE_NOTICES_COLUMNS: [CallerColumn; 1] = [CallerColumn {
-    name: "owed",
-    value_type: CallerType::Int8,
-}];
+/// The result columns of [`OWE_ROUTE_NOTICES`]: the notices that it owed,
+/// and the id of the caller's transaction that owes them (it wrote the runs,
+/// so it has one).
+static OWE_ROUTE_NOTICES_COLUMNS: [CallerColumn; 2] = [
+    CallerColumn {
+        name: "owed",
+        value_type: CallerType::Int8,
+    },
+    CallerColumn {
+        name: "caller_transaction",
+        value_type: CallerType::Int8,
+    },
+];
 
 /// The result columns of a statement that gives no row.
 const NO_COLUMNS: &[CallerColumn] = &[];

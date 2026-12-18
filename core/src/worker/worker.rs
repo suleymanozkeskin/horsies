@@ -18,6 +18,7 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
+use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::ExecutionMode;
 use crate::broker::terminalization::{
@@ -492,6 +493,15 @@ impl WorkerCoordinator {
     /// of the worker's pools panicked.
     pub async fn notice_pump_died(&self) -> String {
         self.notice_pump.notices().died().await
+    }
+
+    /// Pokes the pump of the owed notices of the worker's pools: a drain
+    /// sends every committed owed notice, of any process. The claim loop
+    /// pokes at each turn, so a notice that no other drain sent (a caller's
+    /// transaction that committed after its watch ended, or whose client
+    /// closed) waits at most one claim poll. Never waits.
+    pub fn poke_owed_notices(&self) {
+        NoticePump::poke(&self.notice_pump);
     }
 
     /// Notes the claimed, not begun attempt `task_run_id` of

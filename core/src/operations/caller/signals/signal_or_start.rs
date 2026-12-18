@@ -25,7 +25,7 @@ use crate::broker::outbox::{
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::core::value_codec::ValueCodec;
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::operations::caller::signals::held::{read_clock_and_limit, SignalCallerError};
@@ -104,7 +104,7 @@ impl SignalOrStartWorkflowInCaller {
         self,
         codec: &dyn crate::core::value_codec::ValueCodec,
         caller: &mut T,
-    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(CallName::SignalOrStart);
         let mut run = CallerRun::new(caller);
         match &self.storage {
@@ -129,6 +129,7 @@ impl SignalOrStartWorkflowInCaller {
                 .await
             }
         }
+        .map(HeldCallAnswer::with_owed_notices)
         .map_err(|error| error.into_failure(&site))
     }
     /// The call of `request`, held on the horsies database of the caller's
@@ -270,7 +271,7 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, HeldCallAnswer> {
+    ) -> OperationFuture<'a, CallerCommit<HeldCallAnswer>> {
         Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
     }
 }

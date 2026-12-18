@@ -29,7 +29,7 @@ use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendBatch};
 use crate::core::history::rerun::caller::OwnTransaction;
-use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::core::history::rerun::{CallerCommit, RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
@@ -142,20 +142,25 @@ fn contract_of<O: CallerOperation>() -> CallContract {
     }
 }
 
+/// The answer of a call in the step's transaction, or its refusal. The core
+/// commits the step's transaction, so no caller's commit is watched
+/// ([`CallerCommit::committed_by_the_core`]).
 fn settle_step<O: CallerOperation>(
     target: SubjectTarget,
-    result: Result<O::Answer, Failure>,
+    result: Result<CallerCommit<O::Answer>, Failure>,
 ) -> Result<O::Answer, Refusal> {
-    result.map_err(|failure| {
-        refusal_of_failure(
-            failure,
-            RefusalSubject {
-                call: O::CALL,
-                target,
-            },
-            O::REFUSALS,
-        )
-    })
+    result
+        .map(CallerCommit::committed_by_the_core)
+        .map_err(|failure| {
+            refusal_of_failure(
+                failure,
+                RefusalSubject {
+                    call: O::CALL,
+                    target,
+                },
+                O::REFUSALS,
+            )
+        })
 }
 
 fn send_config(codec: &dyn ValueCodec, stored_value_limit: usize) -> PrepareSendConfig<'_> {

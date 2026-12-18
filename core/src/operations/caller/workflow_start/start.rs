@@ -23,7 +23,8 @@ use crate::broker::outbox::{
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::CallerTransaction;
+use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::workflow_start::answer::{
@@ -43,31 +44,39 @@ struct HeldTarget<'a> {
     main_database: &'a AppDatabaseName,
 }
 
-/// Writes `items` as the held row `held`, on the database `target` names.
+/// Writes `items` as the held row `held`, on the database `target` names,
+/// with what the caller's transaction owes at its commit: the relay notice
+/// of a row on the horsies database, nothing for an outbox row.
 async fn write_held<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     target: &HeldTarget<'_>,
     held: &HeldWrite<'_>,
     items: &[PreparedWorkflowStart],
-) -> Result<HeldCallAnswer, HeldWriteError> {
+) -> Result<CallerCommit<HeldCallAnswer>, HeldWriteError> {
     match target.database {
         CallerDatabase::Horsies => {
             let caller_transaction = hold_starts_in_caller(run, held, items).await?;
-            Ok(HeldCallAnswer::SameDatabase {
-                call: DeferredCallRecord {
-                    app_database: target.main_database.clone(),
-                    storage: DeferredCallStorage::SameDbHeld,
-                    verb: held.verb,
-                    command_id: held.command_id,
-                    run_entries: run_entries_of(items),
-                    definition: held.definition.clone(),
+            Ok(CallerCommit::new(
+                HeldCallAnswer::SameDatabase {
+                    call: DeferredCallRecord {
+                        app_database: target.main_database.clone(),
+                        storage: DeferredCallStorage::SameDbHeld,
+                        verb: held.verb,
+                        command_id: held.command_id,
+                        run_entries: run_entries_of(items),
+                        definition: held.definition.clone(),
+                    },
+                    caller_transaction_xid: caller_transaction.as_i64(),
                 },
-                caller_transaction_xid: caller_transaction.as_i64(),
-            })
+                OwedAtCommit::Notices(caller_transaction),
+            ))
         }
         CallerDatabase::App(outbox) => {
             let call = write_outbox_row_in_caller(run, outbox, held, run_entries_of(items)).await?;
-            Ok(HeldCallAnswer::AppOutbox { call })
+            Ok(CallerCommit::new(
+                HeldCallAnswer::AppOutbox { call },
+                OwedAtCommit::Nothing,
+            ))
         }
     }
 }
@@ -104,7 +113,7 @@ impl StartWorkflowInCaller {
     pub(crate) async fn apply_on_caller<T: CallerTransaction>(
         self,
         caller: &mut T,
-    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let payload = encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
         let held = HeldWrite {
@@ -154,7 +163,7 @@ impl CallerOperation for StartWorkflowInCaller {
         self,
         _on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, Self::Answer> {
+    ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
         Box::pin(self.apply_on_caller(caller))
     }
 }
@@ -188,7 +197,7 @@ impl StartWorkflowBatchInCaller {
     pub(crate) async fn apply_on_caller<T: CallerTransaction>(
         self,
         caller: &mut T,
-    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let payload =
             encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
@@ -244,7 +253,7 @@ impl CallerOperation for StartWorkflowBatchInCaller {
         self,
         _on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, Self::Answer> {
+    ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
         Box::pin(self.apply_on_caller(caller))
     }
 }

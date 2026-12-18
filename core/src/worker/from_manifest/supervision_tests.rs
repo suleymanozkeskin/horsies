@@ -1,7 +1,8 @@
 //! The supervision of the service loops of a worker built by `run_worker`,
 //! on PostgreSQL 18.2 with a scripted child (a real process): a loop that
 //! panics stops the worker with that loop named, for each loop; a stop of
-//! the worker is no death.
+//! the worker is no death. A unit of work that a loop runs on its own task
+//! does not run under the stack of the loop, and its panic is the loop's.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,7 +16,7 @@
 use std::path::Path;
 
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker};
-use super::supervision::LoopFault;
+use super::supervision::{on_own_task, LoopFault};
 use super::tests::{
     definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
 };
@@ -112,4 +113,87 @@ async fn a_stop_of_the_worker_ends_every_loop_with_no_death() {
     assert_stopped_clean(&stopped);
     assert_nothing_left(Path::new(&pid_file), &[&database]).await;
     database.drop().await;
+}
+
+/// The stack of a thread of the worker's runtime: tokio's default.
+const RUNTIME_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
+/// The stack that the loop holds while it waits for its unit of work: five
+/// eighths of a runtime thread's stack, as the serve frames of a debug build
+/// hold about half of it.
+const LOOP_STACK_BYTES: usize = RUNTIME_THREAD_STACK_BYTES / 8 * 5;
+/// The stack that the unit of work needs: half of a runtime thread's stack.
+/// Under the loop's stack it overflows the thread; alone it fits.
+const WORK_STACK_BYTES: usize = RUNTIME_THREAD_STACK_BYTES / 2;
+
+/// Polls its future under [`LOOP_STACK_BYTES`] of stack, as the serve
+/// frames of a worker hold the stack under its service loops.
+struct UnderLoopStack<F>(std::pin::Pin<Box<F>>);
+
+impl<F: std::future::Future> std::future::Future for UnderLoopStack<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        poll_under_loop_stack(self.0.as_mut(), cx)
+    }
+}
+
+#[inline(never)]
+fn poll_under_loop_stack<F: std::future::Future>(
+    future: std::pin::Pin<&mut F>,
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<F::Output> {
+    let mut held = [0_u8; LOOP_STACK_BYTES];
+    std::hint::black_box(&mut held);
+    let polled = future.poll(cx);
+    std::hint::black_box(&held);
+    polled
+}
+
+/// A unit of work that uses [`WORK_STACK_BYTES`] of stack when it is
+/// polled; gives the bytes that it used.
+async fn work_with_a_deep_stack() -> usize {
+    use_the_stack_of_the_work()
+}
+
+#[inline(never)]
+fn use_the_stack_of_the_work() -> usize {
+    let mut used = [0_u8; WORK_STACK_BYTES];
+    std::hint::black_box(&mut used);
+    used.len()
+}
+
+/// A unit of work on its own task runs at the bottom of a runtime thread's
+/// stack, not under the stack of the loop that waits for it: the loop holds
+/// five eighths of the stack and the work needs half of it, so the work
+/// overflows the thread when the loop polls it itself.
+#[test]
+fn a_unit_of_work_on_its_own_task_does_not_run_under_the_stack_of_its_loop() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(RUNTIME_THREAD_STACK_BYTES)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let used = runtime.block_on(async {
+        let the_loop = UnderLoopStack(Box::pin(on_own_task(work_with_a_deep_stack())));
+        tokio::spawn(the_loop).await.expect("the loop ends")
+    });
+    assert_eq!(used, WORK_STACK_BYTES);
+}
+
+/// A panic of a unit of work on its own task is the panic of the loop that
+/// waits for it, with its text: the supervision of the loop records it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_of_a_unit_of_work_on_its_own_task_is_the_panic_of_its_loop() {
+    let ended = crate::caught_future::caught(on_own_task(async {
+        panic!("the unit of work failed");
+    }))
+    .await;
+    let Err(crate::caught_future::Panicked(text)) = ended else {
+        panic!("the panic of the unit of work reached its loop: {ended:?}");
+    };
+    assert!(text.contains("the unit of work failed"), "{text}");
 }

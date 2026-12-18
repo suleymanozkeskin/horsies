@@ -1130,19 +1130,26 @@ pub(crate) fn caller_transaction(
 /// What the caller's transaction owes at its commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwedAtCommit {
-    /// The statement wrote a task: the transaction owes its notices
-    /// (`horsies_owe_notice`), which a drain sends after its commit.
+    /// The statements owe notices (`horsies_owe_notice`) in the caller's
+    /// transaction `0`: the doorbells of the task runs that they wrote, or
+    /// the relay notice of the command that they held. A drain sends them
+    /// after its commit.
     Notices(CallerTransactionId),
-    /// The statement wrote no task: the transaction owes no notice.
+    /// The statements owe no notice in `horsies_notice_outbox`: they wrote
+    /// no task run that a doorbell announces and held no command, or they
+    /// wrote an outbox row of a separate app database, whose relay wakes by
+    /// its own notice or poll.
     Nothing,
 }
 
-/// The answer of a statement in a transaction that the caller owns, with
-/// what that transaction owes at its commit. Only
-/// [`crate::PostgresBroker::watch_caller_commit`] gives the answer out: it
-/// starts the watch that sends the owed notices once the caller's
-/// transaction commits. Frozen.
-#[must_use = "PostgresBroker::watch_caller_commit gives the answer and watches the caller's commit"]
+/// The answer of a call in a transaction that the caller owns, with what
+/// that transaction owes at its commit. Only the dispatch of a call in the
+/// caller's transaction (`operations::caller::dispatch_caller`) gives the
+/// answer out: it starts the watch that sends the owed notices once the
+/// caller's transaction commits. A call on a transaction that the core
+/// commits itself (a database step) gives the answer out with
+/// [`CallerCommit::committed_by_the_core`]. Frozen.
+#[must_use = "dispatch_caller gives the answer and watches the caller's commit"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerCommit<T> {
     answer: T,
@@ -1158,6 +1165,23 @@ impl<T> CallerCommit<T> {
     /// The answer and what the transaction owes.
     pub(crate) fn into_parts(self) -> (T, OwedAtCommit) {
         (self.answer, self.owed)
+    }
+
+    /// The answer of a call on a transaction that the core commits itself
+    /// (the transaction of a database step). No caller's commit is watched:
+    /// the owed notices go out with the drain that the durable body pokes at
+    /// its end.
+    pub(crate) fn committed_by_the_core(self) -> T {
+        self.answer
+    }
+
+    /// The answer converted by `convert`, with what the transaction owes
+    /// kept.
+    pub(crate) fn map<U>(self, convert: impl FnOnce(T) -> U) -> CallerCommit<U> {
+        CallerCommit {
+            answer: convert(self.answer),
+            owed: self.owed,
+        }
     }
 }
 

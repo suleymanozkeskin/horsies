@@ -67,7 +67,8 @@ use super::registry_refresh::run_registry_refresh;
 use super::services::{run_relays, AppOutboxRelaysEnd, RouterEnd, StopNoticeRouter};
 use super::snapshots::SnapshotLoop;
 use super::supervision::{
-    LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath, Supervision,
+    on_own_task, LoopFault, ServiceDeaths, ServiceLoop, ServiceLoopCause, ServiceLoopDeath,
+    Supervision,
 };
 use super::wake_ups::{dispatch_wake_up, WakeUpDispatch, WakeUpService, WakeUpServiceParts};
 use super::worker_telemetry::WorkerTelemetryParts;
@@ -435,7 +436,10 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 
 /// Claims wake-ups and attempts until `stop` is cancelled. After a wait
 /// that took a gap of a reconnect of the listener, it first reconciles the
-/// wake-ups that the worker claimed ([`reconcile_claimed_wake_ups`]).
+/// wake-ups that the worker claimed ([`reconcile_claimed_wake_ups`]). Each
+/// turn pokes the notice pump of the worker: a drain sends every committed
+/// owed notice of any process, so a notice that no other drain sent waits
+/// at most one claim poll.
 async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungBudgets::default();
     while !stop.is_cancelled() {
@@ -443,6 +447,7 @@ async fn claim_loop(serving: &Serving<'_>, wakes: &mut ClaimWakes, stop: &Cancel
             .telemetry
             .endpoint
             .claim_turn_within(CLAIM_POLL_INTERVAL.saturating_add(CLAIM_STEP_ALLOWANCE));
+        serving.coordinator.poke_owed_notices();
         match claim_once(serving, &std::mem::take(&mut rung), stop).await {
             ClaimStep::ClaimAgain => {}
             ClaimStep::WaitForWork => {
@@ -1160,14 +1165,27 @@ async fn wait_for_work(
     TakenWakes { rung, gap }
 }
 
-/// Runs one recovery turn every `every` until `stop` is cancelled.
-async fn recovery_loop(coordinator: &WorkerCoordinator, every: Duration, stop: &CancellationToken) {
+/// Runs one recovery turn every `every` until `stop` is cancelled. Each turn
+/// runs on a task of its own ([`on_own_task`]): its relay step applies held
+/// commands, the deepest work of a worker.
+async fn recovery_loop(
+    coordinator: &Arc<WorkerCoordinator>,
+    every: Duration,
+    stop: &CancellationToken,
+) {
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(every) => {}
         }
-        let _report = coordinator.run_recovery_turn(Instant::now(), stop).await;
+        let turn_coordinator = Arc::clone(coordinator);
+        let turn_stop = stop.clone();
+        let _report = on_own_task(async move {
+            turn_coordinator
+                .run_recovery_turn(Instant::now(), &turn_stop)
+                .await
+        })
+        .await;
     }
 }
 

@@ -18,8 +18,8 @@
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::{
-    prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerRerunWriteError,
-    CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
+    prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerCommit,
+    CallerRerunWriteError, CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
 };
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
@@ -63,7 +63,7 @@ impl RerunWorkflowRunInCaller {
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn crate::core::value_codec::ValueCodec,
         caller: &mut T,
-    ) -> Result<CallerWorkflowRerunOutcome, crate::refusal::Failure> {
+    ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, crate::refusal::Failure> {
         let prelude = prelude_site();
         let (command, definition) =
             prepare_workflow_rerun_in_caller(pool, log, Some(codec), &self.request, &self.database)
@@ -140,7 +140,7 @@ impl CallerOperation for RerunWorkflowRunInCaller {
         self,
         on: &'a Connected,
         caller: &'a mut T,
-    ) -> OperationFuture<'a, Self::Answer> {
+    ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
         Box::pin(async move {
             let prelude = prelude_site();
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;

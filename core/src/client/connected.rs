@@ -19,8 +19,10 @@ use crate::broker::connect::ProcessConnection;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::ops::health_facts::FeedSequencerWatch;
+use crate::broker::owed_notices::{NoticePump, WatchStart};
 use crate::broker::pools::{OpenPools, PoolSettingsError};
 use crate::broker::process_listener::ProcessListener;
+use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
 use crate::refusal::NameKind;
@@ -222,6 +224,19 @@ impl Connected {
             ConnectedScope::Client(connection) => connection.core().pools(),
             ConnectedScope::WakeUpChild { pools, .. }
             | ConnectedScope::WorkerParent { pools, .. } => Ok(Arc::clone(pools)),
+        }
+    }
+
+    /// Watches the caller's transaction `transaction` on the pump of the
+    /// pools that operations run on: its commit pokes a drain of the owed
+    /// notices ([`NoticePump::watch`]). Never waits. A client whose pools
+    /// are closed watches nothing ([`WatchStart::HandleIdle`]) and opens no
+    /// pool.
+    pub(crate) fn watch_caller_commit(&self, transaction: CallerTransactionId) -> WatchStart {
+        match &self.scope {
+            ConnectedScope::Client(connection) => connection.core().watch_commit(transaction),
+            ConnectedScope::WakeUpChild { pools, .. }
+            | ConnectedScope::WorkerParent { pools, .. } => NoticePump::watch(pools, transaction),
         }
     }
 

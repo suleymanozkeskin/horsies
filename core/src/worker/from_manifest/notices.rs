@@ -32,10 +32,12 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
 use super::boot::ClaimSetup;
+use super::supervision::on_own_task;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ChannelSubscriptionRefused, ProcessListener,
 };
@@ -158,9 +160,11 @@ pub enum HeldCommandRelayEnd {
 /// of `notices` and at each reconnect of the listener, until `stop`. A pass
 /// that ended at its bound of [`RELAY_BATCH`] answers runs the next pass at
 /// once; any other pass waits for the next notice, so commands that fail at
-/// every pass never keep the loop busy. A failed pass is logged.
+/// every pass never keep the loop busy. A failed pass is logged. Each pass
+/// runs on a task of its own ([`on_own_task`]), as the relay of each
+/// separate app database does.
 pub(super) async fn relay_held_commands_at_notices(
-    coordinator: &WorkerCoordinator,
+    coordinator: &Arc<WorkerCoordinator>,
     notices: &WakeSubscription,
     stop: &CancellationToken,
 ) -> HeldCommandRelayEnd {
@@ -185,9 +189,11 @@ pub(super) async fn relay_held_commands_at_notices(
 
 /// Runs relay passes of the held commands until a pass answers fewer than
 /// [`RELAY_BATCH`] commands, fails, or `stop` is cancelled.
-async fn relay_until_answered(coordinator: &WorkerCoordinator, stop: &CancellationToken) {
+async fn relay_until_answered(coordinator: &Arc<WorkerCoordinator>, stop: &CancellationToken) {
     while !stop.is_cancelled() {
-        match coordinator.relay_held_commands().await {
+        let pass_coordinator = Arc::clone(coordinator);
+        let pass = on_own_task(async move { pass_coordinator.relay_held_commands().await });
+        match pass.await {
             Ok(report) if report.total_processed() >= RELAY_BATCH => {}
             Ok(_report) => return,
             Err(error) => {

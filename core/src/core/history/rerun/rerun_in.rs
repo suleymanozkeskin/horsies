@@ -164,9 +164,11 @@ pub(crate) mod own_transaction_calls {
         let payload = to_rerun_command_payload(&prepared);
         let mut own = OwnTransaction::new(caller_tx, deadline);
         let mut run = CallerRun::new(&mut own);
-        let sent = rerun_in_caller(&mut run, app_database, prepared.command_id, &payload, mode)
-            .await
-            .map_err(rerun_error_of)?;
+        let (sent, _owed_drained_by_the_test) =
+            rerun_in_caller(&mut run, app_database, prepared.command_id, &payload, mode)
+                .await
+                .map_err(rerun_error_of)?
+                .into_parts();
         Ok(match sent {
             CallerSendOutcome::Written {
                 outcome,
