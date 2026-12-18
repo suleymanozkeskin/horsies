@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use horsies::{NameKind, Reason, ReasonTarget, RunId};
+use horsies::{NameKind, Reason, ReasonTarget, RunId, Task};
 use horsies_test_worker::build_sender_client;
-use horsies_test_worker::harness::{succeeded, Suite};
+use horsies_test_worker::harness::{succeeded, Must, Suite};
 use horsies_test_worker::instance::{Connection, Instance, Profile};
 use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
@@ -23,7 +23,7 @@ async fn test_the_calls_of_a_client_whose_database_does_not_answer_name_their_ru
         .app
         .send(Simple::call(SimpleInput { x: 21 }))
         .await
-        .expect("send simple");
+        .must("send simple");
     assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 42);
 
     let dark = build_sender_client(
