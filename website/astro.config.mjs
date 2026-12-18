@@ -123,14 +123,17 @@ export default defineConfig({
 								{ label: 'Shared Thread Tasks', slug: 'workers/shared-thread-tasks' },
 								{ label: 'Concurrency', slug: 'workers/concurrency' },
 								{ label: 'Heartbeats & Recovery', slug: 'workers/heartbeats-recovery' },
+								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
+								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],
 						},
 						{
 							label: 'Configuration',
 							items: [
+								{ label: 'App Configuration', slug: 'configuration/app-config' },
 								{ label: 'Database Config', slug: 'configuration/broker-config' },
+								{ label: 'Database Connections', slug: 'configuration/broker-connections' },
 								{ label: 'Remote PostgreSQL', slug: 'configuration/remote-postgres' },
-								{ label: 'Recovery Config', slug: 'configuration/recovery-config' },
 								{ label: 'Retention Config', slug: 'configuration/retention-config' },
 							],
 						},
@@ -168,7 +171,6 @@ export default defineConfig({
 							label: 'Operations',
 							items: [
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
-								{ label: 'Atomic Enqueue & Topology', slug: 'operations/atomic-enqueue-and-topology' },
 								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
 								{ label: 'Deploying Code Changes', slug: 'operations/deploying-code-changes' },
 								{ label: 'Autovacuum Tuning', slug: 'operations/autovacuum-tuning' },
@@ -263,8 +265,6 @@ export default defineConfig({
 							label: 'Operations',
 							items: [
 								{ label: 'Send in Your Transaction', slug: 'operations/send-in-your-transaction' },
-								{ label: 'Rerun in Your Transaction', slug: 'operations/rerun-in-your-transaction' },
-								{ label: 'Code Change Examples', slug: 'operations/code-change-examples' },
 								{ label: 'Async Frameworks', slug: 'guides/async-frameworks' },
 								{ label: 'Send from an HTTP Route', slug: 'guides/send-from-http-route' },
 								{ label: 'Testing', slug: 'operations/testing' },
@@ -447,6 +447,7 @@ export default defineConfig({
 						{ label: 'Migrating to 0.7.0', slug: 'migrations/migration-to-0-7-0' },
 						{ label: 'Migrating to 0.8.0', slug: 'migrations/migration-to-0-8-0' },
 						{ label: 'Migrating to 0.8.2', slug: 'migrations/migration-to-0-8-2' },
+						{ label: 'Migrating to 0.9.0', slug: 'migrations/migration-to-0-9-0' },
 					],
 				},
 				{
