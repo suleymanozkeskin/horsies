@@ -64,15 +64,11 @@ impl TaskSendFixture {
             },
             prefetch_buffer: 0,
             retention_classes: vec![class_14d, class_30d, class_forever],
-            error_codes: vec![
-                "TASK_CANCELLED".to_owned(),
-                "CANCELLED_BY_RUN".to_owned(),
-                "REFUSED_BY_RUN_LIMIT".to_owned(),
-                "DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned(),
-                "DEADLINE_PASSED_WHILE_QUEUE_PAUSED".to_owned(),
-                "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE".to_owned(),
-                "DECLARED_FAILURE".to_owned(),
-            ],
+            error_codes: crate::catalog::engine_written_error_codes()
+                .into_iter()
+                .chain(["DECLARED_FAILURE"])
+                .map(str::to_owned)
+                .collect(),
             queues: vec![
                 QueueDeclaration {
                     name: "default".to_owned(),

@@ -119,6 +119,22 @@ impl FreeCapacity {
             ExecutionMode::SharedThread => self.shared_thread,
         }
     }
+
+    /// This capacity after `taken` places of `budget` were used. Pure.
+    pub fn less(self, budget: ExecutionMode, taken: usize) -> Self {
+        let taken = u32::try_from(taken).unwrap_or(u32::MAX);
+        let mut left = self;
+        match budget {
+            ExecutionMode::Isolated => left.isolated = self.isolated.saturating_sub(taken),
+            ExecutionMode::SharedAsync => {
+                left.shared_async = self.shared_async.saturating_sub(taken);
+            }
+            ExecutionMode::SharedThread => {
+                left.shared_thread = self.shared_thread.saturating_sub(taken);
+            }
+        }
+        left
+    }
 }
 
 /// What is taken in one pool now, read under one lock, for the claim: the

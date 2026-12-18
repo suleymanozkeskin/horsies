@@ -141,10 +141,6 @@ async def _send_while_paused_and_tamper(
     return run
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a shared row whose stored options have no timeout fails once with a text that names the timeout: the end write is refused (error code WORKER_SERIALIZATION_ERROR is not registered in horsies_error_codes) and the run stays RUNNING',
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
