@@ -48,15 +48,14 @@ pub(crate) enum ProgressRun {
     Claimed(horsies_core::operations::attempts::AttemptRun),
     /// An inline step: it has no live output and no published values, so a write is a recorded refusal.
     InlineStep,
-    /// A registered body that the test runtime runs: its fence holds the run, the attempt number and the worker, and no
-    /// retention class (`core/src/operations/site.rs`, `QueuedAttempt`). The runtime has the class in
-    /// `view.retention_class_id` (`core/src/test_runtime/stepping.rs`, `view_of`) and does not pass it to a registered
-    /// body (`run_registered_task`). A progress write of this body is a defect that names the missing fact; a stand-in
-    /// (`with_body`) gets the class with its view.
+    /// An attempt that no retention class belongs to: the attempt of a unit test of a body with no database
+    /// (`TestRunPlace::NoDatabase`), or an attempt that has only its fence (`QueuedAttempt`: the run, the attempt number
+    /// and the worker, and no class). A progress write of this attempt is a defect that names the missing fact. A body
+    /// that the test runtime runs holds the class of its run (`TestRunPlace::OfRuntimeRun`).
     ClassNotGiven,
 }
 
-/// A progress write of a registered body in the test runtime: the retention class of its run is not given to it.
+/// A progress write of an attempt that has no retention class (see `ProgressRun::ClassNotGiven`).
 fn retention_class_not_given(call: &str) -> ! {
     crate::link::defect(
         call.to_owned(),
@@ -600,10 +599,9 @@ impl Attempt {
         }
     }
 
-    /// The facts of a registered body that the test runtime runs, from the fence of its attempt: the run, the attempt
-    /// number, the worker, the claim generation as the fencing token, and the tree root as the operation key. The
-    /// fence holds no origin and no retention class: the origin is `SentByCaller` and the progress writes are a
-    /// defect (`ProgressRun::ClassNotGiven`).
+    /// The facts of an attempt that has only its fence: the run, the attempt number, the worker, the claim generation
+    /// as the fencing token, and the tree root as the operation key. The fence holds no origin and no retention class:
+    /// the origin is `SentByCaller` and the progress writes are a defect (`ProgressRun::ClassNotGiven`).
     fn facts_of_fence_attempt(queued: &horsies_core::operations::QueuedAttempt) -> AttemptFacts {
         let core_run = horsies_core::refusal::TaskRunId::new(queued.fence.task_run_id);
         let number = crate::link::narrowed::<_, u32>("Attempt", queued.fence.attempt);

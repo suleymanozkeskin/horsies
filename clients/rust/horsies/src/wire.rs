@@ -691,10 +691,8 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
         name: registered_name(name_of_call, "workflow", parts.name)?,
         version: Some(version),
     };
-    let deadline = WorkflowDeadlineWire(workflow_start_deadline_of(
-        name_of_call,
-        options.deadline,
-    )?);
+    let deadline =
+        WorkflowDeadlineWire(workflow_start_deadline_of(name_of_call, options.deadline)?);
     let item = WorkflowItem {
         input,
         priority,
@@ -990,8 +988,9 @@ mod tests {
 
     #[test]
     fn a_workflow_start_with_a_chosen_length_counts_it_from_the_due_time() {
-        let after = workflow_start_deadline_of(CALL, Some(RunDeadline::After(Duration::from_secs(30))))
-            .expect("accepted");
+        let after =
+            workflow_start_deadline_of(CALL, Some(RunDeadline::After(Duration::from_secs(30))))
+                .expect("accepted");
         assert!(
             matches!(after, WorkflowStartDeadline::AfterDue(length) if length == Duration::from_secs(30))
         );
@@ -999,8 +998,8 @@ mod tests {
 
     #[test]
     fn no_deadline_is_the_core_form_of_no_deadline_whatever_the_version_declares() {
-        let none = workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline))
-            .expect("accepted");
+        let none =
+            workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline)).expect("accepted");
         assert!(matches!(none, WorkflowStartDeadline::NoDeadline));
     }
 
@@ -1168,10 +1167,14 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_start_with_no_deadline_over_a_version_with_a_deadline_is_refused() {
+    fn a_workflow_start_with_no_deadline_over_a_version_with_a_deadline_asks_for_no_deadline() {
         let call = order_call().deadline(RunDeadline::NoDeadline);
-        let refused = start_workflow_request(&specs(), &call, None, CallName::Start);
-        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+        let request =
+            start_workflow_request(&specs(), &call, None, CallName::Start).expect("built");
+        assert!(matches!(
+            request.item.deadline.0,
+            WorkflowStartDeadline::NoDeadline
+        ));
     }
 
     #[test]

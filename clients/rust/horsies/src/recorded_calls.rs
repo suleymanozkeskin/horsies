@@ -233,9 +233,12 @@ fn start_call_named<S: StartCall>(
     })
 }
 
-/// The `RunLimitFull` of a recorded send or start. The core names the limit by id and key digest only, and no current
-/// maximum: `max_open` of the reason cannot come from the definition (that is its first maximum, not the current one).
-/// Until the core sends the current maximum, reading this refusal is a defect that names the missing fact.
+/// The `RunLimitFull` of a recorded send or start. `RecordedRunRefusal::RunLimitFull` names the limit by id and key
+/// digest only; the core reads the current maximum when it encodes the answer for a wire client
+/// (`current_max_open`, `operations/wire/context/resolve.rs`, not public), so a call through the host API has no
+/// `max_open`, and the maximum is not made up from the definition (that is its first maximum, not the current one).
+// WAITS FOR CORE (the current maximum of the run limit for an in-process client): a public read of the maximum of the
+// limit `run_limit_id`, or `max_open` in `RecordedRunRefusal::RunLimitFull`.
 fn run_limit_full_without_current_max(call: CallName, kind: NameKind, name: &str) -> ! {
     crate::link::defect(
         format!("{call:?}"),
@@ -1561,7 +1564,8 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_read_refusal_of_another_definition_names_the_definition_with_the_kind_of_the_read_run() {
+    fn a_recorded_read_refusal_of_another_definition_names_the_definition_with_the_kind_of_the_read_run()
+     {
         let found = horsies_core::refusal::RegisteredName::new("work.peer".to_owned())
             .expect("a registered name");
         let reason: RecordedReadReason = from_any(read_refusal_any(

@@ -1821,6 +1821,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::CancelGraceOnBlockingSharedTask => {
             Some(horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask)
         }
+        CheckProblemCode::WorkerHasNoSeatForTaskMode => {
+            Some(horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode)
+        }
     }
 }
 
@@ -2226,7 +2229,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::CancelGraceOnBlockingSharedTask => {
             Some(CheckProblemCode::CancelGraceOnBlockingSharedTask)
         }
-        horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => None,
+        horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => {
+            Some(CheckProblemCode::WorkerHasNoSeatForTaskMode)
+        }
     }
 }
 

@@ -127,8 +127,7 @@ impl Task for EchoTask {
     }
 }
 
-/// The body of `EchoTask`. It writes progress, so the tests run it as a stand-in (`with_body`): the test runtime does
-/// not give a registered body the retention class of its run (see `ProgressRun::ClassNotGiven`).
+/// The body of `EchoTask`. It writes progress; the tests run it as a stand-in (`with_body`) or as a registered body.
 async fn echo_body(
     attempt: horsies::Attempt,
     input: String,
@@ -397,8 +396,7 @@ impl Task for PlainTask {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_registered_body_runs_in_the_test_runtime_and_its_progress_write_is_a_defect_that_ends_the_attempt()
- {
+async fn a_registered_body_runs_in_the_test_runtime_and_its_progress_write_reaches_the_run() {
     let database = ScratchDatabase::create("surface_registered");
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         Definitions::new().task::<PlainTask>().task::<EchoTask>(),
@@ -414,17 +412,8 @@ async fn a_registered_body_runs_in_the_test_runtime_and_its_progress_write_is_a_
             );
             runtime.run_until_idle(100).await.expect("run both");
             assert_eq!(completed(runtime, &plain.run).await, "plain:x");
-            match runtime.app().wait(&echo.run, Duration::from_secs(5)).await {
-                Err(horsies::WaitError::NotCompleted(not_completed)) => {
-                    assert!(
-                        format!("{not_completed:?}").contains("UnhandledException"),
-                        "{not_completed:?}"
-                    );
-                }
-                other => {
-                    panic!("a registered body that writes progress ends the attempt, got {other:?}")
-                }
-            }
+            // The attempt of a test runtime run holds the retention class of its run, so a progress write is accepted.
+            assert_eq!(completed(runtime, &echo.run).await, "echo:y");
             Ok(())
         },
     )
@@ -493,9 +482,50 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 .expect("run_until_idle after tokio-postgres commit");
             assert_eq!(completed(runtime, &inline_run).await, "echo:tp-inline");
 
-            // The apply of the held keyed send and of the held start is read through their keys and refs.
-            // WAITS FOR CORE (per-verb held answers): `call_answer` panics with a defect until the core gives the
-            // outcome of a held call per verb.
+            // The apply of the held keyed send is read with `call_answer`, as the flat outcome of its verb: the run that
+            // it made, and the same run for the key.
+            match runtime
+                .app()
+                .call_answer(&deferred_keyed.call)
+                .await
+                .expect("call_answer of the held keyed send")
+            {
+                horsies::CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
+                    assert!(!sent.already_sent);
+                    assert_eq!(sent.run.id(), deferred_keyed.run.id());
+                }
+                other => panic!("expected the applied keyed send, got {other:?}"),
+            }
+            // The text of the held call reads back by its verb, and answers the same apply with encoded refs.
+            match horsies::DeferredCall::parse(&deferred_keyed.call.to_string())
+                .expect("the held text parses")
+            {
+                horsies::DeferredCall::SendKeyed(parsed) => {
+                    match runtime
+                        .app()
+                        .call_answer(&parsed)
+                        .await
+                        .expect("call_answer of the parsed call")
+                    {
+                        horsies::CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
+                            assert_eq!(sent.run.id(), deferred_keyed.run.id());
+                        }
+                        other => panic!("expected the applied parsed send, got {other:?}"),
+                    }
+                }
+                other => panic!("expected the held keyed send verb, got {other:?}"),
+            }
+            match runtime
+                .app()
+                .call_answer(&deferred_wf.call)
+                .await
+                .expect("call_answer of the held start")
+            {
+                horsies::CallAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
+                    assert_eq!(started.run.id(), deferred_wf.run.id());
+                }
+                other => panic!("expected the applied start, got {other:?}"),
+            }
             match runtime
                 .app()
                 .run_for_key(EchoTask::definition(), "tp-k1")
@@ -555,8 +585,18 @@ async fn caller_transaction_works_with_sqlx_adapter() {
                 .expect("run_until_idle after sqlx commit");
             assert_eq!(completed(runtime, &inline_run).await, "echo:sqlx-inline");
 
-            // WAITS FOR CORE (per-verb held answers): `call_answer` panics until the core gives the outcome of a
-            // held call per verb; the apply is read through the pre-assigned ref.
+            match runtime
+                .app()
+                .call_answer(&deferred_wf.call)
+                .await
+                .expect("call_answer of the held keyed start")
+            {
+                horsies::CallAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
+                    assert!(!started.already_started);
+                    assert_eq!(started.run.id(), deferred_wf.run.id());
+                }
+                other => panic!("expected the applied keyed start, got {other:?}"),
+            }
             assert_eq!(completed(runtime, &deferred_wf.run).await, "echo:sqlx-wf");
 
             conn.close().await.expect("sqlx close");

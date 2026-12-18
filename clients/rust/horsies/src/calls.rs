@@ -388,7 +388,7 @@ async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
 // signal, signal_or_start
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn signal_delivery_of(delivery: horsies_core::host::SignalDelivery) -> SignalDelivery {
+pub(crate) fn signal_delivery_of(delivery: horsies_core::host::SignalDelivery) -> SignalDelivery {
     match delivery {
         horsies_core::host::SignalDelivery::Delivered => SignalDelivery::Delivered,
         horsies_core::host::SignalDelivery::Buffered => SignalDelivery::Buffered,

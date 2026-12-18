@@ -1083,12 +1083,9 @@ mod tests {
             value_name_id: 7,
             stored_value: stored(b"\"v\"", root, CoreCodecRole::PublishedValue),
         });
-        let seen = decode_published::<String, ChangeOfPublishedAfterReason>(
-            &kind,
-            answer,
-            &ErasedCodec,
-        )
-        .expect("the published value is read");
+        let seen =
+            decode_published::<String, ChangeOfPublishedAfterReason>(&kind, answer, &ErasedCodec)
+                .expect("the published value is read");
         assert_eq!(seen.value, "v");
         assert_eq!(seen.skipped, 2);
         let expected = token_text(CoreChangeToken::of_published(id, 7, 4));

@@ -677,6 +677,9 @@ impl Client {
     }
     /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // v10 decision: the Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    ///
+    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
+    /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
         Client::of(self.inner.with_give_up_after(bound))
     }

@@ -179,7 +179,6 @@ impl DurableFunction for Reader {
             PublishedAnswer::Published(value) => format!("published:{value}"),
             PublishedAnswer::NotPublishedYet => "not published".to_owned(),
         };
-        // `ChangeOf::published` waits for the core: its observed fact carries no value name id (see `change_waits.rs`).
         let end = ctx.wait_first((ChangeOf::end(&target),), DAY).await;
         let end = match end {
             FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(value)))) => format!("completed:{value}"),

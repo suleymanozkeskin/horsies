@@ -324,20 +324,10 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
             rt.crash_at(CrashPoint::AfterClaimCommit);
             rt.lose_next_reply(CallName::Send);
 
-            // The call repairs a lost reply inside `give_up_after` (core package: in-call repair). Until then it answers
-            // the lost reply as `MaybeSent`; either way the run of the call is repaired, and runs once.
+            // The call repairs a lost reply inside `give_up_after`: the answer is the sent run, and it runs once.
             let run = match rt.app().send(DoubleTask::call(7)).await {
                 horsies::SendOutcome::Sent(sent) => sent.run,
-                horsies::SendOutcome::MaybeSent(lost) => {
-                    let lost_text = lost.to_text();
-                    let parsed = DoubleTask::parse_lost_send(&lost_text)
-                        .expect("parse_lost_send round-trips");
-                    match rt.app().repeat(parsed).await {
-                        horsies::SendOutcome::Sent(sent) => sent.run,
-                        other => panic!("repeat repairs lost send: {other:?}"),
-                    }
-                }
-                other => panic!("expected a send or a lost reply, got {other:?}"),
+                other => panic!("expected the repaired send, got {other:?}"),
             };
 
             rt.run_until_idle(100).await.expect("run_until_idle");
@@ -346,6 +336,34 @@ async fn fault_injection_lost_send_repair_and_stand_in_body_work() {
                 70,
                 "the stand-in body returns 70"
             );
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_lost_until_give_up_answers_maybe_sent_and_its_text_repairs_the_send() {
+    let database = ScratchDatabase::create("ops_fault_until");
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()).give_up_after(Duration::from_millis(300)),
+        async |rt| {
+            rt.with_body::<DoubleTask, _, _>(|_attempt, x| async move { Ok(x * 10) });
+            rt.lose_reply_until_give_up(CallName::Send);
+            let lost = match rt.app().send(DoubleTask::call(7)).await {
+                horsies::SendOutcome::MaybeSent(lost) => lost,
+                other => panic!("expected a lost reply, got {other:?}"),
+            };
+            let parsed =
+                DoubleTask::parse_lost_send(&lost.to_text()).expect("parse_lost_send round-trips");
+            let run = match rt.app().repeat(parsed).await {
+                horsies::SendOutcome::Sent(sent) => sent.run,
+                other => panic!("repeat repairs the lost send: {other:?}"),
+            };
+            rt.run_until_idle(100).await.expect("run_until_idle");
+            assert_eq!(completed(rt, &run).await, 70, "the committed run ran once");
             Ok(())
         },
     )

@@ -462,7 +462,8 @@ impl GraphBuilderInner {
         if opts.retention.is_some() {
             self.record_error("graph child nodes inherit the workflow's retention");
         }
-        let deadline = match crate::wire::workflow_start_deadline_of(CallName::Check, opts.deadline) {
+        let deadline = match crate::wire::workflow_start_deadline_of(CallName::Check, opts.deadline)
+        {
             Ok(deadline) => deadline,
             Err(refused) => {
                 self.record_error(format!("graph child node deadline: {}", refused.detail));

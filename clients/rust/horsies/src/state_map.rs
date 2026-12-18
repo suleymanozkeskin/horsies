@@ -776,3 +776,79 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
         },
     }
 }
+
+#[cfg(test)]
+mod attempt_tests {
+    use chrono::{TimeZone, Utc};
+
+    use super::*;
+
+    fn at(second: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 18, 10, 0, second)
+            .single()
+            .expect("an instant")
+    }
+
+    fn row(status: TaskAttemptEntryStatus) -> PublicTaskAttempt {
+        PublicTaskAttempt {
+            attempt: 1,
+            status,
+            claims: 2,
+            worker_id: Some(7),
+            claimed_at: Some(at(1)),
+            began_at: Some(at(2)),
+            ended_at: Some(at(3)),
+            retry_due_at: None,
+            ended_by: None,
+            ended_how: None,
+            exit_kind: None,
+            exit_value: None,
+            cause: CoreEndCause::NoCause,
+            error_code: None,
+            error_message: None,
+            error_data: None,
+        }
+    }
+
+    #[test]
+    fn a_drain_release_row_reads_as_an_attempt_released_at_a_drain_with_its_release_time() {
+        let facts = attempt_facts_of(&row(TaskAttemptEntryStatus::ReleasedAtDrain));
+        match &facts {
+            AttemptFacts::ReleasedAtDrain(released) => {
+                assert_eq!(released.number, 1);
+                assert_eq!(released.claims, 2);
+                assert_eq!(released.claimed_at, at(1));
+                assert_eq!(released.began_at, at(2));
+                assert_eq!(released.released_at, at(3));
+            }
+            other => panic!("expected ReleasedAtDrain, got {other:?}"),
+        }
+        assert_eq!(facts.began_at(), Some(at(2)));
+        assert_eq!(facts.to_string(), "RELEASED_AT_DRAIN");
+    }
+
+    fn defect_of(attempt: PublicTaskAttempt) -> crate::HorsiesDefect {
+        std::panic::catch_unwind(|| attempt_facts_of(&attempt))
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .map(|boxed| *boxed)
+            .expect("a HorsiesDefect")
+    }
+
+    #[test]
+    fn an_attempt_row_without_a_worker_or_a_claim_time_is_a_defect_that_names_the_fact() {
+        let mut no_worker = row(TaskAttemptEntryStatus::ReleasedAtDrain);
+        no_worker.worker_id = None;
+        assert!(defect_of(no_worker).cause.contains("no worker"));
+        let mut no_claim = row(TaskAttemptEntryStatus::ReleasedAtDrain);
+        no_claim.claimed_at = None;
+        assert!(defect_of(no_claim).cause.contains("no claim time"));
+    }
+
+    #[test]
+    fn a_drain_release_row_without_a_begin_time_is_a_defect() {
+        let mut no_begin = row(TaskAttemptEntryStatus::ReleasedAtDrain);
+        no_begin.began_at = None;
+        assert!(defect_of(no_begin).cause.contains("begin time"));
+    }
+}

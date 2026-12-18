@@ -493,18 +493,56 @@ pub struct RerunOnCommit<R> {
 // v10 decision (lead 2026-12-16, step 1 (2)): one deferred-call type per held verb; `parse` gives their closed union.
 // v10 decision (owner 2026-12-17, the Maybe decision): one associated type, the flat outcome of the apply, replaces
 // `Answer` and `Failure`.
-pub trait HeldCall: held_call_seal::Sealed + fmt::Display {
+pub trait HeldCall: held_call_seal::Sealed<Applied = Self::ApplyOutcome> + fmt::Display {
     /// The flat outcome of the apply.
     type ApplyOutcome;
 }
 
 mod held_call_seal {
-    pub trait Sealed {}
+    use std::future::Future;
+    use std::pin::Pin;
+
+    pub trait Sealed {
+        /// The flat outcome of the apply of this verb.
+        type Applied;
+        /// Reads what the core stored for the apply as the outcome of this verb.
+        fn decode_apply<'a>(
+            &'a self,
+            runner: &'a crate::link::CallRunner,
+            applied: crate::held_apply::AppliedOrRefused,
+        ) -> Pin<Box<dyn Future<Output = Self::Applied> + Send + 'a>>;
+    }
 }
 
-/// A deferred-call type: the stored id, `Display` (the text to store) and the seal. Its `HeldCall` impl is written
-/// below it.
+/// A deferred-call type of a verb that makes runs: the stored text, the first run of the call as the template of the
+/// runs of its answer (none for a call read back by [`DeferredCall::parse`]), `Display` (the text to store) and the
+/// seal. Its `HeldCall` impl is written below it.
 macro_rules! deferred_call {
+    ($name:ident<$($param:ident),+>, $run:ident) => {
+        #[derive(Debug, Clone)]
+        pub struct $name<$($param),+> {
+            id: String,
+            template: Option<$run>,
+            types: PhantomData<fn() -> ($($param,)+)>,
+        }
+
+        impl<$($param),+> fmt::Display for $name<$($param),+> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.id)
+            }
+        }
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The held call of the text that the core gave for it. `template`: the first run of the call.
+            pub(crate) fn of_text(id: String, template: Option<$run>) -> Self {
+                Self { id, template, types: PhantomData }
+            }
+        }
+    };
+}
+
+/// A deferred-call type of a held signal: it makes no run, so it holds no template.
+macro_rules! deferred_signal {
     ($name:ident<$($param:ident),+>) => {
         #[derive(Debug, Clone)]
         pub struct $name<$($param),+> {
@@ -518,8 +556,6 @@ macro_rules! deferred_call {
             }
         }
 
-        impl<$($param),+> held_call_seal::Sealed for $name<$($param),+> {}
-
         impl<$($param),+> $name<$($param),+> {
             /// The held call of the text that the core gave for it.
             pub(crate) fn of_text(id: String) -> Self {
@@ -529,77 +565,158 @@ macro_rules! deferred_call {
     };
 }
 
-deferred_call!(DeferredSend<R>);
-deferred_call!(DeferredSendKeyed<R>);
-deferred_call!(DeferredSendBatch<R>);
-deferred_call!(DeferredSendBatchKeyed<R>);
-deferred_call!(DeferredStart<R>);
-deferred_call!(DeferredStartKeyed<R>);
-deferred_call!(DeferredStartBatch<R>);
-deferred_call!(DeferredStartBatchKeyed<R>);
-deferred_call!(DeferredSignal<R>);
-deferred_call!(DeferredSignalOrStart<W, R>);
-deferred_call!(DeferredRerun<R>);
-deferred_call!(DeferredRerunKeyed<R>);
+deferred_call!(DeferredSend<R>, R);
+deferred_call!(DeferredSendKeyed<R>, R);
+deferred_call!(DeferredSendBatch<R>, R);
+deferred_call!(DeferredSendBatchKeyed<R>, R);
+deferred_call!(DeferredStart<R>, R);
+deferred_call!(DeferredStartKeyed<R>, R);
+deferred_call!(DeferredStartBatch<R>, R);
+deferred_call!(DeferredStartBatchKeyed<R>, R);
+deferred_signal!(DeferredSignal<R>);
+deferred_call!(DeferredSignalOrStart<W, R>, W);
+deferred_call!(DeferredRerun<R>, R);
+deferred_call!(DeferredRerunKeyed<R>, R);
 
+/// The parts of one decode of a held call: its pre-assigned runs, from its stored text.
+fn held_record_of_text(text: &str) -> crate::held_apply::HeldRecord {
+    match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
+        Ok(record) => crate::held_apply::held_record_of(&record),
+        Err(error) => crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the text of a held call that the core gave does not read: {error}"),
+        ),
+    }
+}
+
+/// Implements `Sealed` of a deferred-call type that makes runs: `$decode` is the method of `Decode` that reads the apply
+/// of the verb. The `HeldCall` impl of each type is written out below its invocation.
+macro_rules! held_run_call {
+    ($name:ident<$run:ident>, $outcome:ty, $decode:ident) => {
+        impl<$run: crate::held_apply::HeldRun> held_call_seal::Sealed for $name<$run> {
+            type Applied = $outcome;
+            fn decode_apply<'a>(
+                &'a self,
+                runner: &'a crate::link::CallRunner,
+                applied: crate::held_apply::AppliedOrRefused,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = $outcome> + Send + 'a>> {
+                Box::pin(async move {
+                    let record = held_record_of_text(&self.id);
+                    crate::held_apply::Decode {
+                        template: self.template.as_ref(),
+                        runner,
+                        pre_assigned: &record.pre_assigned,
+                    }
+                    .$decode(applied)
+                    .await
+                })
+            }
+        }
+    };
+}
+
+held_run_call!(DeferredSend<R>, SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>, send);
 /// A held send with no key (a send in an outbox transaction).
-impl<R> HeldCall for DeferredSend<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSend<R> {
     type ApplyOutcome = SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredSendKeyed<R>, KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>, send_keyed);
 /// A held keyed send.
-impl<R> HeldCall for DeferredSendKeyed<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSendKeyed<R> {
     type ApplyOutcome = KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredSendBatch<R>, BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>, send_batch);
 /// A held send batch with no keys (in an outbox transaction).
-impl<R> HeldCall for DeferredSendBatch<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSendBatch<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredSendBatchKeyed<R>, BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, send_batch);
 /// A held keyed send batch.
-impl<R> HeldCall for DeferredSendBatchKeyed<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSendBatchKeyed<R> {
     type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredStart<R>, StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>, start);
 /// A held start with no key.
-impl<R> HeldCall for DeferredStart<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStart<R> {
     type ApplyOutcome = StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredStartKeyed<R>, KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>, start_keyed);
 /// A held keyed start.
-impl<R> HeldCall for DeferredStartKeyed<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStartKeyed<R> {
     type ApplyOutcome = KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredStartBatch<R>, BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>, start_batch);
 /// A held start batch with no keys.
-impl<R> HeldCall for DeferredStartBatch<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStartBatch<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredStartBatchKeyed<R>, BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, start_batch);
 /// A held keyed start batch.
-impl<R> HeldCall for DeferredStartBatchKeyed<R> {
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStartBatchKeyed<R> {
     type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
 }
 
+held_run_call!(DeferredRerun<R>, RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun);
+/// A held rerun with no key (in an outbox transaction).
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerun<R> {
+    type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredRerunKeyed<R>, KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun_keyed);
+/// A held keyed rerun.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerunKeyed<R> {
+    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+}
+
 /// A held signal. `R`: the reply type of the signal.
-impl<R> HeldCall for DeferredSignal<R> {
+impl<R: Send + 'static> held_call_seal::Sealed for DeferredSignal<R> {
+    type Applied = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
+    fn decode_apply<'a>(
+        &'a self,
+        _runner: &'a crate::link::CallRunner,
+        applied: crate::held_apply::AppliedOrRefused,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
+        Box::pin(async move {
+            let record = held_record_of_text(&self.id);
+            crate::held_apply::signal(applied, &record.pre_assigned)
+        })
+    }
+}
+impl<R: Send + 'static> HeldCall for DeferredSignal<R> {
     type ApplyOutcome = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
 }
 
 /// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
-impl<W, R> HeldCall for DeferredSignalOrStart<W, R> {
+impl<W: crate::held_apply::HeldRun, R: Send + 'static> held_call_seal::Sealed
+    for DeferredSignalOrStart<W, R>
+{
+    type Applied = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
+    fn decode_apply<'a>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+        applied: crate::held_apply::AppliedOrRefused,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
+        Box::pin(async move {
+            let record = held_record_of_text(&self.id);
+            crate::held_apply::Decode {
+                template: self.template.as_ref(),
+                runner,
+                pre_assigned: &record.pre_assigned,
+            }
+            .signal_or_start::<R>(applied)
+            .await
+        })
+    }
+}
+impl<W: crate::held_apply::HeldRun, R: Send + 'static> HeldCall for DeferredSignalOrStart<W, R> {
     type ApplyOutcome = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
-}
-
-/// A held rerun with no key (in an outbox transaction).
-impl<R> HeldCall for DeferredRerun<R> {
-    type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
-}
-
-/// A held keyed rerun.
-impl<R> HeldCall for DeferredRerunKeyed<R> {
-    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
 /// A workflow run ref of either form, with its values left encoded: the answer of `app.workflow_run(&id)`, and the
@@ -644,25 +761,59 @@ impl DeferredCall {
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
-        if let Err(error) = horsies_core::operations::caller::DeferredCallRecord::parse(text) {
-            return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
-                Ok(narrow) => Err(narrow),
-                Err(other) => crate::link::defect(
-                    "parse".to_owned(),
-                    format!(
-                        "the core refused a held call text with the code {:?}, which parse does not list",
-                        other.code
+        use crate::held_apply::HeldVerb;
+        let record = match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
+            Ok(record) => record,
+            Err(error) => {
+                return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
+                    Ok(narrow) => Err(narrow),
+                    Err(other) => crate::link::defect(
+                        "parse".to_owned(),
+                        format!(
+                            "the core refused a held call text with the code {:?}, which parse does not list",
+                            other.code
+                        ),
                     ),
-                ),
-            };
-        }
-        // WAITS FOR CORE (the verb of a held call text): the stored text names the kind of the command but not
-        // whether the call was keyed or unkeyed, so the closed union of held verbs cannot be chosen from it.
-        crate::link::defect(
-            "parse".to_owned(),
-            "a valid held call text names no keyed or unkeyed verb yet (waits for the core)"
-                .to_owned(),
-        )
+                };
+            }
+        };
+        let held = text.to_owned();
+        Ok(match crate::held_apply::held_record_of(&record).verb {
+            HeldVerb::TaskSend => DeferredCall::Send(DeferredSend::of_text(held, None)),
+            HeldVerb::TaskSendKeyed => {
+                DeferredCall::SendKeyed(DeferredSendKeyed::of_text(held, None))
+            }
+            HeldVerb::TaskSendBatch => {
+                DeferredCall::SendBatch(DeferredSendBatch::of_text(held, None))
+            }
+            HeldVerb::TaskSendBatchKeyed => {
+                DeferredCall::SendBatchKeyed(DeferredSendBatchKeyed::of_text(held, None))
+            }
+            HeldVerb::TaskRerun => DeferredCall::RerunTask(DeferredRerun::of_text(held, None)),
+            HeldVerb::TaskRerunKeyed => {
+                DeferredCall::RerunKeyedTask(DeferredRerunKeyed::of_text(held, None))
+            }
+            HeldVerb::WorkflowStart => DeferredCall::Start(DeferredStart::of_text(held, None)),
+            HeldVerb::WorkflowStartKeyed => {
+                DeferredCall::StartKeyed(DeferredStartKeyed::of_text(held, None))
+            }
+            HeldVerb::WorkflowStartBatch => {
+                DeferredCall::StartBatch(DeferredStartBatch::of_text(held, None))
+            }
+            HeldVerb::WorkflowStartBatchKeyed => {
+                DeferredCall::StartBatchKeyed(DeferredStartBatchKeyed::of_text(held, None))
+            }
+            HeldVerb::WorkflowRerun => {
+                DeferredCall::RerunWorkflow(DeferredRerun::of_text(held, None))
+            }
+            HeldVerb::WorkflowRerunKeyed => {
+                DeferredCall::RerunKeyedWorkflow(DeferredRerunKeyed::of_text(held, None))
+            }
+            HeldVerb::Signal => DeferredCall::Signal(DeferredSignal::of_text(held)),
+            HeldVerb::SignalOrStart => {
+                DeferredCall::SignalOrStart(DeferredSignalOrStart::of_text(held, None))
+            }
+        })
     }
 }
 

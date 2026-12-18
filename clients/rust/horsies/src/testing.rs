@@ -233,8 +233,7 @@ impl TestRuntime {
         .with_give_up_after(settings.give_up_after);
         let registry = Arc::new(definitions.into_registry());
         let specs = registry.call_specs();
-        let app =
-            Client::over_test_runtime(link, registry, Arc::clone(&specs));
+        let app = Client::over_test_runtime(link, registry, Arc::clone(&specs));
         Ok(TestRuntime {
             app,
             clock: TestClock {
@@ -743,18 +742,27 @@ mod tests {
                     matches!(answer, crate::SendOutcome::MaybeSent(_)),
                     "{answer:?}"
                 );
-                assert_eq!(rt.runtime.lost_reply_armed(), None, "the arm ends with the call");
+                assert_eq!(
+                    rt.runtime.lost_reply_armed(),
+                    None,
+                    "the arm ends with the call"
+                );
                 rt.run_until_idle(100).await.expect("the engine goes idle");
                 Ok(())
             },
         )
         .await;
         answered.expect("the scope answers the body");
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the committed run ran once");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the committed run ran once"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_client_with_a_bound_of_its_own_gives_up_at_that_bound_not_at_the_bound_of_the_runtime() {
+    async fn a_client_with_a_bound_of_its_own_gives_up_at_that_bound_not_at_the_bound_of_the_runtime()
+     {
         let database = ScratchDatabase::create("own_bound");
         let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
             definitions(),
@@ -783,7 +791,8 @@ mod tests {
     #[test]
     fn a_give_up_after_with_a_part_below_a_microsecond_is_a_defect() {
         let caught = std::panic::catch_unwind(|| {
-            let _ = TestSettings::new("postgres://unused").give_up_after(Duration::from_nanos(1_500));
+            let _ =
+                TestSettings::new("postgres://unused").give_up_after(Duration::from_nanos(1_500));
         });
         let defect = caught
             .expect_err("a defect")

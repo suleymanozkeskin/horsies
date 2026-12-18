@@ -6,7 +6,9 @@ use horsies_core::text_forms::TextFormError;
 
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
-use crate::outcomes::{LostCall, MaybeSent, MaybeStarted};
+use crate::outcomes::{
+    EncodedTaskRunRef, LostCall, MaybeBatchSent, MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted,
+};
 use crate::reasons::RunId;
 use crate::reasons::{CallName, InvalidCall, LostReply, ReasonSubject, RetryCondition};
 use crate::runs::{DurableRunRef, EncodedValue, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId};
@@ -68,6 +70,19 @@ fn first_task_run(repeat: &Repeat) -> TaskRunId {
             "the lost send names no task run".to_owned(),
         ),
     }
+}
+
+fn task_runs(repeat: &Repeat) -> Vec<TaskRunId> {
+    new_runs(repeat)
+        .into_iter()
+        .map(|run| match run {
+            RunId::Task(id) => id,
+            RunId::Workflow(id) => crate::link::defect(
+                "parse_lost_call".to_owned(),
+                format!("the lost task call names the workflow run {id}"),
+            ),
+        })
+        .collect()
 }
 
 fn first_workflow_run(repeat: &Repeat) -> WorkflowRunId {
@@ -200,12 +215,30 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
             ),
             reason: lost_reply(CallName::Parse, "parsed lost call".to_owned(), text),
         })),
-        // WAITS FOR CORE (the stored text of a lost call names its verb but not the form of a start or the target of a
-        // signal, a rerun or a batch through an accessor): these kinds are not read yet.
+        RepeatedCall::TaskSendBatch(_) => Ok(LostCall::SendBatch(MaybeBatchSent {
+            runs: task_runs(&repeat)
+                .into_iter()
+                .map(|id| EncodedTaskRunRef::of_parts(id, String::new()))
+                .collect(),
+            reason: lost_reply(CallName::Parse, "parsed lost call".to_owned(), text),
+        })),
+        RepeatedCall::TaskRerun(_) => Ok(LostCall::RerunTask(MaybeRerun {
+            run: EncodedTaskRunRef::of_parts(first_task_run(&repeat), String::new()),
+            reason: lost_reply(CallName::Parse, "parsed lost call".to_owned(), text),
+        })),
+        RepeatedCall::Signal(_) => Ok(LostCall::Signal(MaybeSignaled {
+            run: first_workflow_run(&repeat),
+            reason: lost_reply(CallName::Parse, "parsed lost call".to_owned(), text),
+            reply: std::marker::PhantomData,
+        })),
+        // WAITS FOR CORE (the form of a lost workflow call): the text of a lost workflow start, start batch or rerun
+        // names the workflow and its version but not whether it is a durable function or a graph, so the variant of
+        // `LostCall` (`StartDurable` or `StartGraph`, ...) cannot be chosen from it. The typed `parse_lost_start` of
+        // the definition names the form. A lost `signal_or_start` is no variant of `LostCall`.
         other => crate::link::defect(
             "parse_lost_call".to_owned(),
             format!(
-                "the core gives no accessor for the facts of this lost call (waits for the core): {other:?}"
+                "the text of this lost call names no form of its workflow (waits for the core): {other:?}"
             ),
         ),
     }

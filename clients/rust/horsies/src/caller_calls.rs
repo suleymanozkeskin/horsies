@@ -502,16 +502,14 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
 // call_answer
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Reads the apply of the held call `call`.
-///
-/// WAITS FOR CORE (per-verb held answers): the core gives the applied outcome of a held call as one closed list of
-/// outcomes (`AppliedCommandOutcome`) and gives no apply-time refusal (the not and maybe facts of the apply). The
-/// flat outcome of each verb (`SendOutcome`, `KeyedSendOutcome`, `BatchSendOutcome`, ...) is not built from
-/// it yet: an applied call is a defect that names this package.
+/// Reads the apply of the held call `call`: the flat outcome of its own verb. The core gives the applied outcome of
+/// the verb, or the refusal that the apply stored; `call_answer` itself answers the state of the call while it is not
+/// applied.
 pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
     link: &crate::link::Link,
     call: &D,
 ) -> Result<crate::outcomes::CallAnswer<D::ApplyOutcome>, crate::code_sets::CallAnswerReadReason> {
+    use crate::held_apply::AppliedOrRefused;
     use crate::outcomes::CallAnswer;
     use horsies_core::operations::sends::keyed::{CallAnswer as CoreCallAnswer, CallAnswerState};
     use horsies_core::operations::wire::families::sends::requests::CallAnswerRequest;
@@ -520,19 +518,28 @@ pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
         Ok(text) => text,
         Err(invalid) => return Err(reason_of_invalid(invalid)),
     };
+    let runner = crate::link::CallRunner::client(link.clone());
     match link
         .run::<CoreCallAnswer>(CallAnswerRequest { call: call_text })
         .await
     {
-        Ok(CallAnswerState::Applied(outcome)) => crate::link::defect(
-            "call_answer".to_owned(),
-            format!(
-                "the typed answer of a held call is not built from {outcome:?} (waits for the core: per-verb held answers)"
-            ),
-        ),
+        Ok(CallAnswerState::Applied(outcome)) => Ok(CallAnswer::Resolved(
+            call.decode_apply(&runner, AppliedOrRefused::Applied(outcome))
+                .await,
+        )),
         Ok(CallAnswerState::NotYetApplied) => Ok(CallAnswer::CallNotYetApplied),
         Ok(CallAnswerState::NotCommittedYet) => Ok(CallAnswer::CallNotCommittedYet),
         Ok(CallAnswerState::NotCommitted) => Ok(CallAnswer::CallNotCommitted),
-        Err(refusal) => Err(refusal_of(refusal)),
+        // A refusal of the call itself (transient, deployment, an invalid text) is the reason of `call_answer`; every
+        // other refusal is the refusal that the apply stored, and the outcome of the verb reads it.
+        Err(refusal) => match crate::code_sets::CallAnswerReadReason::from_any(
+            crate::refusal_map::any_refusal(refusal),
+        ) {
+            Ok(reason) => Err(reason),
+            Err(stored) => Ok(CallAnswer::Resolved(
+                call.decode_apply(&runner, AppliedOrRefused::Refused(stored))
+                    .await,
+            )),
+        },
     }
 }

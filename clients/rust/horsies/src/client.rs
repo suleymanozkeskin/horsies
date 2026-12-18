@@ -805,6 +805,9 @@ pub enum CheckProblemCode {
     GraphCheckInputDoesNotEncode,
     /// A cancel grace on a blocking task with `Execution::Shared`: a thread seat cannot be cancelled.
     CancelGraceOnBlockingSharedTask,
+    /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
+    /// serves it. A core check of the worker config: `create` gives it in every client.
+    WorkerHasNoSeatForTaskMode,
 }
 
 impl CheckProblemCode {
@@ -1079,8 +1082,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     > {
         let (run, text) = crate::caller_calls::send_held::<C, In, T, E, TransactionKeyedSendReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &call, Some(&key)).await?;
         Ok(SendHeld {
+            call: DeferredSendKeyed::of_text(text, Some(run.clone())),
             run,
-            call: DeferredSendKeyed::of_text(text),
         })
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
@@ -1121,8 +1124,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         )
         .await?;
         Ok(SendBatchHeld {
+            call: DeferredSendBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredSendBatchKeyed::of_text(text),
         })
     }
     pub async fn start<S: StartCall>(
@@ -1137,8 +1140,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         )
         .await?;
         Ok(StartHeld {
+            call: DeferredStart::of_text(text, Some(run.clone())),
             run,
-            call: DeferredStart::of_text(text),
         })
     }
     pub async fn start_keyed<S: StartCall>(
@@ -1154,8 +1157,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         )
         .await?;
         Ok(StartHeld {
+            call: DeferredStartKeyed::of_text(text, Some(run.clone())),
             run,
-            call: DeferredStartKeyed::of_text(text),
         })
     }
     pub async fn start_batch<S: StartCall>(
@@ -1165,8 +1168,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         let items: Vec<(&S, Option<&Once>)> = calls.iter().map(|call| (call, None)).collect();
         let (runs, text) = crate::caller_calls::start_batch_held::<C, S, TransactionBatchStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &items).await?;
         Ok(StartBatchHeld {
+            call: DeferredStartBatch::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredStartBatch::of_text(text),
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(
@@ -1178,8 +1181,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
             items.iter().map(|(call, key)| (call, Some(key))).collect();
         let (runs, text) = crate::caller_calls::start_batch_held::<C, S, TransactionBatchStartReason>(&mut self.route(), horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies, &refs).await?;
         Ok(StartBatchHeld {
+            call: DeferredStartBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredStartBatchKeyed::of_text(text),
         })
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -1222,8 +1225,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         )
         .await?;
         Ok(SignalOrStartHeld {
+            call: DeferredSignalOrStart::of_text(text, Some(run.clone())),
             run,
-            call: DeferredSignalOrStart::of_text(text),
         })
     }
     /// An unkeyed rerun, written in the transaction.
@@ -1256,8 +1259,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         )
         .await?;
         Ok(RerunHeld {
+            call: DeferredRerunKeyed::of_text(text, Some(run.clone())),
             run,
-            call: DeferredRerunKeyed::of_text(text),
         })
     }
 }
@@ -1306,8 +1309,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(SendHeld {
+            call: DeferredSend::of_text(text, Some(run.clone())),
             run,
-            call: DeferredSend::of_text(text),
         })
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -1327,8 +1330,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(SendHeld {
+            call: DeferredSendKeyed::of_text(text, Some(run.clone())),
             run,
-            call: DeferredSendKeyed::of_text(text),
         })
     }
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -1345,8 +1348,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(SendBatchHeld {
+            call: DeferredSendBatch::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredSendBatch::of_text(text),
         })
     }
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -1366,8 +1369,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(SendBatchHeld {
+            call: DeferredSendBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredSendBatchKeyed::of_text(text),
         })
     }
     pub async fn start<S: StartCall>(
@@ -1383,8 +1386,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(StartHeld {
+            call: DeferredStart::of_text(text, Some(run.clone())),
             run,
-            call: DeferredStart::of_text(text),
         })
     }
     pub async fn start_keyed<S: StartCall>(
@@ -1401,8 +1404,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(StartHeld {
+            call: DeferredStartKeyed::of_text(text, Some(run.clone())),
             run,
-            call: DeferredStartKeyed::of_text(text),
         })
     }
     pub async fn start_batch<S: StartCall>(
@@ -1418,8 +1421,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(StartBatchHeld {
+            call: DeferredStartBatch::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredStartBatch::of_text(text),
         })
     }
     pub async fn start_batch_keyed<S: StartCall>(
@@ -1436,8 +1439,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(StartBatchHeld {
+            call: DeferredStartBatchKeyed::of_text(text, runs.first().cloned()),
             runs,
-            call: DeferredStartBatchKeyed::of_text(text),
         })
     }
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -1474,8 +1477,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         >(&mut self.route(), database, &call, &key, signal)
         .await?;
         Ok(SignalOrStartHeld {
+            call: DeferredSignalOrStart::of_text(text, Some(run.clone())),
             run,
-            call: DeferredSignalOrStart::of_text(text),
         })
     }
     pub async fn rerun<R: RunRef>(
@@ -1493,8 +1496,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(RerunHeld {
+            call: DeferredRerun::of_text(text, Some(run.clone())),
             run,
-            call: DeferredRerun::of_text(text),
         })
     }
     pub async fn rerun_keyed<R: RunRef>(
@@ -1513,8 +1516,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         )
         .await?;
         Ok(RerunHeld {
+            call: DeferredRerunKeyed::of_text(text, Some(run.clone())),
             run,
-            call: DeferredRerunKeyed::of_text(text),
         })
     }
 }
