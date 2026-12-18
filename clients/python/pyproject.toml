@@ -158,8 +158,6 @@ select = ["all"]
 #     `# SAFETY:` comment naming the check that follows, or a `TypeGuard`), dicts are
 #     typed `dict[str, Any]` (a `TypedDict` per record), casts lack a SAFETY comment, and
 #     tag decoding is an `if` ladder over string literals (a `match` over the tag).
-#   catalog.py, producer_metrics.py, defaults.py, check_rules.py, wire_test_runtime.py,
-#   __init__.py of _catalog: no finding today; listed so the next finding is not hidden.
 # The report of the kein-slop work holds the counts per file.
 exclude = [
     "horsies/_catalog/wire_ops.py",
