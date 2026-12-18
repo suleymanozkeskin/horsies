@@ -2148,7 +2148,11 @@ fn a_queue_priority_outside_1_to_100_is_value_out_of_bound() {
 #[test]
 fn a_cluster_record_window_outside_1_to_1825_days_is_value_out_of_bound() {
     for days in [0_i16, -1, 1_826] {
-        for field in ["worker_snapshot_days", "incident_record_days", "request_record_days"] {
+        for field in [
+            "worker_snapshot_days",
+            "incident_record_days",
+            "request_record_days",
+        ] {
             let mut fixture = Fixture::clean();
             let settings = &mut fixture.defs.cluster_settings;
             match field {

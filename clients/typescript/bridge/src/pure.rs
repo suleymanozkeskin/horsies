@@ -3,7 +3,6 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::check::{check_definitions, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
@@ -11,13 +10,14 @@ use horsies_core::host::{
     parse_graph_blueprint_data as core_parse_graph_blueprint_data, AppCode, AppCodeParts, AppCodec,
     TaskRegistry, WorkflowCode,
 };
+use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText,
-    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
-    TaskRunIdText, WorkerIdText, WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText, FeedPositionWithin,
+    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
+    WorkflowRunIdText,
 };
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
 use napi::bindgen_prelude::{BigInt, Object};
@@ -412,32 +412,34 @@ fn definition_fields(definition: RunDefinition) -> DefinitionFields {
 
 #[napi(ts_return_type = "NativeEnvelope<NativeDeferredCallOutcome>")]
 pub fn parse_deferred_call(text: String) -> Envelope<NativeDeferredCallOutcome> {
-    sync_call("parse_deferred_call", || match DeferredCallRecord::parse(&text) {
-        Ok(record) => {
-            let fields = definition_fields(record.definition);
-            Envelope::Value(NativeDeferredCallOutcome {
-                ok: true,
-                verb: Some(record.verb.name().to_owned()),
-                form: Some(fields.form.to_owned()),
-                task_name: fields.task_name,
-                workflow_name: fields.workflow_name,
-                workflow_version: fields.workflow_version,
-                workflow_form: fields.workflow_form.map(str::to_owned),
-                code: None,
-                detail: None,
-            })
+    sync_call("parse_deferred_call", || {
+        match DeferredCallRecord::parse(&text) {
+            Ok(record) => {
+                let fields = definition_fields(record.definition);
+                Envelope::Value(NativeDeferredCallOutcome {
+                    ok: true,
+                    verb: Some(record.verb.name().to_owned()),
+                    form: Some(fields.form.to_owned()),
+                    task_name: fields.task_name,
+                    workflow_name: fields.workflow_name,
+                    workflow_version: fields.workflow_version,
+                    workflow_form: fields.workflow_form.map(str::to_owned),
+                    code: None,
+                    detail: None,
+                })
+            }
+            Err(err) => Envelope::Value(NativeDeferredCallOutcome {
+                ok: false,
+                verb: None,
+                form: None,
+                task_name: None,
+                workflow_name: None,
+                workflow_version: None,
+                workflow_form: None,
+                code: Some(err.invalid_call_code().as_str().to_owned()),
+                detail: Some(err.to_string()),
+            }),
         }
-        Err(err) => Envelope::Value(NativeDeferredCallOutcome {
-            ok: false,
-            verb: None,
-            form: None,
-            task_name: None,
-            workflow_name: None,
-            workflow_version: None,
-            workflow_form: None,
-            code: Some(err.invalid_call_code().as_str().to_owned()),
-            detail: Some(err.to_string()),
-        }),
     })
 }
 

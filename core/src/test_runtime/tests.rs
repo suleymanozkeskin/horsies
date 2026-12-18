@@ -421,7 +421,8 @@ fn foreign_write_flow() -> Arc<dyn DurableBody> {
 
 /// The gates of [`stop_flow`]: the body tells the test that its first step is
 /// recorded, and waits for the test to go on.
-pub(super) static STOP_FLOW_FIRST_STEP_RECORDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+pub(super) static STOP_FLOW_FIRST_STEP_RECORDED: tokio::sync::Notify =
+    tokio::sync::Notify::const_new();
 pub(super) static STOP_FLOW_GO_ON: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// A durable function that records a sleep that is due, waits at a gate

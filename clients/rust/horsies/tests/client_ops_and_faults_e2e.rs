@@ -396,14 +396,23 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             // The run of the lost send ends, so the run limit of the task has room for the batch.
             rt.run_until_idle(100).await.expect("run_until_idle");
             rt.lose_reply_until_give_up(CallName::SendBatch);
-            let lost_batch = match rt.app().send_batch(vec![DoubleTask::call(1), DoubleTask::call(2)]).await {
+            let lost_batch = match rt
+                .app()
+                .send_batch(vec![DoubleTask::call(1), DoubleTask::call(2)])
+                .await
+            {
                 horsies::BatchSendOutcome::MaybeBatchSent(lost) => lost,
                 other => panic!("expected a lost batch, got {other:?}"),
             };
-            match horsies::parse_lost_call(&lost_batch.to_text()).expect("a lost batch reads back") {
+            match horsies::parse_lost_call(&lost_batch.to_text()).expect("a lost batch reads back")
+            {
                 horsies::LostCall::SendBatch(read) => {
                     assert_eq!(read.runs.len(), 2);
-                    assert!(read.runs.iter().all(|run| run.task_name() == DoubleTask::NAME));
+                    assert!(
+                        read.runs
+                            .iter()
+                            .all(|run| run.task_name() == DoubleTask::NAME)
+                    );
                 }
                 other => panic!("expected a lost batch, got {other:?}"),
             }
@@ -413,16 +422,19 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
                 horsies::StartOutcome::MaybeStarted(lost) => lost,
                 other => panic!("expected a lost start, got {other:?}"),
             };
-            match horsies::parse_lost_call(&lost_start.to_text()).expect("a lost start reads back") {
+            match horsies::parse_lost_call(&lost_start.to_text()).expect("a lost start reads back")
+            {
                 horsies::LostCall::StartDurable(read) => {
                     assert_eq!(read.run.workflow_name(), SimpleWf::NAME);
                     assert_eq!(read.run.workflow_version(), SimpleWf::VERSION);
                 }
                 other => panic!("expected a lost durable start, got {other:?}"),
             }
-            let typed = SimpleWf::parse_lost_start(&lost_start.to_text()).expect("the typed parse reads the start");
+            let typed = SimpleWf::parse_lost_start(&lost_start.to_text())
+                .expect("the typed parse reads the start");
             assert_eq!(typed.run.workflow_name(), SimpleWf::NAME);
-            let refused = DoubleTask::parse_lost_send(&lost_start.to_text()).expect_err("a start is no send");
+            let refused =
+                DoubleTask::parse_lost_send(&lost_start.to_text()).expect_err("a start is no send");
             assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
             Ok(())
         },

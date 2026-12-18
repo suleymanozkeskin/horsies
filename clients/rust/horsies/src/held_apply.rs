@@ -907,7 +907,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_task_run_read_back_with_no_template_has_the_recorded_task_name() {
-        let made = <TaskRunRef<(), (), ()> as HeldRun>::made(None, &a_definition(), run_id(5)).await;
+        let made =
+            <TaskRunRef<(), (), ()> as HeldRun>::made(None, &a_definition(), run_id(5)).await;
         assert_eq!(made.task_name(), "billing.charge");
         assert_eq!(made.id().to_string(), run_id(5).to_string());
     }
@@ -916,7 +917,8 @@ mod tests {
     async fn a_durable_run_read_back_with_no_template_has_the_recorded_name_and_version() {
         let definition = a_workflow_definition(WorkflowForm::DurableFunction);
         let made =
-            <DurableRunRef<(), (), ()> as HeldRun>::made(None, &definition, workflow_run_id(6)).await;
+            <DurableRunRef<(), (), ()> as HeldRun>::made(None, &definition, workflow_run_id(6))
+                .await;
         assert_eq!(made.workflow_name(), "billing.invoice");
         assert_eq!(made.workflow_version(), 3);
     }
@@ -924,16 +926,22 @@ mod tests {
     #[tokio::test]
     async fn a_graph_run_read_back_with_no_template_has_the_recorded_name_and_version() {
         let definition = a_workflow_definition(WorkflowForm::Graph);
-        let made = <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(7)).await;
+        let made =
+            <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(7)).await;
         assert_eq!(made.workflow_name(), "billing.invoice");
         assert_eq!(made.workflow_version(), 3);
     }
 
     #[tokio::test]
     async fn an_encoded_workflow_run_takes_the_form_that_the_held_call_records() {
-        for (form, is_graph) in [(WorkflowForm::Graph, true), (WorkflowForm::DurableFunction, false)] {
+        for (form, is_graph) in [
+            (WorkflowForm::Graph, true),
+            (WorkflowForm::DurableFunction, false),
+        ] {
             let definition = a_workflow_definition(form);
-            let made = <EncodedWorkflowRunRef as HeldRun>::made(None, &definition, workflow_run_id(8)).await;
+            let made =
+                <EncodedWorkflowRunRef as HeldRun>::made(None, &definition, workflow_run_id(8))
+                    .await;
             match made {
                 EncodedWorkflowRunRef::Graph(graph) => {
                     assert!(is_graph);
@@ -961,6 +969,10 @@ mod tests {
             .into_panic()
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
-        assert!(defect.cause.contains("records the form"), "{}", defect.cause);
+        assert!(
+            defect.cause.contains("records the form"),
+            "{}",
+            defect.cause
+        );
     }
 }

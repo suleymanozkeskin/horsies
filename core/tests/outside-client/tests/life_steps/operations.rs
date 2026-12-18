@@ -5,8 +5,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use horsies_core::catalog::{InvalidCallCode, RunEndKind};
-use horsies_core::definitions::WorkflowForm;
 use horsies_core::client::{CallForm, ClientCore};
+use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::commands::queues::{
     PauseQueue, QueueClaiming, ReadQueueState, ResumeQueue,
 };
@@ -239,7 +239,12 @@ fn parse_db_send_result(output: &[u8]) -> Result<(bool, TaskRunId), LifeFailure>
 /// step commits, the sent task runs and completes with [`DB_SEND_PAYLOAD`].
 async fn database_step_caller_send_atomicity(client: &ClientCore) -> Result<(), LifeFailure> {
     let rolled_back_wf = once_ready("db_send rollback start", || {
-        start(client, DB_SEND_FLOW, WorkflowForm::DurableFunction, r#"{"commit":false}"#)
+        start(
+            client,
+            DB_SEND_FLOW,
+            WorkflowForm::DurableFunction,
+            r#"{"commit":false}"#,
+        )
     })
     .await?;
     let rolled_back_out = wait_completed(client, DB_SEND_FLOW, rolled_back_wf).await?;
@@ -275,7 +280,12 @@ async fn database_step_caller_send_atomicity(client: &ClientCore) -> Result<(), 
     }
 
     let committed_wf = once_ready("db_send commit start", || {
-        start(client, DB_SEND_FLOW, WorkflowForm::DurableFunction, r#"{"commit":true}"#)
+        start(
+            client,
+            DB_SEND_FLOW,
+            WorkflowForm::DurableFunction,
+            r#"{"commit":true}"#,
+        )
     })
     .await?;
     let committed_out = wait_completed(client, DB_SEND_FLOW, committed_wf).await?;
@@ -417,12 +427,18 @@ pub async fn served_operations(client: &ClientCore) -> Result<(), LifeFailure> {
         })?;
     println!("the sent task run is {:?}", state.state);
     wait_echo(client, task_run).await?;
-    let flow_run = once_ready("the durable start", || start(client, ECHO_FLOW, WorkflowForm::DurableFunction, INPUT)).await?;
+    let flow_run = once_ready("the durable start", || {
+        start(client, ECHO_FLOW, WorkflowForm::DurableFunction, INPUT)
+    })
+    .await?;
     let flow_output = wait_completed(client, ECHO_FLOW, flow_run).await?;
     if flow_output.as_slice() != INPUT.as_bytes() {
         return Err(LifeFailure::unexpected("the durable output", &flow_output));
     }
-    let graph_run = once_ready("the graph start", || start(client, ECHO_GRAPH, WorkflowForm::Graph, "{}")).await?;
+    let graph_run = once_ready("the graph start", || {
+        start(client, ECHO_GRAPH, WorkflowForm::Graph, "{}")
+    })
+    .await?;
     let _graph_output = wait_completed(client, ECHO_GRAPH, graph_run).await?;
     database_step_caller_send_atomicity(client).await?;
     queue_commands(client).await?;

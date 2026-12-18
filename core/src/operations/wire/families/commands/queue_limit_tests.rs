@@ -233,9 +233,11 @@ async fn a_first_command_from_a_clock_behind_the_swept_records_is_refused_for_it
     let fixture = WireFixture::new().await;
     sweep_operator_commands(fixture.fx.pool.url()).await;
     let args = json!({"name": "default", "reason": REASON});
-    let raised = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
-        fixture.call("pause_queue", args, &[]),
-    ))
+    let raised = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fixture.call(
+        "pause_queue",
+        args,
+        &[],
+    )))
     .await;
     let reply = match raised {
         Ok(reply) => reply,

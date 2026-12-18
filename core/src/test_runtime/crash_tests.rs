@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::tests::{
     app_call, end_outcome, idle, runtime_on, send_args, send_echo, start_flow, workflow_state,
-    ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED, STOP_FLOW_GO_ON,
-    TASK_FLOW, WRITE_FLOW,
+    ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED,
+    STOP_FLOW_GO_ON, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
 use crate::catalog::WorkflowRunState;

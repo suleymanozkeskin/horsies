@@ -11,7 +11,6 @@
 )]
 
 use chrono::{DateTime, Utc};
-use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
 };
@@ -19,15 +18,16 @@ use horsies_core::definitions::{
     fire_times_between, parse_schedule_pattern, FireTimesError, WorkflowForm,
 };
 use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
+use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
     ResetInstallationError,
 };
 use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText,
-    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
-    TaskRunIdText, TextFormError, WorkerIdText, WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText, FeedPositionWithin,
+    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError,
+    WorkerIdText, WorkflowRunIdText,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -231,7 +231,10 @@ pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, P
     let answer = PyDict::new(py);
     match found {
         LostCallRuns::Task { runs, task_name } => {
-            answer.set_item("runs", runs.iter().map(|run| run.uuid()).collect::<Vec<_>>())?;
+            answer.set_item(
+                "runs",
+                runs.iter().map(|run| run.uuid()).collect::<Vec<_>>(),
+            )?;
             set_definition(&answer, &RunDefinition::Task { task_name })?;
         }
         LostCallRuns::Workflow { runs, definition } => {
@@ -240,7 +243,10 @@ pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, P
                     "TEXT_FORM_MALFORMED|a lost workflow call names a task definition",
                 ));
             }
-            answer.set_item("runs", runs.iter().map(|run| run.uuid()).collect::<Vec<_>>())?;
+            answer.set_item(
+                "runs",
+                runs.iter().map(|run| run.uuid()).collect::<Vec<_>>(),
+            )?;
             set_definition(&answer, &definition)?;
         }
     }

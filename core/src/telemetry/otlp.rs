@@ -1055,12 +1055,7 @@ mod tests {
             let attempt = EndedAttempt {
                 seat_end,
                 error_code,
-                ..sample_attempt(
-                    &carrier,
-                    started_at,
-                    ended_at,
-                    RunWorkflow::NotInWorkflow,
-                )
+                ..sample_attempt(&carrier, started_at, ended_at, RunWorkflow::NotInWorkflow)
             };
             let span = span_made_for(&attempt);
             assert_eq!(span.span_kind, SpanKind::Consumer, "{error_code:?}");
@@ -1085,12 +1080,7 @@ mod tests {
     fn a_task_with_no_carrier_gets_a_root_span() {
         let (started_at, ended_at) = times();
         let carrier = BodyCarrier::NoCarrier;
-        let attempt = sample_attempt(
-            &carrier,
-            started_at,
-            ended_at,
-            RunWorkflow::NotInWorkflow,
-        );
+        let attempt = sample_attempt(&carrier, started_at, ended_at, RunWorkflow::NotInWorkflow);
         let span = span_made_for(&attempt);
         assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
     }
@@ -1121,12 +1111,7 @@ mod tests {
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         )]));
         let (started_at, ended_at) = times();
-        let attempt = sample_attempt(
-            &carrier,
-            started_at,
-            ended_at,
-            RunWorkflow::NotInWorkflow,
-        );
+        let attempt = sample_attempt(&carrier, started_at, ended_at, RunWorkflow::NotInWorkflow);
         let span = span_made_for(&attempt);
         assert_eq!(
             span.span_context.trace_id().to_string(),

@@ -4,7 +4,7 @@
 use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::caller::RunDefinition;
 use horsies_core::operations::repeat::{LostCallUnreadable, Repeat, RepeatedCall};
-use horsies_core::text_forms::{runs_of_text, LostCallRuns, TextFormError};
+use horsies_core::text_forms::{LostCallRuns, TextFormError, runs_of_text};
 
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
@@ -213,9 +213,13 @@ pub(crate) fn parse_lost_durable_start<In: Value, T: Value, E: HorsiesError>(
     version: u16,
     text: &str,
 ) -> Result<MaybeStarted<DurableRunRef<In, T, E>>, InvalidCall<ParseLostInvalid>> {
-    parse_lost_workflow_start(workflow_name, version, WorkflowForm::DurableFunction, text, |id| {
-        DurableRunRef::of_parts(id, workflow_name.to_owned(), version)
-    })
+    parse_lost_workflow_start(
+        workflow_name,
+        version,
+        WorkflowForm::DurableFunction,
+        text,
+        |id| DurableRunRef::of_parts(id, workflow_name.to_owned(), version),
+    )
 }
 
 /// Reads the text of a lost graph start.
@@ -294,20 +298,36 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
             RepeatedCall::WorkflowStart(_),
             LostCallRuns::Workflow {
                 runs,
-                definition: RunDefinition::Workflow { workflow_name, version, form },
+                definition:
+                    RunDefinition::Workflow {
+                        workflow_name,
+                        version,
+                        form,
+                    },
             },
         ) => {
             let run = workflow_ref(first_workflow_of(runs), workflow_name, version, form)?;
             Ok(match run {
-                WorkflowRef::Durable(run) => LostCall::StartDurable(MaybeStarted { run, reason: reason() }),
-                WorkflowRef::Graph(run) => LostCall::StartGraph(MaybeStarted { run, reason: reason() }),
+                WorkflowRef::Durable(run) => LostCall::StartDurable(MaybeStarted {
+                    run,
+                    reason: reason(),
+                }),
+                WorkflowRef::Graph(run) => LostCall::StartGraph(MaybeStarted {
+                    run,
+                    reason: reason(),
+                }),
             })
         }
         (
             RepeatedCall::WorkflowStartBatch(_),
             LostCallRuns::Workflow {
                 runs,
-                definition: RunDefinition::Workflow { workflow_name, version, form },
+                definition:
+                    RunDefinition::Workflow {
+                        workflow_name,
+                        version,
+                        form,
+                    },
             },
         ) => {
             let mut durable = Vec::new();
@@ -333,13 +353,24 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
             RepeatedCall::WorkflowRerun(_),
             LostCallRuns::Workflow {
                 runs,
-                definition: RunDefinition::Workflow { workflow_name, version, form },
+                definition:
+                    RunDefinition::Workflow {
+                        workflow_name,
+                        version,
+                        form,
+                    },
             },
         ) => {
             let run = workflow_ref(first_workflow_of(runs), workflow_name, version, form)?;
             Ok(match run {
-                WorkflowRef::Durable(run) => LostCall::RerunDurable(MaybeRerun { run, reason: reason() }),
-                WorkflowRef::Graph(run) => LostCall::RerunGraph(MaybeRerun { run, reason: reason() }),
+                WorkflowRef::Durable(run) => LostCall::RerunDurable(MaybeRerun {
+                    run,
+                    reason: reason(),
+                }),
+                WorkflowRef::Graph(run) => LostCall::RerunGraph(MaybeRerun {
+                    run,
+                    reason: reason(),
+                }),
             })
         }
         // A lost `signal_or_start` is a call with a key: the same call again repairs it, so it is no variant of
@@ -371,7 +402,9 @@ fn first_of(runs: Vec<horsies_core::refusal::TaskRunId>) -> TaskRunId {
     }
 }
 
-fn first_workflow_of(runs: Vec<horsies_core::refusal::WorkflowRunId>) -> horsies_core::refusal::WorkflowRunId {
+fn first_workflow_of(
+    runs: Vec<horsies_core::refusal::WorkflowRunId>,
+) -> horsies_core::refusal::WorkflowRunId {
     match runs.into_iter().next() {
         Some(id) => id,
         None => crate::link::defect(
@@ -409,6 +442,8 @@ fn workflow_ref(
         WorkflowForm::DurableFunction => {
             WorkflowRef::Durable(DurableRunRef::of_parts(run, workflow_name, version))
         }
-        WorkflowForm::Graph => WorkflowRef::Graph(GraphRunRef::of_parts(run, workflow_name, version)),
+        WorkflowForm::Graph => {
+            WorkflowRef::Graph(GraphRunRef::of_parts(run, workflow_name, version))
+        }
     })
 }
