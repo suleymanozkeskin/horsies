@@ -58,10 +58,28 @@ def _ignore_comment(function: ast.FunctionDef | ast.AsyncFunctionDef, stub_lines
     """The `# pyright: ignore[...]` comment on the `def` lines of the stub, if any."""
     last = function.body[0].lineno - 1 if function.body else function.lineno
     for line in stub_lines[function.lineno - 1 : last]:
-        found = re.search(r'#\s*pyright: ignore\[[^\]]*\]', line)
+        found = re.search(r'#\s*pyright: ignore\[([^\]]*)\]', line)
         if found:
-            return '  ' + found.group(0)
+            return '  ' + found.group(0) + ' ' + _ignore_reason(found.group(1))
     return ''
+
+
+_IGNORE_REASONS: dict[str, str] = {
+    'reportOverlappingOverload': (
+        'SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload '
+        'for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract'
+    ),
+}
+
+
+def _ignore_reason(rules: str) -> str:
+    """The SAFETY text for the pyright rules of an ignore comment. A rule without a stated reason stops the generator."""
+    reasons: list[str] = []
+    for rule in (part.strip() for part in rules.split(',')):
+        if rule not in _IGNORE_REASONS:
+            raise SystemExit(f'gen_class_from_stub: the stub ignores {rule}, which has no SAFETY reason in _IGNORE_REASONS')
+        reasons.append(_IGNORE_REASONS[rule])
+    return ' '.join(dict.fromkeys(reasons))
 
 
 def _render_member(

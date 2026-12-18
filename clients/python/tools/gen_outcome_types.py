@@ -239,10 +239,18 @@ def render_reason_class(cls: ast.ClassDef) -> str:
     if code_property is not None:
         returns = ast.unparse(code_property.returns) if code_property.returns else 'AnyCode'
         lines += ['', '    @property', f'    def code(self) -> {returns}:']
+        if fixed is None:
+            lines.append(f'        # SAFETY: the constructor takes `code: {returns}` and stores it in `_code`; nothing else writes it.')
         lines.append(f'        return {fixed}' if fixed is not None else f"        return cast({returns!r}, self._code)")
     if retry_property is not None:
         returns = unparse_required(retry_property.returns, 'retry')
-        lines += ['', '    @property', f'    def retry(self) -> {returns}:', f"        return cast({returns!r}, self._retry)"]
+        lines += [
+            '',
+            '    @property',
+            f'    def retry(self) -> {returns}:',
+            f'        # SAFETY: the base class stores the `retry` that its subclass declares as `{returns}`; nothing else writes it.',
+            f"        return cast({returns!r}, self._retry)",
+        ]
     for name in extras:
         returns = unparse_or(properties[name].returns, 'Any')
         lines += ['', '    @property', f'    def {name}(self) -> {returns}:', f'        return self._{name}']

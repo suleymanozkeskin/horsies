@@ -633,7 +633,7 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -659,7 +659,7 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1435,7 +1435,7 @@ class WorkflowContext:
         )
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -1461,7 +1461,7 @@ class WorkflowContext:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...

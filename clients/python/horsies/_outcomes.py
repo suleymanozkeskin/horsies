@@ -38,6 +38,7 @@ class Ok[T]:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Ok):
             return False
+        # SAFETY: the `isinstance` check above proved that `other` is an `Ok`; its payload type is unknown here.
         return bool(self._value == cast('Ok[object]', other)._value)
 
     def __hash__(self) -> int:
@@ -64,6 +65,7 @@ class Err[E]:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Err):
             return False
+        # SAFETY: the `isinstance` check above proved that `other` is an `Err`; its payload type is unknown here.
         return bool(self._error == cast('Err[object]', other)._error)
 
     def __hash__(self) -> int:
@@ -375,6 +377,7 @@ class DeferredCall:
         return parse_deferred_call_text(text)
 
     def __eq__(self, other: object) -> bool:
+        # SAFETY: `type(other) is type(self)` proves that `other` is a `DeferredCall` of the same class.
         return type(other) is type(self) and self._text == cast('DeferredCall', other)._text
 
     def __hash__(self) -> int:

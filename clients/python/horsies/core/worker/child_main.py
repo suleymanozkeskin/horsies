@@ -106,7 +106,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
             try:
                 host_loop.turned()
             # kein-slop: ignore[no-swallowed-failure] -- the next tick calls `turned` again; the ticker must keep the loop alive until the host thread is done
-            except Exception:
+            except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
                 pass
             await asyncio.sleep(_LOOP_TICK_SECONDS)
 
@@ -133,13 +133,13 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
         try:
             loop.run_until_complete(asyncio.gather(ticker_task, return_exceptions=True))
         # kein-slop: ignore[no-swallowed-failure] -- shutdown of the ticker in a child that ends with os._exit: the exit code is already decided
-        except Exception:
+        except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
         worker_thread.join(timeout=2.0)
         try:
             loop.close()
         # kein-slop: ignore[no-swallowed-failure] -- closing the loop of a child that ends with os._exit: the exit code is already decided
-        except Exception:
+        except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
     return result_box[0]
 

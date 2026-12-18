@@ -120,7 +120,7 @@ class ProducerMetrics:
             self._task_sent.add(1, attrs)
             self._task_send_duration.record(elapsed, attrs)
         # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a send; the instruments belong to the user's exporter
-        except Exception:
+        except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
 
     def record_workflow_start(self, workflow_name: str, outcome: object, started_at: float) -> None:
@@ -135,5 +135,5 @@ class ProducerMetrics:
             self._workflow_started.add(1, attrs)
             self._workflow_start_duration.record(elapsed, attrs)
         # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a workflow start; the instruments belong to the user's exporter
-        except Exception:
+        except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
