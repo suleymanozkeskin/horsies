@@ -132,7 +132,7 @@ async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
     let database = TestDatabase::create_empty().await;
     for priority in [-1, 0, 101, i16::MAX] {
         let mut inputs = definitions();
-        inputs.queues = vec![QueueDeclaration {
+        inputs.definitions.queues = vec![QueueDeclaration {
             name: "default".to_owned(),
             priority,
             permit_limit: None,
