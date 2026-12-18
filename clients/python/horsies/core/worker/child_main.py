@@ -24,6 +24,7 @@ from types import FrameType
 from typing import Any, Final
 
 import horsies._core as _core
+from horsies._reasons import HorsiesDefect
 from horsies.core.compile import compile_app_code
 from horsies.core.worker import load_app_object
 
@@ -53,7 +54,10 @@ def _extract_app_parts(app_obj: Any) -> tuple[Any, Any, Any, list[tuple[str, Any
             app_obj._value_codec,
             list(app_obj._notice_handlers),
         )
-    raise TypeError(f'loaded app object must be AsyncHorsies or Horsies, got {type(app_obj).__name__}')
+    raise HorsiesDefect(
+        'worker',
+        f'the loaded app object must be AsyncHorsies or Horsies, got {type(app_obj).__name__}',
+    )
 
 
 def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:

@@ -7,6 +7,7 @@ mod context_calls
 mod context_handle
 mod hosted_steps
 mod step_statements
+mod task_body_built_in_end
 mod unhandled_failed_outcome
 mod unhandled_maybe_outcome
 use AppCode
@@ -307,6 +308,7 @@ use run_task_attempt
 use settle_by_seal
 use signal_match_key_digest
 use spawn_in_run
+use task_body_built_in_end
 use transaction_control_word
 use with_async_attempt
 use with_blocking_attempt

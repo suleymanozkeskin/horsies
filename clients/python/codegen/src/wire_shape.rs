@@ -261,7 +261,7 @@ impl ShapeEmitter {
             ));
         }
         out.push_str(&format!(
-            "        case _:\n            raise TypeError(f'unexpected variant for {name}: {{type(val).__name__}}')\n"
+            "        case _:\n            raise WireEncodeError(f'unexpected variant for {name}: {{type(val).__name__}}')\n"
         ));
         self.helpers.push_str(&out);
     }
