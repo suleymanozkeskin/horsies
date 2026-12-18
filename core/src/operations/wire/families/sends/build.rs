@@ -18,6 +18,7 @@
 
 use uuid::Uuid;
 
+use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::{TaskSendBatch, TaskSendItem, TaskSendTrace};
@@ -33,7 +34,7 @@ use crate::operations::wire::families::sends::requests::{
 use crate::operations::wire::families::sends::resolve::{
     build_site, holding_class_of_workflow_calls, id_source, mint_failure, retention_class_id,
     retention_class_ids, send_config, start_config, task_rerun_source, task_send_defaults,
-    workflow_location, IdSource, TaskSendDefaults,
+    workflow_definition, workflow_location, IdSource, TaskSendDefaults,
 };
 use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -353,7 +354,7 @@ pub(crate) async fn task_rerun(
     rerun.once = request.key.map(|key| key.0);
     rerun.declared_run_limit = source.run_limit;
     rerun.trace = request.trace.as_ref().map(task_trace);
-    RerunTaskRun::prepare(rerun).map_err(BuildFailure::Refused)
+    RerunTaskRun::prepare(rerun, source.task_name).map_err(BuildFailure::Refused)
 }
 
 /// The workflow rerun request of `request`: its source located, its command
@@ -386,6 +387,23 @@ pub(crate) async fn workflow_rerun(
         key,
         trace: request.trace.as_ref().map(workflow_trace),
     })
+}
+
+/// What the new run of a rerun of `source` is a run of: the workflow, the
+/// version and the form of the source.
+///
+/// Errors: as [`workflow_rerun`].
+pub(crate) async fn workflow_rerun_definition(
+    source: &WorkflowRerunRequest,
+    context: &BuildContext<'_>,
+    contract: CallContract,
+) -> Result<WorkflowDefinition, BuildFailure> {
+    let target = SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
+        source.source.workflow_run_id,
+    )));
+    workflow_definition(context.connected, contract.call, &source.source)
+        .await
+        .map_err(|failure| contract.refused(target, failure))
 }
 
 /// The match key and the dedup rule of `signal`.

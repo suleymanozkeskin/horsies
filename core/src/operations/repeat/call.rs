@@ -422,13 +422,13 @@ impl RepeatedCall {
             }
             LostCallSubtag::WorkflowStart => {
                 let lost = OutcomeUnknownWorkflowStart::parse(text)?;
-                let call = StartWorkflow::of_prepared(lost.start)
+                let call = StartWorkflow::of_prepared(lost.start, lost.form)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStart(Box::new(call)))
             }
             LostCallSubtag::WorkflowStartBatch => {
                 let lost = OutcomeUnknownWorkflowStartBatch::parse(text)?;
-                let call = StartWorkflowBatch::of_prepared(lost.batch)
+                let call = StartWorkflowBatch::of_prepared(lost.batch, lost.form)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStartBatch(Box::new(call)))
             }
@@ -440,21 +440,22 @@ impl RepeatedCall {
             }
             LostCallSubtag::SignalOrStart => {
                 let lost = OutcomeUnknownSignalOrStart::parse(text)?;
+                let form = lost.form;
                 let prepared = prepare_held_signal_or_start(lost.start, lost.signal)
                     .map_err(|error| not_built(error.failure(&decode_site())))?;
-                let call = SignalOrStartWorkflow::of_prepared(prepared)
+                let call = SignalOrStartWorkflow::of_prepared(prepared, form)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::SignalOrStart(Box::new(call)))
             }
             LostCallSubtag::TaskRerun => {
                 let lost = OutcomeUnknownTaskRerun::parse(text)?;
-                let call = RerunTaskRun::prepare(lost.request)
+                let call = RerunTaskRun::prepare(lost.request, lost.task_name)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskRerun(Box::new(call)))
             }
             LostCallSubtag::WorkflowRerun => {
                 let lost = LostWorkflowRerun::parse(text)?;
-                let call = RerunWorkflowRun::new(lost.request)
+                let call = RerunWorkflowRun::new(lost.request, lost.definition)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowRerun(Box::new(call)))
             }

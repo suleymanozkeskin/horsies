@@ -926,6 +926,25 @@ impl DeferredRunEntry {
     }
 }
 
+/// One version of one workflow, in one form: what a workflow run is a run of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDefinition {
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: WorkflowForm,
+}
+
+impl WorkflowDefinition {
+    /// The definition of the runs of a call that this workflow takes. Pure.
+    pub fn run_definition(&self) -> RunDefinition {
+        RunDefinition::Workflow {
+            workflow_name: self.workflow_name.clone(),
+            version: self.version,
+            form: self.form,
+        }
+    }
+}
+
 /// What every run of one deferred call is. A call names one definition: a send
 /// or a batch names one task or one workflow, a rerun names the definition of
 /// its source, a signal names a target that the caller gave.

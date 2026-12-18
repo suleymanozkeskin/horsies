@@ -24,6 +24,7 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::SendItemOutcome;
 use crate::broker::pools::open_pools_for_test_url;
+use crate::broker::registries::WorkflowForm;
 use crate::catalog::TransientCode;
 use crate::client::{
     AnyAnswer, ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot,
@@ -682,7 +683,7 @@ async fn a_keyed_start_whose_reply_is_lost_after_the_commit_is_called_again_and_
     let on = connected(&h).await;
     let prepared = prepared_keyed_start(&h, "{}", "repair-start-key");
     let id = prepared.workflow_run_id;
-    let op = StartWorkflow::of_prepared(prepared).expect("a start op");
+    let op = StartWorkflow::of_prepared(prepared, WorkflowForm::Graph).expect("a start op");
     let (answer, script, counts) = repaired_under(&on, op, vec![Step::CommitThenLoseReply]).await;
     let answer = answer.expect("the keyed start answers inside the bound");
     assert!(

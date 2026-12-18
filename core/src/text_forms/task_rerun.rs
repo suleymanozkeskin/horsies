@@ -29,6 +29,8 @@ use crate::text_forms::LostCallSubtag;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeUnknownTaskRerun {
     pub request: TaskRerunRequest,
+    /// The name of the task of the source run: what the new run is a run of.
+    pub task_name: String,
 }
 
 fn malformed(reason: &'static str) -> TextFormError {
@@ -192,6 +194,7 @@ impl OutcomeUnknownTaskRerun {
         let request = &self.request;
         let mut buf = Vec::with_capacity(256);
         buf.push(LostCallSubtag::TaskRerun.byte());
+        write_len_prefixed(&mut buf, self.task_name.as_bytes())?;
         write_option_uuid(&mut buf, request.command_id);
         write_option_uuid(&mut buf, request.new_task_run_id);
         buf.extend_from_slice(request.source_task_run_id.as_bytes());
@@ -231,6 +234,7 @@ impl OutcomeUnknownTaskRerun {
         if reader.read_u8()? != LostCallSubtag::TaskRerun.byte() {
             return Err(malformed("unexpected OutcomeUnknown operation tag"));
         }
+        let task_name = reader.read_string()?;
         let command_id = read_option_uuid(&mut reader)?;
         let new_task_run_id = read_option_uuid(&mut reader)?;
         let source_task_run_id = reader.read_uuid()?;
@@ -250,6 +254,7 @@ impl OutcomeUnknownTaskRerun {
         let sent_at = read_option_timestamp(&mut reader)?;
         reader.finish()?;
         Ok(Self {
+            task_name,
             request: TaskRerunRequest {
                 command_id,
                 new_task_run_id,
@@ -304,6 +309,7 @@ mod tests {
                 trace: None,
                 sent_at: None,
             },
+            task_name: "billing_task".to_owned(),
         };
         let encoded_task = task_rerun.to_text().expect("encode task rerun");
         let decoded_task =
@@ -327,6 +333,11 @@ mod tests {
                 operator_reason: "retry".to_owned(),
                 key: RerunKey::Keyed(once),
                 trace: None,
+            },
+            definition: crate::broker::outbox::WorkflowDefinition {
+                workflow_name: "wf.rerun".to_owned(),
+                version: 1,
+                form: crate::broker::registries::WorkflowForm::Graph,
             },
         };
         let encoded_wf = wf_rerun.to_text().expect("encode workflow rerun");

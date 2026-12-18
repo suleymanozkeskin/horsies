@@ -141,7 +141,7 @@ impl SignalOrStartWorkflowInCaller {
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
+            prepared: SignalOrStartWorkflow::prepared_of(request)?,
             definition,
             storage: Storage::Horsies { app_database },
         })
@@ -157,7 +157,7 @@ impl SignalOrStartWorkflowInCaller {
         outbox: AppOutbox,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
+            prepared: SignalOrStartWorkflow::prepared_of(request)?,
             definition,
             storage: Storage::Outbox(outbox),
         })

@@ -51,7 +51,10 @@ impl RerunTaskRun {
     ///
     /// Errors: the refusal that the v9 `rerun` answers for a call that fails
     /// its boundary check.
-    pub(crate) fn prepare(mut request: TaskRerunRequest) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(
+        mut request: TaskRerunRequest,
+        task_name: String,
+    ) -> Result<Self, Refusal> {
         let site = CallSite {
             call: CallName::Rerun,
             access: StatementAccess::ReadOnly,
@@ -73,6 +76,7 @@ impl RerunTaskRun {
         let new_run = TaskRunId::new(new_run_id);
         let text = OutcomeUnknownTaskRerun {
             request: request.clone(),
+            task_name,
         }
         .to_text();
         let lost = lost_call_record(

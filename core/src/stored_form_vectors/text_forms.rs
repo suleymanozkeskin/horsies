@@ -177,3 +177,12 @@ fn a_feed_position_with_a_bad_payload_is_refused() {
         );
     }
 }
+
+/// The lost-call text names the form of a workflow, so its envelope is of
+/// version 3: a text of version 2 does not name one and is refused.
+#[test]
+fn the_lost_call_text_envelope_is_of_version_three() {
+    use crate::broker::repeat::OUTCOME_UNKNOWN_FORMAT_VERSION;
+    assert_eq!(OUTCOME_UNKNOWN_FORMAT_VERSION, 3);
+    assert_eq!(TextFormKind::OutcomeUnknown.format_version(), 3);
+}

@@ -740,7 +740,7 @@ pub(crate) async fn run_task_rerun(
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);
     rerun.trace = request.call.trace.as_ref().map(task_trace);
-    let prepared = RerunTaskRun::prepare(rerun)?;
+    let prepared = RerunTaskRun::prepare(rerun, source.task_name.clone())?;
     let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);

@@ -85,7 +85,8 @@ fn request(item: &WorkflowStartItem, payload: &[u8]) -> SignalOrStartRequest {
 }
 
 fn operation(item: &WorkflowStartItem, payload: &[u8]) -> SignalOrStartWorkflow {
-    SignalOrStartWorkflow::prepare(request(item, payload)).expect("a valid call")
+    SignalOrStartWorkflow::prepare(request(item, payload), WorkflowForm::Graph)
+        .expect("a valid call")
 }
 
 async fn run(
@@ -250,7 +251,8 @@ async fn a_signal_to_an_unregistered_name_is_refused_as_an_invalid_call_at_the_c
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let mut bad = request(&keyed_item(&h, "dur.sig", "sos-5"), b"1");
     bad.signal_name = "nobody-declared-this".to_owned();
-    let op = SignalOrStartWorkflow::prepare(bad).expect("the name is checked by the call");
+    let op = SignalOrStartWorkflow::prepare(bad, WorkflowForm::Graph)
+        .expect("the name is checked by the call");
     let refusal = run(&on, op, CallCopy::First)
         .await
         .expect_err("the signal is not declared");
@@ -264,7 +266,8 @@ async fn the_bounds_of_a_call_refuse_it_at_prepare_with_the_subject_of_the_call(
     let mut bad = request(&keyed_item(&h, "dur.sig", "sos-6"), b"1");
     bad.signal_name = String::new();
     let new_run = bad.start.workflow_run_id;
-    let refusal = SignalOrStartWorkflow::prepare(bad).expect_err("an empty signal name");
+    let refusal =
+        SignalOrStartWorkflow::prepare(bad, WorkflowForm::Graph).expect_err("an empty signal name");
     assert_eq!(refusal.code(), RefusalCode::NameInvalid);
     assert_eq!(refusal.subject.call, CallName::SignalOrStart);
     let SubjectTarget::Run(RunId::Workflow(run)) = refusal.subject.target else {
@@ -278,7 +281,7 @@ async fn the_bounds_of_a_call_refuse_it_at_prepare_with_the_subject_of_the_call(
 async fn a_start_without_a_key_is_refused_at_prepare() {
     let h = fixture().await;
     let item = WorkflowStartItem::new("dur.sig", Some(1), h.workflow_class_id, b"{}".to_vec());
-    let refusal = SignalOrStartWorkflow::prepare(request(&item, b"1"))
+    let refusal = SignalOrStartWorkflow::prepare(request(&item, b"1"), WorkflowForm::Graph)
         .expect_err("a signal-or-start needs a key");
     assert_eq!(refusal.code(), RefusalCode::TextSizeOutOfRange);
     h.teardown().await;

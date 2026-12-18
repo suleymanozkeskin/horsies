@@ -14,9 +14,10 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
-    decode_text_form, encode_text_form, read_prepared_workflow_start,
-    write_prepared_workflow_start, BinaryReader, TextFormError, TextFormKind,
+    decode_text_form, encode_text_form, read_prepared_workflow_start, read_workflow_form,
+    write_prepared_workflow_start, write_workflow_form, BinaryReader, TextFormError, TextFormKind,
 };
 use crate::text_forms::signal::{read_prepared_signal, write_prepared_signal};
 use crate::text_forms::LostCallSubtag;
@@ -28,6 +29,8 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 pub struct OutcomeUnknownSignalOrStart {
     pub start: PreparedWorkflowStart,
     pub signal: PreparedSignal,
+    /// The form of the workflow that the start names.
+    pub form: WorkflowForm,
 }
 
 impl OutcomeUnknownSignalOrStart {
@@ -37,6 +40,7 @@ impl OutcomeUnknownSignalOrStart {
     /// [`TextFormError::Malformed`] for an end request signal.
     pub fn to_text(&self) -> Result<String, TextFormError> {
         let mut buf = vec![LostCallSubtag::SignalOrStart.byte()];
+        write_workflow_form(&mut buf, self.form);
         write_prepared_workflow_start(&mut buf, &self.start)?;
         write_prepared_signal(&mut buf, &self.signal)?;
         encode_text_form(TextFormKind::OutcomeUnknown, &buf)
@@ -54,10 +58,15 @@ impl OutcomeUnknownSignalOrStart {
                 reason: "unexpected OutcomeUnknown operation tag",
             });
         }
+        let form = read_workflow_form(&mut reader)?;
         let start = read_prepared_workflow_start(&mut reader)?;
         let signal = read_prepared_signal(&mut reader)?;
         reader.finish()?;
-        Ok(Self { start, signal })
+        Ok(Self {
+            start,
+            signal,
+            form,
+        })
     }
 }
 

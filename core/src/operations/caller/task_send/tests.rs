@@ -532,11 +532,10 @@ async fn a_rerun_in_the_callers_transaction_writes_the_new_run_inline_with_its_l
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let source = failed_source(&fixture).await;
-    let rerun = RerunTaskRun::prepare(TaskRerunRequest::new(
-        source,
-        fixture.period_14d_class,
-        "retry",
-    ))
+    let rerun = RerunTaskRun::prepare(
+        TaskRerunRequest::new(source, fixture.period_14d_class, "retry"),
+        "billing_task".to_owned(),
+    )
     .expect("prepares");
     let new_id = rerun.new_run().uuid();
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
@@ -576,11 +575,10 @@ async fn a_rerun_of_a_run_that_has_not_ended_is_refused_in_the_callers_transacti
     )
     .await
     .expect("sends");
-    let rerun = RerunTaskRun::prepare(TaskRerunRequest::new(
-        prepared.task_run_id,
-        fixture.period_14d_class,
-        "early",
-    ))
+    let rerun = RerunTaskRun::prepare(
+        TaskRerunRequest::new(prepared.task_run_id, fixture.period_14d_class, "early"),
+        "billing_task".to_owned(),
+    )
     .expect("prepares");
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let kind = refused_kind(

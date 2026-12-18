@@ -16,6 +16,7 @@
 )]
 
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     repeat_workflow_start_batch_with_lineage, repeat_workflow_start_with_lineage,
 };
@@ -70,6 +71,7 @@ impl StartWorkflow {
     pub(crate) fn prepare(
         item: &WorkflowStartItem,
         config: &PrepareWorkflowStartConfig<'_>,
+        form: WorkflowForm,
     ) -> Result<Self, Refusal> {
         let prepared = prepare_workflow_start(item, config).map_err(|error| {
             let site = prepare_site();
@@ -80,17 +82,20 @@ impl StartWorkflow {
                 Self::REFUSALS,
             )
         })?;
-        Self::of_prepared(prepared)
+        Self::of_prepared(prepared, form)
     }
 
-    /// The start of a prepared start: the repeat of a lost call decodes its
-    /// text into one.
+    /// The start of a prepared start of a workflow of the form `form`: the
+    /// repeat of a lost call decodes its text into one.
     ///
     /// Errors: the invalid-call refusal for a start whose repair text is over
     /// its size bound.
-    pub(crate) fn of_prepared(prepared: PreparedWorkflowStart) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(
+        prepared: PreparedWorkflowStart,
+        form: WorkflowForm,
+    ) -> Result<Self, Refusal> {
         let target = run_target(&prepared);
-        let record = start_record(&prepared).map_err(|failure| {
+        let record = start_record(&prepared, form).map_err(|failure| {
             refusal_at_prepare(CallName::Start, target, failure, Self::REFUSALS)
         })?;
         Ok(Self { prepared, record })
@@ -213,6 +218,7 @@ impl StartWorkflowBatch {
     pub(crate) fn prepare(
         batch: &WorkflowStartBatch,
         config: &PrepareWorkflowStartConfig<'_>,
+        form: WorkflowForm,
     ) -> Result<Self, Refusal> {
         let prepared = prepare_workflow_start_batch(batch, config).map_err(|error| {
             let site = CallSite {
@@ -226,15 +232,18 @@ impl StartWorkflowBatch {
                 Self::REFUSALS,
             )
         })?;
-        Self::of_prepared(prepared)
+        Self::of_prepared(prepared, form)
     }
 
-    /// The start batch of a prepared batch.
+    /// The start batch of a prepared batch of a workflow of the form `form`.
     ///
     /// Errors: the invalid-call refusal for a batch whose repair text is over
     /// its size bound.
-    pub(crate) fn of_prepared(prepared: PreparedWorkflowStartBatch) -> Result<Self, Refusal> {
-        let record = batch_record(&prepared).map_err(|failure| {
+    pub(crate) fn of_prepared(
+        prepared: PreparedWorkflowStartBatch,
+        form: WorkflowForm,
+    ) -> Result<Self, Refusal> {
+        let record = batch_record(&prepared, form).map_err(|failure| {
             refusal_at_prepare(
                 CallName::StartBatch,
                 SubjectTarget::NoTarget,
