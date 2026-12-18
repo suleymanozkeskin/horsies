@@ -156,7 +156,7 @@ export function storedStepOptionsText(
         }
       : {
           max_retries: retry._maxRetries,
-          intervals_micros: [retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : 1_000_000],
+          intervals_micros: [retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : RETRY_DELAY_FALLBACK_MICROSECONDS],
           backoff_strategy: "exponential",
           jitter_percent: retry._jitterPct,
           ...(retry._maxDelay !== undefined
