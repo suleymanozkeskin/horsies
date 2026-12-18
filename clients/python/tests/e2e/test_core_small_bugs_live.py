@@ -32,7 +32,7 @@ async def test_a_rerun_of_a_rerun_runs_on_a_live_worker_and_its_body_sees_the_re
             assert isinstance(third, horsies.Rerun), third
             third_end = await _end(app, third.run)
     for end in (first_end, second_end, third_end):
-        assert isinstance(end, horsies.NotCompleted), end
+        assert isinstance(end, apps.Boom), end
     lines = path.read_text(encoding='utf-8').splitlines()
     assert len(lines) == 3, lines
     assert lines[0] == 'first:SentByCaller:SentByCaller:None', lines
@@ -55,7 +55,7 @@ async def test_a_run_sent_to_the_default_queue_is_stored_with_the_default_queue_
             await _end(app, run)
     async with await psycopg.AsyncConnection.connect(db_url) as connection:
         cursor = await connection.execute(
-            'SELECT priority FROM horsies.horsies_task_runs WHERE id = %s::uuid', (str(run.id),)
+            'SELECT priority FROM horsies.horsies_task_runs WHERE id = %s', (run.id._uuid,)
         )
         row = await cursor.fetchone()
     assert row is not None

@@ -561,7 +561,7 @@ async def test_a_failure_of_the_server_inside_a_caller_transaction_fails_the_tra
     reason = _caller_failed(sent)
     assert reason.cause is cause, sent
     assert reason.retry is RETRY_AFTER_RESTART
-    assert sqlstate in reason.detail, sent  # the SQLSTATE stays in the detail
+    assert f'SQLSTATE {sqlstate}' in reason.detail, sent  # the SQLSTATE stays in the detail
     assert aborted
 
 
