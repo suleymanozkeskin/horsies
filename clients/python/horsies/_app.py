@@ -573,8 +573,13 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     inputs = compile_check_inputs(definitions)
     findings_of_host = host_findings(inputs['host_problems'])
     inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
+    bounds_read = definition_bounds(definitions)
+    bounds = bounds_read.problems
+    if not bounds_read.core_can_read:
+        # The core cannot be asked about a name that UTF-8 cannot encode: the name problems are the whole answer.
+        problems = (*bounds, *findings_of_host)
+        return Err(InvalidConfig(problems=(problems[0], *problems[1:]), call=CallName.CHECK))
     raw = _core.check_definitions(inputs)
-    bounds = definition_bounds(definitions).problems
     if raw.get('ok') and not bounds:
         core_findings = decode_config_problems(raw['findings'])
         return Ok(

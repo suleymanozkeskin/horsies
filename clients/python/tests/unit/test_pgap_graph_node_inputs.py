@@ -11,6 +11,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -174,12 +175,6 @@ def test_a_node_id_with_a_lone_surrogate_is_a_builder_refusal_of_the_check_that_
     assert 'surrogates not allowed' in problems[0][2], problems
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeEncodeError,
-    reason='possible bug: horsies.check raises UnicodeEncodeError (PyO3 refuses the text) for a graph whose name holds a '
-    'lone surrogate; it should return a check problem of the name',
-)
 def test_a_graph_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_error() -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         node = g.task('a', _g_step, data)
@@ -187,3 +182,30 @@ def test_a_graph_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_
 
     result = _check(_graph('pgap_surrogate_name\ud800', build))
     assert isinstance(result, horsies.Err), result
+    assert isinstance(result.error, horsies.InvalidConfig), result
+    problems = [(p.code, p.subject.text) for p in result.error.problems]
+    assert problems == [(horsies.CheckProblemCode.NAME_INVALID, 'workflow pgap_surrogate_name\ud800')]
+
+
+def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_error() -> None:
+    schedule = horsies.Schedule(
+        'pgap_schedule\ud800',
+        target=_wire_task,
+        input=Wire(
+            when=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+            amount=decimal.Decimal('1'),
+            blob=b'',
+            ident=uuid.UUID(int=1),
+            color=Color.RED,
+            day=datetime.date(2026, 1, 1),
+            span=datetime.timedelta(seconds=1),
+        ),
+        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+    result = horsies.check(horsies.Definitions(tasks=(_wire_task,), schedules=(schedule,)))
+    assert isinstance(result, horsies.Err), result
+    assert isinstance(result.error, horsies.InvalidConfig), result
+    problems = [(p.code, p.subject.text) for p in result.error.problems]
+    assert problems == [(horsies.CheckProblemCode.NAME_INVALID, 'schedule pgap_schedule\ud800')]

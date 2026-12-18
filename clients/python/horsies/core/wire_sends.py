@@ -55,6 +55,7 @@ from horsies.core.codec import (
     is_never_type,
     )
 from horsies.core.text_refusal import key_refusal, text_refusal
+from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import (
     value_unreadable,
     RefsOf,
@@ -781,7 +782,7 @@ def build_run_for_key_call(
 
 
 def _keyed_run[R](run: R, end: str | None) -> KeyedRunOpen[R] | KeyedRunEnded[R]:
-    return KeyedRunOpen(run) if end is None else KeyedRunEnded(run, RunEndKind(end))
+    return KeyedRunOpen(run) if end is None else KeyedRunEnded(run, run_end_kind_of(end, 'wire.keyed_run'))
 
 
 def decode_run_for_key_reply(

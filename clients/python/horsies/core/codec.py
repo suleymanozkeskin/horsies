@@ -35,6 +35,7 @@ from horsies._reasons import (
     ReasonSubject,
     SystemFailure,
 )
+from horsies.core.end_kind import run_end_kind_of
 from horsies.core.codec_failures import (
     BytesNotJson,
     CoreRefusedValue,
@@ -1006,7 +1007,7 @@ def _decode_run_end_hook_input(
     decoded_input = decode_parsed(d.get('input'), in_tp)
     if isinstance(decoded_input, Err):
         return decoded_input
-    end_kind = RunEndKind(end_kind_str)
+    end_kind = run_end_kind_of(end_kind_str, 'RunEndHookInput')
     ended_at = _required_hook_instant(d, 'RunEndHookInput')
     end_val = _decode_hook_end_value(
         end_kind_str=end_kind_str,

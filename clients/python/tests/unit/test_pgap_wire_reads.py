@@ -21,27 +21,11 @@ def test_a_known_choice_text_is_returned_as_it_is() -> None:
     assert WireDecoder(b'').expect_choice('ENDED', ('ACTIVE', 'ENDED'), 'state.code') == 'ENDED'
 
 
-def test_a_task_run_that_ended_with_an_end_kind_that_the_client_does_not_know_is_not_read_as_a_known_end() -> None:
-    with pytest.raises(ValueError, match='EXPLODED'):
-        task_status_of(horsies.TaskRunStateCode.ENDED, 'EXPLODED', 'ctx.state')
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason='possible bug: an end kind that the core gave and the client does not know raises a bare ValueError; '
-    'a core fact that cannot be read is a HorsiesDefect with the subject and the cause',
-)
 def test_an_unknown_end_kind_of_a_task_run_is_a_defect_with_a_subject() -> None:
     with pytest.raises(horsies.HorsiesDefect, match='EXPLODED'):
         task_status_of(horsies.TaskRunStateCode.ENDED, 'EXPLODED', 'ctx.state')
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason='possible bug: an end kind that the core gave and the client does not know raises a bare ValueError',
-)
 def test_an_unknown_end_kind_of_a_workflow_run_is_a_defect_with_a_subject() -> None:
     with pytest.raises(horsies.HorsiesDefect, match='EXPLODED'):
         workflow_status_of(

@@ -75,6 +75,7 @@ from horsies._reasons import (
     WorkerAlreadyDeclaredDead,
     WorkerNotFound,
 )
+from horsies.core.end_kind import run_end_kind_of
 from horsies._runs import (
     FeedPosition,
     QuarantineId,
@@ -252,7 +253,7 @@ def _decode_payload_refusal(
         return SignalDedupKeyConflict(first_sent_at=_parse_micros_dt(payload['first_sent_at']), subject=subject, detail=detail)
     if cls_name == 'RunAlreadyEnded':
         return RunAlreadyEnded(
-            end=RunEndKind(_req_str(payload['end'])),
+            end=run_end_kind_of(_req_str(payload['end']), 'wire.refusal'),
             ended_at=_parse_micros_dt(payload['ended_at']),
             subject=subject,
             detail=detail,
