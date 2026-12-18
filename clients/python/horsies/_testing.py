@@ -27,6 +27,7 @@ from horsies.core.compile import (
 )
 from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
+from horsies.core.wire_fields import required_field
 
 if TYPE_CHECKING:
     from horsies._codes import (
@@ -119,7 +120,7 @@ class TestRuntime:
             core_rt = cast('_core.CoreTestRuntime', raw['runtime'])
             return Ok(TestRuntime(core_rt, definitions, url))
         if raw.get('kind') == 'invalid_config':
-            return Err(decode_invalid_config(raw.get('problems', []), CallName.CREATE))
+            return Err(decode_invalid_config(required_field(raw, 'problems', 'test_runtime.create'), CallName.CREATE))
         meta = cast('bytes', raw['refusal_meta'])
         return Err(
             cast(

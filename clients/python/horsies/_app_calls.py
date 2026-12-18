@@ -72,6 +72,7 @@ from horsies._runs import (
 )
 from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner
 from horsies.core.outcome_map import WriteVerb
+from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
     build_end_hooks_call,
     build_input_call,
@@ -1345,8 +1346,9 @@ class AsyncHorsies(AsyncNoWaitApp):
         )
         core_client, err_dict = _core.CoreClient.create(inputs)
         if core_client is None:
-            problems: object = err_dict.get('problems', []) if err_dict is not None else []
-            return _Err(decode_invalid_config(problems, CallName.CREATE))
+            if err_dict is None:
+                raise HorsiesDefect('AsyncHorsies.create', 'core fact missing: the core gave neither a client nor an error')
+            return _Err(decode_invalid_config(required_field(err_dict, 'problems', 'AsyncHorsies.create'), CallName.CREATE))
         return _Ok(AsyncHorsies(core_client, definitions, database, worker, value_codec))
 
     async def __aenter__(self) -> Self:

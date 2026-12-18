@@ -24,24 +24,35 @@ const typescript7Compiler = `${packageFolder}node_modules/.bin/tsc`;
 const compilerTimeoutMs = 120_000;
 
 /** The fixture files that the ESLint case lints, each with its `expect` comments. */
-const LINTED_FIXTURES: readonly string[] = ["send.ts", "switch.ts"];
+const LINTED_FIXTURES: readonly string[] = ["send.ts", "strict.ts", "switch.ts"];
 
 /** A report of a rule: the file, the line, the rule id and the message id. */
 type Report = { readonly file: string; readonly line: number; readonly ruleId: string; readonly messageId: string };
 
-const expectMarker = /\/\/ expect: (\S+) (\w+)$/;
+const expectMarker = /\/\/ expect: (.+)$/;
 
-/** The reports that the `expect` comments of the fixture `file` name, in line order. Effects: reads the file. */
+/** The reports that the `expect` comments of the fixture `file` name. A comment names one or more reports, `rule messageId`, separated by `, `. Effects: reads the file. */
 function expectedReports(file: string): readonly Report[] {
   return readFileSync(`${fixtureFolder}${file}`, "utf8")
     .split("\n")
     .flatMap((line, index) => {
       const marker = expectMarker.exec(line);
 
-      return marker?.[1] === undefined || marker[2] === undefined
+      return marker?.[1] === undefined
         ? []
-        : [{ file, line: index + 1, ruleId: marker[1], messageId: marker[2] }];
+        : marker[1].split(", ").map((named): Report => {
+            const [ruleId, messageId] = named.split(" ");
+
+            assert.ok(ruleId !== undefined && messageId !== undefined, `the expect comment of ${file}:${index + 1} names no rule and message id`);
+
+            return { file, line: index + 1, ruleId, messageId };
+          });
     });
+}
+
+/** The reports in the order of file, line and rule, so that two reports of one line compare the same way. */
+function inReportOrder(reports: readonly Report[]): readonly Report[] {
+  return [...reports].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId));
 }
 
 describe("a TypeScript 7 project", () => {
@@ -75,8 +86,8 @@ describe("a TypeScript 7 project", () => {
 
     const expected = LINTED_FIXTURES.flatMap(expectedReports);
 
-    assert.equal(expected.length, 5);
-    assert.deepEqual(reports, expected);
+    assert.equal(expected.length, 13);
+    assert.deepEqual(inReportOrder(reports), inReportOrder(expected));
   });
 });
 

@@ -605,7 +605,13 @@ function extractRunLimitName(rl: RunLimitInternal): string {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const withLimit = rl as unknown as { readonly limit?: { readonly name?: string } | undefined };
 
-  return rl.name ?? withLimit.limit?.name ?? "";
+  const name = rl.name ?? withLimit.limit?.name;
+
+  if (name === undefined) {
+    throw new HorsiesDefect("ctx.runLimit", "a run limit of a definition has no name");
+  }
+
+  return name;
 }
 
 function limitKeyBytes(runLimit: RunLimitInternal | undefined, input: unknown): Uint8Array | null {
@@ -1618,8 +1624,8 @@ function decodeCtxSignalOrStartRefusal(
             retry: "AFTER_TARGET_STATE_CHANGE",
             subject,
             detail: "run limit full",
-            limit: runLimit !== undefined ? extractRunLimitName(runLimit) : "",
-            maxOpen: runLimit?._initialMaxOpen ?? 0,
+            limit: declaredRunLimitName("SIGNAL_OR_START", runLimit),
+            maxOpen: st.maxOpen,
           };
         case "input_refused":
           return makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", st.cause, "input");
@@ -2252,7 +2258,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           case "key_conflict":
             return this.#outcome("KEY_CONFLICT", { run: task.ref(makeTaskRunIdFromUuid(ref.existingRunId)) }, "ctx.send");
           case "run_limit_full":
-            return this.#notSent(runLimitFull("SEND", def._runLimit));
+            return this.#notSent(runLimitFull("SEND", def._runLimit, ref.maxOpen));
           case "input_refused":
             return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", ref.cause, "input"));
         }
@@ -2374,7 +2380,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
               "ctx.start",
             );
           case "run_limit_full":
-            return this.#notStarted(runLimitFull("START", def._runLimit));
+            return this.#notStarted(runLimitFull("START", def._runLimit, ref.maxOpen));
           case "input_refused":
             return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", ref.cause, "input"));
         }
@@ -3520,16 +3526,25 @@ function codecRootOf(taskRunId: string | null, childWorkflowRunId: string | null
   return childWorkflowRunId !== null ? makeWorkflowRunIdFromUuid(childWorkflowRunId) : undefined;
 }
 
-/** `RUN_LIMIT_FULL` of a call with a declared run limit. */
-function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined): RunLimitFull {
+/** The name of the run limit that a call declares. A refusal for a full limit of a call that declares none is a defect. */
+function declaredRunLimitName(call: CallName, runLimit: RunLimitInternal | undefined): string {
+  if (runLimit === undefined) {
+    throw new HorsiesDefect(`ctx.${call}`, "core fact missing: the core refused a call that declares no run limit for a full limit");
+  }
+
+  return extractRunLimitName(runLimit);
+}
+
+/** `RUN_LIMIT_FULL` of a call with a declared run limit. `maxOpen` is the number of places that the core names. */
+function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined, maxOpen: number): RunLimitFull {
   return {
     kind: "RUN_LIMIT_FULL",
     code: "RUN_LIMIT_FULL",
     retry: "AFTER_TARGET_STATE_CHANGE",
     subject: makeSubject(call),
     detail: "run limit full",
-    limit: runLimit !== undefined ? extractRunLimitName(runLimit) : "",
-    maxOpen: runLimit?._initialMaxOpen ?? 0,
+    limit: declaredRunLimitName(call, runLimit),
+    maxOpen,
   };
 }
 

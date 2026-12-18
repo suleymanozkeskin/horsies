@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Final, cast
 
 import horsies._core as _core
+from horsies.core.wire_fields import required_field
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
 
@@ -163,8 +164,7 @@ async def _exec_psycopg_async(
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
     cur = await conn.execute(pg_sql, bind_map)
     if shape == 'NO_ROWS':
-        rowcount = getattr(cur, 'rowcount', 0)
-        return {'ok': True, 'affected': max(0, int(rowcount) if isinstance(rowcount, int) else 0)}
+        return {'ok': True, 'affected': max(0, int(cur.rowcount))}
     rows = await cur.fetchall()
     return {'ok': True, 'rows': _normalize_rows(rows)}
 
@@ -176,8 +176,7 @@ def _exec_psycopg_sync(
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
     cur = conn.execute(pg_sql, bind_map)
     if shape == 'NO_ROWS':
-        rowcount = getattr(cur, 'rowcount', 0)
-        return {'ok': True, 'affected': max(0, int(rowcount) if isinstance(rowcount, int) else 0)}
+        return {'ok': True, 'affected': max(0, int(cur.rowcount))}
     rows = cur.fetchall()
     return {'ok': True, 'rows': _normalize_rows(rows)}
 
@@ -190,8 +189,7 @@ async def _exec_sqlalchemy_async(
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
     res = await conn.execute(sa_text(named_sql), bind_map)
     if shape == 'NO_ROWS':
-        rc = getattr(res, 'rowcount', 0)
-        return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
+        return {'ok': True, 'affected': max(0, int(res.rowcount))}
     return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
 
 
@@ -203,8 +201,7 @@ def _exec_sqlalchemy_sync(
     bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
     res = conn.execute(sa_text(named_sql), bind_map)
     if shape == 'NO_ROWS':
-        rc = getattr(res, 'rowcount', 0)
-        return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
+        return {'ok': True, 'affected': max(0, int(res.rowcount))}
     return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
 
 
@@ -280,18 +277,18 @@ def _decode_step_cell(cell: object) -> object:
 
 
 def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]:
-    kind = str(outcome.get('kind', ''))
+    kind = str(required_field(outcome, 'kind', 'database_step.outcome'))
     if kind == 'ROWS':
-        raw_rows = cast('list[list[object]]', outcome.get('rows', []))
+        raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
         return [tuple(_decode_step_cell(c) for c in row) for row in raw_rows]
-    msg = str(outcome.get('message', 'database step statement failed'))
+    msg = str(required_field(outcome, 'message', 'database_step.outcome'))
     if kind == 'FAILED':
         sqlstate = outcome.get('sqlstate')
         err = RuntimeError(f'{sqlstate}: {msg}' if sqlstate else msg)
         if isinstance(sqlstate, str):
             setattr(err, 'sqlstate', sqlstate)
         raise err
-    refusal = outcome.get('refusal', 'REFUSED')
+    refusal = required_field(outcome, 'refusal', 'database_step.outcome')
     raise RuntimeError(f'{refusal}: {msg}')
 
 

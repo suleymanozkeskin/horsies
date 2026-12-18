@@ -11,7 +11,7 @@ export function sentOf(outcome: SendOutcome): boolean {
     case "NOT_SENT":
       return false;
     default:
-      return false;
+      return false; // expect: horsies/no-default-value-on-closed-union defaultReturnsValue
   }
 }
 

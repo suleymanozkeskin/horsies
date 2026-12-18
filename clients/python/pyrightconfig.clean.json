@@ -1,0 +1,14 @@
+{
+  "extends": "./pyproject.toml",
+  "include": [
+    "horsies",
+    "tests/unit/made_up_fact_scan.py",
+    "tests/unit/source_scan_support.py",
+    "tests/unit/test_exhaustive_matches.py",
+    "tests/unit/test_pyright_config_paths.py",
+    "tests/unit/test_stub_guard.py",
+    "tests/unit/test_wire_made_up_facts.py"
+  ],
+  "venvPath": ".",
+  "venv": ".venv"
+}

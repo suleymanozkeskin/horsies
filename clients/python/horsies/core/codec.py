@@ -461,9 +461,11 @@ def _try_decode_graph_outcome_union(
                 return Completed(decode_parsed(d['value'], inner_tp, error_map=error_map))
     if kind == 'skipped':
         node_name = d.get('node_id')
+        if not isinstance(node_name, str):
+            raise HorsiesDefect('graph_outcome.decode', "core fact missing: a skipped graph node outcome carries no 'node_id' text")
         return NotCompleted(
             NodeSkipped(
-                node=node_name if isinstance(node_name, str) else '',
+                node=node_name,
                 subject=_END_SUBJECT,
                 detail='the node never ran: its join could no longer hold',
             )
@@ -731,7 +733,9 @@ def _decode_task_run_ref(value: object) -> TaskRunRef[object, object, object]:
     if not isinstance(parsed, Ok):
         raise CodecError(f'invalid TaskRunRef id {raw_id!r}')
     name = d.get('task_name')
-    return TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)
+    if not isinstance(name, str):
+        raise CodecError('TaskRunRef missing task_name')
+    return TaskRunRef(parsed.value, name, None)
 
 
 def _decode_workflow_run_ref(
@@ -748,12 +752,11 @@ def _decode_workflow_run_ref(
         raise CodecError(f'invalid {ref_type.__name__} id {raw_id!r}')
     name = d.get('workflow_name')
     version = d.get('workflow_version')
-    return ref_type(
-        parsed.value,
-        name if isinstance(name, str) else '',
-        version if isinstance(version, int) and not isinstance(version, bool) else 0,
-        None,
-    )
+    if not isinstance(name, str):
+        raise CodecError(f'{ref_type.__name__} missing workflow_name')
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise CodecError(f'{ref_type.__name__} missing workflow_version')
+    return ref_type(parsed.value, name, version, None)
 
 
 def _safe_type_hints(cls: type[object]) -> dict[str, object]:
@@ -891,8 +894,8 @@ def _decode_step_end_hook_input(
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
     if step_state == 'RELEASED':
-        work_dict = cast('dict[str, object]', d.get('work')) if isinstance(d.get('work'), dict) else {}
-        child_id_str = work_dict.get('id')
+        work = d.get('work')
+        child_id_str = cast('dict[str, object]', work).get('id') if isinstance(work, dict) else None
         if not isinstance(child_id_str, str):
             raise HorsiesDefect(
                 'StepEndHookInput',

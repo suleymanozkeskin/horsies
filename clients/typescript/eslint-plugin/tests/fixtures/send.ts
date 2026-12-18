@@ -29,7 +29,7 @@ const report = defineTask({
 export async function sendReports(app: Horsies): Promise<number> {
   await app.send(report, { n: 1 }); // expect: horsies/no-dropped-result droppedResult
 
-  app.send(report, { n: 2 }); // expect: horsies/no-dropped-result droppedPromisedResult
+  app.send(report, { n: 2 }); // expect: horsies/no-dropped-result droppedPromisedResult, @typescript-eslint/no-floating-promises floatingVoid
 
   void (await app.send(report, { n: 3 })); // expect: horsies/no-dropped-result voidedResult
 

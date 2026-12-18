@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never
+from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 from zoneinfo import ZoneInfo
 
 from horsies._catalog import wire_ops as wo
@@ -225,10 +225,12 @@ def _ref_types(
     defn = ref._definition
     if defn is None:
         return EncodedValue, EncodedValue, {}, True
+    # A definition that a ref holds is a task, a graph workflow or a durable function; each has these three members.
+    definition = cast('Any', defn)
     return (
-        getattr(defn, '_input_type', object),
-        getattr(defn, '_ok_type', object),
-        getattr(defn, '_error_map', {}),
+        cast('object', definition._input_type),
+        cast('object', definition._ok_type),
+        cast('Mapping[str, type]', definition._error_map),
         False,
     )
 
@@ -831,7 +833,9 @@ def _decode_task_wait_end(
     if end.outcome == 'COMPLETED':
         if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultErased):
             return _value_erased(CallName.WAIT)
-        raw = end.result.value if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded) else b'null'
+        if not isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded):
+            raise HorsiesDefect('wire.wait', f'core fact missing: the completed task run {end.task_run_id} has no result')
+        raw = end.result.value
         return Completed(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
     if end.outcome == 'CANCELLED':
         if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel):
@@ -874,7 +878,9 @@ def _decode_workflow_wait_end(
         case wo.WaitWorkflowRunAnsEndedDetailEndCompleted(value=val):
             if isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueErased):
                 return _value_erased(CallName.WAIT)
-            raw = val.value if isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded) else b'null'
+            if not isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded):
+                raise HorsiesDefect('wire.wait', f'core fact missing: the completed workflow run {run.workflow_run_id} has no value')
+            raw = val.value
             return Completed(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
         case wo.WaitWorkflowRunAnsEndedDetailEndFailed(code=code, message=msg, data=data, ended_at=at):
             if isinstance(data, wo.WaitWorkflowRunAnsEndedDetailEndFailedDataErased):
