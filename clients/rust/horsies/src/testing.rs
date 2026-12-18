@@ -1,29 +1,45 @@
-//! The test runtime.
-//!
-//! A test runtime runs the real engine on a real PostgreSQL test database, in this process. It fakes only the clock
+//! The test runtime: the real engine on a real PostgreSQL test database, in this process. It fakes only the clock
 //! (every statement reads time through the database's `horsies_now()`, which the test moves) and the faults that a
 //! test injects (a crash point, a lost reply).
 
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use horsies_core::testing::{AttemptView, StandInFailure, StandInResult};
 
-use crate::app::{CallerTransaction, Client, InfrastructureRefusal, InvalidConfig, ServiceRefusal};
-use crate::blocking;
-use crate::context::Attempt;
+use crate::blocking_forms;
+use crate::client::{CallerTransaction, Client, Cluster};
+use crate::code_sets::*;
+use crate::context::{Attempt, AttemptStop};
 use crate::definitions::{
-    BlockingDatabaseStepTask, BlockingTask, DatabaseStepTask, Definitions, HorsiesError, Task,
+    BlockingDatabaseStepTask, BlockingTask, BuiltInCode, DatabaseStepTask, Definitions,
+    HorsiesError, Task,
 };
-use crate::results::{
-    refusal_enum, CallName, DeployError, InvalidCall, StepLimitReached, TransientError,
-};
+use crate::reasons::*;
+use crate::refusal_map::refusal_of;
+use crate::runs::Timestamp;
 
-/// Where the next run of the engine dies, as a process crash would.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The `give_up_after` of a test runtime that does not set one.
+const DEFAULT_GIVE_UP_AFTER: Duration = Duration::from_secs(5);
+
+/// The bound of `length`. A length with a part below a microsecond, or above `u64::MAX` microseconds, is a defect.
+fn give_up_after_of(length: Duration, subject: &str) -> horsies_core::client::GiveUpAfter {
+    match horsies_core::client::GiveUpAfter::new(length) {
+        Ok(bound) => bound,
+        Err(refused) => crate::link::defect(
+            subject.to_owned(),
+            format!("the bound {length:?} is no give_up_after: {refused}"),
+        ),
+    }
+}
+
+/// Where the next pass of the engine dies, as a process crash would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CrashPoint {
-    /// Immediately after a run-creating call commits (`send`, `send_batch`, `start`, `start_batch`, `signal_or_start`, or `rerun`).
+    /// Right after a call that makes a run commits (`send`, `send_batch`, `start`, `start_batch`, `signal_or_start`,
+    /// `rerun`).
     AfterSendCommit,
     AfterClaimCommit,
     AfterBeginCommit,
@@ -34,248 +50,222 @@ pub enum CrashPoint {
     AfterWakeUpBeginCommit,
     BeforeWakeUpSliceCommit,
     AfterWakeUpSliceCommit,
-    /// After the workflow run's step frontier commits.
+    /// After the step frontier of a workflow run commits.
     AfterFrontierCommit,
     BeforeDatabaseStepCommit,
     AfterQuarantineCommit,
-    /// After the run's end commits and before local notice delivery.
+    /// After a run's end commits and before the local notice.
     AfterRunEndBeforeNotice,
 }
 
-/// What `TestRuntime::create` can give instead of a runtime. `InvalidConfig` is a list of check problems, not a refusal.
+/// The settings of a test runtime: the test database, and the values that a test may change. Defaults: a wake-up
+/// crash limit of 3 (a test value, not a production default); `give_up_after` 5 s.
 #[derive(Debug, Clone)]
-pub enum TestRuntimeError {
-    InvalidConfig(InvalidConfig),
-    InvalidCall(InvalidCall),
-    DeployError(DeployError),
-    TransientError(TransientError),
-}
-
-#[derive(Debug, Clone)]
-pub enum RunUntilIdleError {
-    StepLimitReached(StepLimitReached),
-    DeployError(DeployError),
-    TransientError(TransientError),
-}
-
-refusal_enum!(RunUntilIdleError {
-    StepLimitReached,
-    DeployError,
-    TransientError
-});
-
-/// The database clock of a test runtime.
-pub struct TestClock {
-    runtime: std::sync::Arc<horsies_core::testing::TestRuntime>,
-}
-
-fn test_subject() -> crate::results::RefusalSubject {
-    crate::results::RefusalSubject {
-        call: CallName::TestRuntime,
-        target: None,
-    }
-}
-
-fn transient(code: crate::results::TransientCode, detail: String) -> TransientError {
-    TransientError {
-        code,
-        subject: test_subject(),
-        detail,
-    }
-}
-
-/// The refusal of a clock call that the database did not serve.
-fn clock_failure(error: &horsies_core::testing::ClockError) -> TransientError {
-    transient(
-        crate::results::TransientCode::DatabaseConnectionLost,
-        error.to_string(),
-    )
-}
-
-impl TestClock {
-    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are now due fire at the next step.
-    pub async fn advance(&self, by: Duration) -> Result<DateTime<Utc>, InfrastructureRefusal> {
-        use horsies_core::testing::ClockError;
-        match crate::link::with_v9_defects(self.runtime.clock().advance(by)).await {
-            Ok(now) => Ok(now),
-            Err(
-                error @ (ClockError::NoAdvance
-                | ClockError::AdvanceOverMaximum { .. }
-                | ClockError::AdvanceHasPartBelowMicrosecond { .. }),
-            ) => Err(InfrastructureRefusal::InvalidCall(
-                crate::wire::invalid_call(
-                    CallName::TestRuntime,
-                    crate::results::InvalidCallCode::DurationOutOfRange,
-                    "by",
-                    error.to_string(),
-                ),
-            )),
-            Err(
-                error @ (ClockError::Statement { .. }
-                | ClockError::Coverage { .. }
-                | ClockError::Answer(_)),
-            ) => Err(InfrastructureRefusal::TransientError(clock_failure(&error))),
-        }
-    }
-    pub async fn now(&self) -> Result<DateTime<Utc>, ServiceRefusal> {
-        match crate::link::with_v9_defects(self.runtime.clock().now()).await {
-            Ok(now) => Ok(now),
-            Err(error) => Err(ServiceRefusal::TransientError(clock_failure(&error))),
-        }
-    }
-}
-
-/// The creation of a test runtime: `TestRuntime::create(definitions, url).await`. Its in-process worker uses the
-/// engine defaults and a test wake-up crash limit of 3 (a test value, not a production default);
-/// `.wake_up_crash_limit(n)` changes it (1 to 1,000).
-#[derive(Debug)]
-#[must_use]
-pub struct CreateTestRuntime {
-    definitions: Definitions,
-    url: String,
+pub struct TestSettings {
+    database_url: String,
     wake_up_crash_limit: u32,
+    give_up_after: horsies_core::client::GiveUpAfter,
 }
 
-impl CreateTestRuntime {
-    pub fn wake_up_crash_limit(mut self, limit: u32) -> CreateTestRuntime {
+impl TestSettings {
+    /// `database_url`: a test database. A database that holds a production schema is refused
+    /// (`TestDatabaseIsProduction`), and so is a test database that another live runtime holds (`TestDatabaseInUse`):
+    /// run parallel tests on separate test databases.
+    pub fn new(database_url: impl Into<String>) -> TestSettings {
+        TestSettings {
+            database_url: database_url.into(),
+            wake_up_crash_limit: horsies_core::testing::DEFAULT_WAKE_UP_CRASH_LIMIT,
+            give_up_after: give_up_after_of(DEFAULT_GIVE_UP_AFTER, "TestSettings::new"),
+        }
+    }
+    /// 1 to 1,000. A value outside the range is refused by `TestRuntime::run` (`CountOutOfRange`).
+    pub fn wake_up_crash_limit(mut self, limit: u32) -> TestSettings {
         self.wake_up_crash_limit = limit;
+        self
+    }
+    /// The bound that a call of the test runtime's client repairs a lost reply within. A bound of 0 is one try, as
+    /// in every client. A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a
+    /// panic with `HorsiesDefect`).
+    pub fn give_up_after(mut self, bound: Duration) -> TestSettings {
+        self.give_up_after = give_up_after_of(bound, "TestSettings::give_up_after");
         self
     }
 }
 
-impl IntoFuture for CreateTestRuntime {
-    type Output = Result<TestRuntime, TestRuntimeError>;
-    type IntoFuture = Pin<Box<dyn Future<Output = Result<TestRuntime, TestRuntimeError>> + Send>>;
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(crate::link::with_v9_defects(create_runtime(self)))
+/// The database clock of a test runtime.
+pub struct TestClock {
+    runtime: Arc<horsies_core::testing::TestRuntime>,
+}
+
+impl std::fmt::Debug for TestClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TestClock")
     }
 }
 
-/// A test runtime. `close` drops its schema.
+impl TestClock {
+    /// Moves the clock forward by `by` (above 0); answers the new time. Timers that are due now fire at the next step.
+    pub async fn advance(&self, by: Duration) -> Result<Timestamp, ClockAdvanceReason> {
+        let answer = crate::link::with_defects(self.runtime.clock().advance(by)).await;
+        answer.map_err(|error| {
+            crate::link::with_defects_sync(|| {
+                refusal_of(horsies_core::testing::refusal::clock_refusal(error))
+            })
+        })
+    }
+    pub async fn now(&self) -> Result<Timestamp, ClockNowReason> {
+        let answer = crate::link::with_defects(self.runtime.clock().now()).await;
+        answer.map_err(|error| {
+            crate::link::with_defects_sync(|| {
+                refusal_of(horsies_core::testing::refusal::clock_refusal(error))
+            })
+        })
+    }
+}
+
+/// The answer of `step`: one step of due work ran, or no work was due.
+// v10 decision: v9 answered a `bool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[must_use = "a step answers StepRan or NothingDue"]
+pub enum TestStep {
+    StepRan,
+    NothingDue,
+}
+
+/// A test runtime. It exists only inside [`TestRuntime::run`], which makes a fresh horsies schema, registers the
+/// definitions, runs the test body, and drops the schema after the body ends (also after an early `?`).
+// v10 decision (lead 2026-12-16, (6)): the scope form; there is no close on drop (a drop cannot wait for I/O).
 pub struct TestRuntime {
     app: Client,
     clock: TestClock,
-    runtime: std::sync::Arc<horsies_core::testing::TestRuntime>,
+    runtime: Arc<horsies_core::testing::TestRuntime>,
+    specs: Arc<crate::registry::CallSpecs>,
 }
 
-/// The v9 refusal of a runtime that did not start.
-fn creation_failure(error: horsies_core::testing::TestRuntimeError) -> TestRuntimeError {
-    use horsies_core::testing::TestRuntimeError as Core;
-    let invalid = |code, detail: String| {
-        TestRuntimeError::InvalidCall(crate::wire::invalid_call(
-            CallName::TestRuntime,
-            code,
-            "url",
-            detail,
-        ))
-    };
-    let deploy = |code, detail: String| {
-        TestRuntimeError::DeployError(DeployError {
-            code,
-            subject: test_subject(),
-            detail,
-        })
-    };
-    let later = |code, detail: String| TestRuntimeError::TransientError(transient(code, detail));
-    let detail = error.to_string();
-    match error {
-        Core::InvalidConfig(invalid_config) => TestRuntimeError::InvalidConfig(
-            crate::checks::invalid_config_of(invalid_config.problems.problems()),
-        ),
-        Core::DatabaseIsProduction(_) => invalid(
-            crate::results::InvalidCallCode::TestDatabaseIsProduction,
-            detail,
-        ),
-        Core::DatabaseInUse(_) => {
-            invalid(crate::results::InvalidCallCode::TestDatabaseInUse, detail)
-        }
-        Core::Connection(horsies_core::testing::ConnectionRefused::SettingsUnreadable {
-            ..
-        }) => deploy(
-            crate::results::DeployCode::DatabaseConnectionSettingsUnreadable,
-            detail,
-        ),
-        Core::Connection(horsies_core::testing::ConnectionRefused::ConnectFailed { .. }) => {
-            later(crate::results::TransientCode::DatabaseUnreachable, detail)
-        }
-        Core::WorkflowBodyMissing { .. } => deploy(
-            crate::results::DeployCode::WorkflowVersionNotRegistered,
-            detail,
-        ),
-        Core::Boot(_) => deploy(
-            crate::results::DeployCode::DatabaseSchemaObjectMissing,
-            detail,
-        ),
-        Core::SchemaInstall(_) => deploy(
-            crate::results::DeployCode::DatabaseSchemaObjectMissing,
-            detail,
-        ),
-        Core::Guard(_) | Core::Server { .. } | Core::Pools(_) => later(
-            crate::results::TransientCode::DatabaseConnectionLost,
-            detail,
-        ),
-        Core::WakeUpCrashLimitOutOfRange { .. } => {
-            invalid(crate::results::InvalidCallCode::CountOutOfRange, detail)
-        }
+impl std::fmt::Debug for TestRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TestRuntime")
     }
-}
-
-async fn create_runtime(request: CreateTestRuntime) -> Result<TestRuntime, TestRuntimeError> {
-    let CreateTestRuntime {
-        definitions,
-        url,
-        wake_up_crash_limit,
-    } = request;
-    let cluster = crate::app::Cluster::new();
-    let compiled = crate::compile::compile(definitions.registry(), &cluster, None, None);
-    let mut inputs = horsies_core::testing::TestRuntimeInputs::new(
-        horsies_core::client::ClientFamily::Rust,
-        compiled.definitions,
-        compiled.parts,
-    );
-    if !compiled.refusals.is_empty() {
-        return Err(TestRuntimeError::InvalidConfig(
-            crate::checks::invalid_config_of(&compiled.refusals),
-        ));
-    }
-    inputs.host_problems = compiled.client_problems;
-    inputs.task_checks = compiled.task_checks;
-    inputs.blueprints = compiled.blueprints;
-    inputs.queues = definitions
-        .registry()
-        .queues()
-        .iter()
-        .map(crate::compile::queue_declaration)
-        .collect();
-    let created = horsies_core::testing::TestRuntime::create(inputs, &url)
-        .wake_up_crash_limit(wake_up_crash_limit)
-        .await;
-    let runtime = std::sync::Arc::new(created.map_err(creation_failure)?);
-    let link = crate::link::Link::of_runtime(
-        std::sync::Arc::clone(&runtime),
-        horsies_core::client::CallForm::Async,
-    );
-    let app = Client::over(link, std::sync::Arc::new(definitions.into_registry()));
-    Ok(TestRuntime {
-        clock: TestClock {
-            runtime: std::sync::Arc::clone(&runtime),
-        },
-        app,
-        runtime,
-    })
 }
 
 impl TestRuntime {
-    /// Makes a fresh horsies schema in the test database at `url` and registers `definitions`. Refuses a database that
-    /// holds a production schema (`TestDatabaseIsProduction`), and a test database that another live runtime holds
-    /// (`TestDatabaseInUse`): run parallel tests on separate test databases.
-    pub fn create(definitions: Definitions, url: &str) -> CreateTestRuntime {
-        CreateTestRuntime {
-            definitions,
-            url: url.to_owned(),
-            wake_up_crash_limit: horsies_core::testing::DEFAULT_WAKE_UP_CRASH_LIMIT,
+    /// Runs `body` with a fresh test runtime and closes it after the body ends. The answer is the body's answer. A
+    /// runtime that cannot be made gives `Err(TestRuntimeReason.into())`, and the body does not run. A close that
+    /// fails after a body that worked gives `Err(TestRuntimeReason.into())`; after a body that failed, the body's
+    /// failure is the answer and the close failure is written to the test's standard error with its subject and
+    /// cause (the test database is disposable).
+    ///
+    /// A body that panics does not close the runtime: its schema stays in the test database. A client that the body
+    /// keeps (a clone of `app()`) past the end of the body is a defect at the close.
+    pub async fn run<T, E, F>(
+        definitions: Definitions,
+        settings: TestSettings,
+        body: F,
+    ) -> Result<T, E>
+    where
+        F: AsyncFnOnce(&TestRuntime) -> Result<T, E>,
+        E: From<TestRuntimeReason>,
+    {
+        let runtime = TestRuntime::open(definitions, settings)
+            .await
+            .map_err(E::from)?;
+        let answer = body(&runtime).await;
+        let closed = runtime.close().await;
+        match (answer, closed) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Ok(_), Err(reason)) => Err(E::from(reason)),
+            (Err(failure), Ok(())) => Err(failure),
+            (Err(failure), Err(reason)) => {
+                eprintln!(
+                    "horsies test runtime: the close failed after the body failed: {reason:?}"
+                );
+                Err(failure)
+            }
         }
     }
+
+    /// Makes the schema, registers the definitions and starts the in-process worker.
+    async fn open(
+        definitions: Definitions,
+        settings: TestSettings,
+    ) -> Result<TestRuntime, TestRuntimeReason> {
+        let compiled = crate::compile::compile(definitions.registry(), &Cluster::new(), None, None);
+        if !compiled.refusals.is_empty() {
+            return Err(TestRuntimeReason::InvalidConfig(
+                crate::checks::invalid_config_of(
+                    CallName::TestRuntime,
+                    compiled
+                        .refusals
+                        .iter()
+                        .map(crate::checks::config_problem_of)
+                        .collect(),
+                ),
+            ));
+        }
+        let mut inputs = horsies_core::testing::TestRuntimeInputs::new(
+            horsies_core::client::ClientFamily::Rust,
+            compiled.definitions,
+            compiled.parts,
+        );
+        inputs.host_problems = compiled.client_problems;
+        inputs.task_checks = compiled.task_checks;
+        inputs.blueprints = compiled.blueprints;
+        inputs.queues = definitions
+            .registry()
+            .queues()
+            .iter()
+            .map(crate::compile::queue_declaration)
+            .collect();
+        let created = crate::link::with_defects(
+            horsies_core::testing::TestRuntime::create(inputs, &settings.database_url)
+                .wake_up_crash_limit(settings.wake_up_crash_limit)
+                .into_future(),
+        )
+        .await;
+        let runtime = match created {
+            Ok(runtime) => Arc::new(runtime),
+            Err(error) => return Err(creation_reason(error)),
+        };
+        let link = crate::link::Link::of_runtime(
+            Arc::clone(&runtime),
+            horsies_core::client::CallForm::Async,
+        )
+        .with_give_up_after(settings.give_up_after);
+        let registry = Arc::new(definitions.into_registry());
+        let specs = registry.call_specs();
+        let app = Client::over_test_runtime(link, registry, Arc::clone(&specs));
+        Ok(TestRuntime {
+            app,
+            clock: TestClock {
+                runtime: Arc::clone(&runtime),
+            },
+            runtime,
+            specs,
+        })
+    }
+
+    /// Closes the runtime and drops its schema.
+    async fn close(self) -> Result<(), TestRuntimeReason> {
+        let TestRuntime {
+            app,
+            clock,
+            runtime,
+            specs: _,
+        } = self;
+        drop(app);
+        drop(clock);
+        let Ok(runtime) = Arc::try_unwrap(runtime) else {
+            crate::link::defect(
+                "TestRuntime::run".to_owned(),
+                "the body kept a client of the runtime (a clone of `app()`) past its end; the runtime cannot close"
+                    .to_owned(),
+            )
+        };
+        crate::link::with_defects(runtime.close())
+            .await
+            .map_err(creation_reason)
+    }
+
     pub fn app(&self) -> &Client {
         &self.app
     }
@@ -286,135 +276,113 @@ impl TestRuntime {
     pub fn crash_at(&self, point: CrashPoint) {
         self.runtime.crash_at(crash_point_to_core(point));
     }
-    /// The next call of this name commits and then answers `OutcomeUnknown` (or `OutcomeUnknownCallAgain` for value-setting and feed reader calls).
+    /// The next call of this name commits and then loses its reply; the call repeats it inside `give_up_after`.
+    /// `CallName::Serve`, `CallName::Parse` and `CallName::TestRuntime` have no reply to lose: naming one is a defect
+    /// (a panic with `HorsiesDefect`).
     pub fn lose_next_reply(&self, call: CallName) {
-        crate::link::with_v9_defects_sync(|| {
-            self.runtime
-                .lose_next_reply(crate::mirror::call_name_to_core(call));
-        });
+        let core_call = lost_reply_call_of(call);
+        crate::link::with_defects_sync(|| self.runtime.lose_next_reply(core_call));
+    }
+    /// The next call of this name commits, and the reply of every try is lost until the bound of `give_up_after`
+    /// passes: the app sees the `Maybe` answer (`LostReply`). `lose_next_reply` loses one reply, which the in-call
+    /// repair repairs, so the app sees the success. The same `CallName` values are a defect as for `lose_next_reply`.
+    pub fn lose_reply_until_give_up(&self, call: CallName) {
+        let core_call = lost_reply_call_of(call);
+        crate::link::with_defects_sync(|| self.runtime.lose_reply_until_give_up(core_call));
     }
     /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
-    pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleError> {
-        use horsies_core::testing::RunUntilIdleError as Core;
-        match crate::link::with_v9_defects(self.runtime.run_until_idle(max_steps)).await {
-            Ok(steps) => Ok(steps),
-            Err(Core::StepLimitReached { max_steps }) => {
-                Err(RunUntilIdleError::StepLimitReached(StepLimitReached {
-                    steps: max_steps,
-                    subject: test_subject(),
-                    detail: format!("{max_steps} steps ran and work was still due"),
-                }))
-            }
-            Err(error @ Core::MaxStepsOutOfRange { .. }) => {
-                crate::link::defect("run_until_idle".to_owned(), error.to_string())
-            }
-            Err(Core::Step { cause, .. }) => Err(RunUntilIdleError::TransientError(transient(
-                crate::results::TransientCode::DatabaseConnectionLost,
-                cause.to_string(),
-            ))),
+    pub async fn run_until_idle(&self, max_steps: u32) -> Result<u32, RunUntilIdleReason> {
+        use horsies_core::testing::{RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM};
+        if !(RUN_UNTIL_IDLE_STEPS_MINIMUM..=RUN_UNTIL_IDLE_STEPS_MAXIMUM).contains(&max_steps) {
+            return Err(RunUntilIdleReason::InvalidCall(InvalidCall {
+                code: TestRunUntilIdleInvalid::CountOutOfRange,
+                field: "max_steps".to_owned(),
+                subject: ReasonSubject {
+                    call: CallName::TestRuntime,
+                    target: None,
+                },
+                detail: format!(
+                    "max_steps {max_steps} is outside {RUN_UNTIL_IDLE_STEPS_MINIMUM} to {RUN_UNTIL_IDLE_STEPS_MAXIMUM}"
+                ),
+            }));
         }
+        let answer = crate::link::with_defects(self.runtime.run_until_idle(max_steps)).await;
+        answer.map_err(|error| {
+            crate::link::with_defects_sync(|| {
+                refusal_of(horsies_core::testing::refusal::run_until_idle_refusal(
+                    error,
+                ))
+            })
+        })
     }
-    /// Runs one step of due work; answers whether a step ran.
-    pub async fn step(&self) -> Result<bool, ServiceRefusal> {
-        match crate::link::with_v9_defects(self.runtime.step()).await {
-            Ok(ran) => Ok(ran),
-            Err(cause) => Err(ServiceRefusal::TransientError(transient(
-                crate::results::TransientCode::DatabaseConnectionLost,
-                cause.to_string(),
-            ))),
+    /// Runs one step of due work.
+    pub async fn step(&self) -> Result<TestStep, TestServiceReason> {
+        match crate::link::with_defects(self.runtime.step()).await {
+            Ok(true) => Ok(TestStep::StepRan),
+            Ok(false) => Ok(TestStep::NothingDue),
+            Err(failure) => Err(crate::link::with_defects_sync(|| {
+                refusal_of(horsies_core::testing::refusal::step_refusal(failure))
+            })),
         }
     }
     /// The runtime's worker dies, as a lost host would; recovery runs as it would for a dead worker.
-    pub async fn lose_worker(&self) -> Result<(), ServiceRefusal> {
-        match crate::link::with_v9_defects(self.runtime.lose_worker()).await {
-            Ok(()) => Ok(()),
-            Err(cause) => Err(ServiceRefusal::TransientError(transient(
-                crate::results::TransientCode::DatabaseConnectionLost,
-                cause.to_string(),
-            ))),
-        }
+    pub async fn lose_worker(&self) -> Result<(), TestServiceReason> {
+        let answer = crate::link::with_defects(self.runtime.lose_worker()).await;
+        answer.map_err(|error| {
+            crate::link::with_defects_sync(|| {
+                refusal_of(horsies_core::testing::refusal::lose_worker_refusal(error))
+            })
+        })
     }
     /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies).
     pub fn with_body<D: Task, F, Fut>(&self, stand_in: F)
     where
         F: Fn(Attempt, D::Input) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<D::Output, D::Error>> + Send,
+        Fut: Future<Output = Result<D::Output, AttemptStop<D::Error>>> + Send + 'static,
     {
-        let stand_in = std::sync::Arc::new(stand_in);
-        let specs = std::sync::Arc::clone(&self.app.shared.specs);
+        let stand_in = Arc::new(stand_in);
+        let specs = Arc::clone(&self.specs);
         let body: horsies_core::testing::AsyncStandIn =
-            std::sync::Arc::new(move |handle, view: horsies_core::testing::AttemptView| {
-                let stand_in = std::sync::Arc::clone(&stand_in);
-                let specs = std::sync::Arc::clone(&specs);
+            Arc::new(move |handle, view: AttemptView| {
+                let stand_in = Arc::clone(&stand_in);
+                let specs = Arc::clone(&specs);
                 Box::pin(async move {
                     let input = match serde_json::from_slice::<D::Input>(&view.input) {
                         Ok(input) => input,
-                        Err(cause) => {
-                            return stand_in_failure(
-                                "STORED_INPUT_UNREADABLE",
-                                cause.to_string(),
-                                None,
-                            )
-                        }
+                        Err(cause) => return unreadable_stand_in_input(&cause),
                     };
                     let attempt = Attempt::of_stand_in(handle, &view, specs);
-                    match stand_in(attempt, input).await {
-                        Ok(output) => match serde_json::to_vec(&output) {
-                            Ok(bytes) => horsies_core::testing::StandInResult::Completed(bytes),
-                            Err(cause) => {
-                                stand_in_failure("RETURN_TYPE_MISMATCH", cause.to_string(), None)
-                            }
-                        },
-                        Err(error) => stand_in_failure(
-                            error.code(),
-                            format!("the stand-in failed with {}", error.code()),
-                            serde_json::to_string(&error).ok(),
-                        ),
-                    }
+                    stand_in_result_of(stand_in(attempt, input).await)
                 })
             });
-        match self.runtime.with_body(D::NAME, body) {
-            Ok(()) => {}
-            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
-        }
+        self.register(self.runtime.with_body(D::NAME, body));
     }
     /// Runs `stand_in` in place of the body of blocking task `D`.
     pub fn with_blocking_body<D: BlockingTask, F>(&self, stand_in: F)
     where
-        F: Fn(blocking::Attempt, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
+        F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>>
+            + Send
+            + Sync
+            + 'static,
     {
-        let stand_in = std::sync::Arc::new(stand_in);
-        let specs = std::sync::Arc::clone(&self.app.shared.specs);
+        let stand_in = Arc::new(stand_in);
+        let specs = Arc::clone(&self.specs);
         let body: horsies_core::testing::BlockingStandIn =
-            std::sync::Arc::new(move |handle, view: horsies_core::testing::AttemptView| {
+            Arc::new(move |handle, view: AttemptView| {
                 let input = match serde_json::from_slice::<D::Input>(&view.input) {
                     Ok(input) => input,
-                    Err(cause) => {
-                        return stand_in_failure("STORED_INPUT_UNREADABLE", cause.to_string(), None)
-                    }
+                    Err(cause) => return unreadable_stand_in_input(&cause),
                 };
-                let attempt =
-                    blocking::Attempt::of_stand_in(handle, &view, std::sync::Arc::clone(&specs));
-                match stand_in(attempt, input) {
-                    Ok(output) => match serde_json::to_vec(&output) {
-                        Ok(bytes) => horsies_core::testing::StandInResult::Completed(bytes),
-                        Err(cause) => {
-                            stand_in_failure("RETURN_TYPE_MISMATCH", cause.to_string(), None)
-                        }
-                    },
-                    Err(error) => stand_in_failure(
-                        error.code(),
-                        format!("the stand-in failed with {}", error.code()),
-                        serde_json::to_string(&error).ok(),
-                    ),
-                }
+                let attempt = blocking_forms::Attempt::of(Attempt::of_stand_in(
+                    handle,
+                    &view,
+                    Arc::clone(&specs),
+                ));
+                stand_in_result_of(stand_in(attempt, input))
             });
-        match self.runtime.with_blocking_body(D::NAME, body) {
-            Ok(()) => {}
-            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
-        }
+        self.register(self.runtime.with_blocking_body(D::NAME, body));
     }
-    /// Runs `stand_in` in place of the body of async database step task `D`.
+    /// Runs `stand_in` in place of the body of database step task `D`.
     pub fn with_database_step_body<D: DatabaseStepTask, F>(&self, stand_in: F)
     where
         F: for<'c> Fn(
@@ -426,58 +394,124 @@ impl TestRuntime {
             + Sync
             + 'static,
     {
-        let body: horsies_core::testing::DatabaseStepStandIn =
-            std::sync::Arc::new(AsyncStepStandIn::<D, F> {
-                specs: std::sync::Arc::clone(&self.app.shared.specs),
-                stand_in: std::sync::Arc::new(stand_in),
-                definition: std::marker::PhantomData,
-            });
-        match self.runtime.with_database_step_body(D::NAME, body) {
-            Ok(()) => {}
-            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
-        }
+        let body = Arc::new(crate::bodies::DatabaseStepStandInOf::<D, F>::new(
+            Arc::clone(&self.specs),
+            stand_in,
+        ));
+        self.register(self.runtime.with_database_step_body(D::NAME, body));
     }
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
     where
-        F: Fn(&mut blocking::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
+        F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
             + Send
             + Sync
             + 'static,
     {
-        let body: horsies_core::testing::DatabaseStepStandIn =
-            std::sync::Arc::new(BlockingStepStandIn::<D, F> {
-                specs: std::sync::Arc::clone(&self.app.shared.specs),
-                stand_in: std::sync::Arc::new(stand_in),
-                definition: std::marker::PhantomData,
-            });
-        match self.runtime.with_database_step_body(D::NAME, body) {
-            Ok(()) => {}
-            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
+        let body = Arc::new(crate::bodies::BlockingDatabaseStepStandInOf::<D, F>::new(
+            Arc::clone(&self.specs),
+            stand_in,
+        ));
+        self.register(self.runtime.with_database_step_body(D::NAME, body));
+    }
+
+    /// A stand-in that the core refuses (the task is not queued here) is a defect of the test.
+    fn register(&self, registered: Result<(), horsies_core::testing::StandInRefused>) {
+        if let Err(refused) = registered {
+            crate::link::defect("TestRuntime::with_body".to_owned(), refused.to_string());
         }
     }
-    pub async fn close(self) {
-        let TestRuntime {
-            app,
-            clock,
-            runtime,
-        } = self;
-        drop(app);
-        drop(clock);
-        match std::sync::Arc::try_unwrap(runtime) {
-            Ok(runtime) => {
-                if let Err(error) = crate::link::with_v9_defects(runtime.close()).await {
-                    crate::link::defect(
-                        "test runtime".to_owned(),
-                        format!("the close did not drop the test schema: {error}"),
-                    );
-                }
-            }
-            Err(_shared) => crate::link::defect(
-                "test runtime".to_owned(),
-                "the runtime is closed while a client of it is in use".to_owned(),
-            ),
+}
+
+/// The core call that a lost reply names. A name with no core member, or a name that has no reply to lose, is a defect.
+fn lost_reply_call_of(call: CallName) -> horsies_core::operations::CallName {
+    match crate::mirror::call_name_to_core(call) {
+        Some(core_call) => core_call,
+        None => crate::link::defect(
+            "TestRuntime::lose_next_reply".to_owned(),
+            format!("the call name {call:?} has no reply to lose"),
+        ),
+    }
+}
+
+/// The reasons of a failed `create` or `close` of the core's test runtime.
+fn creation_reason(error: horsies_core::testing::TestRuntimeError) -> TestRuntimeReason {
+    use horsies_core::testing::refusal::CreateRefusal;
+    match crate::link::with_defects_sync(|| error.into_refusal()) {
+        CreateRefusal::InvalidConfig(core) => {
+            TestRuntimeReason::InvalidConfig(crate::checks::invalid_config_of(
+                CallName::TestRuntime,
+                core.problems
+                    .problems()
+                    .iter()
+                    .map(crate::checks::config_problem_of)
+                    .collect(),
+            ))
         }
+        CreateRefusal::Refused(refusal) => crate::link::with_defects_sync(|| refusal_of(refusal)),
+    }
+}
+
+fn stand_in_failure(code: &str, message: String, data: Option<Vec<u8>>) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: code.to_owned(),
+        error_message: Some(message),
+        error_data: data,
+    })
+}
+
+fn unreadable_stand_in_input(cause: &serde_json::Error) -> StandInResult {
+    stand_in_failure(
+        "STORED_INPUT_UNREADABLE",
+        format!("the stored input does not read as the input type: {cause}"),
+        None,
+    )
+}
+
+/// The result of a stand-in body, as the core's result form. The mapping is the one of the registered bodies: a
+/// declared error keeps its code and its data, a returned failed outcome ends with `FAILED_OUTCOME_RETURNED`.
+fn stand_in_result_of<T: serde::Serialize, E: HorsiesError>(
+    result: Result<T, AttemptStop<E>>,
+) -> StandInResult {
+    match result {
+        Ok(output) => match serde_json::to_vec(&output) {
+            Ok(bytes) => StandInResult::Completed(bytes),
+            Err(cause) => stand_in_failure(
+                "RETURN_TYPE_MISMATCH",
+                format!("the output does not encode as JSON: {cause}"),
+                None,
+            ),
+        },
+        Err(AttemptStop::Failed(error)) => match serde_json::to_vec(&error) {
+            Ok(data) => stand_in_failure(
+                error.code(),
+                format!(
+                    "the stand-in failed with the declared error {}",
+                    error.code()
+                ),
+                Some(data),
+            ),
+            Err(cause) => stand_in_failure(
+                "RETURN_TYPE_MISMATCH",
+                format!(
+                    "the declared error {} does not encode: {cause}",
+                    error.code()
+                ),
+                None,
+            ),
+        },
+        Err(AttemptStop::CallFailed(failure)) => stand_in_failure(
+            BuiltInCode::FailedOutcomeReturned.text(),
+            format!("the stand-in returned a failed outcome of one of its calls: {failure:?}"),
+            None,
+        ),
+        Err(AttemptStop::Stopped(requested)) => crate::link::defect(
+            "AttemptStop::Stopped".to_owned(),
+            format!(
+                "the stand-in ended cleanly after the stop request {:?}; the core has no clean end after a stop request yet",
+                requested.cause
+            ),
+        ),
     }
 }
 
@@ -501,90 +535,372 @@ fn crash_point_to_core(point: CrashPoint) -> horsies_core::testing::CrashPoint {
     }
 }
 
-impl std::fmt::Debug for TestClock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TestClock")
+#[cfg(test)]
+mod tests {
+    //! Tests on a live test database (`HORSIES_TEST_DATABASE_URL`, a server of the test PostgreSQL). Each test makes
+    //! its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
+
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::HorsiesDefect;
+    use crate::definitions::{Execution, NoError, TaskSpec};
+
+    const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
+
+    struct Echo;
+
+    impl Task for Echo {
+        const NAME: &'static str = "echo";
+        type Input = u32;
+        type Output = u32;
+        type Error = NoError;
+        fn spec() -> TaskSpec<Self> {
+            TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+        }
+        async fn run(_attempt: Attempt, input: u32) -> Result<u32, AttemptStop<NoError>> {
+            Ok(input)
+        }
+    }
+
+    /// A scratch database of this test; dropped when it goes out of scope.
+    struct ScratchDatabase {
+        admin_url: String,
+        name: String,
+        url: String,
+    }
+
+    impl ScratchDatabase {
+        fn create(suffix: &str) -> ScratchDatabase {
+            let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+                .expect("HORSIES_TEST_DATABASE_URL names the test PostgreSQL server (the tests fail closed without it)");
+            let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+                .unwrap_or_else(|_| "horsies_l3m_".to_owned());
+            let name = format!("{prefix}{suffix}");
+            let (server, _) = admin_url
+                .rsplit_once('/')
+                .expect("the URL ends with a database name");
+            let scratch = ScratchDatabase {
+                url: format!("{server}/{name}"),
+                admin_url,
+                name,
+            };
+            scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
+            scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
+            scratch
+        }
+
+        fn statement(&self, sql: &str) {
+            let status = std::process::Command::new(PSQL)
+                .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
+                .status()
+                .expect("psql starts");
+            assert!(status.success(), "{sql} failed");
+        }
+    }
+
+    impl Drop for ScratchDatabase {
+        fn drop(&mut self) {
+            self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
+        }
+    }
+
+    /// The failure type of a test body: its own failure, or the failure of the runtime.
+    #[derive(Debug)]
+    enum BodyFailure {
+        Body(String),
+        Runtime,
+    }
+
+    impl From<TestRuntimeReason> for BodyFailure {
+        fn from(_reason: TestRuntimeReason) -> BodyFailure {
+            BodyFailure::Runtime
+        }
+    }
+
+    fn definitions() -> Definitions {
+        Definitions::new().task::<Echo>()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stand_in_body_runs_a_sent_task_inside_the_scope() {
+        let database = ScratchDatabase::create("scope");
+        let calls = std::sync::Arc::new(AtomicU32::new(0));
+        let counted = std::sync::Arc::clone(&calls);
+        let answer: Result<u32, TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                let counted = std::sync::Arc::clone(&counted);
+                rt.with_body::<Echo, _, _>(move |attempt, input| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        // A progress write answers no outcome (the unit type): the body goes on to its own result.
+                        attempt.output().write(b"progress").await;
+                        Ok(input + 1)
+                    }
+                });
+                let sent = match rt.app().send(Echo::call(1)).await {
+                    crate::SendOutcome::Sent(sent) => sent,
+                    other => panic!("the send commits: {other:?}"),
+                };
+                assert!(!sent.already_sent);
+                let steps = rt.run_until_idle(100).await.expect("the engine goes idle");
+                Ok(steps)
+            },
+        )
+        .await;
+        assert!(answer.expect("the scope answers the body") >= 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_reply_of_a_send_still_commits_the_run() {
+        let database = ScratchDatabase::create("lost_reply");
+        let calls = std::sync::Arc::new(AtomicU32::new(0));
+        let counted = std::sync::Arc::clone(&calls);
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                let counted = std::sync::Arc::clone(&counted);
+                rt.with_body::<Echo, _, _>(move |_attempt, input| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(input) }
+                });
+                assert_eq!(rt.runtime.lost_reply_armed(), None);
+                rt.lose_next_reply(CallName::Send);
+                assert_eq!(
+                    rt.runtime.lost_reply_armed(),
+                    Some(horsies_core::operations::CallName::Send)
+                );
+                // The reply is lost after the commit: the call repeats the send inside `give_up_after`, so the answer is
+                // the sent run.
+                let answer = rt.app().send(Echo::call(7)).await;
+                assert!(matches!(answer, crate::SendOutcome::Sent(_)), "{answer:?}");
+                assert_eq!(
+                    rt.runtime.lost_reply_armed(),
+                    None,
+                    "the next call of the name used the fault"
+                );
+                rt.run_until_idle(100).await.expect("the engine goes idle");
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the committed run ran once"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_with_no_reply_to_lose_is_a_defect_for_both_forms() {
+        let database = ScratchDatabase::create("no_reply");
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                for arm in [
+                    TestRuntime::lose_next_reply as fn(&TestRuntime, CallName),
+                    TestRuntime::lose_reply_until_give_up,
+                ] {
+                    let armed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        arm(rt, CallName::Serve);
+                    }));
+                    let defect = armed
+                        .expect_err("a defect")
+                        .downcast::<HorsiesDefect>()
+                        .expect("a HorsiesDefect");
+                    assert!(!defect.cause.is_empty());
+                }
+                assert_eq!(rt.runtime.lost_reply_armed(), None);
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reply_lost_until_give_up_answers_maybe_sent_and_the_run_exists_once() {
+        let database = ScratchDatabase::create("until_give_up");
+        let calls = std::sync::Arc::new(AtomicU32::new(0));
+        let counted = std::sync::Arc::clone(&calls);
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()).give_up_after(Duration::from_millis(300)),
+            async |rt| {
+                let counted = std::sync::Arc::clone(&counted);
+                rt.with_body::<Echo, _, _>(move |_attempt, input| {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(input) }
+                });
+                rt.lose_reply_until_give_up(CallName::Send);
+                let answer = rt.app().send(Echo::call(7)).await;
+                assert!(
+                    matches!(answer, crate::SendOutcome::MaybeSent(_)),
+                    "{answer:?}"
+                );
+                assert_eq!(
+                    rt.runtime.lost_reply_armed(),
+                    None,
+                    "the arm ends with the call"
+                );
+                rt.run_until_idle(100).await.expect("the engine goes idle");
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the committed run ran once"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_with_a_bound_of_its_own_gives_up_at_that_bound_not_at_the_bound_of_the_runtime()
+     {
+        let database = ScratchDatabase::create("own_bound");
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                rt.lose_reply_until_give_up(CallName::Send);
+                let started = std::time::Instant::now();
+                let shorter = rt.app().with_give_up_after(Duration::from_millis(100));
+                let answer = shorter.send(Echo::call(7)).await;
+                drop(shorter);
+                assert!(
+                    matches!(answer, crate::SendOutcome::MaybeSent(_)),
+                    "{answer:?}"
+                );
+                assert!(
+                    started.elapsed() < Duration::from_secs(4),
+                    "the call gave up at its own bound of 100 ms, not at the 5 s of the runtime"
+                );
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+    }
+
+    #[test]
+    fn a_give_up_after_with_a_part_below_a_microsecond_is_a_defect() {
+        let caught = std::panic::catch_unwind(|| {
+            let _ =
+                TestSettings::new("postgres://unused").give_up_after(Duration::from_nanos(1_500));
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert!(defect.cause.contains("microsecond"), "{}", defect.cause);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_clock_moves_and_run_until_idle_refuses_a_step_count_outside_its_range() {
+        let database = ScratchDatabase::create("clock");
+        let answered: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |rt| {
+                let before = rt.clock().now().await.expect("the clock reads");
+                let after = rt
+                    .clock()
+                    .advance(Duration::from_secs(60))
+                    .await
+                    .expect("the clock moves");
+                assert_eq!((after - before).num_seconds(), 60);
+                let refused = rt.run_until_idle(0).await.expect_err("0 steps is refused");
+                assert!(
+                    matches!(refused, RunUntilIdleReason::InvalidCall(_)),
+                    "{refused:?}"
+                );
+                assert_eq!(rt.step().await.expect("a step"), TestStep::NothingDue);
+                Ok(())
+            },
+        )
+        .await;
+        answered.expect("the scope answers the body");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_body_that_fails_gives_its_failure_and_the_scope_still_closes() {
+        let database = ScratchDatabase::create("body_fails");
+        let answered: Result<(), BodyFailure> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |_rt| Err(BodyFailure::Body("the body failed".to_owned())),
+        )
+        .await;
+        assert!(matches!(answered, Err(BodyFailure::Body(text)) if text == "the body failed"));
+        // The schema is gone: a second scope on the same database starts clean.
+        let again: Result<(), TestRuntimeReason> = TestRuntime::run(
+            definitions(),
+            TestSettings::new(database.url.clone()),
+            async |_rt| Ok(()),
+        )
+        .await;
+        again.expect("a second scope opens on the same database");
     }
 }
 
-impl std::fmt::Debug for TestRuntime {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TestRuntime")
+#[cfg(test)]
+mod stand_in_mapping_tests {
+    use super::*;
+    use crate::definitions::NoError;
+    use crate::outcomes::OutcomeKind;
+
+    fn failure() -> crate::context::AttemptCallFailure {
+        crate::context::AttemptCallFailure::Not {
+            outcome: OutcomeKind::NotSent,
+            reason: crate::context::ReasonFacts {
+                code: ReasonCode::from(TransientCode::DatabaseUnreachable),
+                retry: RetryCondition::AfterCallerTransactionRestart,
+                subject: ReasonSubject {
+                    call: CallName::Send,
+                    target: None,
+                },
+                detail: "no route".to_owned(),
+            },
+        }
     }
-}
 
-fn stand_in_failure(
-    code: &str,
-    message: String,
-    data: Option<String>,
-) -> horsies_core::testing::StandInResult {
-    horsies_core::testing::StandInResult::Failed(horsies_core::testing::StandInFailure {
-        error_code: code.to_owned(),
-        error_message: Some(message),
-        error_data: data.map(String::into_bytes),
-    })
-}
-
-/// The stand-in of an async database step: the caller's closure runs on a caller transaction over the step.
-struct AsyncStepStandIn<D, F> {
-    specs: std::sync::Arc<crate::registry::CallSpecs>,
-    stand_in: std::sync::Arc<F>,
-    definition: std::marker::PhantomData<fn() -> D>,
-}
-
-impl<D, F> horsies_core::host::DatabaseStepBody for AsyncStepStandIn<D, F>
-where
-    D: DatabaseStepTask,
-    F: for<'c> Fn(
-            &'c mut CallerTransaction<'c>,
-            D::Input,
-        )
-            -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
-        + Send
-        + Sync
-        + 'static,
-{
-    fn run<'a, 'tx>(
-        &self,
-        tx: horsies_core::host::DatabaseStepTx<'a, 'tx>,
-        plain_input: Vec<u8>,
-    ) -> horsies_core::host::DatabaseStepFuture<'a> {
-        let stand_in = std::sync::Arc::clone(&self.stand_in);
-        crate::bodies::run_async_step::<D::Input, D::Output, D::Error, _>(
-            std::sync::Arc::clone(&self.specs),
-            tx,
-            plain_input,
-            move |transaction, input| stand_in(transaction, input),
-        )
+    #[test]
+    fn a_stand_in_that_returns_a_failed_outcome_ends_with_failed_outcome_returned() {
+        match stand_in_result_of::<u32, NoError>(Err(AttemptStop::CallFailed(failure()))) {
+            StandInResult::Failed(failed) => {
+                assert_eq!(failed.error_code, "FAILED_OUTCOME_RETURNED");
+            }
+            other => panic!("not a failure: {other:?}"),
+        }
     }
-}
 
-/// The stand-in of a blocking database step: the caller's closure runs on a blocking caller transaction over the step.
-struct BlockingStepStandIn<D, F> {
-    specs: std::sync::Arc<crate::registry::CallSpecs>,
-    stand_in: std::sync::Arc<F>,
-    definition: std::marker::PhantomData<fn() -> D>,
-}
+    #[test]
+    fn a_stand_in_output_that_does_not_encode_is_a_return_type_mismatch() {
+        struct Unencodable;
+        impl serde::Serialize for Unencodable {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("never encodes"))
+            }
+        }
+        match stand_in_result_of::<Unencodable, NoError>(Ok(Unencodable)) {
+            StandInResult::Failed(failed) => assert_eq!(failed.error_code, "RETURN_TYPE_MISMATCH"),
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
 
-impl<D, F> horsies_core::host::DatabaseStepBody for BlockingStepStandIn<D, F>
-where
-    D: BlockingDatabaseStepTask,
-    F: Fn(&mut blocking::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
-        + Send
-        + Sync
-        + 'static,
-{
-    fn run<'a, 'tx>(
-        &self,
-        tx: horsies_core::host::DatabaseStepTx<'a, 'tx>,
-        plain_input: Vec<u8>,
-    ) -> horsies_core::host::DatabaseStepFuture<'a> {
-        let stand_in = std::sync::Arc::clone(&self.stand_in);
-        crate::bodies::run_blocking_step::<D::Input, D::Output, D::Error, _>(
-            std::sync::Arc::clone(&self.specs),
-            tx,
-            plain_input,
-            move |transaction, input| stand_in(transaction, input),
-        )
+    #[test]
+    fn a_stand_in_output_that_encodes_is_its_json() {
+        match stand_in_result_of::<u32, NoError>(Ok(5)) {
+            StandInResult::Completed(bytes) => assert_eq!(bytes, b"5"),
+            other => panic!("not completed: {other:?}"),
+        }
     }
 }

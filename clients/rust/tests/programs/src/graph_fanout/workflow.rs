@@ -2,38 +2,27 @@
 
 use std::time::Duration;
 
-use horsies::{
-    outcomes_of, AllOf, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, Retention, Task,
-    WorkflowExecution,
-};
+use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Retention, Task, outcomes_of};
 
 use crate::graph_fanout::domain::{BatchInput, BatchSummary, ProcessFileInput};
-use crate::graph_fanout::shared::{SummarizeInput, BATCH};
+use crate::graph_fanout::shared::{BATCH, SummarizeInput};
 use crate::graph_fanout::tasks::{ProcessFile, Summarize};
 
 pub struct ProcessBatch;
 
+#[horsies::workflow]
 impl Graph for ProcessBatch {
     const NAME: &'static str = "process_batch";
     const VERSION: u16 = 1;
     type Input = BatchInput;
     type Output = BatchSummary;
 
-    fn spec() -> GraphDefinitionSpec<Self> {
-        let check_inputs = (
-            BatchInput {
-                files: vec!["a.csv".to_string(), "b.csv".to_string()],
-            },
-            vec![BatchInput { files: Vec::new() }],
-        );
-        let execution = WorkflowExecution::shared_async(BATCH);
-        let retention = Retention::days(14);
-        GraphDefinitionSpec::new(
-            execution,
-            Some(Duration::from_secs(3_600)),
-            retention,
-            check_inputs,
-        )
+    fn spec() -> GraphSpec<Self> {
+        let two_files = BatchInput { files: vec!["a.csv".to_string(), "b.csv".to_string()] };
+        GraphSpec::new(Execution::Shared, Duration::from_secs(3_600), two_files)
+            .check_input(BatchInput { files: Vec::new() })
+            .queue(BATCH)
+            .retention(Retention::days(14))
     }
 
     fn build(g: &mut GraphBuilder, input: BatchInput) -> GraphEnd<BatchSummary> {
@@ -41,23 +30,15 @@ impl Graph for ProcessBatch {
             .files
             .into_iter()
             .enumerate()
-            .map(|(i, file_name)| {
-                g.task(
-                    format!("file_{i}"),
-                    ProcessFile::call(ProcessFileInput { file_name }),
-                )
-            })
+            .map(|(i, file_name)| g.task(format!("file_{i}"), ProcessFile::call(ProcessFileInput { file_name })))
             .collect();
-        let summarize_call = Summarize::call(SummarizeInput {
-            outcomes: outcomes_of(&file_nodes),
-        });
+        let summarize_call = Summarize::call(SummarizeInput { outcomes: outcomes_of(&file_nodes) });
         let summary = if file_nodes.is_empty() {
             g.task("summarize", summarize_call)
         } else {
             let all_files_ended = AllOf::new().all_ended(&file_nodes);
             g.task_after("summarize", summarize_call, all_files_ended)
         };
-        let end_join = AllOf::new().completed(&summary);
-        g.end(&summary, end_join)
+        g.end(&summary, AllOf::new().completed(&summary))
     }
 }

@@ -9,12 +9,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 use horsies_core::db::{ParameterType, RefusalCause, Row, StatementFailure, ToSql};
-use horsies_core::host::{transaction_control_word, DatabaseStepTx};
+use horsies_core::host::{DatabaseStepTx, transaction_control_word};
 use horsies_core::operations::wire::operation::WireCallerOperation;
 use horsies_core::refusal::Refusal;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::app::{CallerConnection, CallerStatementError};
+use crate::client::CallerStatementError;
 
 /// The name that the statement log gives a statement of a step body.
 const STEP_STATEMENT_LOG_NAME: &str = "rust_database_step_statement";
@@ -29,7 +29,7 @@ const QUERY_CANCELED_SQLSTATE: &str = "57014";
 const LOCK_NOT_AVAILABLE_SQLSTATE: &str = "55P03";
 
 /// A job for the service loop: one call on the step's transaction.
-pub trait StepJob: Send {
+pub(crate) trait StepJob: Send {
     /// Runs the job on `tx`. A failure of the statement that is not a refusal by the server (a lost connection or a
     /// statement that was not sent) is kept in `unrefused_failure` if the slot is empty.
     fn run<'a, 'b, 'c>(
@@ -44,7 +44,7 @@ pub trait StepJob: Send {
 
 /// The sending side of the service loop of one database step.
 #[derive(Clone)]
-pub struct StepRequests {
+pub(crate) struct StepRequests {
     sender: mpsc::UnboundedSender<Box<dyn StepJob>>,
 }
 
@@ -139,7 +139,7 @@ where
     {
         Box::pin(async move {
             let CallerJob { request, reply } = *self;
-            let result = crate::link::with_v9_defects(tx.run_caller::<O>(request)).await;
+            let result = crate::link::with_defects(tx.run_caller::<O>(request)).await;
             // A dropped receiver means the body stopped waiting; the answer has no reader.
             let _ = reply.send(result);
         })
@@ -277,18 +277,16 @@ fn cells_of_row(row: &Row) -> Result<Vec<Option<String>>, CallerStatementError> 
 }
 
 fn cell_of(row: &Row, index: usize) -> Result<Option<String>, CallerStatementError> {
-    use crate::calls_caller::{format_pg_array_text_elem, hex_encode};
+    use crate::caller_adapter::{format_pg_array_text_elem, hex_encode};
     use chrono::{DateTime, Utc};
     use uuid::Uuid;
 
     let type_name = row.columns()[index].type_().name().to_owned();
-    let unreadable = |cause: &dyn std::fmt::Display| {
-        CallerStatementError {
+    let unreadable = |cause: &dyn std::fmt::Display| CallerStatementError {
         sqlstate: String::new(),
         message: format!(
             "column {index} of type {type_name} cannot be read as text by the database step connection: {cause}"
         ),
-    }
     };
     let array = |items: Vec<String>| format!("{{{}}}", items.join(","));
     let text = match type_name.as_str() {
@@ -402,46 +400,28 @@ pub(crate) async fn serve_step<F: Future>(
     (output, unrefused_failure)
 }
 
-/// The connection of a database step body: its statements and its caller-transaction calls run on the transaction of
-/// the step, which commits or rolls back with the step.
-///
-/// A statement takes its parameters as text. A statement that compares a parameter with a column of another type
-/// casts the parameter (`$1::integer`). The core refuses a statement that controls the transaction (`COMMIT`,
-/// `ROLLBACK`, `SAVEPOINT`, and the like): the end of the step owns the transaction.
-pub struct StepConnection {
-    requests: StepRequests,
-}
-
-impl std::fmt::Debug for StepConnection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("StepConnection")
-    }
-}
-
-impl StepConnection {
-    pub(crate) fn of_requests(requests: StepRequests) -> StepConnection {
-        StepConnection { requests }
-    }
-
-    pub(crate) fn requests(&self) -> &StepRequests {
-        &self.requests
-    }
-}
-
-impl CallerConnection for StepConnection {
-    async fn execute(
-        &mut self,
+impl StepRequests {
+    /// Runs a statement of the step connection.
+    pub(crate) async fn execute_statement(
+        &self,
         statement: &str,
         params: &[&str],
     ) -> Result<u64, CallerStatementError> {
-        self.requests.execute(statement, params).await
+        self.execute(statement, params).await
     }
 
-    async fn query(
-        &mut self,
+    /// Runs a query of the step connection.
+    pub(crate) async fn query_statement(
+        &self,
         statement: &str,
         params: &[&str],
     ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.requests.query(statement, params).await
+        self.query(statement, params).await
+    }
+}
+
+impl std::fmt::Debug for StepRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StepRequests")
     }
 }

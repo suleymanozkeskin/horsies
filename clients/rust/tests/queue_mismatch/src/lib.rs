@@ -1,4 +1,4 @@
-//! The definitions and configurations of the v9 queue check scenarios.
+//! The definitions and configurations of the queue check scenarios.
 //!
 //! In 0.9.0, queues are typed [`Queue`] values carried by each task's
 //! [`Execution`] and checked statically by [`horsies::check`] and
@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, Config, Database, Definitions, Execution, NoError, Queue, Retention, Retry,
-    SharedAsyncProcesses, SharedProcessSpec, Task, TaskDefinitionSpec, Worker,
+    Attempt, AttemptStop, Config, Database, Definitions, Execution, NoError, Queue,
+    SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,16 +34,11 @@ impl Task for Ping {
     type Output = String;
     type Error = NoError;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(DEFAULT_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(DEFAULT_QUEUE)
     }
 
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("pong".to_owned())
     }
 }
@@ -55,16 +50,11 @@ impl Task for FastCompute {
     type Output = i64;
     type Error = NoError;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(FAST_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(FAST_QUEUE)
     }
 
-    async fn run(_attempt: Attempt, input: ComputeInput) -> Result<i64, NoError> {
+    async fn run(_attempt: Attempt, input: ComputeInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.a + input.b)
     }
 }
@@ -76,16 +66,11 @@ impl Task for SlowCompute {
     type Output = i64;
     type Error = NoError;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(SLOW_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(SLOW_QUEUE)
     }
 
-    async fn run(_attempt: Attempt, input: ComputeInput) -> Result<i64, NoError> {
+    async fn run(_attempt: Attempt, input: ComputeInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.a * input.b)
     }
 }
@@ -97,16 +82,11 @@ impl Task for ConflictingFastCompute {
     type Output = i64;
     type Error = NoError;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(CONFLICTING_FAST_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(CONFLICTING_FAST_QUEUE)
     }
 
-    async fn run(_attempt: Attempt, input: ComputeInput) -> Result<i64, NoError> {
+    async fn run(_attempt: Attempt, input: ComputeInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.a - input.b)
     }
 }
@@ -118,16 +98,11 @@ impl Task for OutOfRangeQueueTask {
     type Output = ();
     type Error = NoError;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(OUT_OF_RANGE_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(OUT_OF_RANGE_QUEUE)
     }
 
-    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
         Ok(())
     }
 }

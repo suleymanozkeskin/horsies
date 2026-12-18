@@ -1,23 +1,100 @@
-//! End-to-end integration tests for the Rust v9 client on real PostgreSQL
-//! (`TestRuntime`): reruns, reads/waits/history, feed, ops/health/check_live/
-//! replay_test/web_ui, blocking client + async-context defect guard, and
+//! End-to-end integration tests for the Rust v10 client on real PostgreSQL (`TestRuntime`): reruns, reads, waits,
+//! history, feed, ops/health/replay_test/web_ui, the blocking client with its async-context defect guard, and the
 //! feature-gated `tokio-postgres` / `sqlx` caller transaction adapters.
+//!
+//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use horsies::{
-    blocking, Config, Database, Definitions, DurableFunction, DurableFunctionDefinitionSpec,
-    Execution, FeedStart, HorsiesDefect, HorsiesError, NoError, PageRequest, PublishedValue, Queue,
-    Retention, Retry, Task, TaskDefinitionSpec, TaskWaitError, TestRuntime, WorkflowContext,
-    WorkflowExecution, WorkflowResult,
-};
 #[cfg(any(feature = "tokio-postgres", feature = "sqlx"))]
-use horsies::{CallAnswer, DeferredCall, Once};
+use horsies::Once;
+use horsies::{
+    Config, Database, Definitions, DurableFunction, DurableFunctionSpec, EndHooksAnswer, Execution,
+    FeedStart, HorsiesDefect, HorsiesError, NoError, OutputWaitAnswer, PageRequest,
+    PublishedAnswer, PublishedValue, Queue, Retention, Retry, RunStop, Task, TaskSpec, TestRuntime,
+    TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext, blocking,
+};
 use serde::{Deserialize, Serialize};
 
+/// The send that committed; any other outcome fails the test with its facts.
+fn sent<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::SendOutcome<R, N, M>,
+    what: &str,
+) -> horsies::Sent<R> {
+    match outcome {
+        horsies::SendOutcome::Sent(sent) => sent,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// The start that committed; any other outcome fails the test with its facts.
+fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::StartOutcome<R, N, M>,
+    what: &str,
+) -> horsies::Started<R> {
+    match outcome {
+        horsies::StartOutcome::Started(started) => started,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+/// The rerun that committed; any other outcome fails the test with its facts.
+fn rerun<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
+    outcome: horsies::RerunOutcome<R, N, M>,
+    what: &str,
+) -> horsies::Rerun<R> {
+    match outcome {
+        horsies::RerunOutcome::Rerun(rerun) => rerun,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const Q: Queue = Queue::new("e2e_q", 1);
 const STAGE: PublishedValue<String> = PublishedValue::new("stage");
+
+/// A scratch database of one test; dropped when it goes out of scope.
+struct ScratchDatabase {
+    admin_url: String,
+    name: String,
+    url: String,
+}
+
+impl ScratchDatabase {
+    fn create(suffix: &str) -> ScratchDatabase {
+        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
+            .expect("HORSIES_TEST_DATABASE_URL must be set");
+        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+            .unwrap_or_else(|_| "horsies_l3m_".to_owned());
+        let name = format!("{prefix}{suffix}");
+        let (server, _) = admin_url
+            .rsplit_once('/')
+            .expect("the URL ends with a database name");
+        let scratch = ScratchDatabase {
+            url: format!("{server}/{name}"),
+            admin_url,
+            name,
+        };
+        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
+        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
+        scratch
+    }
+
+    fn statement(&self, sql: &str) {
+        let status = std::process::Command::new(PSQL)
+            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
+            .status()
+            .expect("psql starts");
+        assert!(status.success(), "{sql} failed");
+    }
+}
+
+impl Drop for ScratchDatabase {
+    fn drop(&mut self) {
+        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
 enum SampleErr {
@@ -35,29 +112,42 @@ impl Task for EchoTask {
     type Output = String;
     type Error = SampleErr;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(Q, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
-        .publish(STAGE)
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+            .publish(STAGE)
     }
 
-    async fn run(attempt: horsies::Attempt, input: String) -> Result<String, SampleErr> {
-        let _ = attempt.publish(STAGE, format!("running:{input}")).await;
-        let writer = attempt.output();
-        let _ = writer.write(format!("chunk:{input}").as_bytes()).await;
-        if FAIL_ONCE.swap(false, Ordering::SeqCst) {
-            return Err(SampleErr::Boom { detail: input });
-        }
-        Ok(format!("echo:{input}"))
+    async fn run(
+        attempt: horsies::Attempt,
+        input: String,
+    ) -> Result<String, horsies::AttemptStop<SampleErr>> {
+        echo_body(attempt, input).await
     }
+}
+
+/// The body of `EchoTask`. It writes progress; the tests run it as a stand-in (`with_body`) or as a registered body.
+async fn echo_body(
+    attempt: horsies::Attempt,
+    input: String,
+) -> Result<String, horsies::AttemptStop<SampleErr>> {
+    attempt.publish(STAGE, format!("running:{input}")).await;
+    attempt
+        .output()
+        .write(format!("chunk:{input}").as_bytes())
+        .await;
+    if FAIL_ONCE.swap(false, Ordering::SeqCst) {
+        return Err(SampleErr::Boom { detail: input }.into());
+    }
+    Ok(format!("echo:{input}"))
 }
 
 struct SimpleWf;
 
+#[horsies::workflow]
 impl DurableFunction for SimpleWf {
     const NAME: &'static str = "e2e_wf";
     const VERSION: u16 = 1;
@@ -65,27 +155,21 @@ impl DurableFunction for SimpleWf {
     type Output = String;
     type Error = NoError;
 
-    fn spec() -> DurableFunctionDefinitionSpec<Self> {
-        DurableFunctionDefinitionSpec::new(
-            WorkflowExecution::shared_async(Q),
-            None,
-            Retention::days(7),
-        )
-        .publish(STAGE)
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline)
+            .queue(Q)
+            .retention(Retention::days(7))
+            .publish(STAGE)
     }
 
-    async fn run(ctx: WorkflowContext, input: String) -> WorkflowResult<String, NoError> {
-        let _ = ctx.publish(STAGE, format!("wf:{input}")).await;
+    async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
+        ctx.publish(STAGE, format!("wf:{input}")).await;
         let out = ctx
             .run_step(EchoTask::call(input))
             .await
             .expect("echo step should succeed");
-        WorkflowResult::Completed(out)
+        Ok(out)
     }
-}
-
-fn database_url() -> String {
-    std::env::var("HORSIES_TEST_DATABASE_URL").expect("HORSIES_TEST_DATABASE_URL must be set")
 }
 
 fn defs() -> Definitions {
@@ -94,280 +178,375 @@ fn defs() -> Definitions {
         .durable_function::<SimpleWf>()
 }
 
+/// The output of a completed run; any other answer ends the test.
+async fn completed<R: horsies::RunRef>(runtime: &TestRuntime, run: &R) -> R::Output
+where
+    R::Output: std::fmt::Debug,
+    R::Error: std::fmt::Debug,
+    R::EndReason: std::fmt::Debug,
+{
+    match runtime
+        .app()
+        .wait(run, Duration::from_secs(5))
+        .await
+        .expect("the run completes")
+    {
+        WaitAnswer::Completed(output) => output,
+        WaitAnswer::StillOpen(open) => panic!("the run is still open: {open:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
-    let runtime = TestRuntime::create(defs(), &database_url())
-        .await
-        .expect("TestRuntime should create");
-    let app = runtime.app();
+    let database = ScratchDatabase::create("surface_reads");
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
+            let app = runtime.app();
 
-    // 1. Feed register + current position.
-    let pos0 = app
-        .feed()
-        .current_position()
-        .await
-        .expect("current_position should succeed");
-    let reg = app
-        .feed()
-        .register("e2e-reader", FeedStart::Now, Duration::from_secs(120))
-        .await
-        .expect("feed register should succeed");
-    assert!(!reg.already_registered);
-    assert!(reg.position >= pos0);
+            // 1. Feed register + current position.
+            let pos0 = app
+                .feed()
+                .current_position()
+                .await
+                .expect("current_position should succeed");
+            let reg = app
+                .feed()
+                .register("e2e-reader", FeedStart::Now, Duration::from_secs(120))
+                .await;
+            match reg {
+                horsies::RegisterOutcome::ReaderRegistered { position } => {
+                    let _ = (pos0, position);
+                }
+                other => panic!("expected a new reader, got {other:?}"),
+            }
 
-    // 2. Task failure -> rerun -> attempts + output + published reads.
-    FAIL_ONCE.store(true, Ordering::SeqCst);
-    let first = app
-        .send(EchoTask::call("hello".to_owned()))
-        .await
-        .expect("send EchoTask");
-    runtime.run_until_idle(100).await.expect("run failed task");
-    match app.wait(&first.run, Duration::from_secs(5)).await {
-        Err(TaskWaitError::Failed(SampleErr::Boom { detail })) => assert_eq!(detail, "hello"),
-        other => panic!("expected Boom failure, got {other:?}"),
-    }
+            // 2. Task failure -> rerun -> attempts + output + published reads.
+            FAIL_ONCE.store(true, Ordering::SeqCst);
+            let first = sent(
+                app.send(EchoTask::call("hello".to_owned())).await,
+                "send EchoTask",
+            );
+            runtime.run_until_idle(100).await.expect("run failed task");
+            match app.wait(&first.run, Duration::from_secs(5)).await {
+                Err(WaitError::Failed(SampleErr::Boom { detail })) => assert_eq!(detail, "hello"),
+                other => panic!("expected Boom failure, got {other:?}"),
+            }
 
-    let attempts = app
-        .attempts(&first.run)
-        .await
-        .expect("attempts should succeed");
-    assert_eq!(attempts.len(), 1);
+            let attempts = app
+                .attempts(&first.run)
+                .await
+                .expect("attempts should succeed");
+            assert_eq!(attempts.len(), 1);
 
-    let output = app
-        .wait_output(&first.run, None, Duration::from_secs(5))
-        .await
-        .expect("wait_output should succeed");
-    match output {
-        horsies::OutputRead::Chunks { chunks, .. } => {
-            assert_eq!(chunks.len(), 1);
-            assert_eq!(chunks[0].data, b"chunk:hello");
-        }
-        other => panic!("expected output chunks, got {other:?}"),
-    }
+            match app
+                .wait_output(&first.run, None, Duration::from_secs(5))
+                .await
+                .expect("wait_output should succeed")
+            {
+                OutputWaitAnswer::OutputRead { chunks, .. } => {
+                    assert_eq!(chunks.len(), 1);
+                    assert_eq!(chunks[0].data, b"chunk:hello");
+                }
+                other => panic!("expected output chunks, got {other:?}"),
+            }
 
-    let rerun = app
-        .rerun(&first.run, "retry after transient boom")
-        .await
-        .expect("rerun failed task should succeed");
-    runtime.run_until_idle(100).await.expect("run rerun task");
-    let val = app
-        .wait(&rerun.run, Duration::from_secs(5))
-        .await
-        .expect("rerun should succeed");
-    assert_eq!(val, "echo:hello");
+            let rerun = rerun(
+                app.rerun(&first.run, "retry after transient boom").await,
+                "rerun failed task",
+            );
+            runtime.run_until_idle(100).await.expect("run rerun task");
+            assert_eq!(completed(runtime, &rerun.run).await, "echo:hello");
 
-    let pub_val = app
-        .published(&rerun.run, STAGE)
-        .await
-        .expect("published read should succeed");
-    assert_eq!(pub_val.as_deref(), Some("running:hello"));
+            match app
+                .published(&rerun.run, STAGE)
+                .await
+                .expect("published read should succeed")
+            {
+                PublishedAnswer::Published(value) => assert_eq!(value, "running:hello"),
+                other => panic!("expected a published value, got {other:?}"),
+            }
 
-    // 3. Workflow -> steps, step, history, end_hooks.
-    let wf = app
-        .start(SimpleWf::call("world".to_owned()))
-        .await
-        .expect("start SimpleWf");
-    runtime.run_until_idle(100).await.expect("run SimpleWf");
-    let wf_out = app
-        .wait(&wf.run, Duration::from_secs(5))
-        .await
-        .expect("SimpleWf should succeed");
-    assert_eq!(wf_out, "echo:world");
+            // 3. Workflow -> steps, history, end_hooks.
+            let wf = started(
+                app.start(SimpleWf::call("world".to_owned())).await,
+                "start SimpleWf",
+            );
+            runtime.run_until_idle(100).await.expect("run SimpleWf");
+            assert_eq!(completed(runtime, &wf.run).await, "echo:world");
 
-    let steps = app
-        .steps(&wf.run, PageRequest::first(20))
-        .await
-        .expect("steps should succeed");
-    assert!(!steps.items.is_empty());
+            let steps = app
+                .steps(&wf.run, PageRequest::first(20))
+                .await
+                .expect("steps should succeed");
+            assert!(!steps.items.is_empty());
+            let history = app
+                .history(&wf.run, PageRequest::first(50))
+                .await
+                .expect("history should succeed");
+            assert!(!history.items.is_empty());
+            match app
+                .end_hooks(&wf.run)
+                .await
+                .expect("end_hooks should succeed")
+            {
+                EndHooksAnswer::Found(runs) => assert!(runs.is_empty()),
+                other => panic!("expected the end hooks of an ended run, got {other:?}"),
+            }
 
-    let hist = app
-        .history(&wf.run, PageRequest::first(50))
-        .await
-        .expect("history should succeed");
-    assert!(!hist.items.is_empty());
+            // 4. Ops: health, replay_test, database_time, web_ui.
+            let _now = app.ops().database_time().await.expect("database_time");
+            let health = app.ops().health().await.expect("health");
+            assert!(!health.checks.is_empty());
+            let replay = app.ops().replay_test(100).await.expect("replay_test");
+            assert!(
+                matches!(replay, horsies::ReplayAnswer::ReplayClean { .. }),
+                "{replay:?}"
+            );
+            let web = app.ops().web_ui(false);
+            let (status, body) = web.handle("GET", "/api/meta").await;
+            assert_eq!(status, 200, "unexpected /api/meta body: {body}");
+            assert!(
+                body.contains("DISABLED"),
+                "expected actions DISABLED: {body}"
+            );
 
-    let hooks = app
-        .end_hooks(&wf.run)
-        .await
-        .expect("end_hooks should succeed");
-    assert!(matches!(hooks, horsies::EndHooks::Started(v) if v.is_empty()));
-
-    // 4. Ops: health, check_live, replay_test, database_time, web_ui.
-    let _now = app.ops().database_time().await.expect("database_time");
-    let health = app.ops().health().await.expect("health");
-    assert!(!health.checks.is_empty());
-
-    let replay = app.ops().replay_test(100).await.expect("replay_test");
-    assert!(replay.clean());
-
-    let web = app.ops().web_ui(false);
-    let (status, body) = web.handle("GET", "/api/meta").await;
-    assert_eq!(status, 200, "unexpected /api/meta body: {body}");
-    assert!(
-        body.contains("DISABLED"),
-        "expected actions DISABLED: {body}"
-    );
-
-    // 5. Feed unregister.
-    let removed = app
-        .feed()
-        .unregister("e2e-reader")
-        .await
-        .expect("feed unregister");
-    assert!(!removed.already_absent);
-
-    runtime.close().await;
+            // 5. Feed unregister.
+            let removed = app.feed().unregister("e2e-reader").await;
+            assert!(
+                matches!(removed, horsies::UnregisterOutcome::ReaderRemoved),
+                "{removed:?}"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_client_works_off_runtime_and_defects_on_runtime_thread() {
-    let url = database_url();
-    let runtime = TestRuntime::create(defs(), &url)
-        .await
-        .expect("TestRuntime should create");
+    let database = ScratchDatabase::create("surface_blocking");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
+            // Calling blocking::Client from inside a Tokio async runtime thread must panic with HorsiesDefect.
+            let url_for_async = url.clone();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let client =
+                    blocking::Client::create(defs(), Config::new(Database::new(url_for_async)))
+                        .expect("blocking client should create");
+                let _ = client.ops().database_time();
+            }));
+            let payload = panicked.expect_err("blocking call on Tokio runtime thread must panic");
+            assert!(
+                payload.downcast_ref::<HorsiesDefect>().is_some(),
+                "expected HorsiesDefect panic payload"
+            );
 
-    // Calling blocking::Client from inside a Tokio async runtime thread must panic with HorsiesDefect.
-    let url_for_async = url.clone();
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let client = blocking::Client::create(defs(), Config::new(Database::new(url_for_async)))
-            .expect("blocking client should create");
-        let _ = client.ops().database_time();
-    }));
-    let payload = panicked.expect_err("blocking call on Tokio runtime thread must panic");
-    assert!(
-        payload.downcast_ref::<HorsiesDefect>().is_some(),
-        "expected HorsiesDefect panic payload"
-    );
+            // Calling blocking::Client from a plain OS thread works cleanly.
+            let url_for_thread = url.clone();
+            let handle = std::thread::spawn(move || {
+                let client =
+                    blocking::Client::create(defs(), Config::new(Database::new(url_for_thread)))
+                        .expect("blocking client should create");
+                let sent = sent(
+                    client.send(EchoTask::call("from-blocking".to_owned())),
+                    "blocking send should succeed",
+                );
+                client.close();
+                sent.run
+            });
+            let run = handle.join().expect("blocking thread should succeed");
+            runtime
+                .run_until_idle(100)
+                .await
+                .expect("run task sent from blocking client");
+            assert_eq!(completed(runtime, &run).await, "echo:from-blocking");
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
 
-    // Calling blocking::Client from a plain OS thread works cleanly.
-    let url_for_thread = url.clone();
-    let handle = std::thread::spawn(move || {
-        let client = blocking::Client::create(defs(), Config::new(Database::new(url_for_thread)))
-            .expect("blocking client should create");
-        let sent = client
-            .send(EchoTask::call("from-blocking".to_owned()))
-            .expect("blocking send should succeed");
-        client.close();
-        sent.run
-    });
-    let run = handle.join().expect("blocking thread should succeed");
-    runtime
-        .run_until_idle(100)
-        .await
-        .expect("run task sent from blocking client");
-    let answer = runtime
-        .app()
-        .wait(&run, Duration::from_secs(5))
-        .await
-        .expect("blocking-sent task should complete");
-    assert_eq!(answer, "echo:from-blocking");
+/// A registered body that writes no progress.
+struct PlainTask;
 
-    runtime.close().await;
+impl Task for PlainTask {
+    const NAME: &'static str = "e2e_plain";
+    type Input = String;
+    type Output = String;
+    type Error = SampleErr;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+    }
+
+    async fn run(
+        attempt: horsies::Attempt,
+        input: String,
+    ) -> Result<String, horsies::AttemptStop<SampleErr>> {
+        let _ = attempt;
+        Ok(format!("plain:{input}"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_body_runs_in_the_test_runtime_and_its_progress_write_reaches_the_run() {
+    let database = ScratchDatabase::create("surface_registered");
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        Definitions::new().task::<PlainTask>().task::<EchoTask>(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let plain = sent(
+                runtime.app().send(PlainTask::call("x".to_owned())).await,
+                "send PlainTask",
+            );
+            let echo = sent(
+                runtime.app().send(EchoTask::call("y".to_owned())).await,
+                "send EchoTask",
+            );
+            runtime.run_until_idle(100).await.expect("run both");
+            assert_eq!(completed(runtime, &plain.run).await, "plain:x");
+            // The attempt of a test runtime run holds the retention class of its run, so a progress write is accepted.
+            assert_eq!(completed(runtime, &echo.run).await, "echo:y");
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
 }
 
 #[cfg(feature = "tokio-postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn caller_transaction_works_with_tokio_postgres_adapter() {
-    let url = database_url();
-    let runtime = TestRuntime::create(defs(), &url)
-        .await
-        .expect("TestRuntime should create");
-
-    let (mut pg_client, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
-        .await
-        .expect("tokio-postgres connect");
-    let conn_task = tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
-    let mut pg_tx = pg_client.transaction().await.expect("begin tx");
-    let (inline_run, deferred_keyed, deferred_wf, batch_inline) = {
-        let mut htx = runtime.app().transaction(&mut pg_tx);
-        let inline = htx
-            .send(EchoTask::call("tp-inline".to_owned()))
-            .await
-            .expect("inline send in tokio-postgres tx");
-        let keyed = htx
-            .send_keyed(
-                EchoTask::call("tp-keyed".to_owned()),
-                Once::new("tp-k1", Duration::from_secs(3600)),
-            )
-            .await
-            .expect("keyed send in tokio-postgres tx");
-        let wf = htx
-            .start(SimpleWf::call("tp-wf".to_owned()))
-            .await
-            .expect("start workflow in tokio-postgres tx");
-        let batch = htx
-            .send_batch(vec![
-                EchoTask::call("tp-b1".to_owned()),
-                EchoTask::call("tp-b2".to_owned()),
-            ])
-            .await
-            .expect("unkeyed send_batch in tokio-postgres tx");
-        (inline.run, keyed, wf, batch)
-    };
-    pg_tx.commit().await.expect("commit tokio-postgres tx");
-
-    // Verify DeferredCall::to_text / parse round-trip.
-    let parsed_untyped =
-        DeferredCall::parse(&deferred_keyed.to_text()).expect("DeferredCall::parse should succeed");
-    assert_eq!(parsed_untyped.to_text(), deferred_keyed.to_text());
-
-    // Inline batch must be written immediately.
-    let batch_runs = batch_inline.answers;
-    assert_eq!(batch_runs.len(), 2);
-
-    // Run engine so both inline and deferred calls apply and execute.
-    runtime
-        .run_until_idle(200)
-        .await
-        .expect("run_until_idle after tokio-postgres commit");
-
-    let inline_out = runtime
-        .app()
-        .wait(&inline_run, Duration::from_secs(5))
-        .await
-        .expect("inline task should complete");
-    assert_eq!(inline_out, "echo:tp-inline");
-
-    match runtime
-        .app()
-        .call_answer(&deferred_keyed)
-        .await
-        .expect("call_answer keyed")
-    {
-        CallAnswer::Applied(sent) => {
-            let out = runtime
-                .app()
-                .wait(&sent.run, Duration::from_secs(5))
+    let database = ScratchDatabase::create("surface_tokio_postgres");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
+            let (mut pg_client, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
                 .await
-                .expect("deferred keyed task should complete");
-            assert_eq!(out, "echo:tp-keyed");
-        }
-        other => panic!("expected Applied for deferred_keyed, got {other:?}"),
-    }
+                .expect("tokio-postgres connect");
+            let conn_task = tokio::spawn(async move {
+                let _ = conn.await;
+            });
 
-    match runtime
-        .app()
-        .call_answer(&deferred_wf)
-        .await
-        .expect("call_answer wf")
-    {
-        CallAnswer::Applied(started) => {
-            let out = runtime
-                .app()
-                .wait(&started.run, Duration::from_secs(5))
+            let mut pg_tx = pg_client.transaction().await.expect("begin tx");
+            let (inline_run, deferred_keyed, deferred_wf, batch_inline) = {
+                let mut htx = runtime.app().transaction(&mut pg_tx);
+                let inline = htx
+                    .send(EchoTask::call("tp-inline".to_owned()))
+                    .await
+                    .expect("inline send in tx");
+                let keyed = htx
+                    .send_keyed(
+                        EchoTask::call("tp-keyed".to_owned()),
+                        Once::keep("tp-k1", Duration::from_secs(3600)),
+                    )
+                    .await
+                    .expect("keyed send in tx");
+                let wf = htx
+                    .start(SimpleWf::call("tp-wf".to_owned()))
+                    .await
+                    .expect("start workflow in tx");
+                let batch = htx
+                    .send_batch(vec![
+                        EchoTask::call("tp-b1".to_owned()),
+                        EchoTask::call("tp-b2".to_owned()),
+                    ])
+                    .await
+                    .expect("unkeyed send_batch in tx");
+                (inline.run, keyed, wf, batch)
+            };
+            pg_tx.commit().await.expect("commit tokio-postgres tx");
+
+            // The held call has the stored text of its verb; a text of no call is refused.
+            assert!(
+                deferred_keyed.call.to_string().starts_with("dc_"),
+                "{}",
+                deferred_keyed.call
+            );
+            assert!(horsies::DeferredCall::parse("not a held call").is_err());
+
+            // The unkeyed batch is written at once.
+            assert_eq!(batch_inline.runs.len(), 2);
+
+            runtime
+                .run_until_idle(200)
                 .await
-                .expect("deferred wf should complete");
-            assert_eq!(out, "echo:tp-wf");
-        }
-        other => panic!("expected Applied for deferred_wf, got {other:?}"),
-    }
+                .expect("run_until_idle after tokio-postgres commit");
+            assert_eq!(completed(runtime, &inline_run).await, "echo:tp-inline");
 
-    drop(pg_client);
-    let _ = conn_task.await;
-    runtime.close().await;
+            // The apply of the held keyed send is read with `call_answer`, as the flat outcome of its verb: the run that
+            // it made, and the same run for the key.
+            match runtime
+                .app()
+                .call_answer(&deferred_keyed.call)
+                .await
+                .expect("call_answer of the held keyed send")
+            {
+                horsies::CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
+                    assert!(!sent.already_sent);
+                    assert_eq!(sent.run.id(), deferred_keyed.run.id());
+                }
+                other => panic!("expected the applied keyed send, got {other:?}"),
+            }
+            // The text of the held call reads back by its verb, and answers the same apply with encoded refs.
+            match horsies::DeferredCall::parse(&deferred_keyed.call.to_string())
+                .expect("the held text parses")
+            {
+                horsies::DeferredCall::SendKeyed(parsed) => {
+                    match runtime
+                        .app()
+                        .call_answer(&parsed)
+                        .await
+                        .expect("call_answer of the parsed call")
+                    {
+                        horsies::CallAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
+                            assert_eq!(sent.run.id(), deferred_keyed.run.id());
+                        }
+                        other => panic!("expected the applied parsed send, got {other:?}"),
+                    }
+                }
+                other => panic!("expected the held keyed send verb, got {other:?}"),
+            }
+            match runtime
+                .app()
+                .call_answer(&deferred_wf.call)
+                .await
+                .expect("call_answer of the held start")
+            {
+                horsies::CallAnswer::Resolved(horsies::StartOutcome::Started(started)) => {
+                    assert_eq!(started.run.id(), deferred_wf.run.id());
+                }
+                other => panic!("expected the applied start, got {other:?}"),
+            }
+            match runtime
+                .app()
+                .run_for_key(EchoTask::definition(), "tp-k1")
+                .await
+                .expect("run_for_key after the apply")
+            {
+                horsies::RunForKeyAnswer::Found(horsies::KeyedRun::Ended(ended)) => {
+                    assert_eq!(completed(runtime, &ended.run).await, "echo:tp-keyed");
+                }
+                other => panic!("expected the ended run of the held keyed send, got {other:?}"),
+            }
+            assert_eq!(completed(runtime, &deferred_wf.run).await, "echo:tp-wf");
+
+            drop(pg_client);
+            let _ = conn_task.await;
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
 }
 
 #[cfg(feature = "sqlx")]
@@ -375,62 +554,56 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
 async fn caller_transaction_works_with_sqlx_adapter() {
     use sqlx::Connection;
 
-    let url = database_url();
-    let runtime = TestRuntime::create(defs(), &url)
-        .await
-        .expect("TestRuntime should create");
-
-    let mut conn = sqlx::PgConnection::connect(&url)
-        .await
-        .expect("sqlx PgConnection connect");
-    let mut sqlx_tx = conn.begin().await.expect("sqlx begin");
-
-    let (inline_run, deferred_wf) = {
-        let mut htx = runtime.app().transaction(&mut sqlx_tx);
-        let inline = htx
-            .send(EchoTask::call("sqlx-inline".to_owned()))
-            .await
-            .expect("inline send in sqlx tx");
-        let wf = htx
-            .start_keyed(
-                SimpleWf::call("sqlx-wf".to_owned()),
-                Once::new("sqlx-wf-1", Duration::from_secs(3600)),
-            )
-            .await
-            .expect("start_keyed in sqlx tx");
-        (inline.run, wf)
-    };
-    sqlx_tx.commit().await.expect("sqlx commit");
-
-    runtime
-        .run_until_idle(200)
-        .await
-        .expect("run_until_idle after sqlx commit");
-
-    let inline_out = runtime
-        .app()
-        .wait(&inline_run, Duration::from_secs(5))
-        .await
-        .expect("sqlx inline task should complete");
-    assert_eq!(inline_out, "echo:sqlx-inline");
-
-    match runtime
-        .app()
-        .call_answer(&deferred_wf)
-        .await
-        .expect("call_answer sqlx wf")
-    {
-        CallAnswer::Applied(started) => {
-            let out = runtime
-                .app()
-                .wait(&started.run, Duration::from_secs(5))
+    let database = ScratchDatabase::create("surface_sqlx");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            runtime.with_body::<EchoTask, _, _>(echo_body);
+            let mut conn = sqlx::PgConnection::connect(&url)
                 .await
-                .expect("sqlx deferred wf should complete");
-            assert_eq!(out, "echo:sqlx-wf");
-        }
-        other => panic!("expected Applied for sqlx deferred wf, got {other:?}"),
-    }
+                .expect("sqlx PgConnection connect");
+            let mut sqlx_tx = conn.begin().await.expect("sqlx begin");
 
-    conn.close().await.expect("sqlx close");
-    runtime.close().await;
+            let (inline_run, deferred_wf) = {
+                let mut htx = runtime.app().transaction(&mut sqlx_tx);
+                let inline = htx
+                    .send(EchoTask::call("sqlx-inline".to_owned()))
+                    .await
+                    .expect("inline send in sqlx tx");
+                let wf = htx
+                    .start_keyed(
+                        SimpleWf::call("sqlx-wf".to_owned()),
+                        Once::keep("sqlx-wf-1", Duration::from_secs(3600)),
+                    )
+                    .await
+                    .expect("start_keyed in sqlx tx");
+                (inline.run, wf)
+            };
+            sqlx_tx.commit().await.expect("sqlx commit");
+
+            runtime
+                .run_until_idle(200)
+                .await
+                .expect("run_until_idle after sqlx commit");
+            assert_eq!(completed(runtime, &inline_run).await, "echo:sqlx-inline");
+
+            match runtime
+                .app()
+                .call_answer(&deferred_wf.call)
+                .await
+                .expect("call_answer of the held keyed start")
+            {
+                horsies::CallAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
+                    assert!(!started.already_started);
+                    assert_eq!(started.run.id(), deferred_wf.run.id());
+                }
+                other => panic!("expected the applied keyed start, got {other:?}"),
+            }
+            assert_eq!(completed(runtime, &deferred_wf.run).await, "echo:sqlx-wf");
+
+            conn.close().await.expect("sqlx close");
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
 }

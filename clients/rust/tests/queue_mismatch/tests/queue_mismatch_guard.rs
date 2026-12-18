@@ -1,7 +1,11 @@
-//! Queue validation scenarios on the v9 Rust client (`horsies::check`,
-//! `Client::create`, and `TestRuntime` broker reachability).
+//! Queue validation scenarios (`horsies::check`, `Client::create`, and the test runtime on a fresh database).
 
-use horsies::{CheckProblemCode, Client, Definitions, Task, TestRuntime};
+use std::time::Duration;
+
+use horsies::{
+    CheckProblemCode, Client, Definitions, SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer,
+};
+use horsies_program_test_support::database::ScratchDatabase;
 use horsies_queue_mismatch_tests::{
     default_defs, multi_queue_defs, sender_config, worker_config, ConflictingFastCompute,
     FastCompute, OutOfRangeQueueTask, Ping, SlowCompute, UNUSED_DATABASE_URL,
@@ -86,29 +90,19 @@ fn valid_then_invalid_definition_poisons_client_create() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn valid_definitions_reach_broker_on_test_database() {
-    let database = horsies_test_support::database::TestDatabase::create().await;
-    let runtime = TestRuntime::create(default_defs(), database.url())
-        .await
-        .expect("TestRuntime should reach fresh TestDatabase");
-    let now = runtime
-        .app()
-        .ops()
-        .database_time()
-        .await
-        .expect("app reaches its database");
-    assert!(now.timestamp() > 0);
-    let sent = runtime
-        .app()
-        .send(Ping::call(()))
-        .await
-        .expect("send Ping should succeed");
-    runtime.run_until_idle(50).await.expect("run Ping");
-    let reply = runtime
-        .app()
-        .wait(&sent.run, std::time::Duration::from_secs(5))
-        .await
-        .expect("Ping should return pong");
-    assert_eq!(reply, "pong");
-    runtime.close().await;
+async fn valid_definitions_reach_broker_on_test_database() -> Result<(), Box<dyn std::error::Error>> {
+    let database = ScratchDatabase::create("queue_guard").await?;
+    TestRuntime::run(default_defs(), TestSettings::new(database.url()), async |rt| -> Result<(), Box<dyn std::error::Error>> {
+        let sent = match rt.app().send(Ping::call(())).await {
+            SendOutcome::Sent(sent) => sent,
+            other => return Err(format!("expected Sent, got {other:?}").into()),
+        };
+        rt.run_until_idle(50).await?;
+        let WaitAnswer::Completed(reply) = rt.app().wait(&sent.run, Duration::from_secs(5)).await? else {
+            return Err("the Ping run is still open".into());
+        };
+        assert_eq!(reply, "pong");
+        Ok(())
+    })
+    .await
 }
