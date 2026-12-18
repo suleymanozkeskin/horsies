@@ -234,7 +234,6 @@ export default defineConfig({
 						{
 							label: 'Workers',
 							items: [
-								{ label: 'Worker Profiles', slug: 'workers/worker-profiles' },
 								{ label: 'Child-Process Hooks', slug: 'workers/child-process-hooks' },
 								{ label: 'Event Handlers', slug: 'workers/event-handlers' },
 							],
