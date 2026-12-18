@@ -388,8 +388,34 @@ async fn commit_held_send_of_a_client(url: &str, class: i16) -> (Uuid, Connected
     (task_run_id, on)
 }
 
-/// A worker that served one send and waits for work, its child, its pid
-/// file, the class of its task and a pool of the test.
+/// Waits until no write of the worker is left from the run before: no
+/// pending feed group (the feed sequencer moved them, and its drain ran) and
+/// no owed notice. After it, a notice that a later commit owes is drained
+/// only by the mechanism that the test pins, not by a write of that run.
+async fn until_quiet(database: &TestDatabase) {
+    until(
+        "the worker moved the feed groups and drained the notices of the run before",
+        END_WAIT,
+        || async {
+            let left: i64 = database
+                .client()
+                .query_one(
+                    "SELECT (SELECT count(*) FROM horsies.horsies_feed_pending) \
+                          + (SELECT count(*) FROM horsies.horsies_notice_outbox)",
+                    &[],
+                )
+                .await
+                .expect("read the pending feed groups and the owed notices")
+                .get(0);
+            left == 0
+        },
+    )
+    .await;
+}
+
+/// A worker that served one send and waits for work, with nothing of that
+/// send left to write: its pid file, the class of its task and a pool of the
+/// test.
 async fn idle_worker(
     database: &TestDatabase,
     dir: &TestDir,
@@ -403,6 +429,7 @@ async fn idle_worker(
     let opened = send_when_open(&pool, class, br#"{"n":1}"#).await;
     send_owed_notices(database).await;
     let _opened = ended_run(&pool, opened).await;
+    until_quiet(database).await;
     (worker, pid_file, class, pool)
 }
 
