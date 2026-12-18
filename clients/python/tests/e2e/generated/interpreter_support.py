@@ -1,0 +1,64 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""What the async and the blocking interpreters share: their state, the answer helpers and the set of definitions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import horsies
+from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTight, NodeValue, RunIn, RunSummary
+
+JsonEntry = dict[str, object]
+
+WAIT_ANSWERS = (
+    horsies.First,
+    horsies.Second,
+    horsies.Third,
+    horsies.Fourth,
+    horsies.Fifth,
+    horsies.Sixth,
+    horsies.Seventh,
+    horsies.Eighth,
+)
+"""The answer classes of `wait_first`, in member order. `MAX_WAIT_MEMBERS` of the generator is below their count."""
+
+
+@dataclass(slots=True)
+class RunState:
+    """What one execution of a durable body has made so far: the handles by label and the summary entries."""
+
+    handles: dict[str, Any]
+    entries: list[JsonEntry]
+
+
+@dataclass(frozen=True, slots=True)
+class WorkflowSet:
+    """The workflow definitions of one palette."""
+
+    durable_v1: horsies.DurableFunction[RunIn, RunSummary, GenError]
+    durable_v2: horsies.DurableFunction[RunIn, RunSummary, GenError]
+    graph: horsies.Graph[RunIn, NodeValue]
+
+
+def payload_text(payload: object) -> str:
+    """The text that a received signal carries."""
+    match payload:
+        case GenNote(text=text):
+            return text
+        case GenTight(word=word):
+            return word
+        case GenAsk(question=question):
+            return question
+        case _:
+            raise AssertionError(f'unknown signal payload {payload!r}')
+
+
+def wait_answer(answer: object) -> tuple[int, object] | None:
+    """The member index and the value of a `wait_first` answer, or `None` for `TimeReached`."""
+    if isinstance(answer, horsies.TimeReached):
+        return None
+    for index, answer_class in enumerate(WAIT_ANSWERS):
+        if isinstance(answer, answer_class):
+            return index, answer.value
+    raise AssertionError(f'unknown wait answer {answer!r}')

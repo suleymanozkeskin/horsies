@@ -6,7 +6,9 @@ no I/O, so only task bodies (steps, nodes, hooks) use the ledger. The harness re
 and to place faults: a body that waits at a gate is inside a known step, and its pid is known.
 
 Tables (in the scenario database, beside the horsies schema):
-- `e2e_body_starts`: one row per body start.
+- `e2e_body_starts`: one row per body start. `task_run_id` (the run the attempt belongs to) and `input_digest` (the bound
+  inputs of a graph node, as canonical JSON) are NULL for a start that gives none (database steps, bodies of the
+  hand-written scenarios).
 - `e2e_effects`: one row per business key; the first apply wins.
 - `e2e_effect_repeats`: every later apply of a key that already exists, with the operation key that made it.
 - `e2e_gates`: one row per opened gate.
@@ -43,7 +45,9 @@ CREATE TABLE IF NOT EXISTS e2e_body_starts (
     attempt integer NOT NULL,
     fencing_token bigint NOT NULL,
     pid integer NOT NULL,
-    started_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    task_run_id text,
+    input_digest text
 );
 CREATE TABLE IF NOT EXISTS e2e_effects (
     effect text NOT NULL,
@@ -141,6 +145,25 @@ def body_starts(url: str, body: str | None = None) -> list[BodyStart]:
     return [BodyStart(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
 
 
+@dataclass(frozen=True)
+class DetailedBodyStart:
+    """One start of a body with the facts that only the generated programs record. `None`: the start recorded none."""
+
+    start: BodyStart
+    task_run_id: str | None
+    input_digest: str | None
+
+
+def detailed_body_starts(url: str) -> list[DetailedBodyStart]:
+    """Every body start in start order, with its run id and input digest."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT body, key, operation_key, attempt, fencing_token, pid, task_run_id, input_digest'
+            ' FROM e2e_body_starts ORDER BY id'
+        ).fetchall()
+    return [DetailedBodyStart(BodyStart(r[0], r[1], r[2], r[3], r[4], r[5]), r[6], r[7]) for r in rows]
+
+
 def effects(url: str) -> list[Effect]:
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
@@ -175,8 +198,10 @@ def effect_times(url: str, effect: str) -> dict[str, datetime]:
 # --- Body side, blocking form (def bodies)
 
 _START_SQL: Final = (
-    'INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid) VALUES (%s, %s, %s, %s, %s, %s)'
+    'INSERT INTO e2e_body_starts (body, key, operation_key, attempt, fencing_token, pid, task_run_id, input_digest)'
+    ' VALUES (%s, %s, %s, %s, %s, %s, %s, %s)'
 )
+_START_NUMBER_SQL: Final = 'SELECT count(*) FROM e2e_body_starts WHERE body = %s AND key = %s'
 _EFFECT_SQL: Final = (
     'INSERT INTO e2e_effects (effect, key, operation_key, attempt, fencing_token) VALUES (%s, %s, %s, %s, %s)'
     ' ON CONFLICT (effect, key) DO NOTHING RETURNING effect'
@@ -195,9 +220,26 @@ class AttemptFacts:
     fencing_token: int
 
 
-def record_start(body: str, key: str, facts: AttemptFacts) -> None:
+def record_start(
+    body: str, key: str, facts: AttemptFacts, *, task_run_id: str | None = None, input_digest: str | None = None
+) -> None:
     with psycopg.connect(_url(), autocommit=True) as connection:
-        connection.execute(_START_SQL, (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid()))
+        connection.execute(
+            _START_SQL,
+            (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid(), task_run_id, input_digest),
+        )
+
+
+def record_counted_start(body: str, key: str, facts: AttemptFacts) -> int:
+    """Record a start and give its 1-based number among the starts of this body and key (a body that has no attempt
+    number of its own, a database step, counts its starts)."""
+    with psycopg.connect(_url(), autocommit=True) as connection:
+        connection.execute(
+            _START_SQL, (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid(), None, None)
+        )
+        row = connection.execute(_START_NUMBER_SQL, (body, key)).fetchone()
+    assert row is not None, 'count(*) gave no row'
+    return int(row[0])
 
 
 def apply_effect(effect: str, key: str, facts: AttemptFacts) -> None:
@@ -222,9 +264,26 @@ def wait_gate(gate: str) -> GateTimedOut | None:
 # --- Body side, async form (async def bodies: no blocking call on the event loop)
 
 
-async def record_start_async(body: str, key: str, facts: AttemptFacts) -> None:
+async def record_start_async(
+    body: str, key: str, facts: AttemptFacts, *, task_run_id: str | None = None, input_digest: str | None = None
+) -> None:
     async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
-        await connection.execute(_START_SQL, (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid()))
+        await connection.execute(
+            _START_SQL,
+            (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid(), task_run_id, input_digest),
+        )
+
+
+async def record_counted_start_async(body: str, key: str, facts: AttemptFacts) -> int:
+    """The async form of `record_counted_start`."""
+    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
+        await connection.execute(
+            _START_SQL, (body, key, facts.operation_key, facts.attempt, facts.fencing_token, os.getpid(), None, None)
+        )
+        cursor = await connection.execute(_START_NUMBER_SQL, (body, key))
+        row = await cursor.fetchone()
+    assert row is not None, 'count(*) gave no row'
+    return int(row[0])
 
 
 async def apply_effect_async(effect: str, key: str, facts: AttemptFacts) -> None:
