@@ -1,5 +1,5 @@
 //! The calls of the client on the test runtime, on the quick_start program: batches, keys, queues, reads, commands.
-//! Each test makes its own database with the prefix `horsies_l3n_`.
+//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX`.
 
 use std::time::Duration;
 

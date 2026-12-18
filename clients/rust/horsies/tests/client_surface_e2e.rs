@@ -2,7 +2,7 @@
 //! history, feed, ops/health/replay_test/web_ui, the blocking client with its async-context defect guard, and the
 //! feature-gated `tokio-postgres` / `sqlx` caller transaction adapters.
 //!
-//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
+//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -65,7 +65,9 @@ impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
             .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3m_{suffix}");
+        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+            .unwrap_or_else(|_| "horsies_l3m_".to_owned());
+        let name = format!("{prefix}{suffix}");
         let (server, _) = admin_url
             .rsplit_once('/')
             .expect("the URL ends with a database name");

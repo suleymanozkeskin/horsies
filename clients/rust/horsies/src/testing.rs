@@ -538,7 +538,7 @@ fn crash_point_to_core(point: CrashPoint) -> horsies_core::testing::CrashPoint {
 #[cfg(test)]
 mod tests {
     //! Tests on a live test database (`HORSIES_TEST_DATABASE_URL`, a server of the test PostgreSQL). Each test makes
-    //! its own database with the prefix `horsies_l3m_` and drops it at the end.
+    //! its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
 
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -574,7 +574,9 @@ mod tests {
         fn create(suffix: &str) -> ScratchDatabase {
             let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
                 .expect("HORSIES_TEST_DATABASE_URL names the test PostgreSQL server (the tests fail closed without it)");
-            let name = format!("horsies_l3m_{suffix}");
+            let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+                .unwrap_or_else(|_| "horsies_l3m_".to_owned());
+            let name = format!("{prefix}{suffix}");
             let (server, _) = admin_url
                 .rsplit_once('/')
                 .expect("the URL ends with a database name");

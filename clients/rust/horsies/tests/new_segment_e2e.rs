@@ -1,7 +1,7 @@
 //! End-to-end tests of `new_segment` on the test runtime, for the async and the blocking durable function: the
 //! first segment rolls the run over into version 2 of the same workflow name, and the run completes there.
 //!
-//! Each test makes its own database with the prefix `horsies_l3n_` and drops it at the end.
+//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3n_`) and drops it at the end.
 
 use std::time::Duration;
 
@@ -24,7 +24,9 @@ impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
             .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3n_{suffix}");
+        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+            .unwrap_or_else(|_| "horsies_l3n_".to_owned());
+        let name = format!("{prefix}{suffix}");
         let (server, _) = admin_url
             .rsplit_once('/')
             .expect("the URL ends with a database name");

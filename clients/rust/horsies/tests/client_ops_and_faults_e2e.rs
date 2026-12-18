@@ -3,7 +3,7 @@
 //! `refuse_sends_and_starts`, the use-after-close defect guard, `TestRuntime` fault injection (`crash_at`,
 //! `lose_next_reply`, `with_body`), and `Task::parse_lost_send` repair.
 //!
-//! Each test makes its own database with the prefix `horsies_l3m_` and drops it at the end.
+//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
 
 use std::time::Duration;
 
@@ -31,7 +31,9 @@ impl ScratchDatabase {
     fn create(suffix: &str) -> ScratchDatabase {
         let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
             .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let name = format!("horsies_l3m_{suffix}");
+        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
+            .unwrap_or_else(|_| "horsies_l3m_".to_owned());
+        let name = format!("{prefix}{suffix}");
         let (server, _) = admin_url
             .rsplit_once('/')
             .expect("the URL ends with a database name");
