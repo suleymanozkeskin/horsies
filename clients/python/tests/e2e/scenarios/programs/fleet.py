@@ -63,6 +63,12 @@ class Wake(horsies.Signal):
 class Supervised:
     label: str
     listener_status: str
+    pause_result: str
+    signal_result: str
+    resume_result: str
+    end_request_result: str
+    sweeper_state: str
+    cancel_result: str
 
 
 class StatusMissing(horsies.Error, code='LISTENER_STATUS_MISSING'):
@@ -178,34 +184,42 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
                 case horsies.NotStarted() as failure:
                     return failure
             match await ctx.pause(sweeper_run, reason='fleet: pause the sweeper'):
-                case horsies.Applied() | horsies.AlreadyInTargetState():
-                    pass
+                case horsies.Applied():
+                    pause_result = 'APPLIED'
+                case horsies.AlreadyInTargetState():
+                    pause_result = 'ALREADY_IN_TARGET_STATE'
                 case horsies.NotApplied() as failure:
                     return failure
             if supervisor_signals:
                 match await ctx.signal(listener_run, Wake(note='fleet')):
                     case horsies.Signaled():
-                        pass
+                        signal_result = 'SIGNALED'
                     case horsies.NotSignaled() as failure:
                         return failure
+            else:
+                signal_result = 'ABSENT'
             match await ctx.run_inline_step(checkpoint, value):
                 case horsies.Completed():
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
             match await ctx.resume(sweeper_run, reason='fleet: resume the sweeper'):
-                case horsies.Applied() | horsies.AlreadyInTargetState():
-                    pass
+                case horsies.Applied():
+                    resume_result = 'APPLIED'
+                case horsies.AlreadyInTargetState():
+                    resume_result = 'ALREADY_IN_TARGET_STATE'
                 case horsies.NotApplied() as failure:
                     return failure
             match await ctx.request_end(idler_run, window=END_WINDOW, reason='fleet: end the idler'):
-                case horsies.EndRequestRecorded() | horsies.EarlierEndRequestKept():
-                    pass
+                case horsies.EndRequestRecorded():
+                    end_request_result = 'END_REQUEST_RECORDED'
+                case horsies.EarlierEndRequestKept():
+                    end_request_result = 'EARLIER_END_REQUEST_KEPT'
                 case horsies.NotApplied() as failure:
                     return failure
             match await ctx.state(sweeper_run):
-                case horsies.Found():
-                    pass
+                case horsies.Found() as found:
+                    sweeper_state = str(found.value.state)
                 case horsies.NotRead() as failure:
                     return failure
             match await ctx.published(listener_run, STATUS):
@@ -218,11 +232,20 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
             match await ctx.cancel(
                 listener_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
             ):
-                case horsies.Applied() | horsies.AlreadyInTargetState():
-                    pass
+                case horsies.Applied():
+                    cancel_result = 'APPLIED'
+                case horsies.AlreadyInTargetState():
+                    cancel_result = 'ALREADY_IN_TARGET_STATE'
                 case horsies.NotApplied() as failure:
                     return failure
-            return horsies.Ok(Supervised(label=value.label, listener_status=status))
+            return horsies.Ok(
+                Supervised(
+                    label=value.label, listener_status=status, pause_result=pause_result,
+                    signal_result=signal_result, resume_result=resume_result,
+                    end_request_result=end_request_result, sweeper_state=sweeper_state,
+                    cancel_result=cancel_result,
+                )
+            )
 
 
     else:
@@ -253,34 +276,42 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
                 case horsies.NotStarted() as failure:
                     return failure
             match await ctx.pause(sweeper_run, reason='fleet: pause the sweeper'):
-                case horsies.Applied() | horsies.AlreadyInTargetState():
-                    pass
+                case horsies.Applied():
+                    pause_result = 'APPLIED'
+                case horsies.AlreadyInTargetState():
+                    pause_result = 'ALREADY_IN_TARGET_STATE'
                 case horsies.NotApplied() as failure:
                     return failure
             if supervisor_signals:
                 match await ctx.signal(listener_run, Wake(note='fleet')):
                     case horsies.Signaled():
-                        pass
+                        signal_result = 'SIGNALED'
                     case horsies.NotSignaled() as failure:
                         return failure
+            else:
+                signal_result = 'ABSENT'
             match await ctx.run_step(checkpoint, value):
                 case horsies.Completed():
                     pass
                 case horsies.NotCompleted() as failure:
                     return failure
             match await ctx.resume(sweeper_run, reason='fleet: resume the sweeper'):
-                case horsies.Applied() | horsies.AlreadyInTargetState():
-                    pass
+                case horsies.Applied():
+                    resume_result = 'APPLIED'
+                case horsies.AlreadyInTargetState():
+                    resume_result = 'ALREADY_IN_TARGET_STATE'
                 case horsies.NotApplied() as failure:
                     return failure
             match await ctx.request_end(idler_run, window=END_WINDOW, reason='fleet: end the idler'):
-                case horsies.EndRequestRecorded() | horsies.EarlierEndRequestKept():
-                    pass
+                case horsies.EndRequestRecorded():
+                    end_request_result = 'END_REQUEST_RECORDED'
+                case horsies.EarlierEndRequestKept():
+                    end_request_result = 'EARLIER_END_REQUEST_KEPT'
                 case horsies.NotApplied() as failure:
                     return failure
             match await ctx.state(sweeper_run):
-                case horsies.Found():
-                    pass
+                case horsies.Found() as found:
+                    sweeper_state = str(found.value.state)
                 case horsies.NotRead() as failure:
                     return failure
             match await ctx.published(listener_run, STATUS):
@@ -293,11 +324,20 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
             match await ctx.cancel(
                 listener_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
             ):
-                case horsies.Applied() | horsies.AlreadyInTargetState():
-                    pass
+                case horsies.Applied():
+                    cancel_result = 'APPLIED'
+                case horsies.AlreadyInTargetState():
+                    cancel_result = 'ALREADY_IN_TARGET_STATE'
                 case horsies.NotApplied() as failure:
                     return failure
-            return horsies.Ok(Supervised(label=value.label, listener_status=status))
+            return horsies.Ok(
+                Supervised(
+                    label=value.label, listener_status=status, pause_result=pause_result,
+                    signal_result=signal_result, resume_result=resume_result,
+                    end_request_result=end_request_result, sweeper_state=sweeper_state,
+                    cancel_result=cancel_result,
+                )
+            )
 
 
     definitions = horsies.Definitions(

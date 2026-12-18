@@ -107,7 +107,15 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         ledger.open_gate(url, f'checkpoint:{LABEL}')
 
         end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(Supervised(label=LABEL, listener_status='woken')), end
+        assert isinstance(end, horsies.Completed) and isinstance(end.value, Supervised), end
+        supervised = end.value
+        assert (supervised.label, supervised.listener_status) == (LABEL, 'woken'), supervised
+        assert supervised.pause_result == 'APPLIED', supervised
+        assert supervised.signal_result == ('SIGNALED' if supervisor_signals else 'ABSENT'), supervised
+        assert supervised.resume_result == 'APPLIED', supervised
+        assert supervised.end_request_result == 'END_REQUEST_RECORDED', supervised
+        assert supervised.sweeper_state in {'OPEN ACTIVE', 'OPEN ENDING', 'ENDED COMPLETED'}, supervised
+        assert supervised.cancel_result == 'APPLIED', supervised
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         swept = await wait_for_end(app, sweeper, bound=RECOVERY_BOUND)
         assert swept == horsies.Completed(Done(stage='tidy', label=SWEEPER)), swept
@@ -131,7 +139,7 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         assert [f.kind for f in facts] == expected_kinds, [(f.number, f.kind.value) for f in facts]
         assert [f.number for f in facts] == list(range(1, len(expected_kinds) + 1))
         for step in facts:
-            assert isinstance(step, (horsies.StepEnded, horsies.StepOpen)), step
+            assert isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED, step
 
         # crash_traceable: the wake-up that held the inline step was lost with the killed worker; the held step of the
         # listener lost its attempt once and was retried.
