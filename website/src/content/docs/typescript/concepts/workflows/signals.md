@@ -1,0 +1,327 @@
+---
+title: Signals
+summary: Send typed messages to a running workflow, buffer them, match them by key, deduplicate them, answer them with a reply, and end a durable function with an end request.
+related: [durable-functions, workflow-api, subworkflows, ../../tasks/retrieving-results, ../../../concepts/workflows/workflow-semantics]
+tags: [typescript, signals, defineSignal, matchKey, dedupKey, reply, signalOrStart, end request]
+---
+
+# Signals
+
+A signal is a typed message that a program sends to a workflow run. A durable function takes a signal with a wait: `ctx.waitFirst([signal.arrival({ matchKey })], { until })`. A graph takes a signal with a `g.signalWait(...)` node. A signal that arrives before the wait is stored in the buffer of the run and delivered when a wait asks for it.
+
+## An Example
+
+The program is a basket that collects items. Each item is a signal with a reply: the run answers with the number of the item. The run ends when it has three items, or ends cancelled when it receives an end request.
+
+`basket.ts`:
+
+```ts title="basket.ts"
+import {
+  defineDurableFunction,
+  defineSignal,
+  Definitions,
+  Duration,
+  EndRequest,
+  h,
+  implement,
+  ok,
+  Retention,
+  type WorkflowResult,
+} from "horsies";
+
+export const addItem = defineSignal({
+  name: "add_item",
+  payload: h.object({ item: h.string() }),
+  reply: h.object({ position: h.int() }),
+  bufferLimit: 3,
+});
+
+export const basket = defineDurableFunction({
+  name: "basket",
+  version: 1,
+  input: h.object({ basketId: h.string(), size: h.int() }),
+  output: h.array(h.string()),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: Retention.days(1),
+  signals: [addItem],
+});
+
+export const basketBody = implement(basket, async (ctx, input): Promise<WorkflowResult<readonly string[]>> => {
+  const items: string[] = [];
+  while (items.length < input.size) {
+    const next = await ctx.waitFirst([addItem.arrival({ matchKey: input.basketId }), EndRequest.arrival()], {
+      until: Duration.minutes(5),
+    });
+    switch (next.kind) {
+      case "FIRST":
+        items.push(next.value.payload.item);
+        await ctx.reply(next.value, { position: items.length });
+        break;
+      case "SECOND":
+        return next.value.endRunCancelled();
+      case "TIME_REACHED":
+        return ok(items);
+      default:
+        return next satisfies never;
+    }
+  }
+  return ok(items);
+});
+
+export const definitions = Definitions({ workflows: [basketBody] });
+```
+
+`app.ts`:
+
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./basket.ts";
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 3 },
+  },
+});
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+
+export { definitions };
+export const app = created.value;
+```
+
+`producer.ts`:
+
+```ts title="producer.ts"
+import { Duration, Horsies, Once } from "horsies";
+
+import { addItem, basket, definitions } from "./basket.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+const WAIT = { maxWait: Duration.seconds(30) };
+
+try {
+  // signalOrStart: the key names the basket. The first call starts the run with the signal.
+  const key = Once("basket-b1", { keep: Duration.hours(1) });
+  const input = { basketId: "b1", size: 3 };
+  const first = await app.signalOrStart(basket, input, addItem, { item: "apple" }, { key, matchKey: "b1" });
+  if (first.kind !== "STARTED_WITH_SIGNAL") throw new Error(`signalOrStart: ${first.kind}`);
+  console.log("started with the first item");
+  const run = first.run;
+  const firstReply = await app.waitReply(first.sent, WAIT);
+  if (firstReply.kind !== "REPLIED") throw new Error(`reply: ${firstReply.kind}`);
+  console.log("reply: position", firstReply.value.position);
+
+  // The same call again signals the open run.
+  const again = await app.signalOrStart(basket, input, addItem, { item: "pear" }, { key, matchKey: "b1" });
+  if (again.kind !== "SIGNALED_OPEN_RUN") throw new Error(`signalOrStart again: ${again.kind}`);
+  console.log("signalled the open run");
+  const secondReply = await app.waitReply(again.sent, WAIT);
+  if (secondReply.kind !== "REPLIED") throw new Error(`reply: ${secondReply.kind}`);
+  console.log("reply: position", secondReply.value.position);
+
+  // A dedup key: the same signal sent twice is stored once.
+  const options = { matchKey: "b1", dedupKey: "plum-1" };
+  const plum = await app.signal(run, addItem, { item: "plum" }, options);
+  if (plum.kind !== "SIGNALED") throw new Error(`signal: ${plum.kind}`);
+  console.log("delivery:", plum.sent.delivery);
+  const plumAgain = await app.signal(run, addItem, { item: "plum" }, options);
+  if (plumAgain.kind !== "SIGNALED") throw new Error(`signal: ${plumAgain.kind}`);
+  console.log("second delivery:", plumAgain.sent.delivery);
+
+  const done = await app.wait(run, WAIT);
+  if (done.kind !== "COMPLETED") throw new Error(`basket: ${done.kind}`);
+  console.log("basket:", JSON.stringify(done.value));
+
+  // An end request: the run takes it with a wait and ends cancelled.
+  const second = await app.start(basket, { basketId: "b2", size: 3 });
+  if (second.kind !== "STARTED") throw new Error(`start: ${second.kind}`);
+  const requested = await app.requestEnd(second.run, { window: Duration.minutes(1), reason: "docs example" });
+  if (requested.kind !== "END_REQUEST_RECORDED" && requested.kind !== "EARLIER_END_REQUEST_KEPT") {
+    throw new Error(`requestEnd: ${requested.kind}`);
+  }
+  console.log("end requested");
+  const cancelled = await app.wait(second.run, WAIT);
+  if (cancelled.kind !== "NOT_COMPLETED") throw new Error(`second basket: ${cancelled.kind}`);
+  console.log("second basket:", cancelled.reason.kind, cancelled.reason.code);
+} finally {
+  await app.close();
+}
+```
+
+```bash
+horsies check app.ts
+horsies worker app.ts
+bun producer.ts
+```
+
+```text
+horsies check passed (1 definitions, 0 builders run)
+started with the first item
+reply: position 1
+signalled the open run
+reply: position 2
+delivery: DELIVERED
+second delivery: DUPLICATE
+basket: ["apple","pear","plum"]
+end requested
+second basket: CANCELLED END_REQUEST_ACCEPTED_BY_CODE
+```
+
+## Declaring a Signal
+
+`defineSignal({ name, payload, reply?, bufferLimit })` makes a signal definition.
+
+- `name` is the stored name of the signal.
+- `payload` is the schema of the payload.
+- `reply` is the schema of the reply. A signal with no `reply` takes no reply. The type refuses `ctx.reply` for it.
+- `bufferLimit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). One definition set holds one limit per signal name.
+- A definition lists the signals that it receives: `signals: [addItem]`. A signal that a run does not declare is refused with `SIGNAL_NOT_DECLARED`.
+
+A graph takes only signals with no reply.
+
+## Sending a Signal
+
+`app.signal(run, signal, payload, { matchKey, dedupKey })` writes a signal to a workflow run.
+
+| Outcome `kind` | Meaning |
+|----------------|---------|
+| `SIGNALED` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key and payload; nothing was written). |
+| `NOT_SIGNALED` | Nothing was written. `reason.code` is `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), or a reason of every call. |
+| `MAYBE_SIGNALED` | The reply was lost. With a `dedupKey`, `reason.retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
+
+A signal with a reply type goes only to a durable function. `SIGNALED` then carries a `sent` that `app.waitReply` takes.
+
+## Match Keys
+
+`matchKey` selects the wait that takes a signal. A wait `addItem.arrival({ matchKey: "b1" })` takes only a signal that was sent with `matchKey: "b1"`. A wait with no key takes only a signal that was sent with no key. One run can wait on many keys at once, so one run can serve many conversations.
+
+## Dedup Keys
+
+`dedupKey` makes a send safe to repeat. A second send with the same dedup key and the same payload writes nothing and gives `delivery: "DUPLICATE"`. A second send with the same dedup key and another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`.
+
+## Replies
+
+A body answers a received signal with `await ctx.reply(received, value)`, where `received` is the `value` of the `FIRST` (or `SECOND`, and so on) answer that the wait gave. A second reply to one signal is a defect (`HorsiesDefect`).
+
+The sender reads the answer with `app.waitReply(sent, { maxWait })`:
+
+| Answer `kind` | Meaning |
+|---------------|---------|
+| `REPLIED` | The run replied. `value` is the reply. |
+| `REPLY_NOT_COMING` | The run ended and will not reply. `cause` is `SIGNAL_NOT_CONSUMED` (no wait took the signal) or `CONSUMED_WITH_NO_REPLY` (a wait took it and the run ended without a reply). |
+| `STILL_OPEN` | `maxWait` passed. |
+| `NOT_READ` | The wait could not read. |
+
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `waitFirst` or `waitAll`.
+
+## Start or Signal
+
+`app.signalOrStart(workflow, input, signal, payload, { key, matchKey, dedupKey })` signals the open run that holds the key, or starts a new run with the key and the signal in one step.
+
+| Outcome `kind` | Meaning |
+|----------------|---------|
+| `STARTED_WITH_SIGNAL` | No open run had the key. A run started with the signal. |
+| `SIGNALED_OPEN_RUN` | The key named an open run. The signal went to it. |
+| `KEY_CONFLICT` | The key names a run that was made from another request. |
+| `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), or a reason of every call. |
+| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost. The call has a key, so the same call again is safe. |
+
+## The End Request
+
+`app.requestEnd(run, { window, reason })` delivers one end request to a durable-function run. The request is not a signal: a graph cannot wait for it, and the type refuses a graph run. A body takes it as a wait member: `EndRequest.arrival()`.
+
+- `END_REQUEST_RECORDED` says that the request was recorded. A second request while one is open gives `EARLIER_END_REQUEST_KEPT`.
+- The body that takes the request decides. `requested.endRunCancelled()` ends the run as cancelled with `END_REQUEST_ACCEPTED_BY_CODE`. A body can instead finish its work first. `requested.windowEndsAt` is the end of the window.
+- A run that is still open at the end of the window ends cancelled with `END_WINDOW_PASSED`.
+
+A graph ends gracefully with `app.cancel(run, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason })`, plus an end hook.
+
+## A Signal Across a Worker Restart
+
+A run that waits for a signal holds no seat and no process. The worker can stop while the run waits. A signal that is sent while no worker runs is stored, and the next worker delivers it.
+
+`restart.ts` has two steps. The step `first` starts a basket of two items and sends the first item. The step `second` sends the second item. `finish.ts` waits for the end of the run.
+
+```ts title="restart.ts"
+import { Duration, Horsies, WorkflowRunId } from "horsies";
+
+import { addItem, basket, definitions } from "./basket.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+const WAIT = { maxWait: Duration.seconds(30) };
+const [step, runText] = process.argv.slice(2);
+
+try {
+  if (step === "first") {
+    const started = await app.start(basket, { basketId: "b3", size: 2 });
+    if (started.kind !== "STARTED") throw new Error(`start: ${started.kind}`);
+    const signaled = await app.signal(started.run, addItem, { item: "apple" }, { matchKey: "b3" });
+    if (signaled.kind !== "SIGNALED") throw new Error(`signal: ${signaled.kind}`);
+    const reply = await app.waitReply(signaled.sent, WAIT);
+    if (reply.kind !== "REPLIED") throw new Error(`reply: ${reply.kind}`);
+    console.log("first item, position", reply.value.position);
+    console.log(started.run.id.toText());
+  } else {
+    // No worker runs now. The signal is stored.
+    const parsed = WorkflowRunId.parse(runText ?? "");
+    if (parsed.kind !== "OK") throw new Error("bad run id");
+    const run = basket.ref(parsed.value);
+    const signaled = await app.signal(run, addItem, { item: "pear" }, { matchKey: "b3" });
+    if (signaled.kind !== "SIGNALED") throw new Error(`signal: ${signaled.kind}`);
+    console.log("signal sent with no worker:", signaled.sent.delivery);
+  }
+} finally {
+  await app.close();
+}
+```
+
+```ts title="finish.ts"
+import { Duration, Horsies, WorkflowRunId } from "horsies";
+
+import { basket, definitions } from "./basket.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+try {
+  const parsed = WorkflowRunId.parse(process.argv[2] ?? "");
+  if (parsed.kind !== "OK") throw new Error("bad run id");
+  const done = await app.wait(basket.ref(parsed.value), { maxWait: Duration.seconds(30) });
+  console.log("basket:", done.kind === "COMPLETED" ? JSON.stringify(done.value) : done.kind);
+} finally {
+  await app.close();
+}
+```
+
+The commands run the steps with a worker stop between them. The first worker ends with the first stop signal, and no worker runs while `second` sends:
+
+```bash
+horsies worker app.ts &
+bun restart.ts first | tee first.out
+RUN=$(tail -1 first.out)
+kill -TERM %1 && wait %1
+bun restart.ts second "$RUN"
+horsies worker app.ts &
+bun finish.ts "$RUN"
+```
+
+```text
+first item, position 1
+wr_AQIBool8UihwAJh6BwCoKEy0BgHodQ
+signal sent with no worker: DELIVERED
+basket: ["apple","pear"]
+```
+
+## Next Steps
+
+- [Durable Functions](/horsies/typescript/concepts/workflows/durable-functions/)
+- [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/)
+- [Retrieving Results](/horsies/typescript/tasks/retrieving-results/)
