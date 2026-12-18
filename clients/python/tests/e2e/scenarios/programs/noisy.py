@@ -110,8 +110,8 @@ def inline_result(outcome: horsies.StepOutcome[Held, None]) -> Held | InlineLost
             return held
         case horsies.NotCompleted(horsies.SystemFailure() as failure):
             return InlineLost(code=str(failure.code.value))
-        case horsies.NotCompleted() as other:
-            raise RuntimeError(f'the inline step ended with an unexpected reason: {other}')
+        case other:
+            raise RuntimeError(f'the inline step ended with an unexpected outcome: {other}')
 
 
 @functools.cache
@@ -191,7 +191,7 @@ def program(mode: Mode) -> Program:
         def watch(ctx: horsies.WorkflowContext, value: Hold) -> horsies.WorkflowResult[Watched]:
             pending = ctx.start_step(held_step, value)
             inline = inline_result(ctx.run_inline_step(held_inline, value))
-            (stepped,) = ctx.wait_all(pending)
+            (stepped,) = ctx.wait_all_list([pending])
             match stepped:
                 case horsies.Completed(step):
                     return horsies.Ok(Watched(key=value.key, step=step, inline=inline))
@@ -204,7 +204,7 @@ def program(mode: Mode) -> Program:
         async def watch(ctx: horsies.AsyncWorkflowContext, value: Hold) -> horsies.WorkflowResult[Watched]:
             pending = await ctx.start_step(held_step, value)
             inline = inline_result(await ctx.run_inline_step(held_inline, value))
-            (stepped,) = await ctx.wait_all(pending)
+            (stepped,) = await ctx.wait_all_list([pending])
             match stepped:
                 case horsies.Completed(step):
                     return horsies.Ok(Watched(key=value.key, step=step, inline=inline))

@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import pathlib
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import psutil
 import pytest
@@ -17,6 +17,12 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, WorkerProcess, wait_until
 from tests.e2e.scenarios.mix import STEP_BOUND
 from tests.e2e.scenarios.programs.common import Mode
+
+type OpenTaskState = Literal[
+    horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+    horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING,
+]
+"""The states of a task run that has not ended (the states that `RunFilter.task_runs` takes)."""
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 """One test case per seat mode of the scenario (the catalog's `modes`, in this order)."""
@@ -96,7 +102,7 @@ async def stop_worker(app: horsies.AsyncHorsies, worker: WorkerProcess) -> None:
     await wait_until(none_live, bound=WORKER_BOOT_BOUND, what=f'{worker.name} no longer live')
 
 
-async def run_states(app: horsies.AsyncHorsies, state: horsies.TaskRunStateCode) -> list[str]:
+async def run_states(app: horsies.AsyncHorsies, state: OpenTaskState) -> list[str]:
     """The task names of the task runs that are in `state` now."""
     found = await app.ops.list_runs(horsies.RunFilter.task_runs(state=state), page_size=inv.PAGE_SIZE)
     assert isinstance(found, horsies.Found), found
