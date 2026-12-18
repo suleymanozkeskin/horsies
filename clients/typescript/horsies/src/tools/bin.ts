@@ -101,7 +101,7 @@ async function run(): Promise<number> {
     switch (result.kind) {
       case "ERR":
         for (const problem of result.error.problems) {
-          process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject}: ${problem.detail}\n`);
+          process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject.text}: ${problem.detail}\n`);
         }
 
         return 1;

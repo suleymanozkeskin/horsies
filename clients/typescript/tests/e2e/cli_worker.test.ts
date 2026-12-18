@@ -10,7 +10,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 
 import { Definitions, Horsies } from "../../horsies/src/index.ts";
-import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
+import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 describe("the worker command: stop signals", () => {
@@ -90,5 +90,35 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
     const result = spawnSync(process.execPath, [BIN_PATH], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
 
     assert.match(result.stderr, /Usage:/u);
+  });
+});
+
+describe("the check command: problem subjects", () => {
+  test("a problem prints its subject as text, never as an object", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-check-"));
+
+    try {
+      const modulePath = path.join(directory, "check_module.ts");
+      const source = [
+        `import { Definitions, defineTask, Duration, h, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+        `const task = defineTask({ name: "cli_thread_task", input: h.none(), output: h.none(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
+        `export const definitions = Definitions({ tasks: [implement(task, async () => ok(null))] });`,
+        "",
+      ].join("\n");
+
+      writeFileSync(modulePath, source, "utf8");
+
+      const result = spawnSync(process.execPath, [BIN_PATH, "check", modulePath], {
+        cwd: TS_ROOT,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+
+      assert.equal(result.status, 1, result.stderr);
+      assert.doesNotMatch(result.stderr, /\[object Object\]/u);
+      assert.match(result.stderr, /\[[A-Z_]+\] \[[A-Z_]+\] task cli_thread_task: /u);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
