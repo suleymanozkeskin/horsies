@@ -38,17 +38,17 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ),
     ('_testing.py', 'waits for the core'): (
         1,
-        'OPEN, listed for the lead: `lose_reply_until_give_up` raises a defect until the test runtime of the core has an '
+        'OPEN: `lose_reply_until_give_up` raises a defect until the test runtime of the core has an '
         'arming that loses every reply of a call until `give_up_after`.',
     ),
     ('core/lost_calls.py', 'waits for the core'): (
         2,
-        'OPEN, listed for the lead: a lost call read back from its text has no run ids until the core has a function of '
+        'OPEN: a lost call read back from its text has no run ids until the core has a function of '
         'the text form that gives them.',
     ),
     ('core/wire_sends.py', 'waits for the core'): (
         1,
-        'OPEN, listed for the lead: the answer of a held call carries no pre-assigned run id until the core has per-verb '
+        'OPEN: the answer of a held call carries no pre-assigned run id until the core has per-verb '
         'held answers.',
     ),
 }

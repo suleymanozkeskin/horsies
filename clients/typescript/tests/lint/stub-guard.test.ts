@@ -35,19 +35,19 @@ const ALLOWED: readonly AllowedMarker[] = [
     file: "v9/attempt.ts",
     marker: "waits for the core",
     lines: 1,
-    reason: "OPEN, listed for the lead: the failure of a `publish` or `output.write` is kept in the attempt until the core has a progress record.",
+    reason: "OPEN: the failure of a `publish` or `output.write` is kept in the attempt until the core has a progress record.",
   },
   {
     file: "v9/test_runtime.ts",
     marker: "waits for the core",
     lines: 2,
-    reason: "OPEN, listed for the lead: `loseReplyUntilGiveUp` is a defect until the test runtime of the core can lose every reply of a call until `giveUpAfter`.",
+    reason: "OPEN: `loseReplyUntilGiveUp` is a defect until the test runtime of the core can lose every reply of a call until `giveUpAfter`.",
   },
   {
     file: "v9/wire_convert.ts",
     marker: "waits for the core",
     lines: 1,
-    reason: "OPEN, listed for the lead: the core's answer does not tell an inline step run from a database step run.",
+    reason: "OPEN: the core's answer does not tell an inline step run from a database step run.",
   },
 ];
 

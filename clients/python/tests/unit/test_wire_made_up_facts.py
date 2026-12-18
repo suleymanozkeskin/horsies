@@ -5,7 +5,7 @@ UUID are refused in the decoder modules. A fact that the core always gives is a 
 (`HorsiesDefect`); a fact that may be absent has its own variant.
 
 A site that stays is in `ALLOWED` with its reason. A reason that starts with `OPEN:` is a site that is not settled: the
-spec has no form for the absent fact, or the fix is not in this package. The lead decides each of them. A stale entry
+spec has no form for the absent fact, or the fix is not in this package. Each of them needs a decision. A stale entry
 fails the test, so the list only shrinks.
 """
 

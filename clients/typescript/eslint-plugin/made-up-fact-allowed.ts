@@ -1,5 +1,5 @@
 // The sites of the modules that decode answers of the core where a literal stays, with the reason of each. A reason that starts with
-// `OPEN:` is not settled: the spec has no form for the absent fact, or the fix is not in this package, and the lead decides it. The
+// `OPEN:` is not settled: the spec has no form for the absent fact, or the fix is not in this package, and it needs a decision. The
 // text is the source of the expression with each run of white space as one space. `horsies/no-made-up-fact` fails on a site that is
 // not in this list, and on an entry that matches no site, so the list only shrinks.
 
@@ -24,7 +24,7 @@ const API_DEFAULT =
   "A documented default of an option of the API: a call that leaves the option out gets the default. The core gives no fact here.";
 
 const DETAIL_TEXT =
-  "The human text of an outcome or the name of a field. An absent message or field reads as the empty text, the public form of none; OPEN for the lead to confirm against the spec.";
+  "The human text of an outcome or the name of a field. An absent message or field reads as the empty text, the public form of none; OPEN: confirm against the spec.";
 
 const ARRAY_INDEX =
   "The index of a fixed array of 16 bytes (a UUID being made). It is always in range; `noUncheckedIndexedAccess` types the read as `number | undefined`. No fact of the core is read.";

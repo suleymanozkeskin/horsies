@@ -32,11 +32,11 @@ ALLOWED: dict[Key, str] = {
     ),
     ('core/telemetry.py', 'outcome', "return 'INVALID_CALL'"): (
         'OPEN: the metric label of a send or start outcome gives `INVALID_CALL` to every outcome that is not named above. '
-        'The subject is typed `object`. The lead decides the closed list of outcomes and their labels.'
+        'The subject is typed `object`. The closed list of outcomes and their labels is an open decision.'
     ),
     ('core/telemetry.py', 'reason', "return 'INVALID_CALL'"): (
         'OPEN: the metric label of a refusal reason gives `INVALID_CALL` to every reason that is not named above. The '
-        'subject is typed `object`. The lead decides the closed list of reasons and their labels.'
+        'subject is typed `object`. The closed list of reasons and their labels is an open decision.'
     ),
 }
 
