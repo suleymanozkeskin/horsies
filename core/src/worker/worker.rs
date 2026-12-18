@@ -142,6 +142,25 @@ pub struct DispatchableAttempt {
     pub requires_fresh_isolated_process: bool,
 }
 
+/// The execution modes whose routes one claim turn takes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimedModes<'a> {
+    /// Every mode that the worker serves.
+    EveryServedMode,
+    /// Only the routes of these modes.
+    Only(&'a [ExecutionMode]),
+}
+
+impl ClaimedModes<'_> {
+    /// Whether the routes of `mode` are taken. Pure.
+    fn names(self, mode: ExecutionMode) -> bool {
+        match self {
+            Self::EveryServedMode => true,
+            Self::Only(modes) => modes.contains(&mode),
+        }
+    }
+}
+
 /// Outcome of one [`WorkerCoordinator::run_claim_turn`] execution.
 #[derive(Debug, Clone, Default)]
 pub struct WorkerClaimTurn {
@@ -556,20 +575,44 @@ impl WorkerCoordinator {
         self.held_ends.claim_gate()
     }
 
-    /// Executes one claim -> missing-body check -> pre-begin input decode ->
-    /// parent batch begin pass, immediately finalizing erased-input and
-    /// stopped-before-launch attempts through the unified 64-item end batcher.
-    /// The pass claims at most `room` attempts, and never more than the
-    /// claim limit of the coordinator: the claim loop gives the seats that
-    /// take a task at once. It begins the claimed attempts only into
-    /// `begin_room` (the free seats of each mode); the others stay claimed
-    /// in `claimed_ahead`.
+    /// [`Self::run_claim_turn_of`] over the routes of every execution mode
+    /// that the worker serves.
     pub async fn run_claim_turn(
         &self,
         stop: &CancellationToken,
         room: NonZeroUsize,
         begin_room: BeginRoom,
     ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+        self.run_claim_turn_of(stop, ClaimedModes::EveryServedMode, room, begin_room)
+            .await
+    }
+
+    /// Executes one claim -> missing-body check -> pre-begin input decode ->
+    /// parent batch begin pass, immediately finalizing erased-input and
+    /// stopped-before-launch attempts through the unified 64-item end batcher.
+    /// The pass claims at most `room` attempts of the routes that `modes`
+    /// names, and never more than the claim limit of the coordinator: the
+    /// claim loop gives the seats that take a task at once. It begins the
+    /// claimed attempts only into `begin_room` (the free seats of each
+    /// mode); the others stay claimed in `claimed_ahead`. When no route of
+    /// the worker is named by `modes`, it claims nothing and returns an empty
+    /// turn.
+    pub async fn run_claim_turn_of(
+        &self,
+        stop: &CancellationToken,
+        modes: ClaimedModes<'_>,
+        room: NonZeroUsize,
+        begin_room: BeginRoom,
+    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+        let routes: Vec<ClaimRouteInput> = self
+            .routes
+            .iter()
+            .filter(|route| modes.names(route.execution_mode))
+            .copied()
+            .collect();
+        if routes.is_empty() {
+            return Ok(WorkerClaimTurn::default());
+        }
         let now_tokio = TokioInstant::now();
         let skipped = {
             let mut skips = self
@@ -581,7 +624,7 @@ impl WorkerCoordinator {
 
         let request = ClaimAttemptsRequest {
             worker_id: self.worker_id,
-            routes: self.routes.clone(),
+            routes,
             limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
