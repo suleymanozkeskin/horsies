@@ -13,7 +13,7 @@ import { durableStepTargets } from "./wait_targets.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
-import { durationToMicros } from "./units.ts";
+import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -40,7 +40,9 @@ import type {
   ValueCodec,
 } from "./types.ts";
 
-const US_PER_SECOND = 1_000_000;
+
+/** The base delay that the wire writes when an exponential retry names none (the `Retry` builders always name one). */
+const RETRY_DELAY_FALLBACK_MICROSECONDS = 1_000_000;
 const SECONDS_PER_DAY = 86_400;
 
 export interface SerializedDefinitions {
@@ -53,11 +55,11 @@ export interface SerializedDefinitions {
 }
 
 function durationOrDefaultUs(value: Duration | undefined, defaultSeconds: number, field: string): number {
-  return value !== undefined ? durationToMicros(value, field) : defaultSeconds * US_PER_SECOND;
+  return value !== undefined ? durationToMicros(value, field) : defaultSeconds * MICROS_PER_SECOND;
 }
 
 function durationDaysOrDefault(value: Duration | undefined, defaultSeconds: number, field: string): number {
-  const secs = value !== undefined ? Math.trunc(durationToMicros(value, field) / US_PER_SECOND) : defaultSeconds;
+  const secs = value !== undefined ? Math.trunc(durationToMicros(value, field) / MICROS_PER_SECOND) : defaultSeconds;
 
   return Math.max(1, Math.trunc(secs / SECONDS_PER_DAY));
 }
@@ -123,7 +125,7 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
     jitter_pct: retry._jitterPct,
     retry_for: strings,
     intervals_us: null,
-    base_us: retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : 1_000_000,
+    base_us: retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : RETRY_DELAY_FALLBACK_MICROSECONDS,
     max_delay_us: retry._maxDelay !== undefined ? durationToMicros(retry._maxDelay, "retry.maxDelay") : null,
   };
 }

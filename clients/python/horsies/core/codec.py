@@ -53,7 +53,8 @@ from horsies._runs import (
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
-MAX_ENCODE_DEPTH: Final[int] = 300
+MAX_ENCODE_DEPTH: Final[int] = 200
+"""The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
 SIGNAL_NAME_ATTR: Final[str] = '__horsies_signal_name__'
 SIGNAL_BUFFER_LIMIT_ATTR: Final[str] = '__horsies_signal_buffer_limit__'
 SIGNAL_REPLY_TYPE_ATTR: Final[str] = '__horsies_signal_reply_type__'
@@ -261,6 +262,8 @@ def to_json_native(value: object, *, depth: int = 0) -> object:
 def _convert_compound_to_json(value: object, *, depth: int) -> object:
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
         return value.to_text()
+    if depth >= MAX_ENCODE_DEPTH:
+        raise CodecError(f'value nesting depth exceeds {MAX_ENCODE_DEPTH}')
     if isinstance(value, TaskRunRef):
         ref = cast('TaskRunRef[object, object, object]', value)
         return {'id': ref.id.to_text(), 'task_name': ref.task_name}

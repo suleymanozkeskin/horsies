@@ -54,6 +54,7 @@ import type {
   SignalDefinitionInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
+import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   makeTaskRunIdFromUuid,
   makeWorkflowRunIdFromUuid,
@@ -116,8 +117,8 @@ type CallerDatabaseTarget =
 
 type CallerWireDispatcher = (call: WireCall) => Promise<NativeWireReply>;
 
-/** The retention of a definition that names none, when the app names no default either (`Retention.days(7)`). */
-const DEFAULT_RETENTION_DAYS = 7;
+/** How many levels of a driver error the search for its SQLSTATE follows; a code deeper than this is not found. */
+const PG_ERROR_SEARCH_DEPTH_MAXIMUM = 4;
 
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -650,7 +651,7 @@ function extractPgDriverError(err: unknown): {
   let codeText: string | undefined = undefined;
 
   const inspect = (obj: unknown, depth: number): void => {
-    if (depth > 4 || obj === null || obj === undefined || typeof obj !== "object") {
+    if (depth > PG_ERROR_SEARCH_DEPTH_MAXIMUM || obj === null || obj === undefined || typeof obj !== "object") {
       return;
     }
 

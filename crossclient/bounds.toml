@@ -1,0 +1,791 @@
+# The registry of bounds and defaults of horsies.
+#
+# One [[bound]] per quantity (one name, one value, one reason). `uses` lists every place that holds the quantity:
+# `language` is core, rust, python, typescript, python-generated or typescript-generated; `file` is a path from the
+# repository root; `name` is the constant; `expr` is the exact text of its initializer (for core and rust: the text
+# that stands next to the name on one line); `unit` is set when the place holds another unit than `unit` of the bound.
+#
+# Checks:
+# - clients/python/tests/unit/test_bounds_registry.py   (Python library code, the registry itself)
+# - clients/typescript/tests/unit/bounds_registry.test.ts   (TypeScript library code)
+# - the core and the Rust client: listed here and in crossclient/bounds_core_inventory.tsv; no automatic check yet.
+#
+# status = "reasoned": `reason` states the constraint and `reason_source` names where it is written.
+# status = "open": `question` states what the quantity limits and what happens at the limit; the lead decides.
+# A bound that two places hold with two values has `conflict`: the places and their values.
+# [[structural]] lists the numbers of the library code that are not bounds: unit factors, bit layouts, codes of closed
+# sets, positions. Each has a reason.
+#
+# A `value` above the largest TOML integer is written as a decimal string.
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Defaults that the caller can change
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "DEFAULT_RETENTION_DAYS"
+value = 7
+unit = "days"
+kind = "DEFAULT"
+status = "reasoned"
+reason = "The retention of a definition that names none, when `Definitions` names no other: the default of the default-experience review."
+reason_source = "roadmap api/v10/model/definitions.toml (decision: retention default 7 days on Definitions)"
+conflict = "core core/src/core/history/periods.rs `RetentionDays::DEFAULT` is 30 days (the retention of an enqueue that names `EnqueueRetention::Default`); the Rust client sends `Retention::Forever` for a run ref that names none (clients/rust/horsies/src/calls.rs:401); Python and TypeScript sent 30 days for a ref that names none and now send this default."
+uses = [
+  { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/definitions.ts", name = "DEFAULT_RETENTION_DAYS", expr = "7" },
+  { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "default_retention", expr = "Retention::days(7)" },
+  { language = "core", file = "core/src/core/history/periods.rs", name = "DEFAULT", expr = "Self(30)", unit = "days" },
+]
+
+[[bound]]
+name = "DEFAULT_QUEUE_PRIORITY"
+value = 50
+unit = "priority"
+kind = "DEFAULT"
+status = "reasoned"
+reason = "The priority of the `default` queue of a definition that names none: the middle of the range 1 to 100."
+reason_source = "roadmap api/v10/model/definitions.toml (decision: queue default `Queue.DEFAULT`, priority 50)"
+conflict = "core core/src/core/config/queue.rs:105 `DEFAULT_QUEUE_PRIORITY` is 100 (the last priority) for the worker queue mode `Default`; core/src/workflow_engine/steps.rs:4816 and core/src/workflow_engine/durable/frontier.rs:1383 use `unwrap_or(50)`; the Rust client uses 50 for every queue that a send names none for (clients/rust/horsies/src/recorded_calls.rs:143 `unwrap_or(50)`), where the spec says the queue's own priority."
+uses = [
+  { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/definitions.ts", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
+  { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "priority", expr = "priority: 50," },
+  { language = "core", file = "core/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "100" },
+]
+
+[[bound]]
+name = "DEFAULT_CANCEL_GRACE_SECONDS"
+value = 5
+unit = "seconds"
+kind = "DEFAULT"
+status = "reasoned"
+reason = "The cancel grace of a task with a seat to cancel that names none."
+reason_source = "roadmap api/v10/model/definitions.toml (decision: cancel_grace default 5 s)"
+conflict = "core core/src/core/task/options.rs:11 `DEFAULT_CANCEL_GRACE_MICROS` is 1 s for a `SHARED_ASYNC` task that sends none; the clients resolve the default to 5 s before they send."
+uses = [
+  { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_CANCEL_GRACE", expr = "timedelta(seconds=5)" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/definitions.ts", name = "DEFAULT_CANCEL_GRACE_SECONDS", expr = "5" },
+  { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "DEFAULT_CANCEL_GRACE", expr = "Duration::from_secs(5)" },
+  { language = "core", file = "core/src/core/task/options.rs", name = "DEFAULT_CANCEL_GRACE_MICROS", expr = "1_000_000", unit = "microseconds" },
+]
+
+[[bound]]
+name = "DEFAULT_MAX_STEPS_PER_SEGMENT"
+value = 1000
+unit = "count"
+kind = "DEFAULT"
+status = "open"
+question = "Limits the steps that one wake-up of a durable function runs before it stops and continues in a new segment. At the limit the segment ends and the run continues in the next one. No reason for 1,000 is written in the design files; the wake-up time limit already bounds time. Give a reason (measurement) or mark it `chosen; no constraint`."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "WORKFLOW_MAX_STEPS_PER_SEGMENT", expr = "1000" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "WORKFLOW_MAX_STEPS_PER_SEGMENT", expr = "1000" },
+  { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "DEFAULT_MAX_STEPS_PER_SEGMENT", expr = "1_000" },
+]
+
+[[bound]]
+name = "RETRY_DELAY_FALLBACK_MICROSECONDS"
+value = 1000000
+unit = "microseconds"
+kind = "DEFAULT"
+status = "open"
+question = "A fallback that the Python and TypeScript clients write when a retry names no delay or no base. The retry builders always name one, so the fallback never runs; it is a made-up value for a missing fact. The core refuses a retry interval below 1 s (`MIN_RETRY_INTERVAL_MICROS`). Decide: remove the fallback and treat a missing delay as a defect."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/compile.py", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/serialize.ts", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
+]
+
+[[bound]]
+name = "RETRY_INTERVAL_MINIMUM_MICROSECONDS"
+value = 1000000
+unit = "microseconds"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The shortest retry delay: it guards the database against a busy retry loop."
+reason_source = "roadmap bounds-classification.md D4 (retry delay floor, 1 s); core/src/core/task/options.rs doc (`RECLAIM_FLOOR`)"
+uses = [
+  { language = "core", file = "core/src/core/task/options.rs", name = "MIN_RETRY_INTERVAL_MICROS", expr = "1_000_000" },
+]
+
+[[bound]]
+name = "SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS"
+value = 100000
+unit = "microseconds"
+kind = "DEFAULT"
+status = "open"
+question = "The poll interval that a separate app database writes when its reader names none (Python). The core states only the shortest poll, `RELAY_POLL_EVERY_MICROS_MIN` (100 ms, so that a poll of every worker does not keep the app database busy). A default equal to the minimum polls as often as the core allows. Give the reason for the default, or choose a value above the minimum."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/compile.py", name = "SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS", expr = "100_000" },
+  { language = "core", file = "core/src/core/config/app_databases/separate.rs", name = "RELAY_POLL_EVERY_MICROS_MIN", expr = "100_000" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Limits of values and of the code that the client reads
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "USER_VALUE_NESTING_MAXIMUM"
+value = 200
+unit = "levels"
+kind = "CALLER_CAP"
+status = "open"
+no_limit = "none: a value nested deeper is refused (`CodecError` in Python, a refusal of the walk in the bridge)."
+question = "Limits the nesting of arrays and objects in a value that user code builds (the outermost level is 1). Above it the value is refused. The core states it as a copy of the 0.8 Python client `MAX_TYPED_JSON_DEPTH`; the stored text allows more (`STORED_JSON_NESTING_MAXIMUM`, 300, which holds 200 user levels and 16 engine levels). The recursion of the walk is the real limit: state its stack depth, or lift the cap and bound the walk."
+conflict = "The Python client held 300 (clients/python/horsies/core/codec.py) and now holds 200. The Python bridge clients/python/bridge/src/encode/mod.rs:285 `MAX_USER_VALUE_DEPTH` is 300 and clients/python/bridge/src/encode/walk.rs:43 `MAX_NESTING` is 200: a value of 201 to 300 levels passes the first check of the bridge and meets the second. Core list: change the 300 of the bridge to the named core constant."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "MAX_ENCODE_DEPTH", expr = "200" },
+  { language = "core", file = "core/src/core/codec/user_value.rs", name = "MAX_VALUE_JSON_DEPTH", expr = "200" },
+  { language = "core", file = "clients/python/bridge/src/encode/walk.rs", name = "MAX_NESTING", expr = "200" },
+  { language = "core", file = "clients/python/bridge/src/encode/mod.rs", name = "MAX_USER_VALUE_DEPTH", expr = "300" },
+]
+
+[[bound]]
+name = "STORED_JSON_NESTING_MAXIMUM"
+value = 300
+unit = "levels"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The nesting that the boundary accepts in a stored JSON text: the user value (200 levels) plus the levels that the engine puts around it (at most 16: result envelope, error object, sub-workflow summary, `args_from` wrap, workflow context, kwargs object)."
+reason_source = "core/src/core/codec/user_value.rs (MAX_ENGINE_LEVELS and the assert that 200 + 16 <= 300)"
+uses = [
+  { language = "core", file = "core/src/core/codec/strict_read.rs", name = "MAX_JSON_DEPTH", expr = "300" },
+]
+
+[[bound]]
+name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most bytes of source that the scan of one body reads: the memory and the time of one scan."
+reason_source = "core/src/check/inputs.rs doc comment"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1048576" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "BODY_SCAN_SOURCE_MAXIMUM_BYTES", expr = "1_048_576" },
+]
+
+[[bound]]
+name = "BODY_SCAN_DEPTH_MAXIMUM"
+value = 256
+unit = "depth"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The deepest nesting of the syntax tree that the scan of one body follows: it bounds the recursion of the walk."
+reason_source = "core/src/check/inputs.rs doc comment"
+conflict = "The Rust macro bound clients/rust/macros/src/workflow.rs:11 `NESTING_BOUND` is 128 (a nesting of workflow macro blocks, another unit); the core contract is 256."
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "BODY_SCAN_DEPTH_MAXIMUM", expr = "256" },
+  { language = "rust", file = "clients/rust/macros/src/workflow.rs", name = "NESTING_BOUND", expr = "128" },
+]
+
+[[bound]]
+name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM"
+value = 32
+unit = "depth"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The deepest nesting that a client follows when it walks graphs that start child graphs: it equals the nesting depth that a run can reach (`CHILD_DEPTH_LIMIT_REACHED`)."
+reason_source = "core/src/check/inputs.rs doc comment"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "CHILD_NESTING_WALK_DEPTH_MAXIMUM", expr = "32" },
+]
+
+[[bound]]
+name = "HELPER_SCAN_DEPTH_MAXIMUM"
+value = 8
+unit = "depth"
+kind = "CALLER_CAP"
+status = "open"
+no_limit = "none: the scan stops at the depth and reports no finding for the deeper functions."
+question = "Limits how many plain functions deep the Python body scan follows a function that is given the context of the body. Past it the scan stops silently: a clock read or a raw `await` in a helper at depth 9 is not found. No reason for 8 is written. Give a reason, or report `BODY_SCAN_BOUND_REACHED` at the limit, as the other scan bounds do."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/durable_scan.py", name = "_MAX_HELPER_SCAN_DEPTH", expr = "8" },
+]
+
+[[bound]]
+name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS"
+value = "18446744073709551615"
+unit = "microseconds"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits."
+reason_source = "core/src/client/give_up.rs (`GiveUpAfter::from_micros`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/compile.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615" },
+  { language = "core", file = "core/src/client/give_up.rs", name = "microseconds", expr = "u64" },
+]
+
+[[bound]]
+name = "NOTICE_HANDLERS_MAXIMUM"
+value = 32
+unit = "handlers"
+kind = "CALLER_CAP"
+status = "open"
+no_limit = "none: the 33rd handler is a `HorsiesDefect` (capability OPS-8)."
+question = "Limits the handlers that `app.ops.on_notice` registers. At the limit the 33rd call is a defect. The core caps the handlers of one handler child at 32 and the entries of one `handler_stats` frame; the clients copy that value. The design files give no reason for 32. Give the constraint (the frame size), or lift the cap and let the core refuse."
+uses = [
+  { language = "python", file = "clients/python/horsies/_app.py", name = "_MAX_NOTICE_HANDLERS", expr = "32" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/subsurfaces.ts", name = "MAX_NOTICE_HANDLERS", expr = "32" },
+  { language = "core", file = "core/src/worker/executor/protocol/bounds.rs", name = "MAX_EVENT_HANDLERS", expr = "32" },
+]
+
+[[bound]]
+name = "END_HOOK_INPUT_TEXT_VERSION"
+value = 2
+unit = "version"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The version of the end hook input text that the core writes (`end_hook_input`); the client reads exactly this version."
+reason_source = "core/src/workflow_engine/hooks.rs (END_HOOK_INPUT_TEXT_VERSION)"
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
+  { language = "core", file = "core/src/workflow_engine/hooks/input_text.rs", name = "END_HOOK_INPUT_TEXT_VERSION", expr = "2" },
+]
+
+[[bound]]
+name = "MICROSECOND_TIMESTAMP_THRESHOLD"
+value = 10000000000000
+unit = "threshold"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "TypeScript `parseDateOpt` reads a wire number above 1e13 as epoch microseconds and one at or below it as epoch milliseconds. The core states the unit of every timestamp, so the guess stands in for a fact; a number that is no timestamp becomes epoch 0. Decide: read the unit from the wire form and make a missing unit a defect."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/schema.ts", name = "MICROSECOND_TIMESTAMP_THRESHOLD", expr = "1e13" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Resources and timings of the client processes (Python worker child, TypeScript child host and bridge)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "CHILD_LOOP_TICK"
+value = 100
+unit = "milliseconds"
+kind = "TIMING"
+status = "open"
+question = "How often the child process turns its event loop when it has no work (Python `_LOOP_TICK_SECONDS`, TypeScript `LOOP_TURNED_INTERVAL_MS`): the loop must turn so that a cancel and the parent liveness are seen. The core uses 100 ms in its own loop timing (`LOOP_TURNED_INTERVAL`). The value is a copy of the 0.8 Python worker; give the constraint (the time to see a cancel) or mark it `chosen; no constraint`."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/child_main.py", name = "_LOOP_TICK_SECONDS", expr = "0.1", unit = "seconds" },
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/child_host.ts", name = "LOOP_TURNED_INTERVAL_MS", expr = "100" },
+]
+
+[[bound]]
+name = "CHILD_FLUSH_BOUND"
+value = 5000
+unit = "milliseconds"
+kind = "TIMING"
+status = "open"
+question = "The longest the TypeScript child host waits for its pending log lines and events to flush before it exits. At the bound the unflushed lines are lost. The core waits 5 s for a killed child (`CHILD_KILL_WAIT`), so the two may share a reason; none is written."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/child_host.ts", name = "DEFAULT_FLUSH_BOUND_MS", expr = "5_000" },
+]
+
+[[bound]]
+name = "CHILD_HOST_THREAD_STACK_BYTES"
+value = 8388608
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The stack of the thread that serves the Python child host. A body that recurses deeper than the stack allows kills the child. The value is 8 MiB, written as `8 * 1024 * 1024`; no reason is written (it is the usual default of a Linux main thread, which is not a constraint here). Give the constraint or mark it `chosen; no constraint`."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/child_main.py", name = "_HOST_THREAD_STACK_BYTES", expr = "8 * 1024 * 1024" },
+]
+
+[[bound]]
+name = "CHILD_HOST_THREAD_JOIN_TIMEOUT"
+value = 2
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the Python child waits for its host thread at shutdown. At the bound the child exits with the thread running (it is a daemon thread). No reason is written."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/child_main.py", name = "_HOST_THREAD_JOIN_TIMEOUT_SECONDS", expr = "2.0" },
+]
+
+[[bound]]
+name = "PRELOAD_REPARENT_WAIT"
+value = 1
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the preloaded Python child waits until its parent is the worker (the intermediate parent exits first). At the bound the child exits with `reparent_failed_exit_code`. No reason is written for 1 s; a loaded machine may need more."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_WAIT_SECONDS", expr = "1.0" },
+]
+
+[[bound]]
+name = "PRELOAD_REPARENT_POLL"
+value = 0.002
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The sleep between two checks of the parent pid while the child waits to be reparented. A shorter sleep shortens the wait by at most this time and costs a few more checks; the wait ends at `PRELOAD_REPARENT_WAIT`; chosen, no constraint, change freely."
+reason_source = "the loop in clients/python/horsies/core/worker/preload_main.py (the value changes only the delay of the loop)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_POLL_SECONDS", expr = "0.002" },
+]
+
+[[bound]]
+name = "PRELOAD_READ_CHUNK_BYTES"
+value = 4096
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one `recv` on the preload socket; the frame reader keeps the bytes until a frame is complete, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the frame read loop in clients/python/horsies/core/worker/preload_main.py (`push_bytes` after each `recv`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_READ_CHUNK_BYTES", expr = "4096" },
+]
+
+[[bound]]
+name = "PRELOAD_PID_READ_BYTES"
+value = 32
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The size of one read of the grandchild pid text from the pipe; the loop reads until end of data, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the read loop of `_fork_grandchild` in clients/python/horsies/core/worker/preload_main.py"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_PID_READ_BYTES", expr = "32" },
+]
+
+[[bound]]
+name = "PROCESS_MAPS_READ_BOUND_BYTES"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The most bytes of `/proc/self/maps` that the TypeScript C library check reads; a longer map is cut at the bound, and the check may then miss the C library line. The file of a large process can pass 1 MiB. Give the constraint, or read to the end."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/native/load.ts", name = "PROCESS_MAPS_READ_BOUND_BYTES", expr = "1_048_576" },
+]
+
+[[bound]]
+name = "THROWN_VALUES_KEPT_MAXIMUM"
+value = 65536
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most thrown JavaScript values that the native callback layer keeps at once, so that a native refusal can return the original error. At the bound the oldest kept value is dropped, and a later lookup returns the wrapped error instead of the thrown value. The same number 65,536 is the calls in flight of both bridges (`completion_queue.rs`, `operation.rs`); the design files give no reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/native/call/callback.ts", name = "MAX_KEPT_THROWN", expr = "65_536" },
+  { language = "core", file = "clients/python/bridge/src/bridge/completion_queue.rs", name = "MAX_CALLS_IN_FLIGHT", expr = "65_536" },
+]
+
+[[bound]]
+name = "PG_ERROR_SEARCH_DEPTH_MAXIMUM"
+value = 4
+unit = "depth"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "How many levels of `cause` and `errors` the TypeScript caller-transaction code follows to find the SQLSTATE of a driver error. At the bound the walk stops and the code is read as missing. No reason for 4 is written; a driver that wraps its error deeper loses the code."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/v9/caller_tx.ts", name = "PG_ERROR_SEARCH_DEPTH_MAXIMUM", expr = "4" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Quantities with two values in the core (listed; the core agent fixes them)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "DECLARED_ERROR_CODE_LENGTH_MAXIMUM"
+value = 64
+unit = "bytes"
+kind = "STORAGE"
+status = "open"
+question = "The longest declared error code: 64 bytes in the SQL regex and in core defaults. The terminalization write accepts 255. Decide the one value; the column holds 255 (bounds-classification.md D3 lists 64 as `the column holds 255`)."
+conflict = "core/src/core/defaults.rs:71 is 64 bytes; core/src/broker/terminalization.rs:904 accepts up to 255."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "DECLARED_ERROR_CODE_MAX_BYTES", expr = "64" },
+  { language = "core", file = "core/src/broker/terminalization.rs", name = "code", expr = "code.len() > 255" },
+]
+
+[[bound]]
+name = "TRACE_CARRIER_MAXIMUM_BYTES"
+value = 4096
+unit = "bytes"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The size of the trace-context header that a stored carrier holds."
+reason_source = "roadmap bounds-classification.md section C (`TRACE_CARRIER_MAXIMUM`: the trace-context header size)"
+conflict = "core/src/telemetry/trace_carrier.rs:28 `MAX_TRACE_CARRIER_BYTES` is 2,048; core/src/events/values.rs:28 says every stored carrier fits in an event."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "TRACE_CARRIER_MAXIMUM", expr = "4_096" },
+  { language = "core", file = "core/src/telemetry/trace_carrier.rs", name = "MAX_TRACE_CARRIER_BYTES", expr = "2_048" },
+]
+
+[[bound]]
+name = "CHILD_KILL_WAIT_SECONDS"
+value = 5
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the worker waits for a killed child to be gone. 5 s in core defaults and in the liveness check; 30 s in the executor supervisor channel. Decide the one value and its reason."
+conflict = "core/src/worker/executor/supervisor/channel.rs:52 is 30 s; core/src/core/defaults.rs:342 and core/src/worker/liveness.rs:69 are 5 s."
+uses = [
+  { language = "core", file = "core/src/core/defaults.rs", name = "CHILD_KILL_WAIT_MICROS", expr = "5_000_000", unit = "microseconds" },
+  { language = "core", file = "core/src/worker/executor/supervisor/channel.rs", name = "CHILD_KILL_WAIT", expr = "Duration::from_secs(30)" },
+]
+
+[[bound]]
+name = "POOL_CONNECTIONS_MAXIMUM"
+value = 1000
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most connections of one pool: 1,000 in the worker profile, 10,000 in the manifest, 262,143 (`POSTGRES_MAX_BACKENDS`, the PostgreSQL limit) in the pool. Only the last is a limit of the server. Decide the guard of each layer."
+conflict = "core/src/core/config/worker_profile.rs:87 is 1,000; core/src/manifest.rs:35 is 10,000; core/src/db/pool.rs:85 is 262,143."
+uses = [
+  { language = "core", file = "core/src/core/config/worker_profile.rs", name = "MAX_CHILD_POOL_CONNECTIONS", expr = "1000" },
+  { language = "core", file = "core/src/manifest.rs", name = "MAX_POOL_CONNECTIONS", expr = "10_000" },
+  { language = "core", file = "core/src/db/pool.rs", name = "POSTGRES_MAX_BACKENDS", expr = "262_143" },
+]
+
+[[bound]]
+name = "BLOCKING_THREADS_MAXIMUM"
+value = 16
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most blocking threads of the async runtime in the core and in both bridges: 16 in each place. The TypeScript bridge comment says the bridge does not use the pool. Give the constraint (one connection per worker) or mark it `chosen; no constraint`."
+uses = [
+  { language = "core", file = "core/src/process_runtime.rs", name = "PRODUCER_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
+  { language = "core", file = "clients/python/bridge/src/process_core.rs", name = "MAX_BLOCKING_THREADS", expr = "16" },
+  { language = "core", file = "clients/typescript/bridge/src/process_core/runtime.rs", name = "RUNTIME_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
+]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Structural numbers of the Python library code (not bounds)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_app.py"
+scopes = ["decode_serve_outcome"]
+values = [1000000]
+reason = "Unit factor: microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_context_calls.py"
+scopes = ["_parse_stop_request", "_td_us_ctx"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_definitions.py"
+scopes = ["_format_iso_interval", "_to_epoch_micros"]
+values = [60, 3600, 86400, 1000000]
+reason = "Unit factors: seconds per minute, hour and day; microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_definitions.py"
+scopes = ["SchedulePattern.fire_times", "_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_definitions.py"
+scopes = ["_WEEKDAY_ORDER"]
+values = [2, 3, 4, 5, 6]
+reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`datetime.weekday()`)."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/_runs.py"
+scopes = ["WORKER_EXIT_CODE_NUMBERS"]
+values = [2, 3, 4, 5]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 5)."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/cli.py"
+scopes = ["EXIT_REFUSED", "EXIT_TRANSIENT", "EXIT_BAD_ARGS", "EXIT_IMPORT_ERROR"]
+values = [2, 3, 4, 5]
+reason = "The exit codes of the command line, one number per outcome of a closed set."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/caller_tx.py"
+scopes = ["_decode_step_cell"]
+values = [2]
+reason = "The length of the `('JSON', text)` pair that a step cell holds."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/caller_tx.py"
+scopes = ["_extract_affected_from_status"]
+values = [2]
+reason = "A command status is `<verb> <count>`: two parts."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/caller_tx.py"
+scopes = ["_extract_sqlstate"]
+values = [5]
+reason = "A SQLSTATE is five characters."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec.py"
+scopes = ["_decode_dict", "_decode_tuple", "_try_decode_hook_input", "_walk_wire_type", "extract_callable_types"]
+values = [2, 3]
+reason = "The count of the type arguments of a generic type that the decoder reads (a mapping has 2, a hook input has 3), and the count of its tuple parts."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec.py"
+scopes = ["_decode_concrete_type"]
+values = [255]
+reason = "The largest value of one byte."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec.py"
+scopes = ["to_json_native"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec.py"
+scopes = ["ValueCodecBridgeAdapter._build_context"]
+values = [3]
+reason = "The length of the prefix `sc_` or `hc_` of a codec root."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/compile.py"
+scopes = ["_td_days", "_td_us"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/durable.py"
+scopes = ["DurableContextEngine.encode_send", "DurableContextEngine.encode_signal_or_start", "DurableContextEngine.encode_start"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/durable.py"
+scopes = ["_limit_key_digest"]
+values = [16]
+reason = "A UUID is the first 16 bytes of the digest."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/graph.py"
+scopes = ["_timedelta_to_micros"]
+values = [86400, 1000000]
+reason = "Unit factors: seconds per day, microseconds per second."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/graph.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/events_conv.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/refusals.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/wire_reads.py"
+scopes = ["_EPOCH"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/web.py"
+scopes = ["AsgiWebUi._handle_http"]
+values = [413]
+reason = "The HTTP status `413 Content Too Large`."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/worker/child_main.py"
+scopes = ["_parse_cli_args"]
+values = [2]
+reason = "The child takes two positional arguments (socket fd and worker pid); `--app` takes one value, so the cursor moves by 2."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/worker/preload_main.py"
+scopes = ["_parse_args"]
+values = [2]
+reason = "The child takes two positional arguments (socket fd and worker pid); `--app` takes one value, so the cursor moves by 2."
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Structural numbers of the TypeScript library code (not bounds)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/api/types.ts"
+scopes = ["<module>"]
+values = [2, 3, 4, 5, 6, 7, 8]
+reason = "The arities 1 to 8 of the overloads of `waitFirst` and `waitAll` (a type-level list; the list form takes more)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/bin.ts"
+scopes = ["run"]
+values = [2]
+reason = "The exit code 2 of the command line: refused."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/caller_tx.ts"
+scopes = ["convertNativeCallerParam", "encodeStepParam", "decodeStepCell", "parseTimestampMicros"]
+values = ["1000n"]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/caller_tx.ts"
+scopes = ["parseBytesCell"]
+values = [2]
+reason = "The length of the prefix `\\x` of a bytea hex text."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/caller_tx.ts"
+scopes = ["parseTimestampMicros"]
+values = [3, 6, 10]
+reason = "Digits of a fraction: milliseconds are the first 3, microseconds the first 6; 10 is the radix of the digits."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/child_host.ts"
+scopes = ["extractWorkerPidFromArgv"]
+values = [10]
+reason = "The radix of a decimal pid text."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/context.ts"
+scopes = ["generateUuidV7"]
+values = ["0xffn", 112, 12, 128, 15, 16, "16n", 2, 20, "24n", 3, 32, "32n", 4, "40n", 5, 6, 63, 8, "8n"]
+reason = "The bit layout of a UUID version 7 (RFC 9562): 48 bits of milliseconds, the version nibble 0x70, the variant bits 0x80, and the slices of its text form 8-4-4-4-12."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/context.ts"
+scopes = ["sha256UuidDigest"]
+values = [8, 12, 16, 20, 32]
+reason = "A UUID is the first 16 bytes of the digest, written as 32 hex characters in the groups 8-4-4-4-12."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/context.ts"
+scopes = ["unwrapOrErased"]
+values = [2]
+reason = "A position in a type-level tuple (`Parameters<...>[2]`), the role parameter."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/context.ts"
+scopes = ["parseChangeTokenSeq"]
+values = [10]
+reason = "The radix of a decimal sequence text."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/definitions.ts"
+scopes = ["formatTwoDigits"]
+values = [2]
+reason = "A date part is written with two digits."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/definitions.ts"
+scopes = ["formatIso8601Seconds"]
+values = [60, 3600, 86400]
+reason = "Unit factors: seconds per minute, hour and day."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/definitions.ts"
+scopes = ["makeSchedulePattern.fireTimes"]
+values = ["1000n"]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/results.ts"
+scopes = ["dateFromMicrosValue"]
+values = [1000]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/wire_convert.ts"
+scopes = ["microsToDate", "dateToMicros"]
+values = [1000]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/wire_convert.ts"
+scopes = ["nanosToDate"]
+values = ["1000000n"]
+reason = "Unit factor: nanoseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/schema.ts"
+scopes = ["parseDateOpt"]
+values = [1000]
+reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/subsurfaces.ts"
+scopes = ["createWebUi.handle"]
+values = [413]
+reason = "The HTTP status `413 Content Too Large`."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/serialize.ts"
+scopes = ["SECONDS_PER_DAY"]
+values = [86400]
+reason = "Unit factor: seconds per day."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/units.ts"
+scopes = ["MICROS_PER_MILLISECOND", "MICROS_PER_SECOND", "MICROS_PER_MINUTE", "MICROS_PER_HOUR", "MICROS_PER_DAY"]
+values = [1000, 1000000, 60000000, 3600000000, 86400000000]
+reason = "The unit factors of `Duration`: microseconds per millisecond, second, minute, hour and day."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/v9/units.ts"
+scopes = ["WHOLE_MICROS_TOLERANCE"]
+values = [0.000001]
+reason = "The part below one microsecond that a floating-point product may carry (`0.1 * 1000` is `100.00000000000001`): the rounding error of a double at these magnitudes, not a choice."

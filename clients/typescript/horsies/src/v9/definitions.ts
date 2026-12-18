@@ -4,12 +4,13 @@
 // `EndHook`, `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction`,
 // `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
 
+import { WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
-import { Duration as DurationValue, durationToMicros } from "./units.ts";
+import { Duration as DurationValue, durationToMicros, MICROS_PER_SECOND } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
@@ -314,7 +315,7 @@ export const Retention: RetentionApi = Object.freeze({
 });
 
 /** The retention of a definition that names none, when `Definitions` names no default: 7 days. */
-const DEFAULT_RETENTION_DAYS = 7;
+export const DEFAULT_RETENTION_DAYS = 7;
 
 export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze([
   "ISOLATED",
@@ -322,10 +323,13 @@ export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze
 ]);
 
 /** The default cancel grace of a task that names none: 5 seconds. */
-const DEFAULT_CANCEL_GRACE: Duration = DurationValue.seconds(5);
+const DEFAULT_CANCEL_GRACE_SECONDS = 5;
+const DEFAULT_CANCEL_GRACE: Duration = DurationValue.seconds(DEFAULT_CANCEL_GRACE_SECONDS);
 
 /** The queue that a definition names none uses: name `default`, priority 50, no cap. */
-export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: 50 });
+export const DEFAULT_QUEUE_PRIORITY = 50;
+
+export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: DEFAULT_QUEUE_PRIORITY });
 
 function taskExecutionOf(parts: {
   readonly execution: ExecutionKind;
@@ -817,7 +821,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
     _patches: [...(declaration.patches ?? [])],
-    _maxStepsPerSegment: declaration.maxStepsPerSegment ?? 1_000,
+    _maxStepsPerSegment: declaration.maxStepsPerSegment ?? WORKFLOW_MAX_STEPS_PER_SEGMENT,
     _waitsOn: [...(declaration.waitsOn ?? [])],
     ref(id: WorkflowRunId): DurableRunRef<I, O, ErrorOf<X>> {
       // SAFETY: the definition is a durable function, so the ref has the form DURABLE_FUNCTION.
@@ -1020,7 +1024,7 @@ function makeSchedulePattern(
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
     // An interval is whole seconds: a part below one second, also one below a microsecond, is cut.
-    const seconds = Math.trunc(every.microseconds / 1_000_000);
+    const seconds = Math.trunc(every.microseconds / MICROS_PER_SECOND);
 
     return makeSchedulePattern({ kind: "interval", every: formatIso8601Seconds(seconds) });
   },

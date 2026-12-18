@@ -99,6 +99,7 @@ import type {
   SchedulePatternInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
+import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   FeedPosition as FeedPositionValue,
   WorkerId as WorkerIdValue,
@@ -1057,14 +1058,11 @@ type ScheduleTargetDef =
   | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
   | GraphDefinitionInternal<unknown, unknown>;
 
-/** The retention of a schedule that names none and whose target names none: the default of `Definitions`. */
-const DEFAULT_SCHEDULE_RETENTION_DAYS = 7;
-
 function encodeScheduleRetention(
   ret: RetentionInternal | undefined,
 ): CreateScheduleReqRetention & ChangeScheduleReqRetention {
   if (ret === undefined) {
-    return { kind: "days", count: DEFAULT_SCHEDULE_RETENTION_DAYS };
+    return { kind: "days", count: DEFAULT_RETENTION_DAYS };
   }
 
   if (ret._kind === "FOREVER") {

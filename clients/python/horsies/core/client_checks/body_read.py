@@ -11,13 +11,8 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from horsies._catalog.catalog import CheckProblemCode
+from horsies._catalog.defaults import BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES
 from horsies.core.client_checks.subject import HostSubject, host_problem
-
-BODY_SCAN_SOURCE_MAXIMUM_BYTES: Final[int] = 1_048_576
-"""The largest body source that one scan reads (the memory and time of one scan)."""
-
-BODY_SCAN_DEPTH_MAXIMUM: Final[int] = 256
-"""The deepest nesting of the syntax tree that one scan walks."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

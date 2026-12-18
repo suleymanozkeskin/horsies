@@ -18,6 +18,9 @@ from horsies.core.worker import load_app_object
 from horsies.core.worker.child_main import install_child_signal_handlers, run_child_with_app
 
 _READ_CHUNK_BYTES: Final[int] = 4096
+_REPARENT_WAIT_SECONDS: Final[float] = 1.0
+_REPARENT_POLL_SECONDS: Final[float] = 0.002
+_PID_READ_BYTES: Final[int] = 32
 _FD_CMSG_SPACE: Final[int] = socket.CMSG_SPACE(array.array('i').itemsize)
 
 
@@ -95,9 +98,9 @@ def _double_fork_child(
                 # Wait briefly for intermediate parent to exit and reparent us.
                 import time
 
-                deadline = time.monotonic() + 1.0
+                deadline = time.monotonic() + _REPARENT_WAIT_SECONDS
                 while os.getppid() != worker_pid and time.monotonic() < deadline:
-                    time.sleep(0.002)
+                    time.sleep(_REPARENT_POLL_SECONDS)
                 if os.getppid() != worker_pid:
                     os._exit(reparent_failed_exit_code)
             exit_code = run_child_with_app(child_fd, worker_pid, app_obj)
@@ -114,7 +117,7 @@ def _double_fork_child(
     pid_bytes = bytearray()
     try:
         while True:
-            part = os.read(r_fd, 32)
+            part = os.read(r_fd, _PID_READ_BYTES)
             if not part:
                 break
             pid_bytes.extend(part)

@@ -17,6 +17,7 @@ from horsies._catalog.catalog import (
     Weekday as Weekday,
     WhenFull as WhenFull,
 )
+from horsies._catalog.defaults import WORKFLOW_MAX_STEPS_PER_SEGMENT
 from horsies._outcomes import Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
 from horsies._errors import Error as Error
 from horsies._reasons import (
@@ -190,7 +191,10 @@ class Queue:
         return f'Queue({self._name!r}, priority={self._priority!r}, cap={self._cap!r})'
 
 
-Queue.DEFAULT = Queue('default', priority=50)
+DEFAULT_QUEUE_PRIORITY: Final[int] = 50
+"""The priority of the queue of a definition that names none (the `default` queue)."""
+
+Queue.DEFAULT = Queue('default', priority=DEFAULT_QUEUE_PRIORITY)
 """The queue of a definition that names none: `default`, priority 50, `Cap.UNLIMITED`."""
 
 
@@ -1270,7 +1274,7 @@ def durable_function[B](
     end_hooks: tuple[EndHook, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
     patches: tuple[Patch, ...] = (),
-    max_steps_per_segment: int = 1_000,
+    max_steps_per_segment: int = WORKFLOW_MAX_STEPS_PER_SEGMENT,
     waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> DurableFunctionDecorator:
     """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;

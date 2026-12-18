@@ -554,7 +554,7 @@ function parseDateOpt(raw: unknown): Date {
   }
 
   if (typeof raw === "number") {
-    return new Date(raw > 1e13 ? Math.trunc(raw / 1_000) : raw);
+    return new Date(raw > MICROSECOND_TIMESTAMP_THRESHOLD ? Math.trunc(raw / 1_000) : raw);
   }
 
   return new Date(0);
@@ -731,6 +731,12 @@ function deriveRunEndKind(end: RevivedOutcome, rawKind: unknown): "COMPLETED" | 
       return "FAILED";
   }
 }
+
+/**
+ * A wire timestamp above this number is read as epoch microseconds, one at or below it as epoch milliseconds. The
+ * core states the unit of every timestamp, so this is a guess that stands in for a fact.
+ */
+const MICROSECOND_TIMESTAMP_THRESHOLD = 1e13;
 
 /** The version of the end hook input text that the core writes (`end_hook_input`). */
 const END_HOOK_INPUT_TEXT_VERSION = 2;

@@ -128,6 +128,7 @@ import type {
   SignalDefinitionInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
+import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
   makeChangeToken,
   makeEncodedError,
@@ -388,7 +389,7 @@ type AnyWorkflowDefInternal =
   | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
   | GraphDefinitionInternal<unknown, unknown>;
 
-type CtxRetentionWire =
+export type CtxRetentionWire =
   | { readonly kind: "days"; readonly days: number }
   | { readonly kind: "forever" };
 
@@ -479,9 +480,10 @@ function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
   return def?.name ?? "";
 }
 
-function encodeCtxRetention(ret: Retention | RetentionInternal | undefined): CtxRetentionWire {
+/** The retention of a run on the wire. A ref that names none (a run known by its id only) is sent with the default retention of `Definitions`. */
+export function encodeCtxRetention(ret: Retention | RetentionInternal | undefined): CtxRetentionWire {
   if (ret === undefined) {
-    return { kind: "days", days: 30 };
+    return { kind: "days", days: DEFAULT_RETENTION_DAYS };
   }
 
   // SAFETY: public branded handle was constructed by this package with its internal metadata.

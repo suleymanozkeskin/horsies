@@ -67,6 +67,13 @@ if TYPE_CHECKING:
     )
 
 
+RETRY_DELAY_FALLBACK_MICROSECONDS: Final[int] = 1_000_000
+"""The delay that `_retry_dict` writes when a retry names no delay and no base (the `Retry` builders always name one)."""
+
+SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS: Final[int] = 100_000
+"""The poll interval that a separate app database writes when its reader names none."""
+
+
 def _td_us(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
@@ -87,7 +94,7 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
     codes = _retry_code_strings(retry)
     max_retries = max(1, retry._max_attempts - 1)
     if retry._kind == 'FIXED':
-        delay_us = _td_us(retry._delay) if retry._delay is not None else 1_000_000
+        delay_us = _td_us(retry._delay) if retry._delay is not None else RETRY_DELAY_FALLBACK_MICROSECONDS
         return {
             'kind': 'FIXED',
             'intervals_us': [delay_us],
@@ -95,7 +102,7 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
             'jitter_pct': retry._jitter_pct,
             'retry_for': codes,
         }
-    base_us = _td_us(retry._base) if retry._base is not None else 1_000_000
+    base_us = _td_us(retry._base) if retry._base is not None else RETRY_DELAY_FALLBACK_MICROSECONDS
     max_delay_us = _td_us(retry._max_delay) if retry._max_delay is not None else None
     return {
         'kind': 'EXPONENTIAL',
@@ -692,7 +699,7 @@ def compile_client_config(
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:
-            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every) if rw._every is not None else 100_000}
+            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every) if rw._every is not None else SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS}
         app_dbs[adb._name] = {
             'kind': 'SEPARATE',
             'url': adb._url,
