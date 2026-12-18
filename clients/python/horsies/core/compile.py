@@ -387,7 +387,7 @@ def _compile_code_schedule(
     Such a schedule is not compiled: the read of the definitions reports `SCHEDULE_INPUT_DOES_NOT_FIT`, and `create`
     and `check` refuse on it. No input is made up.
     """
-    from horsies._definitions import DatabaseStepTask, Retention, Task
+    from horsies._definitions import DatabaseStepTask, Retention, Task, retention_of
 
     target: Any = sched._target  # `Any`: a caller can pass a database step; the core refuses it below
     if sched._retention is not None:
@@ -397,7 +397,7 @@ def _compile_code_schedule(
         # retention below is never used by a run.
         ret = Retention.days(1)
     else:
-        ret = target._retention
+        ret = retention_of(target)
     if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
         target_dict: dict[str, object] = {

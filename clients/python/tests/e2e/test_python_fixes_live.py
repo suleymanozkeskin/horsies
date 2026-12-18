@@ -10,6 +10,7 @@ import json
 import pathlib
 import time
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import psycopg
@@ -162,3 +163,70 @@ async def test_a_shared_async_task_that_ends_at_its_timeout_does_not_run_on_and_
             while time.monotonic() < deadline and not marker.exists():
                 await asyncio.sleep(0.1)
     assert not marker.exists(), 'the body of a task that ended at its timeout ran on'
+
+
+RETURNS_THAT_DO_NOT_FIT = [
+    pytest.param(apps.wrong_type_async, id='wrong-type-shared-async'),
+    pytest.param(apps.wrong_type_thread, id='wrong-type-shared-thread'),
+    pytest.param(apps.wrong_type_isolated, id='wrong-type-isolated'),
+    pytest.param(apps.nan_async, id='nan-shared-async'),
+    pytest.param(apps.nan_thread, id='nan-shared-thread'),
+    pytest.param(apps.nan_isolated, id='nan-isolated'),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', RETURNS_THAT_DO_NOT_FIT)
+async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_mismatch_on_a_live_worker(
+    db_url: str, task: Any
+) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sent = await _send_ready(app, task, apps.Echo(text='x'))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+            neighbour = await _send_ready(app, apps.echo, apps.Echo(text='next'))
+            assert isinstance(neighbour, horsies.Sent), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
+    assert neighbour_end == horsies.Completed('next')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused_and_a_fire_with_one_runs(
+    db_url: str,
+) -> None:
+    naive = datetime(2030, 1, 1)
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            created = await app.schedules.create(
+                'fix_hourly',
+                apps.echo,
+                apps.Echo(text='scheduled'),
+                pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+                timezone=ZoneInfo('UTC'),
+                catch_up=1,
+                reason='test',
+            )
+            assert isinstance(created, horsies.Created), created
+            refused_fire = await app.schedules.fire('fix_hourly', fire_time=naive, reason='manual')
+            refused_window_start = await app.schedules.fires('fix_hourly', page_size=10, from_at=naive)
+            refused_window_end = await app.schedules.fires('fix_hourly', page_size=10, to_at=naive)
+            before = await app.schedules.fires('fix_hourly', page_size=10)
+            fired = await app.schedules.fire('fix_hourly', fire_time=created.schedule.first_fire_at, reason='manual')
+            assert isinstance(fired, horsies.Fired), fired
+            after = await app.schedules.fires('fix_hourly', page_size=10)
+    for refused, expected in (
+        (refused_fire, horsies.NotFired),
+        (refused_window_start, horsies.NotRead),
+        (refused_window_end, horsies.NotRead),
+    ):
+        assert isinstance(refused, expected) and isinstance(refused.reason, horsies.InvalidCall), refused
+        assert refused.reason.code is horsies.InvalidCallCode.TIME_ZONE_MISSING, refused.reason
+    assert isinstance(before, horsies.Found) and before.value.items == (), before
+    assert isinstance(after, horsies.Found) and len(after.value.items) == 1, after

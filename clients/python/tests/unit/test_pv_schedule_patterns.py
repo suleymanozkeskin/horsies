@@ -277,3 +277,97 @@ def test_a_schedule_with_a_cron_pattern_outside_its_domain_is_refused_at_create_
     bad = _schedule('pv_bad_cron', sum_task, Nums(values=(1,)), pattern=horsies.SchedulePattern.cron('0 24 * * *'))
     created = _create(bad)
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+# --- a target that the definitions do not list, and a pattern that cannot be read, are problems and never raise ------
+
+
+@horsies.task(
+    'pv_no_retention',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=5),
+    cancel_grace=timedelta(seconds=1),
+    retry=horsies.Retry.none(),
+)
+async def _no_retention_task(attempt: horsies.AsyncAttempt, value: Nums) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(sum(value.values))
+
+
+def _unlisted_target_definitions() -> horsies.Definitions:
+    return horsies.Definitions(
+        tasks=(ok_task,), schedules=(_schedule('pv_unlisted_no_retention', _no_retention_task, Nums(values=(1,))),)
+    )
+
+
+def test_a_schedule_of_an_unlisted_task_without_retention_is_refused_by_check_as_a_problem() -> None:
+    checked = horsies.check(_unlisted_target_definitions())
+    (problem,) = _problems(checked)
+    assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
+    assert problem[1] == 'schedule pv_unlisted_no_retention'
+    assert 'task `pv_no_retention` is named and is not in the definitions' in problem[2]
+
+
+def test_a_schedule_of_an_unlisted_task_without_retention_is_refused_by_create_as_a_problem() -> None:
+    created = horsies.AsyncHorsies.create(_unlisted_target_definitions(), database=horsies.Database(url=URL))
+    (problem,) = _problems(created)
+    assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
+
+
+UNREADABLE_PATTERNS = [
+    pytest.param(horsies.SchedulePattern.cron('bad'), 'CRON_EXPRESSION_MALFORMED', id='cron-fields'),
+    pytest.param(
+        horsies.SchedulePattern.daily(hour=24, minute=0), 'VALUE_OUT_OF_BOUND', id='daily-hour-24'
+    ),
+    pytest.param(
+        horsies.SchedulePattern.interval(timedelta(milliseconds=500)),
+        'DURATION_NOT_WHOLE_SECONDS',
+        id='interval-half-second',
+    ),
+    pytest.param(
+        horsies.SchedulePattern.interval(timedelta(seconds=1, milliseconds=500)),
+        'DURATION_NOT_WHOLE_SECONDS',
+        id='interval-one-and-a-half-seconds',
+    ),
+    pytest.param(
+        horsies.SchedulePattern.weekly(days=frozenset(), hour=1, minute=0),
+        'VALUE_OUT_OF_BOUND',
+        id='weekly-no-day',
+    ),
+]
+
+_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ = pytest.mark.xfail(
+    strict=True,
+    reason='the problem codes of a pattern that cannot be read come from the core pattern read (branch p4/core-small-bugs, '
+    '`_core.schedule_pattern_problems`); the extension of this base has none',
+)
+
+
+@_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ
+@pytest.mark.parametrize(('pattern', 'code'), UNREADABLE_PATTERNS)
+def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
+    pattern: horsies.SchedulePattern, code: str
+) -> None:
+    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=(_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern),))
+    (problem,) = _problems(horsies.check(definitions))
+    assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
+
+
+CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS = {'daily-hour-24', 'weekly-no-day'}
+"""Create answers `VALUE_OUT_OF_BOUND` for these two causes on this base; the codes of the other causes need the core."""
+
+
+@pytest.mark.parametrize(
+    ('pattern', 'code'),
+    [
+        param
+        if param.id in CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS
+        else pytest.param(*param.values, id=param.id, marks=_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ)
+        for param in UNREADABLE_PATTERNS
+    ],
+)
+def test_create_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
+    pattern: horsies.SchedulePattern, code: str
+) -> None:
+    (problem,) = _problems(_create(_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern)))
+    assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')

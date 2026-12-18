@@ -16,6 +16,7 @@ from horsies._blocking import Horsies
 from horsies._definitions import Definitions
 from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from horsies._reasons import DeployError, InvalidCall, TransientError
+from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core.compile import compile_database_config
 from horsies.core.worker import load_app_object
 
@@ -23,7 +24,8 @@ EXIT_OK: Final[int] = 0
 EXIT_FINDINGS: Final[int] = 1
 EXIT_REFUSED: Final[int] = 2
 EXIT_TRANSIENT: Final[int] = 3
-EXIT_BAD_ARGS: Final[int] = 4
+EXIT_USAGE_INVALID: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_INVALID]
+"""The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code."""
 EXIT_IMPORT_ERROR: Final[int] = 5
 
 
@@ -77,12 +79,12 @@ def _cmd_check(locator: str, *, live: bool) -> int:
     if isinstance(obj, Definitions):
         if live:
             sys.stderr.write('live check requires an AsyncHorsies or Horsies app, not Definitions\n')
-            return EXIT_BAD_ARGS
+            return EXIT_USAGE_INVALID
         return _report_static_check(check(obj))
 
     if not isinstance(obj, (AsyncHorsies, Horsies)):
         sys.stderr.write(f'expected AsyncHorsies, Horsies, or Definitions; got {type(obj).__name__}\n')
-        return EXIT_BAD_ARGS
+        return EXIT_USAGE_INVALID
 
     static_res = check(obj._definitions)
     if not live or isinstance(static_res, Err):
@@ -121,7 +123,7 @@ def _cmd_worker(locator: str) -> int:
         res = asyncio.run(_serve(obj))
     else:
         sys.stderr.write(f'worker requires AsyncHorsies or Horsies app, got {type(obj).__name__}\n')
-        return EXIT_BAD_ARGS
+        return EXIT_USAGE_INVALID
 
     match res:
         case Ok(stopped):
@@ -142,7 +144,7 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
         current_uuid = uuid.UUID(current_text)
     except ValueError:
         sys.stderr.write(f'invalid installation UUID: {current_text!r}\n')
-        return EXIT_BAD_ARGS
+        return EXIT_USAGE_INVALID
     try:
         obj = load_app_object(locator)
     except BaseException as exc:
@@ -150,7 +152,7 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
         return EXIT_IMPORT_ERROR
     if not isinstance(obj, (AsyncHorsies, Horsies)):
         sys.stderr.write(f'installation reset requires AsyncHorsies or Horsies app, got {type(obj).__name__}\n')
-        return EXIT_BAD_ARGS
+        return EXIT_USAGE_INVALID
     db_cfg = compile_database_config(obj._database)
     out = _core.reset_installation_blocking(db_cfg, current_uuid, False)
     kind = str(out.get('kind', 'FAILED'))
@@ -195,8 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         ns = parser.parse_args(argv)
     except SystemExit as exc:
-        code = exc.code if isinstance(exc.code, int) else EXIT_BAD_ARGS
-        return EXIT_OK if code == 0 else EXIT_BAD_ARGS
+        code = exc.code if isinstance(exc.code, int) else EXIT_USAGE_INVALID
+        return EXIT_OK if code == 0 else EXIT_USAGE_INVALID
 
     if ns.command == 'worker':
         code = _cmd_worker(ns.app)
@@ -205,11 +207,9 @@ def main(argv: list[str] | None = None) -> int:
     elif ns.command == 'installation' and ns.inst_command == 'reset':
         code = _cmd_installation_reset(ns.app, ns.current)
     else:
-        code = EXIT_BAD_ARGS
-    if argv is None:
-        sys.exit(code)
+        code = EXIT_USAGE_INVALID
     return code
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

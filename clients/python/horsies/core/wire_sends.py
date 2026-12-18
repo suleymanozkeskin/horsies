@@ -165,7 +165,7 @@ def _input_invalid(
     )
 
 
-def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | None:
+def zone_missing_refusal(call: CallName, field: str, instant: object) -> InvalidCall | None:
     """`TIME_ZONE_MISSING` for a datetime without a time zone (or the datetime inside a `Deadline`), else `None`.
 
     The wire encoder trusts this check: it treats a datetime without a time zone as a defect.
@@ -207,8 +207,8 @@ def _times_refused(call: CallName, delay: object, deadline: object) -> InvalidCa
     """The first refusal of the two times of a send or a start: a datetime without a time zone, or a duration that
     does not fit the wire."""
     return (
-        _zone_missing(call, 'delay', delay)
-        or _zone_missing(call, 'deadline', deadline)
+        zone_missing_refusal(call, 'delay', delay)
+        or zone_missing_refusal(call, 'deadline', deadline)
         or _duration_out_of_range(call, 'delay', delay)
         or _duration_out_of_range(call, 'deadline', deadline)
     )

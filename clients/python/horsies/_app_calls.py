@@ -161,6 +161,7 @@ from horsies.core.wire_sends import (
     decode_start_batch_reply,
     decode_start_in_caller_reply,
     decode_start_workflow_reply,
+    zone_missing_refusal,
 )
 
 if TYPE_CHECKING:
@@ -1140,6 +1141,9 @@ class AsyncSchedules:
         refused_reason = text_refusal(CallName.FIRE_SCHEDULE, 'reason', reason)
         if refused_reason is not None:
             return NotFired(cast('Any', refused_reason))
+        refused_time = zone_missing_refusal(CallName.FIRE_SCHEDULE, 'fire_time', fire_time)
+        if refused_time is not None:
+            return NotFired(cast('Any', refused_time))
         meta, values = wo.encode_fire_schedule(wo.FireScheduleReq(name=name, fire_time=fire_time, reason=reason))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_fire_schedule_reply(answered, ans_meta, ans_values)
@@ -1157,6 +1161,11 @@ class AsyncSchedules:
         refused_name = text_refusal(CallName.SCHEDULE_FIRES, 'name', name)
         if refused_name is not None:
             return NotRead(cast('Any', refused_name))
+        refused_window = zone_missing_refusal(CallName.SCHEDULE_FIRES, 'from_at', from_at) or zone_missing_refusal(
+            CallName.SCHEDULE_FIRES, 'to_at', to_at
+        )
+        if refused_window is not None:
+            return NotRead(cast('Any', refused_window))
         meta, values = wo.encode_list_schedule_fires(
             wo.ListScheduleFiresReq(
                 name=name,

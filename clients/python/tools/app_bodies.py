@@ -172,6 +172,7 @@ from horsies.core.wire_sends import (
     decode_start_batch_reply,
     decode_start_in_caller_reply,
     decode_start_workflow_reply,
+    zone_missing_refusal,
 )
 
 if TYPE_CHECKING:
@@ -914,6 +915,9 @@ APP_BODIES[(_S, 'remove')] = _plain('encode_remove_schedule', 'RemoveScheduleReq
 APP_BODIES[(_S, 'pause')] = _plain('encode_pause_schedule', 'PauseScheduleReq', 'decode_pause_schedule_answer')
 APP_BODIES[(_S, 'resume')] = _plain('encode_resume_schedule', 'ResumeScheduleReq', 'decode_resume_schedule_answer')
 APP_BODIES[(_S, 'fire')] = '''\
+refused_time = zone_missing_refusal(CallName.FIRE_SCHEDULE, 'fire_time', fire_time)
+if refused_time is not None:
+    return NotFired(cast('Any', refused_time))
 meta, values = wo.encode_fire_schedule(wo.FireScheduleReq(name=name, fire_time=fire_time, reason=reason))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_fire_schedule_reply(answered, ans_meta, ans_values)'''
@@ -922,6 +926,11 @@ meta, values = wo.encode_read_schedule_state(wo.ReadScheduleStateReq(name=name))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_schedule_state_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_S, 'fires')] = '''\
+refused_window = zone_missing_refusal(CallName.SCHEDULE_FIRES, 'from_at', from_at) or zone_missing_refusal(
+    CallName.SCHEDULE_FIRES, 'to_at', to_at
+)
+if refused_window is not None:
+    return NotRead(cast('Any', refused_window))
 meta, values = wo.encode_list_schedule_fires(
     wo.ListScheduleFiresReq(
         name=name,

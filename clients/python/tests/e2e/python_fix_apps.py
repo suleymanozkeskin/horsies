@@ -13,7 +13,7 @@ import enum
 import os
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast
 
 import pydantic
 
@@ -84,6 +84,36 @@ async def echo(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult
     return horsies.Ok(value.text)
 
 
+@horsies.task('fix_wrong_type_async', **_options(horsies.Execution.SHARED))
+async def wrong_type_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[int]:
+    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))
+
+
+@horsies.task('fix_wrong_type_thread', **_options(horsies.Execution.SHARED))
+def wrong_type_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[int]:
+    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))
+
+
+@horsies.task('fix_wrong_type_isolated', **_options(horsies.Execution.ISOLATED))
+def wrong_type_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[int]:
+    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))
+
+
+@horsies.task('fix_nan_async', **_options(horsies.Execution.SHARED))
+async def nan_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[float]:
+    return horsies.Ok(float('nan'))
+
+
+@horsies.task('fix_nan_thread', **_options(horsies.Execution.SHARED))
+def nan_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[float]:
+    return horsies.Ok(float('nan'))
+
+
+@horsies.task('fix_nan_isolated', **_options(horsies.Execution.ISOLATED))
+def nan_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[float]:
+    return horsies.Ok(float('nan'))
+
+
 @dataclass(frozen=True)
 class MarkerPath:
     path: str
@@ -105,7 +135,21 @@ async def slow_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsi
     return horsies.Ok('late')
 
 
-DEFINITIONS = horsies.Definitions(tasks=(order_async, order_thread, order_isolated, echo, slow_async))
+DEFINITIONS = horsies.Definitions(
+    tasks=(
+        order_async,
+        order_thread,
+        order_isolated,
+        echo,
+        slow_async,
+        wrong_type_async,
+        wrong_type_thread,
+        wrong_type_isolated,
+        nan_async,
+        nan_thread,
+        nan_isolated,
+    )
+)
 
 
 def _build() -> horsies.AsyncHorsies:
