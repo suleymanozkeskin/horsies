@@ -106,7 +106,7 @@ config.recovery.check_interval_ms = 10_000;                 // frequent reaper p
 config.retention.terminal_record_retention_hours = Some(24); // short retention
 ```
 
-The defaults are the right start. See [Recovery Config](/horsies/configuration/recovery-config/).
+The defaults are the right start. See [Recovery Config](/horsies/workers/heartbeats-recovery/#settings).
 
 **Do not model failure rates on the showcase.** One order in five meets a payment provider outage, and three in a hundred stall their invoice render. A demo that fails rarely shows nothing. A real system with these rates has a problem.
 

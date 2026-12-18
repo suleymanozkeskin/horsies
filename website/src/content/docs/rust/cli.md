@@ -125,11 +125,11 @@ fn run_worker(app: Horsies) -> ExitCode {
 | Command | Does | Python command |
 |---------|------|----------------|
 | `<binary> worker --profile <name> [--log-level LEVEL] [--metrics-listen HOST:PORT]` | Starts a worker of one profile of `AppConfig.worker_profiles` | [`horsies worker`](/horsies/cli/#horsies-worker) |
-| `<binary> scheduler [--log-level LEVEL]` | Starts the scheduler of `AppConfig.schedule` | [`horsies scheduler`](/horsies/cli/#horsies-scheduler) |
+| `<binary> scheduler [--log-level LEVEL]` | Starts the scheduler of `AppConfig.schedule` | [`horsies scheduler`](/horsies/scheduling/scheduler-overview/#the-parts) |
 | `<binary> check [--live] [--log-level LEVEL]` | Checks the app without starting a service | [`horsies check`](/horsies/cli/#horsies-check) |
-| `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
+| `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/observability/fleet-collector/) |
 | `<binary> installation reset --current ID [--log-level LEVEL]` | Gives the app's database a new installation id when it stores `ID` | [`horsies installation reset`](/horsies/cli/#horsies-installation-reset) |
-| `<binary> upgrade [--withdraw] [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | [`horsies upgrade`](/horsies/cli/#horsies-upgrade) |
+| `<binary> upgrade [--withdraw] [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | [`horsies upgrade`](/horsies/operations/upgrading-the-release-line/) |
 
 An unknown command, or no command, is an argument error: exit code 2.
 
@@ -151,7 +151,7 @@ An unknown command, or no command, is an argument error: exit code 2.
 
 - A missing or unknown `--profile` exits with code 1, and nothing starts. The refusal lists the defined profile names.
 - The app check runs before the worker starts, without the schedules. A refused check prints its report on stderr and exits with code 1.
-- `SIGTERM` or `SIGINT` stops the worker. It drains within the drain timeout of the profile and exits with code 0. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
+- `SIGTERM` or `SIGINT` stops the worker. It drains within the drain timeout of the profile and exits with code 0. See [Graceful Shutdown](/horsies/workers/worker-architecture/#stop-the-worker).
 
 ### `scheduler`
 
@@ -165,7 +165,7 @@ An unknown command, or no command, is an argument error: exit code 2.
 
 - The scheduler exits with code 1 when the app config has no `schedule` section, or when `schedule.enabled` is `false`.
 - The app check runs before the scheduler starts, with the schedules. A refused check prints its report on stderr and exits with code 1.
-- The start tries again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default): a database that is down at the start does not stop the scheduler. A refused schedule, an error that does not clear, or the last error after `database_retry_max_attempts` tries exits with code 1. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/#start).
+- The start tries again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default): a database that is down at the start does not stop the scheduler. A refused schedule, an error that does not clear, or the last error after `database_retry_max_attempts` tries exits with code 1. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/#the-parts).
 - `SIGTERM` or `SIGINT` stops the scheduler, also during the start, and it exits with code 0.
 
 ### `check`
@@ -180,7 +180,7 @@ An unknown command, or no command, is an argument error: exit code 2.
 | `--live` | off | Also connect to the database, compare each worker profile with the connection limit of the server, and read the installation id of the database |
 | `--log-level LEVEL` | `WARNING` | See [Logs](#logs) |
 
-A check that passes prints its text on stdout and exits with code 0. The text holds the task count, the declared error codes, and the crash rule of each task in name order ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)). `CheckPassed::crash_rules()` returns the same rules by task name. With `--live`, the last line is `installation id: <id>`, or the state of a database with no installation row or table (the lines of [`horsies check`](/horsies/cli/#horsies-check)). `LiveCheckPassed::check()` returns the `CheckPassed`, and `LiveCheckPassed::installation()` returns the `RecordedInstallation`: `Recorded(InstallationId)`, `NotRecorded` or `NoInstallationTable`. A refused check prints its report on stderr and exits with code 1. `--live` installs no schema. It connects with a handle of its own in the schema mode `ObserveOnly`, whatever the schema mode of the app, and closes it at the end.
+A check that passes prints its text on stdout and exits with code 0. The text holds the task count, the declared error codes, and the crash rule of each task in name order ([After a Worker Crash](/horsies/workers/heartbeats-recovery/#what-a-lost-run-does-with-a-retry-policy)). `CheckPassed::crash_rules()` returns the same rules by task name. With `--live`, the last line is `installation id: <id>`, or the state of a database with no installation row or table (the lines of [`horsies check`](/horsies/cli/#horsies-check)). `LiveCheckPassed::check()` returns the `CheckPassed`, and `LiveCheckPassed::installation()` returns the `RecordedInstallation`: `Recorded(InstallationId)`, `NotRecorded` or `NoInstallationTable`. A refused check prints its report on stderr and exits with code 1. `--live` installs no schema. It connects with a handle of its own in the schema mode `ObserveOnly`, whatever the schema mode of the app, and closes it at the end.
 
 ### `metrics`
 
@@ -224,17 +224,17 @@ A check that passes prints its text on stdout and exits with code 0. The text ho
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--withdraw` | off | Withdraw the advance request that no running `upgrade` holds, at once. See [`horsies upgrade`](/horsies/cli/#horsies-upgrade) for the outcomes |
+| `--withdraw` | off | Withdraw the advance request that no running `upgrade` holds, at once. See [`horsies upgrade`](/horsies/operations/upgrading-the-release-line/) for the outcomes |
 | `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
 
 - Run it once for each release that changes the release line, before the workers of that build start. The workers of the older line drain and exit with code 82. The run waits for them, runs the migrations and settles the line. The steps, the outcomes and the deploy order are on [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
-- The command runs the same core operation as [`horsies upgrade`](/horsies/cli/#horsies-upgrade) and prints the same report: `horsies upgrade: <OUTCOME>: <text>`. The outcome name is also in the last log record of the run.
+- The command runs the same core operation as [`horsies upgrade`](/horsies/operations/upgrading-the-release-line/) and prints the same report: `horsies upgrade: <OUTCOME>: <text>`. The outcome name is also in the last log record of the run.
 - Exit code 0 with the report on stdout when the database is at the line of this build (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`). Exit code 1 with the report on stderr for every other outcome.
 - The command starts, stops and kills no other process.
 
 ## Supervisor
 
-Run the worker under a supervisor that starts it again after every exit that you did not ask for, with a wait between starts, and with a stop window of at least the worker stop bound. Do not exclude exit code 82. The unit files, the Docker flags and the Kubernetes settings are on [Supervisor](/horsies/workers/worker-architecture/#supervisor).
+Run the worker under a supervisor that starts it again after every exit that you did not ask for, with a wait between starts, and with a stop window of at least the worker stop bound. Do not exclude exit code 82. The unit files, the Docker flags and the Kubernetes settings are on [Supervisor](/horsies/workers/worker-architecture/#the-process-tree).
 
 ## Logs
 
@@ -307,9 +307,9 @@ The exit codes of `run`, the codes of the app's own binary:
 | 0 | The worker or the scheduler stopped at `SIGTERM` or `SIGINT`, the check passed, `installation reset` wrote a new id, or `--help` printed the usage |
 | 1 | Any other end: a refused check, a refused profile, a start that failed (other than the two causes of 82), a worker or a scheduler that failed, or `run` inside a tokio runtime |
 | 2 | Arguments that do not parse, or a removed flag |
-| 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-| 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
-| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1, and so does a start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`). See [Exit Code 82](/horsies/cli/#exit-code-82) |
+| 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#the-watchdog) |
+| 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#the-watchdog) |
+| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1, and so does a start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`). See [Exit Code 82](/horsies/cli/#horsies-worker) |
 
 A worker child exits with the code of `ChildHostExit`. The worker reads it to name how the child ended.
 
@@ -333,9 +333,9 @@ cargo install horsies --features web
 
 | Command | Does | Python command |
 |---------|------|----------------|
-| `horsies web [CONFIG] [OPTIONS]` | Serves the monitoring web UI of one database | [`horsies web`](/horsies/cli/#horsies-web) |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release for AI agents | [`horsies get-docs`](/horsies/cli/#horsies-get-docs) |
-| `horsies skills install --target DIR [--force]` | Copies the agent skill folder of this release | [`horsies skills install`](/horsies/cli/#horsies-skills-install) |
+| `horsies web [CONFIG] [OPTIONS]` | Serves the monitoring web UI of one database | [`horsies web`](/horsies/monitoring/web-ui-mount/) |
+| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release for AI agents | [`horsies get-docs`](/horsies/cli/) |
+| `horsies skills install --target DIR [--force]` | Copies the agent skill folder of this release | [`horsies skills install`](/horsies/cli/) |
 
 `horsies worker`, `horsies scheduler` and `horsies check` exit with code 2: the tasks of an app are compiled into the app's own binary, so these commands run there. The message names `horsies::cli::run(app)` and the command of that binary, for example `` `<your binary> worker` ``. `horsies --help` names them the same way.
 
@@ -380,7 +380,7 @@ database_url = "postgresql://app:secret@db.example.com:5432/horsies"
 
 - The config file is read up to 1 MiB. A key that no config section has is refused by name, with exit code 1.
 - The server never installs or migrates the schema (`SchemaMode::ObserveOnly`).
-- `--authorization none` on a host that is not `localhost` or a loopback address exits with code 2. A blank `--trusted-header`, or a value that is not a header name, exits with code 2. `--authorization trusted-header` prints a warning: the proxy must strip or overwrite that header on each incoming request. The access rules are on the shared page: [Bind rules](/horsies/monitoring/web-ui-deployment/#bind-rules) and [Trusted-header mode](/horsies/monitoring/web-ui-deployment/#trusted-header-mode).
+- `--authorization none` on a host that is not `localhost` or a loopback address exits with code 2. A blank `--trusted-header`, or a value that is not a header name, exits with code 2. `--authorization trusted-header` prints a warning: the proxy must strip or overwrite that header on each incoming request. The access rules are on the shared page: [Bind rules](/horsies/monitoring/web-ui-deployment/#where-it-runs) and [Trusted-header mode](/horsies/monitoring/web-ui-deployment/#the-intent-header).
 - The binary has no task or workflow of an app. A resume of a paused workflow that owes a sub-workflow child needs the app's workflow definitions: serve the UI from the app's own binary with `horsies::web::router` (feature `web`).
 - `SIGTERM` or `SIGINT` stops the server; requests in flight end first, and it exits with code 0.
 - Built without the `web` feature, `horsies web` prints ``horsies web requires the `web` cargo feature`` and exits with code 1.

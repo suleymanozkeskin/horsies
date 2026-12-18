@@ -76,7 +76,7 @@ fn with_profiles(config: AppConfig) -> AppConfig {
 | `SharedAsyncChildren` | `count`, `seats`, `recycle: SharedRecycle`, `pool: SharedPool`, `executor: ExecutorThreadsSetting`, `task_send_pool: PoolSize` | `SharedAsyncChildren::new(count, seats)` |
 | `SharedThreadChildren` | `count`, `seats`, `recycle: SharedRecycle`, `pool: SharedPool`, `task_send_pool: PoolSize` | `SharedThreadChildren::new(count, seats)` |
 
-The constructors take the default recycle, pools and executor. An isolated child runs one task at a time. A shared async child runs up to `seats` async tasks at once on one runtime. A shared thread child runs up to `seats` blocking tasks at once, each on a thread of its own. See [Concurrency](/horsies/workers/concurrency/#worker-level-children).
+The constructors take the default recycle, pools and executor. An isolated child runs one task at a time. A shared async child runs up to `seats` async tasks at once on one runtime. A shared thread child runs up to `seats` blocking tasks at once, each on a thread of its own. See [Concurrency](/horsies/workers/concurrency/#seats).
 
 ### Recycling
 
@@ -89,7 +89,6 @@ The constructors take the default recycle, pools and executor. An isolated child
 - `MemoryLimitSetting` is `MemoryLimit { mb }` or `NoMemoryLimit {}`.
 - A child is recycled when either limit is reached. The worker start fails when a memory limit is at or below the measured child baseline.
 
-The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 
 ### Pools
 
@@ -114,7 +113,7 @@ The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 | `drain_timeout` | Above 0 and at most 24 hours. At the deadline the worker kills the children that still run a task |
 | `ParentCpu::OwnCore` | The worker process runs on one physical core and the children on the other CPUs. Linux only: the start fails on another platform or with fewer than 2 physical cores |
 
-The claim limits are on [Concurrency](/horsies/workers/concurrency/#claiming-controls). Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor). The restart rules are on [Supervisor](/horsies/workers/worker-architecture/#supervisor).
+The claim limits are on [Concurrency](/horsies/workers/concurrency/#queues-priority-and-caps). Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-the-worker). The restart rules are on [Supervisor](/horsies/workers/worker-architecture/#the-process-tree).
 
 ### Bounds
 
@@ -177,7 +176,7 @@ To give task bodies a value that each child builds, use `provide` in `main`: eve
 | `ChildCommandRefused { cause }` | The command that starts this binary in child mode cannot be built. Nothing started |
 | `ProfileRefused { refusals }` | The profile set fails its checks, or the start names a profile that the app does not define. Nothing started |
 | `ConnectionSettingsRefused { cause }` | The connection settings fail the broker config check. Nothing started |
-| `RuntimeStartFailed(RuntimeStartFailed)` | The operating system refused the threads of the core's process runtime. Nothing started; a later run tries the start again. In a fork, `run_worker` panics: see [Process-State Refusals](/horsies/tasks/error-types/#process-state-refusals) |
+| `RuntimeStartFailed(RuntimeStartFailed)` | The operating system refused the threads of the core's process runtime. Nothing started; a later run tries the start again. In a fork, `run_worker` panics: see [Process-State Refusals](/horsies/tasks/errors/#reasons-of-calls) |
 | `BootFailed { cause, message }` | The start failed; the worker claimed nothing. `cause` is a `WorkerBootCause` |
 | `Failed { cause, message }` | The worker was ready, then failed; its running tasks drained first. `cause` is a `WorkerFailCause` |
 
@@ -189,4 +188,4 @@ To give task bodies a value that each child builds, use `provide` in `main`: eve
 
 **Do not set `preload` to `Library` or `App`.** `Horsies::new` refuses `ChildPreload::Library` and `ChildPreload::App` with `HRS-218`. Leave `preload` at its default, `ChildPreload::NoPreload`.
 
-**Do not set a memory limit at or below the child baseline.** The worker start fails. See [Memory Recycling](/horsies/workers/concurrency/#memory-recycling).
+**Do not set a memory limit at or below the child baseline.** The worker start fails.

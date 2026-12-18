@@ -7,7 +7,7 @@ tags: [rust, workflow, subworkflow, SubWorkflowNode, build_with, WorkflowInput]
 
 # Subworkflows
 
-A sub-workflow node runs a child workflow. The node names the child by its `WorkflowDefinition`. When the child's definition takes parameters, the engine builds the child spec from the parameters of the node, so a child can have one node per element of a dependency's result. The status rules of a child and its node are on [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#success-cases-partial-success-policy).
+A sub-workflow node runs a child workflow. The node names the child by its `WorkflowDefinition`. When the child's definition takes parameters, the engine builds the child spec from the parameters of the node, so a child can have one node per element of a dependency's result. The status rules of a child and its node are on [Workflow Semantics](/horsies/concepts/workflows/graphs/#the-end-of-the-run).
 
 ## A Definition with Parameters
 
@@ -297,7 +297,7 @@ A child is at most 32 levels deep. At run time the engine does not start a deepe
 | `HRS-037` | A definition includes itself with the same parameters, with no node between the two that waits for other nodes |
 | `HRS-039` | The walk of one root workflow built 320,000 child workflows and stopped; part of its nesting is not checked |
 
-The codes are on the [Errors Reference](/horsies/tasks/errors/#workflow-validation-hrs-001-hrs-099).
+The codes are on the [Errors Reference](/horsies/tasks/errors/#configuration-problems).
 
 ## Things to Avoid
 

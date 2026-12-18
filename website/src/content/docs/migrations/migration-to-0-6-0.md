@@ -58,9 +58,9 @@ In 0.7.0 the worker flags below move into worker profiles. See [Migrating to 0.7
 
 | Name | Default | Where | Page |
 |------|---------|-------|------|
-| `workflow_recovery_failure_limit` | `25` (3-1,000) | `RecoveryConfig` | [Recovery Config](/horsies/configuration/recovery-config/) |
-| `--drain-timeout SECONDS` | `300` (finite, `> 0`) | `horsies worker` | [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown) |
-| `--child-preload MODE` | `library` (`library`, `app`, `none`) | `horsies worker` | [Preload Parent](/horsies/workers/worker-architecture/#preload-parent) |
+| `workflow_recovery_failure_limit` | `25` (3-1,000) | `RecoveryConfig` | [Recovery Config](/horsies/workers/heartbeats-recovery/#settings) |
+| `--drain-timeout SECONDS` | `300` (finite, `> 0`) | `horsies worker` | [Graceful Shutdown](/horsies/workers/worker-architecture/#stop-the-worker) |
+| `--child-preload MODE` | `library` (`library`, `app`, `none`) | `horsies worker` | |
 
 At the default `check_interval_ms` and the default limit, the recovery limit is reached 24 intervals after the first pass, which is about 720 seconds. A workflow that is in a failing state when you upgrade reaches the limit and fails. Set a higher `workflow_recovery_failure_limit` to get more time for a fix.
 
@@ -146,7 +146,7 @@ Run `horsies check` first. The type contract refuses more shapes at definition, 
     - `horsies get-docs` downloads the docs of the release tag. Pass `--ref main` for the `main` branch.
     - `timeout_ms` takes 1000 to `MAX_TASK_TIMEOUT_MS` (4,294,967,295 ms, about 49.7 days). `@app.task` refuses a larger value with `HRS-102`. A queued row from an earlier version with a larger stored value fails with `WORKER_SERIALIZATION_ERROR` when a worker claims it. Before the upgrade, drain the queues of a task with such a timeout.
 13. **Strict type contract.**
-    - Run `horsies check`. A task or a model that uses a refused shape no longer registers, so a worker does not start until it changes. The list is in [Shapes Refused at Definition](/horsies/tasks/task-types/#shapes-refused-at-definition): `Field(exclude=True)`, `exclude_if`, `extra='allow'`, `PlainValidator`, `WrapValidator`, `SkipValidation`, a schema hook, `Json[T]`, an alias whose written key does not read back, `Literal` with a plain `Enum`, a default that does not hold its type (`n: int = None`).
+    - Run `horsies check`. A task or a model that uses a refused shape no longer registers, so a worker does not start until it changes. The list is in [Shapes Refused at Definition](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body): `Field(exclude=True)`, `exclude_if`, `extra='allow'`, `PlainValidator`, `WrapValidator`, `SkipValidation`, a schema hook, `Json[T]`, an alias whose written key does not read back, `Literal` with a plain `Enum`, a default that does not hold its type (`n: int = None`).
     - A conversion is refused at `.send()`, in a schedule and on a return: `"7"` for an `int`, a str for a `datetime`, `Enum`, `UUID` or `Decimal`. Pass the value of the declared type. Schedule kwargs hold Python values, so write the real value there too.
     - `.send()` refuses a missing required argument and an unknown key at any depth. A subclass with fields that the declared type lacks is refused.
     - Each `build_with` that a `SubWorkflowNode` targets follows the task rules: `Any` and bare `dict` parameters are refused, and its hints must resolve. `WorkflowDefinition[Any]` cannot feed `args_from` or be an output.

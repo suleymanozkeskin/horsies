@@ -27,7 +27,7 @@ cutover stages with one of those releases.
 
 If you set `RecoveryConfig.queue_terminal_record_retention_hours` in
 0.4.x, its successor is
-[`AppConfig.retention.queue_retention`](../../configuration/retention-config#retention-per-queue):
+[`AppConfig.retention.queue_retention`](/horsies/configuration/retention-config/#where-it-is-set):
 the same per-queue idea, taking a `timedelta` (or `None` for forever)
 instead of an hour count, and dropping partitions instead of deleting
 rows. Setting the old field still fails validation, now naming that

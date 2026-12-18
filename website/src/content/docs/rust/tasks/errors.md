@@ -31,7 +31,7 @@ These are compile errors:
 
 `std::convert::Infallible` is the code type of a task with no codes of its own. A hand-written `CustomErrorCode` impl keeps the same contract.
 
-`CODES` are the task's [declared error codes](/horsies/tasks/errors/#declared-error-codes). The task macros (`#[task]`, `#[blocking_task]`, `async_task_fn!`, `blocking_task_fn!`) fill them from the code type, with no other user work. `register` checks them:
+`CODES` are the task's [declared error codes](/horsies/tasks/error-handling/#declared-errors). The task macros (`#[task]`, `#[blocking_task]`, `async_task_fn!`, `blocking_task_fn!`) fill them from the code type, with no other user work. `register` checks them:
 
 | Refusal | Code |
 |---------|------|

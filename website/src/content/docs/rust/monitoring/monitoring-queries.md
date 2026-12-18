@@ -197,7 +197,7 @@ async fn cancel_pending(app: &Horsies, task_id: Uuid) -> Result<bool, String> {
 - PENDING and CLAIMED tasks are cancelled. A RUNNING task is cancelled only with `CancelPolicy::IncludeRunning`: the row becomes CANCELLED with an attempt of outcome `Cancelled`, and the worker gives the cancel to the task code (`TaskRuntime::cancelled()`, `is_cancelled()` and `cancel_state()`; Python `asyncio.CancelledError` and `runtime.cancel_state()`). The code stops when it reads the cancel. An `isolated` task with `cancel_grace_ms` is killed when it has not stopped `cancel_grace_ms` later.
 - A workflow task is refused: use `WorkflowHandle::cancel`, `pause` and `resume`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#workflowhandle).
 
-The rules are on [Action Semantics](/horsies/monitoring/action-semantics/#task-cancel).
+The rules are on [Action Semantics](/horsies/monitoring/action-semantics/#what-each-command-does).
 
 `TaskActionError` is an enum with one variant per state; each variant has `message` and `task_id`. The methods `code()`, `message()`, `retryable()`, `task_id()` and `failure_cause()` read them.
 
@@ -223,7 +223,7 @@ These functions write, and return the `ActionOutcome` that the web route returns
 
 - `ActionOutcome::status_code()` is the HTTP status; `body()` and `into_body()` return the `ActionBody`.
 - `ActionBody` is `Success(ActionResponse)` (`outcome`, `was_status`, `warning`), `Conflict { code, current_status }`, `Code { code }`, `Detail { detail }` or `InternalServerError`.
-- A database failure, and a failed connect, answer with the cause: 503 when the cause may clear (`retryable`), 500 when it stays (for example SQLSTATE 23514, a CHECK constraint, or a connection setting that the core refuses). The rule is on [Action Semantics](/horsies/monitoring/action-semantics/#conflict-handling).
+- A database failure, and a failed connect, answer with the cause: 503 when the cause may clear (`retryable`), 500 when it stays (for example SQLSTATE 23514, a CHECK constraint, or a connection setting that the core refuses). The rule is on [Action Semantics](/horsies/monitoring/action-semantics/#refusals).
 - `resume_workflow_action` builds the sub-workflow children that the resume owes from the workflow definitions registered on `app`. A resume that committed and whose recovery pass failed answers success with the warning `RESUME_RECOVERY_WARNING`.
 
 The rules of each action are on [Action Semantics](/horsies/monitoring/action-semantics/).
