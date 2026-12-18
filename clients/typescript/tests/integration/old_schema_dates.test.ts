@@ -5,12 +5,24 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../horsies/src/v9/schema.ts";
+import { decodeSchemaBytes, encodeSchemaBytes, h, type SchemaResult } from "../../horsies/src/v9/schema.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-const readDate = (text: string): Date => decodeSchemaBytes(h.date(), bytes(text));
-const writeDate = (value: Date): string => new TextDecoder().decode(encodeSchemaBytes(h.date(), value));
+/** The value of a result; a refusal becomes an error, so a test can assert it with `assert.throws`. */
+function valueOrRefusal<T>(result: SchemaResult<T>): T {
+  if (!result.ok) {
+    const refusal = new Error(result.error.message);
+
+    refusal.name = "SchemaValidationError";
+    throw refusal;
+  }
+
+  return result.value;
+}
+
+const readDate = (text: string): Date => valueOrRefusal(decodeSchemaBytes(h.date(), bytes(text)));
+const writeDate = (value: Date): string => new TextDecoder().decode(valueOrRefusal(encodeSchemaBytes(h.date(), value)));
 
 describe("the texts that h.date() reads", () => {
   test("Z and an offset read as the same instant; an offset of 0 is Z", () => {

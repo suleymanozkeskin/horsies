@@ -5,16 +5,28 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../horsies/src/v9/schema.ts";
+import { decodeSchemaBytes, encodeSchemaBytes, h, type SchemaResult } from "../../horsies/src/v9/schema.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 
+/** The value of a result; a refusal becomes an error, so a test can assert it with `assert.throws`. */
+function valueOrRefusal<T>(result: SchemaResult<T>): T {
+  if (!result.ok) {
+    const refusal = new Error(result.error.message);
+
+    refusal.name = "SchemaValidationError";
+    throw refusal;
+  }
+
+  return result.value;
+}
+
 function write(schema: Parameters<typeof encodeSchemaBytes>[0], value: unknown): string {
-  return new TextDecoder().decode(encodeSchemaBytes(schema, value as never));
+  return new TextDecoder().decode(valueOrRefusal(encodeSchemaBytes(schema, value as never)));
 }
 
 function read(schema: Parameters<typeof decodeSchemaBytes>[0], text: string): unknown {
-  return decodeSchemaBytes(schema, bytes(text));
+  return valueOrRefusal(decodeSchemaBytes(schema, bytes(text)));
 }
 
 describe("the order of the members of a written object", () => {
