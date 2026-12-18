@@ -64,6 +64,7 @@ from horsies.core.outcome_map import (
     not_written,
 )
 from horsies.core.refusals import WireRefusal, decode_refusal
+from horsies.core.telemetry import trace_of
 
 if TYPE_CHECKING:
     from horsies._app import KeyedSendItem, KeyedStartItem, SendItem, StartItem
@@ -235,7 +236,7 @@ def build_send_task_call(
     ret = retention if retention is not None else retention_of(task)
     req = wo.SendTaskReq(
         task=wo.SendTaskReqTask(name=task.name),
-        trace=None,
+        trace=trace_of(wo.SendTaskReqTrace),
         item=wo.SendTaskReqItem(
             input=plain_input,
             priority=priority,
@@ -294,7 +295,7 @@ def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[An
                 run_limit=rl,
             )
         )
-    req = wo.SendTaskBatchReq(task=wo.SendTaskBatchReqTask(name=task.name), trace=None, items=wire_items)
+    req = wo.SendTaskBatchReq(task=wo.SendTaskBatchReqTask(name=task.name), trace=trace_of(wo.SendTaskBatchReqTrace), items=wire_items)
     return wo.encode_send_task_batch(req)
 
 
@@ -339,7 +340,7 @@ def build_start_workflow_call(
     ret = retention if retention is not None else retention_of(workflow)
     req = wo.StartWorkflowReq(
         workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
-        trace=None,
+        trace=trace_of(wo.StartWorkflowReqTrace),
         item=wo.StartWorkflowReqItem(
             input=plain_input,
             priority=priority,
@@ -397,7 +398,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         )
     req = wo.StartWorkflowBatchReq(
         workflow=wo.StartWorkflowBatchReqWorkflow(name=workflow.name, version=workflow.version),
-        trace=None,
+        trace=trace_of(wo.StartWorkflowBatchReqTrace),
         items=wire_items,
     )
     return wo.encode_start_workflow_batch(req)
@@ -504,7 +505,7 @@ def build_signal_or_start_call(
         return _input_invalid(CallName.SIGNAL_OR_START, 'input', err)
     req = wo.SignalOrStartWorkflowReq(
         workflow=wo.SignalOrStartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
-        trace=None,
+        trace=trace_of(wo.SignalOrStartWorkflowReqTrace),
         item=wo.SignalOrStartWorkflowReqItem(
             input=plain_input,
             priority=None,
@@ -573,14 +574,14 @@ def build_rerun_call(
             source=source.id._uuid,
             reason=reason,
             key=_encode_once(key, wo.RerunTaskRunReqKey, wo.RerunTaskRunReqKeyKeepWindow, wo.RerunTaskRunReqKeyKeepForever),
-            trace=None,
+            trace=trace_of(wo.RerunTaskRunReqTrace),
         )
         return wo.encode_rerun_task_run(req)
     wf_req = wo.RerunWorkflowRunReq(
         source=source.id._uuid,
         reason=reason,
         key=_encode_once(key, wo.RerunWorkflowRunReqKey, wo.RerunWorkflowRunReqKeyKeepWindow, wo.RerunWorkflowRunReqKeyKeepForever),
-        trace=None,
+        trace=trace_of(wo.RerunWorkflowRunReqTrace),
     )
     return wo.encode_rerun_workflow_run(wf_req)
 
@@ -715,7 +716,7 @@ def build_send_in_caller_call(
         database=_encode_db(database, wo.SendTaskInCallerReqDatabaseHorsies, wo.SendTaskInCallerReqDatabaseApp),
         call=wo.SendTaskInCallerReqCall(
             task=wo.SendTaskInCallerReqCallTask(name=task.name),
-            trace=None,
+            trace=trace_of(wo.SendTaskInCallerReqCallTrace),
             item=wo.SendTaskInCallerReqCallItem(
                 input=plain_input,
                 priority=priority,
@@ -777,7 +778,7 @@ def build_send_batch_in_caller_call(
         database=_encode_db(database, wo.SendTaskBatchInCallerReqDatabaseHorsies, wo.SendTaskBatchInCallerReqDatabaseApp),
         call=wo.SendTaskBatchInCallerReqCall(
             task=wo.SendTaskBatchInCallerReqCallTask(name=task.name),
-            trace=None,
+            trace=trace_of(wo.SendTaskBatchInCallerReqCallTrace),
             items=wire_items,
         ),
     )
@@ -824,7 +825,7 @@ def build_start_in_caller_call(
         database=_encode_db(database, wo.StartWorkflowInCallerReqDatabaseHorsies, wo.StartWorkflowInCallerReqDatabaseApp),
         call=wo.StartWorkflowInCallerReqCall(
             workflow=wo.StartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
-            trace=None,
+            trace=trace_of(wo.StartWorkflowInCallerReqCallTrace),
             item=wo.StartWorkflowInCallerReqCallItem(
                 input=plain_input,
                 priority=priority,
@@ -880,7 +881,7 @@ def build_start_batch_in_caller_call(
         database=_encode_db(database, wo.StartWorkflowBatchInCallerReqDatabaseHorsies, wo.StartWorkflowBatchInCallerReqDatabaseApp),
         call=wo.StartWorkflowBatchInCallerReqCall(
             workflow=wo.StartWorkflowBatchInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
-            trace=None,
+            trace=trace_of(wo.StartWorkflowBatchInCallerReqCallTrace),
             items=wire_items,
         ),
     )
@@ -962,7 +963,7 @@ def build_signal_or_start_in_caller_call(
         database=_encode_db(database, wo.SignalOrStartWorkflowInCallerReqDatabaseHorsies, wo.SignalOrStartWorkflowInCallerReqDatabaseApp),
         call=wo.SignalOrStartWorkflowInCallerReqCall(
             workflow=wo.SignalOrStartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
-            trace=None,
+            trace=trace_of(wo.SignalOrStartWorkflowInCallerReqCallTrace),
             item=wo.SignalOrStartWorkflowInCallerReqCallItem(
                 input=plain_input,
                 priority=None,
@@ -1003,7 +1004,7 @@ def build_rerun_in_caller_call(
                 source=source.id._uuid,
                 reason=reason,
                 key=_encode_once(key, wo.RerunTaskRunInCallerReqCallKey, wo.RerunTaskRunInCallerReqCallKeyKeepWindow, wo.RerunTaskRunInCallerReqCallKeyKeepForever),
-                trace=None,
+                trace=trace_of(wo.RerunTaskRunInCallerReqCallTrace),
             ),
         )
         return wo.encode_rerun_task_run_in_caller(req)
@@ -1013,7 +1014,7 @@ def build_rerun_in_caller_call(
             source=source.id._uuid,
             reason=reason,
             key=_encode_once(key, wo.RerunWorkflowRunInCallerReqCallKey, wo.RerunWorkflowRunInCallerReqCallKeyKeepWindow, wo.RerunWorkflowRunInCallerReqCallKeyKeepForever),
-            trace=None,
+            trace=trace_of(wo.RerunWorkflowRunInCallerReqCallTrace),
         ),
     )
     return wo.encode_rerun_workflow_run_in_caller(wf_req)

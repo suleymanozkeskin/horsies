@@ -25,6 +25,7 @@ exclude = [
     "clients/rust/tests/queue_mismatch",
     "clients/rust/tests/parity",
     "clients/rust/tests/worker",
+    "clients/rust/tests/ended-spans",
     "clients/rust/examples",
     "clients/rust/examples/showcase",
     "clients/rust/tests/docs-check",

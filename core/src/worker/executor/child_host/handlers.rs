@@ -29,7 +29,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
-use super::ended_spans::EndedSpanScope;
+use super::ended_spans::{EndedSpanScope, HandlerSpanSource};
 use super::host::ChildStartHook;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use crate::core::error::HorsiesErrorCode;
@@ -341,7 +341,7 @@ pub struct HandlerChildApp {
     /// (`child_host::ended_spans`). The child makes the span of a plain
     /// task before the handlers get the event, and the span of a workflow
     /// task after the read of its node, on the reader task.
-    pub ended_spans: EndedSpanScope,
+    pub ended_spans: HandlerSpanSource,
 }
 
 impl HandlerChildApp {
@@ -351,7 +351,7 @@ impl HandlerChildApp {
         Self {
             handlers: EventHandlerSet::new(),
             start_hook: ChildStartHook::NoHook,
-            ended_spans: EndedSpanScope::NoSpans,
+            ended_spans: HandlerSpanSource::Scope(EndedSpanScope::NoSpans),
         }
     }
 }

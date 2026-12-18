@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use super::ended_spans::EndedSpans;
+use super::ended_spans::{EndedSpanScope, EndedSpans, HandlerSpanSource};
 use super::handlers::{
     HandlerChildApp, HandlerTallies, RunningHandlers, HANDLER_DRAIN, HANDLER_ERROR_LOG_EVERY,
     HANDLER_LAST_STATS_BOUND, HANDLER_QUEUE_EVENTS, HANDLER_STATISTICS_INTERVAL,
@@ -47,10 +47,12 @@ use super::rss::read_rss;
 use super::seats::ServeEnd;
 use crate::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
 use crate::process_exit::ProcessExit;
+use crate::telemetry::otlp::OtlpTraceError;
 use crate::worker::executor::protocol::{
     ChildFrame, FrameReader, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame,
     ReportedBootCause,
 };
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// The runtime threads of a handler child: the dispatch of the events, the
 /// `handler_stats` frames. The handlers run on threads of their own.
@@ -94,6 +96,7 @@ impl HandlerChildTimes {
 /// control threads end the process through `exit`.
 pub(super) fn boot_and_serve_handlers(
     app: HandlerChildApp,
+    worker_setting: &WorkerEndedSpans,
     socket: &UnixStream,
     reader: FrameReader,
     exit: ProcessExit,
@@ -104,13 +107,14 @@ pub(super) fn boot_and_serve_handlers(
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
         }
     };
-    boot_and_serve_handlers_on(runtime, app, socket, reader, exit)
+    boot_and_serve_handlers_on(runtime, app, worker_setting, socket, reader, exit)
 }
 
 /// [`boot_and_serve_handlers`] on `runtime`, the runtime of the child.
 pub(super) fn boot_and_serve_handlers_on(
     runtime: &tokio::runtime::Runtime,
     app: HandlerChildApp,
+    worker_setting: &WorkerEndedSpans,
     socket: &UnixStream,
     reader: FrameReader,
     exit: ProcessExit,
@@ -120,6 +124,17 @@ pub(super) fn boot_and_serve_handlers_on(
         start_hook,
         ended_spans,
     } = app;
+    let ended_spans = match span_scope_of(runtime, ended_spans, worker_setting) {
+        Ok(scope) => scope,
+        Err(error) => {
+            return boot_failed(
+                socket,
+                ReportedBootCause::AppLoadFailed,
+                "SpanExporterUnusable",
+                &error.to_string(),
+            );
+        }
+    };
     if let Err(exit) = run_start_hook(
         runtime,
         start_hook,
@@ -163,6 +178,26 @@ pub(super) fn boot_and_serve_handlers_on(
         ServeEnd::Stopped => ChildHostExit::Stopped,
         ServeEnd::BadParentFrame => ChildHostExit::BadParentFrame,
         ServeEnd::ParentGone => ChildHostExit::ParentGone,
+    }
+}
+
+/// The span scope of the handler child: the scope of the host, or the one
+/// that `worker_setting` (the init frame) describes. The exporter starts on
+/// `runtime`.
+///
+/// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+/// cannot be built. The cause repeats, so the boot fails.
+pub(super) fn span_scope_of(
+    runtime: &tokio::runtime::Runtime,
+    source: HandlerSpanSource,
+    worker_setting: &WorkerEndedSpans,
+) -> Result<EndedSpanScope, OtlpTraceError> {
+    match source {
+        HandlerSpanSource::Scope(scope) => Ok(scope),
+        HandlerSpanSource::WorkerSetting => {
+            let _entered = runtime.enter();
+            EndedSpanScope::from_manifest(worker_setting)
+        }
     }
 }
 

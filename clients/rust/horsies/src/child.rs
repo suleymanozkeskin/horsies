@@ -8,7 +8,7 @@
 
 use horsies_core::host::{
     AppCode, AppCodeParts, BodyScope, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
-    ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreWatch, child_mode, run_child_host,
 };
 use horsies_core::process_exit::ProcessExit;
@@ -70,7 +70,7 @@ pub(crate) fn serve_child(pending: PendingChild, handlers: EventHandlerSet) -> !
             handler_child: HandlerChildApp {
                 handlers,
                 start_hook: pending.start_hook,
-                ended_spans: EndedSpanScope::NoSpans,
+                ended_spans: HandlerSpanSource::WorkerSetting,
             },
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,

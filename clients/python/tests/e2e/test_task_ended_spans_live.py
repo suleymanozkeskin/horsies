@@ -153,7 +153,6 @@ def _tracer() -> trace.Tracer:
     return provider.get_tracer('horsies-test')
 
 
-@pytest.mark.xfail(strict=True, reason='a worker that exports traces makes one span for an attempt that it ended: the collector receives no span at all (the Python handler child is built with EndedSpanScope::NoSpans, bridge/src/child.rs)')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_an_isolated_task_killed_at_its_timeout_gets_one_worker_made_span_in_the_trace_of_its_send(
@@ -181,7 +180,7 @@ async def test_an_isolated_task_killed_at_its_timeout_gets_one_worker_made_span_
     assert span.status_code == 2  # STATUS_CODE_ERROR
 
 
-@pytest.mark.xfail(strict=True, reason='a worker that exports traces makes one span for an attempt that it ended: the collector receives no span at all (the Python handler child is built with EndedSpanScope::NoSpans, bridge/src/child.rs)')
+@pytest.mark.xfail(strict=True, reason='the span of an attempt that the worker ended has no workflow attribute: the worker knows only that the task is a graph node (EndedWorkflow::WorkflowNotKnown), so horsies.workflow.node_index and horsies.workflow.root_id are absent')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_its_node_and_root_run(
@@ -209,7 +208,7 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     assert span.trace_id == start_trace
 
 
-@pytest.mark.xfail(strict=True, reason='a worker that exports traces makes one span for an attempt that it ended: the collector receives no span at all (the Python handler child is built with EndedSpanScope::NoSpans, bridge/src/child.rs)')
+@pytest.mark.xfail(strict=True, reason='a shared run that its child ended at its deadline has the span of the child, and the Python child makes no attempt span (BodyScope::NoScope); the worker sends no frame for an end that the child reported')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_shared_task_that_its_child_ended_at_its_deadline_has_one_span_with_its_timeout(

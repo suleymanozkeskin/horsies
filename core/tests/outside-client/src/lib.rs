@@ -39,11 +39,11 @@ use horsies_core::host::{
     ChildHostFacts, ChildLogSetup, ChildStartHook, CodeRegistrationRefused, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig, DatabaseStepFuture,
     DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
-    DurableStepOutcome, DurableTaskRequest, EndedSpanScope, EventHandlerSet, EventLoopWatch,
-    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphTaskNodeSpec, HandlerChildApp, HostCoreWatch, RawTaskResult, RegisteredTask, ResultBlocks,
-    TaskMetadata, TaskRegistrationRefused, TaskRegistry, WorkflowCode, WorkflowCodeKey,
-    WorkflowDefinitionError, WorkflowVersionNumber,
+    DurableStepOutcome, DurableTaskRequest, EventHandlerSet, EventLoopWatch, GraphBlueprint,
+    GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec, HandlerChildApp, HandlerSpanSource, HostCoreWatch, RawTaskResult,
+    RegisteredTask, ResultBlocks, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    WorkflowCode, WorkflowCodeKey, WorkflowDefinitionError, WorkflowVersionNumber,
 };
 use horsies_core::manifest::core_database_url;
 use horsies_core::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
@@ -525,7 +525,7 @@ pub fn child_app() -> Result<ChildApp, OutsideAppRefused> {
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),
                 start_hook: ChildStartHook::NoHook,
-                ended_spans: EndedSpanScope::NoSpans,
+                ended_spans: HandlerSpanSource::WorkerSetting,
             },
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,

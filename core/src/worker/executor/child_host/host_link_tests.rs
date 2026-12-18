@@ -27,7 +27,7 @@ pub(super) fn init_bytes(kind: &str) -> Vec<u8> {
             r#""database":null,"#,
             r#""process_name":"horsies-child","child_kind":{kind},"#,
             r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"#,
-            r#""notice_forwarding":"not_forwarded"}}"#,
+            r#""notice_forwarding":"not_forwarded","ended_spans":{{"kind":"no_spans"}}}}"#,
         ),
         protocol = PROTOCOL_VERSION,
         kind = kind,

@@ -96,9 +96,9 @@ pub use crate::worker::executor::child_host::{
     ChildHookFailure, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts,
     ChildStartFuture, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow,
     EventHandlerRefused, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError,
-    HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork,
-    HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle,
-    RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
+    HandlerSpanSource, HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop,
+    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState,
+    RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
     WorkStopCause, WorkflowNodeIndex, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
 };
 pub use crate::worker::executor::child_host::{

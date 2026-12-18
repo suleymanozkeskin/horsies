@@ -101,6 +101,9 @@ pub(super) struct HandlerChildInputs {
     pub(super) events: EventQueue,
     pub(super) spans: SpanQueue,
     pub(super) metrics: HandlerChildMetrics,
+    /// The setting of the worker for the spans of the attempts that it ends:
+    /// the handler child gets it in its init frame.
+    pub(super) ended_spans_setting: ManifestWorkerEndedSpans,
 }
 
 /// The telemetry of a booting worker and what its handler child needs.
@@ -216,6 +219,7 @@ fn with_handler_child(
             events,
             spans,
             metrics,
+            ended_spans_setting: start.manifest.worker_ended_spans.clone(),
         })),
     }
 }

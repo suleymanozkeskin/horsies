@@ -35,7 +35,7 @@ use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, ChildApp, ChildHostFacts, ChildLogSetup, ChildMode,
     ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet, EventLoopWatch,
-    HandlerChildApp, HandlerError, HostCoreWatch, CHILD_MODE_ARGUMENT,
+    HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::from_manifest::AppCodec;
@@ -266,7 +266,9 @@ fn test_app() -> ChildApp {
             handler_child: HandlerChildApp {
                 handlers: recording_handlers(),
                 start_hook: ChildStartHook::NoHook,
-                ended_spans: EndedSpanScope::MakeSpans(Arc::new(RecordingSpanMaker)),
+                ended_spans: HandlerSpanSource::Scope(EndedSpanScope::MakeSpans(Arc::new(
+                    RecordingSpanMaker,
+                ))),
             },
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
