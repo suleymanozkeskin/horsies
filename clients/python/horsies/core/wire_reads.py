@@ -567,8 +567,12 @@ def _decode_attempt_end(
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseNoCause):
         return AttemptCompleted(ended_at=ended_at)
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError):
-        raw_data = item.error_data.value if isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded) else b'null'
-        return AttemptFailed(error=EncodedError(code=cause.error.code, data=make_encoded_value(raw_data)), ended_at=ended_at)
+        data = (
+            make_encoded_value(item.error_data.value)
+            if isinstance(item.error_data, wo.ReadAttemptsAnsAttemptsItemErrorDataDecoded)
+            else None
+        )
+        return AttemptFailed(error=EncodedError(code=cause.error.code, data=data), ended_at=ended_at)
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseCancel):
         return AttemptCancelled(cause=CancelCause(cause.cause), ended_at=ended_at)
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseStoppedAtStopRequest):
@@ -763,7 +767,7 @@ def _decode_step_outcome_wire(
                 sf_code: BuiltInCode | WorkflowFailureCause = BuiltInCode(c.code)
             else:
                 sf_code = WorkflowFailureCause(c.cause)
-            return system_failure_end(sf_code, msg or '', ended_at())
+            return system_failure_end(sf_code, msg, ended_at())
         case wo.ReadStepAnsOutcomeCancelled(cause=c):
             return cancelled_end(CancelCause(c), ended_at())
         case wo.ReadStepAnsOutcomeDeadlinePassed(cause=c):
@@ -896,7 +900,7 @@ def _decode_task_wait_end(
             CallName.WAIT,
         )
     if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
-        return system_failure_end(BuiltInCode(end.cause.code), end.error_message or '', end.ended_at)
+        return system_failure_end(BuiltInCode(end.cause.code), end.error_message, end.ended_at)
     raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
 
 
@@ -936,7 +940,7 @@ def _decode_workflow_wait_end(
                 if isinstance(sf_code, wo.WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn)
                 else WorkflowFailureCause(sf_code.cause)
             )
-            return system_failure_end(code_val, msg or '', at)
+            return system_failure_end(code_val, msg, at)
         case wo.WaitWorkflowRunAnsEndedDetailEndCancelled(cause=c, ended_at=at):
             return cancelled_end(CancelCause(c), at)
         case wo.WaitWorkflowRunAnsEndedDetailEndDeadlinePassed(cause=c, ended_at=at):

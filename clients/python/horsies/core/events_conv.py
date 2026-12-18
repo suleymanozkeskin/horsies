@@ -290,7 +290,7 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
                 since=notice.since,
             )
         case ev.WorkflowRunNoticeCommandApplied():
-            reason = notice.reason.value if isinstance(notice.reason, ev.OptionalReasonPresent) else ''
+            reason = notice.reason.value if isinstance(notice.reason, ev.OptionalReasonPresent) else None
             return CommandAppliedEvent(
                 run=run_id,
                 command=notice.action,

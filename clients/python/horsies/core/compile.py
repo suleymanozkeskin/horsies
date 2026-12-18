@@ -363,7 +363,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret)
+        code_schedule = _compile_code_schedule(sched, _add_ret, definitions._default_retention)
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -383,21 +383,22 @@ def compile_app_definitions(
 def _compile_code_schedule(
     sched: Schedule,
     add_ret: Callable[[str, Retention], None],
+    default_retention: Retention,
 ) -> dict[str, object] | None:
     """The code schedule for the core, or `None` for a schedule whose input does not encode.
 
     Such a schedule is not compiled: the read of the definitions reports `SCHEDULE_INPUT_DOES_NOT_FIT`, and `create`
-    and `check` refuse on it. No input is made up.
+    and `check` refuse on it. No input is made up. A database step has no retention of its own: the schedule that names
+    one takes the `default_retention` of the definitions (the core refuses that target, `SCHEDULE_TARGET_NOT_QUEUED_TASK`,
+    and the wire needs a retention).
     """
-    from horsies._definitions import DatabaseStepTask, Retention, Task
+    from horsies._definitions import DatabaseStepTask, Task
 
     target: Any = sched._target  # `Any`: a caller can pass a database step; the core refuses it below
     if sched._retention is not None:
         ret = sched._retention
     elif isinstance(target, DatabaseStepTask):
-        # A database step has no retention. The core refuses this target (`SCHEDULE_TARGET_NOT_QUEUED_TASK`), so the
-        # retention below is never used by a run.
-        ret = Retention.days(1)
+        ret = default_retention
     else:
         ret = target._retention
     if isinstance(target, (Task, DatabaseStepTask)):

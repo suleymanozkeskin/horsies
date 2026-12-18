@@ -485,6 +485,15 @@ _FAILURE_MESSAGE_GIVEN = (
 )
 
 
+def _change_token_position(text: str) -> int:
+    """The position (state change number or publish count) that a change token holds. The client writes the text itself, so
+    a text that is no whole number is a defect."""
+    try:
+        return int(text)
+    except ValueError as err:
+        raise HorsiesDefect('ctx.wait', f'a change token holds the position {text!r}, which is no whole number') from err
+
+
 def _ended_failure_of(
     failure: (
         wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure
@@ -763,10 +772,7 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
         wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     if cm._after is not None:
-        try:
-            seq_val = int(cm._after.to_text())
-        except ValueError:
-            seq_val = 0
+        seq_val = _change_token_position(cm._after.to_text())
         if cm._kind == 'STATE':
             after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seq_val)
         else:
@@ -855,10 +861,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
         wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     if cm._after is not None:
-        try:
-            seq_val = int(cm._after.to_text())
-        except ValueError:
-            seq_val = 0
+        seq_val = _change_token_position(cm._after.to_text())
         if cm._kind == 'STATE':
             after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seq_val)
         else:

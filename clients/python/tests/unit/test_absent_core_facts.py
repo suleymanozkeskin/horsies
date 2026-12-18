@@ -2,26 +2,72 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from horsies._context import _ChangeMember
+from horsies import (
+    BuiltInCode,
+    AsyncCallerTransaction,
+    Ok,
+    Retention,
+    RunEndHookInput,
+    Schedule,
+    SchedulePattern,
+    TaskResult,
+    database_step_task,
+)
+from horsies._catalog import events as ev
+from horsies._catalog import producer_metrics as pm_catalog
+from horsies._catalog import wire_ops as wo
+from horsies._context import _ChangeMember  # pyright: ignore[reportPrivateUsage]
+from horsies._context_calls import AsyncAttempt
 from horsies._definitions import EndHook, Retry
-from horsies._reasons import HorsiesDefect
+from horsies._outcomes import NotSent, Sent
+from horsies._reasons import (
+    BatchItemKeyConflict,
+    CallName,
+    HorsiesDefect,
+    InvalidCall,
+    InvalidCallCode,
+    ReasonSubject,
+)
+from horsies._runs import (
+    AttemptFailed,
+    CommandAppliedEvent,
+    EncodedError,
+    EncodedValue,
+    RanOnTestRuntime,
+    TaskRunId,
+    TaskRunRef,
+    WorkerId,
+)
 from horsies.core import codec
-from horsies.core.caller_tx import _generic_rowcount  # pyright: ignore[reportPrivateUsage]
-from horsies.core.compile import _retry_dict  # pyright: ignore[reportPrivateUsage]
+from horsies.core.caller_tx import (
+    _exec_generic_sync,  # pyright: ignore[reportPrivateUsage]
+    _generic_rowcount,  # pyright: ignore[reportPrivateUsage]
+)
+from horsies.core.compile import (
+    _compile_code_schedule,  # pyright: ignore[reportPrivateUsage]
+    _retry_dict,  # pyright: ignore[reportPrivateUsage]
+)
 from horsies.core.durable import (
+    _change_token_position,  # pyright: ignore[reportPrivateUsage]
     _declared_signal_name,  # pyright: ignore[reportPrivateUsage]
     _limit_key_digest_of,  # pyright: ignore[reportPrivateUsage]
     _published_value_name,  # pyright: ignore[reportPrivateUsage]
     workflow_hook_version,
 )
+from horsies.core.events_conv import _convert_workflow_notice  # pyright: ignore[reportPrivateUsage]
+from horsies.core.telemetry import _result_label  # pyright: ignore[reportPrivateUsage]
+from horsies.core.wire_reads import _decode_attempt_end  # pyright: ignore[reportPrivateUsage]
 
 _ENDED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+_SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
 
 
 class _UndecoratedSignal:
@@ -100,3 +146,157 @@ def test_a_driver_result_without_an_integer_row_count_is_a_defect() -> None:
 def test_a_driver_that_cannot_tell_its_row_count_gives_zero_rows() -> None:
     assert _generic_rowcount(SimpleNamespace(rowcount=-1)) == 0
     assert _generic_rowcount(SimpleNamespace(rowcount=4)) == 4
+
+
+# --- An absent fact of the core has its own form, never a made-up value.
+
+_USER_ERROR_CODE = 'CARD_DECLINED'
+
+
+def test_a_declared_error_with_no_data_reads_as_an_encoded_error_with_no_data() -> None:
+    decoded = codec.decode_error_outcome(_USER_ERROR_CODE, None, None, {}, ended_at=_ENDED_AT, return_encoded=True)
+    assert isinstance(decoded, Ok)
+    error = cast('EncodedError', decoded.value)
+    assert error.code == _USER_ERROR_CODE
+    assert error.data is None
+
+
+def test_a_declared_error_with_data_reads_as_an_encoded_error_with_its_text() -> None:
+    decoded = codec.decode_error_outcome(_USER_ERROR_CODE, None, b'{"cents":5}', {}, ended_at=_ENDED_AT, return_encoded=True)
+    assert isinstance(decoded, Ok)
+    error = cast('EncodedError', decoded.value)
+    assert error.data == EncodedValue(text='{"cents":5}', size_bytes=11)
+
+
+def test_an_attempt_failed_with_a_declared_error_and_no_data_has_no_data() -> None:
+    cause = wo.ReadAttemptsAnsAttemptsItemCauseDeclaredError(
+        error=wo.ReadAttemptsAnsAttemptsItemCauseDeclaredErrorError(code=_USER_ERROR_CODE)
+    )
+    item = cast('Any', SimpleNamespace(cause=cause, error_data=None, ended_by='WORKER'))
+    end = _decode_attempt_end(item, _ENDED_AT)
+    assert isinstance(end, AttemptFailed)
+    assert end.error.data is None
+
+
+def test_a_failure_with_no_message_has_no_detail() -> None:
+    decoded = codec.decode_error_outcome(BuiltInCode.UNHANDLED_EXCEPTION.value, None, None, {}, ended_at=_ENDED_AT)
+    assert isinstance(decoded, Ok)
+    assert cast('Any', decoded.value).reason.detail is None
+
+
+def test_a_failure_with_a_message_has_that_text_as_detail_and_an_empty_message_stays_empty() -> None:
+    for message in ('the worker died', ''):
+        decoded = codec.decode_error_outcome(BuiltInCode.UNHANDLED_EXCEPTION.value, message, None, {}, ended_at=_ENDED_AT)
+        assert isinstance(decoded, Ok)
+        assert cast('Any', decoded.value).reason.detail == message
+
+
+def test_a_command_applied_notice_with_no_reason_reads_with_no_reason() -> None:
+    absent = ev.WorkflowRunNoticeCommandApplied(
+        run=uuid.uuid4(), event_seq=1, action=cast('Any', 'CANCEL'), command=ev.CommandNoticeNoCommand(), reason=ev.OptionalReasonAbsent()
+    )
+    present = ev.WorkflowRunNoticeCommandApplied(
+        run=uuid.uuid4(), event_seq=2, action=cast('Any', 'CANCEL'), command=ev.CommandNoticeNoCommand(), reason=ev.OptionalReasonPresent(value='ops')
+    )
+    assert cast('CommandAppliedEvent', _convert_workflow_notice(absent)).reason is None
+    assert cast('CommandAppliedEvent', _convert_workflow_notice(present)).reason == 'ops'
+
+
+def _attempt_of_worker(worker_id: int | None) -> AsyncAttempt:
+    core_attempt = SimpleNamespace(task_run_id=str(uuid.uuid4()), worker_id=worker_id, origin=None, root_origin=None)
+    return AsyncAttempt(cast('Any', core_attempt))
+
+
+def test_an_attempt_of_the_test_runtime_names_the_test_runtime_as_its_worker() -> None:
+    assert _attempt_of_worker(None).worker == RanOnTestRuntime()
+
+
+def test_an_attempt_of_a_worker_names_that_worker() -> None:
+    assert _attempt_of_worker(7).worker == WorkerId._from_int(7)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_schedule_of_a_database_step_takes_the_default_retention_of_the_definitions() -> None:
+    @database_step_task('db_target', timeout=timedelta(seconds=10), retry=Retry.none())
+    async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+        _ = (tx, h)
+        return Ok(None)
+
+    schedule = Schedule(
+        'db_nightly',
+        target=cast('Any', db_target),
+        input=1,
+        pattern=SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+    seen: list[tuple[str, Retention]] = []
+    compiled = _compile_code_schedule(schedule, lambda family, ret: seen.append((family, ret)), Retention.days(9))
+    assert compiled is not None
+    target = cast('dict[str, object]', compiled['target'])
+    assert target['retention'] == {'kind': 'PERIOD', 'days': 9}
+    assert seen == [('TASK', Retention.days(9))]
+
+
+def test_a_schedule_that_names_its_retention_keeps_it_for_a_database_step() -> None:
+    @database_step_task('db_target_kept', timeout=timedelta(seconds=10), retry=Retry.none())
+    async def db_target_kept(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+        _ = (tx, h)
+        return Ok(None)
+
+    schedule = Schedule(
+        'db_nightly_kept',
+        target=cast('Any', db_target_kept),
+        input=1,
+        pattern=SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+        retention=Retention.days(3),
+    )
+    compiled = _compile_code_schedule(schedule, lambda family, ret: None, Retention.days(9))
+    assert compiled is not None
+    assert cast('dict[str, object]', compiled['target'])['retention'] == {'kind': 'PERIOD', 'days': 3}
+
+
+class _FakeOutcome:
+    pass
+
+
+class _FakeReason:
+    pass
+
+
+def test_every_label_of_a_send_outcome_is_a_member_of_the_catalog_set() -> None:
+    run: TaskRunRef[Any, Any, Any] = TaskRunRef(TaskRunId(uuid.uuid4()), task_name='charge')
+    labels = {
+        _result_label(Sent(run=run, already_sent=False)),
+        _result_label(NotSent(reason=cast('Any', InvalidCall(code=InvalidCallCode.TEXT_NOT_UTF8, field='key', subject=_SUBJECT, detail='x')))),
+        _result_label(NotSent(reason=cast('Any', BatchItemKeyConflict(item=0, existing=TaskRunId(uuid.uuid4()), subject=_SUBJECT, detail='x')))),
+    }
+    assert labels == {'ok', 'INVALID_CALL', 'KEY_CONFLICT'}
+    assert labels <= set(pm_catalog.CALL_RESULT_VALUES)
+
+
+def test_an_outcome_with_no_label_is_a_defect_not_the_invalid_call_label() -> None:
+    with pytest.raises(HorsiesDefect) as raised:
+        _result_label(_FakeOutcome())
+    assert '_FakeOutcome' in raised.value.cause
+
+
+def test_a_reason_with_no_label_is_a_defect_not_the_invalid_call_label() -> None:
+    with pytest.raises(HorsiesDefect) as raised:
+        _result_label(NotSent(reason=cast('Any', _FakeReason())))
+    assert '_FakeReason' in raised.value.cause
+
+
+def test_a_change_token_position_that_is_no_whole_number_is_a_defect() -> None:
+    assert _change_token_position('12') == 12
+    with pytest.raises(HorsiesDefect) as raised:
+        _change_token_position('twelve')
+    assert 'twelve' in raised.value.cause
+
+
+def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:
+    connection = SimpleNamespace(execute=lambda _sql, *_params: object())  # pyright: ignore[reportUnknownLambdaType]
+    with pytest.raises(HorsiesDefect) as raised:
+        _exec_generic_sync(connection, 'select 1', [], 'ROWS')
+    assert raised.value.subject == 'caller_tx'

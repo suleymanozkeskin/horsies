@@ -303,13 +303,17 @@ def _check_decoded_error(error: Row, stored_data: object) -> None:
     if declared:
         assert isinstance(outcome, EncodedError), f'{code}: decoded {outcome!r}'
         assert outcome.code == code
+        if data is None:
+            assert outcome.data is None
+            return
+        assert outcome.data is not None
         assert json.loads(outcome.data.text) == data
         return
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
     reason = cast('Any', outcome.reason)
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
     if isinstance(reason, SystemFailure):
-        assert reason.detail == (message or '')
+        assert reason.detail == message
 
 
 _RESULT_ENVELOPE = _load('stored_forms/result_envelope.json')
@@ -391,7 +395,7 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
     reason = cast('Any', outcome.reason)
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
     if isinstance(reason, SystemFailure):
-        assert reason.detail == (message or '')
+        assert reason.detail == message
 
 
 def test_stored_value_with_a_codec_frame_and_no_codec_is_a_defect() -> None:

@@ -298,7 +298,7 @@ async def _exec_generic_async(
         return {'ok': True, 'rows': _normalize_rows(rows)}
     if isinstance(res, list):
         return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
-    return {'ok': True, 'rows': []}
+    raise HorsiesDefect('caller_tx', f'driver fact missing: a statement result of type {type(res).__name__} has no rows, no list and no row count to read')
 
 
 def _exec_generic_sync(
@@ -314,7 +314,7 @@ def _exec_generic_sync(
         return {'ok': True, 'rows': _normalize_rows(rows)}
     if isinstance(res, list):
         return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
-    return {'ok': True, 'rows': []}
+    raise HorsiesDefect('caller_tx', f'driver fact missing: a statement result of type {type(res).__name__} has no rows, no list and no row count to read')
 
 
 # --- Database-step SQL connections over CoreStepTx

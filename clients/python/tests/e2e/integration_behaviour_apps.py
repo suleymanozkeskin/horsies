@@ -87,6 +87,13 @@ def token_task(attempt: horsies.Attempt, value: Token) -> horsies.TaskResult[str
     return horsies.Ok(value.token)
 
 
+@_isolated('ig_attempt_worker_text', 30)
+def attempt_worker_text(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[str]:
+    """The worker of the attempt as text: the worker id, or the name of the state of an attempt that has no worker."""
+    worker = attempt.worker
+    return horsies.Ok(worker.to_text() if isinstance(worker, horsies.WorkerId) else type(worker).__name__ + f':{value}')
+
+
 @_isolated('ig_token_retried', 120, retry=horsies.Retry.fixed(
     max_attempts=4, delay=timedelta(seconds=1), on=(horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,)
 ))
@@ -209,6 +216,7 @@ IG_DEFS = horsies.Definitions(
         fence_shared_thread,
         shared_sleep,
         isolated_quick,
+        attempt_worker_text,
     ),
 )
 

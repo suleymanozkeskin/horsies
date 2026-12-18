@@ -424,7 +424,7 @@ class Reason:
 
     __slots__ = ('_code', '_retry', '_subject', '_detail')
 
-    def __init__(self, *, code: AnyCode, retry: RetryCondition, subject: ReasonSubject, detail: str) -> None:
+    def __init__(self, *, code: AnyCode, retry: RetryCondition, subject: ReasonSubject, detail: str | None) -> None:
         self._code = code
         self._retry = retry
         self._subject = subject
@@ -443,7 +443,8 @@ class Reason:
         return self._subject
 
     @property
-    def detail(self) -> str:
+    def detail(self) -> str | None:
+        """Text for a log line. `None` when the core gave no message (a `SystemFailure` that carries none)."""
         return self._detail
 
     def _values(self) -> tuple[object, ...]:
@@ -475,7 +476,7 @@ class _RetryAfterCallChange(Reason):
 class _RetryNever(Reason):
     __slots__ = ()
 
-    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
+    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str | None) -> None:
         super().__init__(code=code, retry=RetryCondition.NEVER, subject=subject, detail=detail)
 
     @property
@@ -1329,7 +1330,7 @@ class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | Workfl
     """The run failed with a horsies cause (a built-in code, or a workflow failure cause)."""
 
     __slots__ = ('_ended_at',)
-    def __init__(self, *, code: C, ended_at: datetime, subject: ReasonSubject, detail: str) -> None:
+    def __init__(self, *, code: C, ended_at: datetime, subject: ReasonSubject, detail: str | None) -> None:
         super().__init__(code=code, subject=subject, detail=detail)
         self._ended_at = ended_at
 

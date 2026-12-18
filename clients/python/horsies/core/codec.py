@@ -1121,7 +1121,7 @@ def deadline_passed_end(cause: DeadlineCause, ended_at: datetime) -> NotComplete
 
 
 def system_failure_end(
-    code: BuiltInCode | WorkflowFailureCause, detail: str, ended_at: datetime
+    code: BuiltInCode | WorkflowFailureCause, detail: str | None, ended_at: datetime
 ) -> NotCompleted[SystemFailure]:
     return NotCompleted(
         SystemFailure[BuiltInCode | WorkflowFailureCause](
@@ -1280,15 +1280,15 @@ def decode_error_outcome(
         return Ok(deadline_passed_end(DeadlineCause(code), require_ended_at(ended_at, subject, code)))
     if code in _WORKFLOW_FAILURE_VALUES:
         return Ok(
-            system_failure_end(WorkflowFailureCause(code), message or '', require_ended_at(ended_at, subject, code))
+            system_failure_end(WorkflowFailureCause(code), message, require_ended_at(ended_at, subject, code))
         )
     if code in _BUILTIN_CODE_VALUES:
-        return Ok(system_failure_end(BuiltInCode(code), message or '', require_ended_at(ended_at, subject, code)))
+        return Ok(system_failure_end(BuiltInCode(code), message, require_ended_at(ended_at, subject, code)))
     if return_encoded:
         return Ok(
             EncodedError(
                 code=code,
-                data=make_encoded_value(data_bytes if data_bytes is not None else b'null'),
+                data=None if data_bytes is None else make_encoded_value(data_bytes),
             )
         )
     err_cls = error_map.get(code)
