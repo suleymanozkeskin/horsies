@@ -12,7 +12,8 @@ import pydantic
 import pytest
 
 import horsies
-from horsies.core.codec import check_wire_type, decode_bytes, encode_value
+from horsies.core.codec import check_wire_type
+from tests.codec_support import decode_bytes, encode_value
 
 
 @dataclass(frozen=True)
@@ -76,19 +77,11 @@ def test_a_class_var_is_not_written_and_not_read() -> None:
     assert encode_value(_ModelWithClassVar(n=1)) == b'{"n":1}'
 
 
-_CLASS_VAR_BUG = pytest.mark.xfail(
-    strict=True,
-    reason='a ClassVar is no field and does not stop a type from crossing the wire: check_wire_type reports "type typing.ClassVar[str] cannot cross the wire" for each ClassVar',
-)
-
-
-@_CLASS_VAR_BUG
 @pytest.mark.parametrize('wire_type', [_WithClassVar, _ModelWithClassVar], ids=['dataclass', 'model'])
 def test_a_class_var_does_not_stop_a_type_from_passing_the_check_of_the_wire_type(wire_type: Any) -> None:
     assert check_wire_type(wire_type, subject='task t.input') == []
 
 
-@_CLASS_VAR_BUG
 def test_a_task_whose_input_record_has_a_class_var_is_a_valid_definition() -> None:
     @horsies.task(
         'pt_class_var',

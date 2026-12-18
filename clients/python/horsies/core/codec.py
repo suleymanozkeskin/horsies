@@ -17,6 +17,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
 
+import pydantic
+
 import horsies._core as _core
 from horsies._errors import ERROR_CODE_ATTR as ERROR_CODE_ATTR
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
@@ -442,7 +444,7 @@ def _decode_literal(value: object, allowed: tuple[object, ...]) -> Ok[object] | 
     for item in allowed:
         if type(value) is type(item) and value == item:
             return Ok(value)
-    return Err(ValueRefused('Literal', f'value {value!r} does not match Literal{allowed!r}'))
+    return Err(ValueRefused('Literal', f'a {_found(value)} does not match Literal{allowed!r}'))
 
 
 def _decode_completed_wrapper(
@@ -490,7 +492,7 @@ def _decode_union(
         tried.append(f'{member!r}: {decoded.error.message}')
     if raw_value is None:
         return Err(ValueRefused('union', f'None not allowed in union {members!r}'))
-    return Err(NoUnionBranch(repr(raw_value), tuple(tried)))
+    return Err(NoUnionBranch(_found(raw_value), tuple(tried)))
 
 
 def _try_decode_graph_outcome_union(
@@ -745,15 +747,15 @@ def _decode_rich_type(
             return Err(WrongJsonKind('ISO date str', _found(value)))
         try:
             return Ok(date.fromisoformat(value))
-        except ValueError as err:
-            return Err(ValueRefused('date', f'invalid date: {err}'))
+        except ValueError:
+            return Err(ValueRefused('date', 'not an ISO date'))
     if tp is time:
         if not isinstance(value, str):
             return Err(WrongJsonKind('ISO time str', _found(value)))
         try:
             return Ok(time.fromisoformat(value))
-        except ValueError as err:
-            return Err(ValueRefused('time', f'invalid time: {err}'))
+        except ValueError:
+            return Err(ValueRefused('time', 'not an ISO time'))
     if tp is Decimal:
         return _decode_decimal(value)
     if tp is timedelta:
@@ -764,7 +766,7 @@ def _decode_rich_type(
         try:
             return Ok(tp(value))
         except ValueError:
-            return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} value {value!r}'))
+            return Err(ValueRefused(tp.__name__, f'not a value of {tp.__name__}'))
     return _decode_structured_type(value, tp, error_map=error_map)
 
 
@@ -780,6 +782,12 @@ def _decode_decimal(value: object) -> Ok[object] | Err[DecodeFailure]:
     return Ok(dec)
 
 
+def _pydantic_problems(err: pydantic.ValidationError) -> str:
+    """The places and the rules of a model refusal. The refused input and the chained error are left out."""
+    problems = err.errors(include_url=False, include_context=False, include_input=False)
+    return '; '.join(f'{".".join(str(part) for part in p["loc"]) or "<root>"}: {p["msg"]}' for p in problems)
+
+
 def _decode_structured_type(
     value: object,
     tp: type[object],
@@ -793,7 +801,7 @@ def _decode_structured_type(
         res = parse_fn(value)
         if isinstance(res, Ok):
             return Ok(cast('Ok[object]', res).value)
-        return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} text: {value!r}'))
+        return Err(ValueRefused(tp.__name__, f'not the text form of a {tp.__name__}'))
     if tp is TaskRunRef:
         return _decode_task_run_ref(value)
     if tp is DurableRunRef:
@@ -819,8 +827,8 @@ def _decode_structured_type(
         validate = getattr(tp, 'model_validate')
         try:
             return Ok(validate(value))
-        except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
-            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {err}'))
+        except pydantic.ValidationError as err:
+            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {_pydantic_problems(err)}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
 
 
@@ -833,7 +841,7 @@ def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
         return Err(MemberMissing('TaskRunRef', 'id'))
     parsed = TaskRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        return Err(ValueRefused('TaskRunRef', f'invalid TaskRunRef id {raw_id!r}'))
+        return Err(ValueRefused('TaskRunRef', 'the id of a TaskRunRef is not the text form of a run id'))
     name = d.get('task_name')
     return Ok(cast('TaskRunRef[object, object, object]', TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)))
 
@@ -849,7 +857,7 @@ def _decode_workflow_run_ref(
         return Err(MemberMissing(ref_type.__name__, 'id'))
     parsed = WorkflowRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        return Err(ValueRefused(ref_type.__name__, f'invalid {ref_type.__name__} id {raw_id!r}'))
+        return Err(ValueRefused(ref_type.__name__, f'the id of a {ref_type.__name__} is not the text form of a run id'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
     return Ok(
@@ -862,11 +870,17 @@ def _decode_workflow_run_ref(
     )
 
 
+def _is_class_var(hint: object) -> bool:
+    return hint is typing.ClassVar or get_origin(hint) is typing.ClassVar
+
+
 def _safe_type_hints(cls: type[object]) -> dict[str, object]:
+    """The field hints of a record class. A `ClassVar` is no field and is left out."""
     try:
-        return dict(typing.get_type_hints(cls, include_extras=True))
+        hints = dict(typing.get_type_hints(cls, include_extras=True))
     except Exception:
-        return dict(getattr(cls, '__annotations__', {}))
+        hints = dict(getattr(cls, '__annotations__', {}))
+    return {name: hint for name, hint in hints.items() if not _is_class_var(hint)}
 
 
 def _decode_typed_dict(
@@ -1193,10 +1207,10 @@ def parse_iso_datetime(text: str) -> Ok[datetime] | Err[ValueRefused]:
     normalized = text[:-1] + '+00:00' if text.endswith('Z') else text
     try:
         dt = datetime.fromisoformat(normalized)
-    except ValueError as err:
-        return Err(ValueRefused('datetime', f'invalid ISO datetime {text!r}: {err}'))
+    except ValueError:
+        return Err(ValueRefused('datetime', 'not an ISO datetime'))
     if dt.tzinfo is None or dt.utcoffset() is None:
-        return Err(ValueRefused('datetime', f'datetime {text!r} must be timezone-aware'))
+        return Err(ValueRefused('datetime', 'datetime must be timezone-aware'))
     return Ok(dt)
 
 

@@ -1,4 +1,4 @@
-"""The text of a refused read holds no part of the value that was refused, and the refusals are `ValueError`s."""
+"""The text of a refused read holds no part of the value that was refused."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ from typing import Any, Literal
 import pydantic
 import pytest
 
-from horsies.core.codec import CodecError, decode_bytes, encode_value
+from horsies import _outcomes
+from horsies.core import codec
+from tests.codec_support import CodecError, decode_bytes, encode_value
 
 _MARKER = 'secretMARKER'
 
@@ -30,16 +32,6 @@ class _Record:
     n: int
 
 
-def _leak(reason: str) -> Any:
-    return pytest.mark.xfail(strict=True, reason=reason)
-
-
-_LITERAL_LEAK = _leak("a refused read holds no part of the value: the text names it (value 'secretMARKER' does not match Literal(...))")
-_UNION_LEAK = _leak("a refused read holds no part of the value: the text names it (no union branch matched 'secretMARKER')")
-_ISO_LEAK = _leak("a refused read holds no part of the value: the text names it (Invalid isoformat string: 'secretMARKER')")
-_ENUM_LEAK = _leak("a refused read holds no part of the value: the text names it (invalid Color value 'secretMARKER')")
-_MODEL_LEAK = _leak("a refused read holds no part of the value: the text holds the pydantic error (input_value='secretMARKER') and the chained cause is that error")
-
 _REFUSED_READS = [
     pytest.param(f'"{_MARKER}"'.encode(), int, id='int_for_a_text'),
     pytest.param(f'["{_MARKER}"]'.encode(), list[int], id='list_member'),
@@ -48,14 +40,14 @@ _REFUSED_READS = [
     pytest.param(f'"{_MARKER}"'.encode(), uuid.UUID, id='uuid'),
     pytest.param(f'"{_MARKER}"'.encode(), decimal.Decimal, id='decimal'),
     pytest.param(f'"{_MARKER}!"'.encode(), bytes, id='base64_bytes'),
-    pytest.param(f'"{_MARKER}"'.encode(), Literal['a', 'b'], id='literal', marks=_LITERAL_LEAK),
-    pytest.param(f'"{_MARKER}"'.encode(), int | None, id='union_of_scalars', marks=_UNION_LEAK),
-    pytest.param(f'"{_MARKER}"'.encode(), int | list[int], id='union_of_scalar_and_list', marks=_UNION_LEAK),
-    pytest.param(f'"{_MARKER}"'.encode(), datetime.date, id='date', marks=_ISO_LEAK),
-    pytest.param(f'"{_MARKER}"'.encode(), datetime.datetime, id='datetime', marks=_ISO_LEAK),
-    pytest.param(f'"{_MARKER}"'.encode(), datetime.time, id='time', marks=_ISO_LEAK),
-    pytest.param(f'"{_MARKER}"'.encode(), _Color, id='enum', marks=_ENUM_LEAK),
-    pytest.param(f'{{"n":"{_MARKER}"}}'.encode(), _Model, id='pydantic_model', marks=_MODEL_LEAK),
+    pytest.param(f'"{_MARKER}"'.encode(), Literal['a', 'b'], id='literal'),
+    pytest.param(f'"{_MARKER}"'.encode(), int | None, id='union_of_scalars'),
+    pytest.param(f'"{_MARKER}"'.encode(), int | list[int], id='union_of_scalar_and_list'),
+    pytest.param(f'"{_MARKER}"'.encode(), datetime.date, id='date'),
+    pytest.param(f'"{_MARKER}"'.encode(), datetime.datetime, id='datetime'),
+    pytest.param(f'"{_MARKER}"'.encode(), datetime.time, id='time'),
+    pytest.param(f'"{_MARKER}"'.encode(), _Color, id='enum'),
+    pytest.param(f'{{"n":"{_MARKER}"}}'.encode(), _Model, id='pydantic_model'),
 ]
 
 
@@ -86,14 +78,10 @@ def test_a_refused_read_of_a_wrong_type_names_the_type_that_was_found() -> None:
         decode_bytes(f'"{_MARKER}"'.encode(), int)
 
 
-# --- the refusals are ValueErrors ----------------------------------------------------------------------------------
+# --- the refusals are answers, not raises -------------------------------------------------------------------------
 
 
-def test_the_refusal_of_the_codec_is_a_value_error() -> None:
-    assert issubclass(CodecError, ValueError)
-    with pytest.raises(ValueError):
-        encode_value(object())
-    with pytest.raises(ValueError):
-        decode_bytes(b'"x"', int)
-    with pytest.raises(ValueError):
-        decode_bytes(b'{', int)
+def test_the_refusal_of_the_codec_is_an_err_answer() -> None:
+    assert isinstance(codec.encode_value(object()), _outcomes.Err)
+    assert isinstance(codec.decode_bytes(b'"x"', int), _outcomes.Err)
+    assert isinstance(codec.decode_bytes(b'{', int), _outcomes.Err)

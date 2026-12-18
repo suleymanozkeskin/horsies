@@ -1,0 +1,33 @@
+"""The value codec as the codec tests read it: a refusal raises `CodecError` with the text of the failure.
+
+The product codec answers `Ok | Err`. A test that pins the text of a refusal reads it from the failure.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from horsies import _outcomes
+from horsies.core import codec
+
+
+class CodecError(Exception):
+    """The codec answered `Err`; the message is the text of the failure."""
+
+
+def encode_value(value: object) -> bytes:
+    match codec.encode_value(value):
+        case _outcomes.Ok(encoded):
+            return encoded
+        case _outcomes.Err(failure):
+            raise CodecError(failure.message)
+    raise AssertionError('encode_value answers Ok or Err')
+
+
+def decode_bytes(raw: bytes, target_type: Any, **options: Any) -> Any:
+    match codec.decode_bytes(raw, target_type, **options):
+        case _outcomes.Ok(decoded):
+            return decoded
+        case _outcomes.Err(failure):
+            raise CodecError(failure.message)
+    raise AssertionError('decode_bytes answers Ok or Err')

@@ -20,7 +20,9 @@ import pytest
 
 import horsies
 from horsies import Err, Ok, TaskResult
-from horsies.core.codec import CodecError, check_wire_type, decode_bytes, encode_value, extract_callable_types
+from horsies.core.codec import check_wire_type, extract_callable_types
+from horsies._reasons import HorsiesDefect
+from tests.codec_support import CodecError, decode_bytes, encode_value
 from horsies.core.compile import wrap_task_body
 
 # --- the end of a task body that does not return Ok or Err ---------------------------------------------------------
@@ -44,7 +46,7 @@ def _end_of_async_body(returned: object) -> dict[str, object]:
     async def body(attempt: object, value: object) -> object:
         return returned
 
-    runner, _is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None))))
+    runner, _is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))
     return asyncio.run(runner(_core_attempt(), b'null'))
 
 
@@ -52,7 +54,7 @@ def _end_of_blocking_body(returned: object) -> dict[str, object]:
     def body(attempt: object, value: object) -> object:
         return returned
 
-    runner, is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None))))
+    runner, is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))
     assert is_sync is True
     return runner(_core_attempt(), b'null')
 
@@ -71,11 +73,16 @@ _SECRET = 'secret-marker'
         pytest.param(Ok, 'type', id='the_class_ok'),
     ],
 )
-def test_a_body_that_returns_no_task_result_ends_unhandled_naming_the_type_and_never_the_value(
+def test_a_body_that_returns_no_task_result_ends_with_the_code_return_not_a_task_result_naming_the_type_and_never_the_value(
     end_of: Any, returned: object, type_name: str
 ) -> None:
     end = end_of(returned)
-    assert end == {'kind': 'UNHANDLED', 'message': f'RETURN_NOT_A_TASK_RESULT: got {type_name}'}
+    assert end == {
+        'kind': 'DECLARED_ERROR',
+        'error_code': 'RETURN_NOT_A_TASK_RESULT',
+        'error_message': f'the body returned {type_name}, not Ok or Err',
+        'error_data': None,
+    }
     assert _SECRET not in str(end)
 
 
@@ -408,5 +415,5 @@ def test_a_task_whose_input_type_does_not_resolve_makes_the_configuration_invali
 
 
 def test_a_read_with_a_type_that_does_not_resolve_fails_and_does_not_fall_back_to_plain_json() -> None:
-    with pytest.raises(CodecError, match="unsupported target type 'NotDefinedHere'"):
+    with pytest.raises(HorsiesDefect, match="unsupported target type 'NotDefinedHere'"):
         decode_bytes(b'"2026-01-01"', cast('Any', 'NotDefinedHere'))
