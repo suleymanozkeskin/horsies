@@ -336,7 +336,7 @@ tests:
     input_series:
       - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_attempts_total"}'
         values: '0 0 5 5 5 5'
-      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_run_duration_seconds"}'
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_retries_total"}'
         values: '0x5'
     alert_rule_test:
       - eval_time: 3m
