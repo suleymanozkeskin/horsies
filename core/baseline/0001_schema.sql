@@ -588,10 +588,6 @@ CREATE TABLE horsies_workers (
     alive_at timestamptz NOT NULL,        -- the database time of the last beat (display only; not used to judge
                                           -- death)
     dead_at timestamptz NULL,             -- written once, by the reaper, as greatest(horsies_now, alive_at)
-    stopped_at timestamptz NULL,          -- written once, by the worker itself at the end of a clean drain, as
-                                          -- greatest(horsies_now, alive_at), in one statement that matches only while the
-                                          -- worker holds no claimed or begun entry; a stopped worker is not live, and the
-                                          -- reaper never declares it dead
     reaped_at timestamptz NULL,           -- written once, by a reaper that found no claimed or begun entry of this
                                           -- dead worker, as greatest(horsies_now, dead_at); after it no entry of the
                                           -- worker can exist
@@ -606,6 +602,10 @@ CREATE TABLE horsies_workers (
     schema_version bigint NOT NULL,       -- the schema version (the newest migration version) of the build that
                                           -- registered the worker; an installer refuses a migration whose
                                           -- min_compatible_version is above this value while the worker is live
+    stopped_at timestamptz NULL,          -- written once, by the worker itself at the end of a clean drain, as
+                                          -- greatest(horsies_now, alive_at), in one statement that matches only while the
+                                          -- worker holds no claimed or begun entry; a stopped worker is not live, and the
+                                          -- reaper never declares it dead
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),

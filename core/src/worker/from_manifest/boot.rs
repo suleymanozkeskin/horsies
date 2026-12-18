@@ -608,53 +608,6 @@ impl RecoveryCadence {
     }
 }
 
-#[cfg(test)]
-mod recovery_cadence_tests {
-    use std::time::Duration;
-
-    use super::{RecoveryCadence, RecoveryTurn};
-
-    fn turns(cadence: RecoveryCadence, wakes: u64) -> Vec<RecoveryTurn> {
-        (1..=wakes).map(|wake| cadence.turn_at(wake)).collect()
-    }
-
-    #[test]
-    fn a_beat_interval_at_or_above_the_check_interval_wakes_at_the_check_interval_for_full_turns() {
-        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(30));
-        assert_eq!(cadence.tick, Duration::from_secs(30));
-        assert_eq!(turns(cadence, 3), [RecoveryTurn::Full; 3]);
-        let slower = RecoveryCadence::of(Duration::from_secs(5), Duration::from_secs(30));
-        assert_eq!(slower.tick, Duration::from_secs(5));
-        assert_eq!(turns(slower, 2), [RecoveryTurn::Full; 2]);
-    }
-
-    #[test]
-    fn a_shorter_beat_interval_wakes_at_the_beat_interval_and_runs_a_full_turn_each_check_interval()
-    {
-        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(1));
-        assert_eq!(cadence.tick, Duration::from_secs(1));
-        let first_thirty = turns(cadence, 30);
-        assert_eq!(
-            first_thirty
-                .iter()
-                .filter(|turn| **turn == RecoveryTurn::Full)
-                .count(),
-            1
-        );
-        assert_eq!(first_thirty[29], RecoveryTurn::Full);
-        assert_eq!(first_thirty[0], RecoveryTurn::DeathWatch);
-        assert_eq!(cadence.turn_at(60), RecoveryTurn::Full);
-    }
-
-    #[test]
-    fn a_check_interval_that_is_not_a_multiple_of_the_tick_rounds_up_to_whole_ticks() {
-        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(4));
-        assert_eq!(cadence.tick, Duration::from_secs(4));
-        assert_eq!(cadence.turn_at(7), RecoveryTurn::DeathWatch);
-        assert_eq!(cadence.turn_at(8), RecoveryTurn::Full);
-    }
-}
-
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
 /// at its seats; at most its seats plus its claim budget are held; each end
 /// is held at most `T_self`.
@@ -1215,5 +1168,52 @@ async fn start_children(
             let _spawner: SpawnerStopReport = spawner.stop(SPAWNER_STOP_BOUND);
             Err(WorkerStartRefused::ChildrenStart(failed))
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_cadence_tests {
+    use std::time::Duration;
+
+    use super::{RecoveryCadence, RecoveryTurn};
+
+    fn turns(cadence: RecoveryCadence, wakes: u64) -> Vec<RecoveryTurn> {
+        (1..=wakes).map(|wake| cadence.turn_at(wake)).collect()
+    }
+
+    #[test]
+    fn a_beat_interval_at_or_above_the_check_interval_wakes_at_the_check_interval_for_full_turns() {
+        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(30));
+        assert_eq!(cadence.tick, Duration::from_secs(30));
+        assert_eq!(turns(cadence, 3), [RecoveryTurn::Full; 3]);
+        let slower = RecoveryCadence::of(Duration::from_secs(5), Duration::from_secs(30));
+        assert_eq!(slower.tick, Duration::from_secs(5));
+        assert_eq!(turns(slower, 2), [RecoveryTurn::Full; 2]);
+    }
+
+    #[test]
+    fn a_shorter_beat_interval_wakes_at_the_beat_interval_and_runs_a_full_turn_each_check_interval()
+    {
+        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(1));
+        assert_eq!(cadence.tick, Duration::from_secs(1));
+        let first_thirty = turns(cadence, 30);
+        assert_eq!(
+            first_thirty
+                .iter()
+                .filter(|turn| **turn == RecoveryTurn::Full)
+                .count(),
+            1
+        );
+        assert_eq!(first_thirty[29], RecoveryTurn::Full);
+        assert_eq!(first_thirty[0], RecoveryTurn::DeathWatch);
+        assert_eq!(cadence.turn_at(60), RecoveryTurn::Full);
+    }
+
+    #[test]
+    fn a_check_interval_that_is_not_a_multiple_of_the_tick_rounds_up_to_whole_ticks() {
+        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(4));
+        assert_eq!(cadence.tick, Duration::from_secs(4));
+        assert_eq!(cadence.turn_at(7), RecoveryTurn::DeathWatch);
+        assert_eq!(cadence.turn_at(8), RecoveryTurn::Full);
     }
 }

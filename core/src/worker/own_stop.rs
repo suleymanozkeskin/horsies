@@ -62,7 +62,7 @@ pub enum OwnStopWrite {
     /// The statement failed (the database is not reachable, the pool is
     /// closed). The outcome is unknown; the row stays as it was or reads
     /// stopped, and the reaper path stays if the write did not commit.
-    Failed(BrokerError),
+    Failed(Box<BrokerError>),
 }
 
 /// Writes the stop of worker `worker_id` in one statement.
@@ -82,14 +82,14 @@ pub async fn write_own_stop(pool: &CorePool, log: StatementLog, worker_id: i32) 
         .await
     {
         Ok(rows) => rows,
-        Err(error) => return OwnStopWrite::Failed(BrokerError::from(error)),
+        Err(error) => return OwnStopWrite::Failed(Box::new(BrokerError::from(error))),
     };
     let Some(row) = first_row(rows) else {
         return OwnStopWrite::NotMatched;
     };
     match column::<DateTime<Utc>>(&row, statement, "stopped_at") {
         Ok(stopped_at) => OwnStopWrite::Written { stopped_at },
-        Err(error) => OwnStopWrite::Failed(BrokerError::from(error)),
+        Err(error) => OwnStopWrite::Failed(Box::new(BrokerError::from(error))),
     }
 }
 

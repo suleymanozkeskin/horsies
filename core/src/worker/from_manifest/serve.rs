@@ -210,12 +210,13 @@ pub(super) async fn serve_until_stopped(
 /// ([`crate::worker::own_stop::write_own_stop`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnStopPolicy {
-    /// A stop that the token or a drain asked for: the worker writes its stop
-    /// once its beats ended; the statement matches only while it holds no
-    /// claimed or begun entry.
+    /// A stop that the token or a drain asked for, also one that came while
+    /// the first children booted: the worker writes its stop once its beats
+    /// ended; the statement matches only while it holds no claimed or begun
+    /// entry.
     WriteWhenHoldingNothing,
-    /// A stop that a death of a service loop, a schema stop or a failed boot
-    /// caused: the worker writes nothing, and the reaper path stays.
+    /// A stop that a death of a service loop or a schema stop caused: the
+    /// worker writes nothing, and the reaper path stays.
     LeaveToTheReaper,
 }
 
@@ -1349,7 +1350,7 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         services,
         &WakeUpService::NotServed,
         &ClaimedAhead::default(),
-        OwnStopPolicy::LeaveToTheReaper,
+        OwnStopPolicy::WriteWhenHoldingNothing,
     )
     .await
 }
