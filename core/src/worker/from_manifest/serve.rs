@@ -102,7 +102,9 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::own_stop::OwnStopWrite;
 #[cfg(feature = "metrics-endpoint")]
 use crate::worker::probes::ServingFacts;
-use crate::worker::worker::{DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator};
+use crate::worker::worker::{
+    ClaimedModes, DispatchableAttempt, WorkerClaimTurn, WorkerCoordinator,
+};
 
 /// The time past the safety poll that one claim step may take before the
 /// liveness probe of the metrics endpoint answers that the claim loop is
@@ -548,28 +550,78 @@ async fn claim_once(
     }
 }
 
-/// One task claim turn into the free seats now and the claim-ahead room.
-/// Each claimed attempt that a free seat of its mode takes is begun and
-/// dispatched; the others are kept claimed ([`ClaimedAhead`]). Returns how
-/// many it dispatched or kept. A failed turn is logged; the next step claims
-/// again.
+/// The task claim of one step: one claim turn for each budget, of at most the
+/// free seats of that budget, over the routes of the modes that the budget
+/// serves; then, when the claim-ahead room is not zero, one turn over every
+/// served mode of at most that room. Each claimed attempt that a free seat of
+/// its mode takes is begun and dispatched; the others are kept claimed
+/// ([`ClaimedAhead`]). Returns how many it dispatched or kept. A failed turn
+/// is logged; the next step claims again.
 async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
-    let free = serving.children.free_capacity();
-    let Some(room) = NonZeroUsize::new(task_room(serving, free)) else {
-        return 0;
-    };
+    let mut free = serving.children.free_capacity();
+    let mut dispatched = 0_usize;
+    for budget in serving.claim_plan.budgets() {
+        let Some(room) = NonZeroUsize::new(open_seats(free, budget)) else {
+            continue;
+        };
+        let modes = serving.claim_plan.served_by(budget);
+        let begin_room = begin_room_of(free, serving.claim_plan);
+        let turn = claim_turn(serving, stop, ClaimedModes::Only(&modes), room, begin_room).await;
+        free = free.less(budget, turn.seats_taken);
+        dispatched = dispatched.saturating_add(turn.dispatched);
+    }
+    if let Some(room) = NonZeroUsize::new(ahead_room(serving)) {
+        let begin_room = begin_room_of(free, serving.claim_plan);
+        let turn = claim_turn(
+            serving,
+            stop,
+            ClaimedModes::EveryServedMode,
+            room,
+            begin_room,
+        )
+        .await;
+        dispatched = dispatched.saturating_add(turn.dispatched);
+    }
+    dispatched
+}
+
+/// What one task claim turn did.
+struct TaskTurnEnd {
+    /// The attempts and confirmations that were begun into a seat.
+    seats_taken: usize,
+    /// The attempts that it dispatched, submitted or kept.
+    dispatched: usize,
+}
+
+/// One task claim turn of at most `room` attempts over the routes that
+/// `modes` names, begun into `begin_room`. A failed turn is logged and ends
+/// with nothing taken.
+async fn claim_turn(
+    serving: &Serving<'_>,
+    stop: &CancellationToken,
+    modes: ClaimedModes<'_>,
+    room: NonZeroUsize,
+    begin_room: BeginRoom,
+) -> TaskTurnEnd {
     match serving
         .coordinator
-        .run_claim_turn(stop, room, begin_room_of(free, serving.claim_plan))
+        .run_claim_turn_of(stop, modes, room, begin_room)
         .await
     {
         Ok(turn) => {
+            let seats_taken = turn
+                .ready_to_dispatch
+                .len()
+                .saturating_add(turn.confirmations.len());
             let dispatched = dispatch_turn(serving, turn);
             serving.telemetry.telemetry.claim_pass(match dispatched {
                 0 => ClaimPassResult::Empty,
                 _ => ClaimPassResult::Claimed,
             });
-            dispatched
+            TaskTurnEnd {
+                seats_taken,
+                dispatched,
+            }
         }
         Err(error) => {
             serving
@@ -577,7 +629,10 @@ async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
                 .telemetry
                 .claim_pass(ClaimPassResult::Failed);
             tracing::warn!(%error, "a claim turn of the worker failed ({error}); it claims again");
-            0
+            TaskTurnEnd {
+                seats_taken: 0,
+                dispatched: 0,
+            }
         }
     }
 }
@@ -735,23 +790,15 @@ fn open_seats(free: FreeCapacity, budget: ExecutionMode) -> usize {
     usize::try_from(free.of(budget)).unwrap_or(usize::MAX)
 }
 
-/// The room of the task claim: the free seats of every budget, and the
-/// claim-ahead room that the tasks waiting in the pools past their free
-/// seats leave. The claim turn takes at most the claim budget of the
-/// worker.
-fn task_room(serving: &Serving<'_>, free: FreeCapacity) -> usize {
-    let free_seats = serving
-        .claim_plan
-        .budgets()
-        .into_iter()
-        .map(|budget| open_seats(free, budget))
-        .fold(0_usize, usize::saturating_add);
+/// The claim-ahead room of the task claim: the claim-ahead option less the
+/// tasks that already wait in the pools past their free seats and the
+/// attempts held in `ahead`.
+fn ahead_room(serving: &Serving<'_>) -> usize {
     let waiting = serving
         .children
         .tasks_claimed_ahead()
         .saturating_add(u32::try_from(serving.ahead.len()).unwrap_or(u32::MAX));
-    let ahead = claim_ahead_room(serving.claim_ahead, waiting);
-    free_seats.saturating_add(ahead)
+    claim_ahead_room(serving.claim_ahead, waiting)
 }
 
 /// The attempts that the claim may take ahead of the free seats: the

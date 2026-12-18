@@ -1,0 +1,512 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false
+"""The checks of the app configuration at `AsyncHorsies.create` (no I/O): database urls, worker and cluster bounds,
+child process counts, prefetch with a cluster cap, the scheduler and telemetry settings, and every problem of one
+configuration in one `InvalidConfig`."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+import horsies
+from tests.flow_support import Num, ok_task
+
+DEFINITIONS = horsies.Definitions(tasks=(ok_task,))
+URL = 'postgresql://user:secretpw@db.example/app'
+SECONDS = timedelta(seconds=1)
+
+
+def _shared_worker(**kwargs: Any) -> horsies.Worker:
+    return horsies.Worker(
+        'w',
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=5 * SECONDS),
+        **kwargs,
+    )
+
+
+def _create(
+    *, database: horsies.Database | None = None, worker: horsies.Worker | None = None, **kwargs: Any
+) -> horsies.Ok[Any] | horsies.Err[horsies.InvalidConfig]:
+    return horsies.AsyncHorsies.create(
+        DEFINITIONS, database=database or horsies.Database(url=URL), worker=worker, **kwargs
+    )
+
+
+def _problems(created: Any) -> list[tuple[horsies.CheckProblemCode, str, str]]:
+    assert isinstance(created, horsies.Err), created
+    assert isinstance(created.error, horsies.InvalidConfig), created
+    return [(p.code, p.subject.text, p.detail) for p in created.error.problems]
+
+
+def _only_problem(created: Any) -> tuple[horsies.CheckProblemCode, str, str]:
+    problems = _problems(created)
+    assert len(problems) == 1, problems
+    return problems[0]
+
+
+# --- the database urls -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('url', ['postgres://h/d', 'postgresql://h/d'])
+def test_a_database_url_of_either_postgres_scheme_is_accepted(url: str) -> None:
+    assert isinstance(_create(database=horsies.Database(url=url)), horsies.Ok)
+
+
+@pytest.mark.parametrize(
+    ('url', 'scheme'),
+    [
+        ('postgresql+psycopg://h/d', 'postgresql+psycopg'),
+        ('postgresql+asyncpg://user:secretpw@h/d', 'postgresql+asyncpg'),
+        ('mysql://h/d', 'mysql'),
+        ('nonsense', '<no scheme>'),
+        ('', '<no scheme>'),
+    ],
+)
+def test_a_database_url_with_another_scheme_is_refused_naming_the_scheme_and_never_the_password(
+    url: str, scheme: str
+) -> None:
+    code, subject, detail = _only_problem(_create(database=horsies.Database(url=url)))
+    assert code is horsies.CheckProblemCode.DATABASE_URL_MALFORMED and subject == 'database'
+    assert f'scheme "{scheme}"' in detail and 'postgresql://' in detail
+    assert 'secretpw' not in detail
+
+
+def test_a_session_url_that_is_the_database_url_is_refused_and_another_session_url_is_accepted() -> None:
+    same = horsies.Database(url='postgresql://u@h/d', pooler_session_url='postgresql://u@h/d')
+    other = horsies.Database(url='postgresql://u@h:1/d', pooler_session_url='postgresql://u@h:2/d')
+    code, _, detail = _only_problem(_create(database=same))
+    assert code is horsies.CheckProblemCode.POOLER_SESSION_URL_EQUALS_DATABASE_URL
+    assert 'session_database' in detail
+    assert isinstance(_create(database=other), horsies.Ok)
+
+
+def test_a_session_url_with_another_scheme_is_refused_naming_the_session_database() -> None:
+    database = horsies.Database(url='postgresql://u@h:1/d', pooler_session_url='mysql://x')
+    code, _, detail = _only_problem(_create(database=database))
+    assert code is horsies.CheckProblemCode.DATABASE_URL_MALFORMED
+    assert 'session_database.url' in detail and 'mysql' in detail
+
+
+def test_the_text_and_the_repr_of_a_database_hide_the_password() -> None:
+    database = horsies.Database(url=URL, pooler_session_url='postgresql://user:otherpw@db.example:6432/app')
+    assert 'secretpw' not in repr(database) and 'secretpw' not in str(database)
+    assert 'otherpw' not in repr(database) and 'otherpw' not in str(database)
+
+
+# --- the TCP user timeout -----------------------------------------------------------------------------------------
+
+_TCP_MAXIMUM = timedelta(milliseconds=2_147_483_647)
+
+
+def test_the_largest_tcp_user_timeout_is_accepted_and_one_millisecond_more_and_zero_are_refused_with_the_range() -> None:
+    assert isinstance(_create(database=horsies.Database(url=URL, tcp_user_timeout=_TCP_MAXIMUM)), horsies.Ok)
+    assert isinstance(_create(database=horsies.Database(url=URL, tcp_user_timeout=timedelta(milliseconds=1))), horsies.Ok)
+    for refused in (timedelta(0), _TCP_MAXIMUM + timedelta(milliseconds=1)):
+        code, subject, detail = _only_problem(_create(database=horsies.Database(url=URL, tcp_user_timeout=refused)))
+        assert code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'database'
+        assert 'tcp_user_timeout' in detail and 'from 1 to 2147483' in detail
+
+
+# --- the bounds of a worker --------------------------------------------------------------------------------------
+
+_WORKER_SETTING_BOUNDS = [
+    pytest.param('claim_lease', timedelta(seconds=1), timedelta(hours=1), id='claim_lease'),
+    pytest.param('beat_interval', timedelta(seconds=1), timedelta(minutes=1), id='beat_interval'),
+    pytest.param('self_stop_after', timedelta(minutes=10), timedelta(hours=1), id='self_stop_after'),
+    pytest.param('liveness_margin', timedelta(seconds=1), timedelta(minutes=10), id='liveness_margin'),
+]
+
+
+@pytest.mark.parametrize(('setting', 'least', 'greatest'), _WORKER_SETTING_BOUNDS)
+def test_a_worker_setting_at_its_least_and_greatest_bound_is_accepted(
+    setting: str, least: timedelta, greatest: timedelta
+) -> None:
+    for value in (least, greatest):
+        assert isinstance(_create(worker=_shared_worker(**{setting: value})), horsies.Ok), (setting, value)
+
+
+@pytest.mark.parametrize(
+    ('setting', 'below', 'above'),
+    [
+        pytest.param('claim_lease', timedelta(milliseconds=999), timedelta(hours=1, seconds=1), id='claim_lease'),
+        pytest.param('beat_interval', timedelta(0), timedelta(minutes=2, seconds=1), id='beat_interval'),
+        pytest.param('self_stop_after', timedelta(seconds=1), timedelta(hours=1, seconds=1), id='self_stop_after'),
+        pytest.param('liveness_margin', timedelta(0), timedelta(minutes=10, seconds=1), id='liveness_margin'),
+    ],
+)
+def test_a_worker_setting_outside_its_bound_is_refused_naming_the_setting_and_its_bound(
+    setting: str, below: timedelta, above: timedelta
+) -> None:
+    for value in (below, above):
+        code, subject, detail = _only_problem(_create(worker=_shared_worker(**{setting: value})))
+        assert code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'worker', (setting, value)
+        assert f'`{setting}`' in detail and 'is outside' in detail, detail
+
+
+def test_a_self_stop_that_is_not_above_the_beat_interval_is_refused_and_one_above_it_is_accepted() -> None:
+    equal = _shared_worker(beat_interval=30 * SECONDS, self_stop_after=30 * SECONDS)
+    above = _shared_worker(beat_interval=30 * SECONDS, self_stop_after=31 * SECONDS)
+    code, subject, detail = _only_problem(_create(worker=equal))
+    assert code is horsies.CheckProblemCode.SELF_STOP_NOT_ABOVE_BEAT_INTERVAL and subject == 'worker'
+    assert 'self_stop_after' in detail and 'beat interval' in detail
+    assert isinstance(_create(worker=above), horsies.Ok)
+
+
+def test_a_prefetch_buffer_of_zero_four_and_the_largest_value_is_accepted_and_one_above_it_is_refused() -> None:
+    for accepted in (0, 4, 2_147_483_647):
+        assert isinstance(_create(worker=_shared_worker(prefetch_buffer=accepted)), horsies.Ok), accepted
+    code, subject, detail = _only_problem(_create(worker=_shared_worker(prefetch_buffer=2_147_483_648)))
+    assert code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'worker'
+    assert '`prefetch_buffer`' in detail and '0..=2147483647' in detail
+
+
+def test_a_cluster_cap_with_a_prefetch_buffer_is_refused_and_each_alone_is_accepted() -> None:
+    cluster = horsies.Cluster(cluster_cap=horsies.Cap.at_most(5))
+    code, subject, detail = _only_problem(_create(worker=_shared_worker(prefetch_buffer=4, cluster=cluster)))
+    assert code is horsies.CheckProblemCode.CLUSTER_CAP_WITH_PREFETCH and subject == 'worker'
+    assert 'prefetch buffer' in detail and 'cluster cap' in detail
+    assert isinstance(_create(worker=_shared_worker(cluster=cluster)), horsies.Ok)
+    assert isinstance(_create(worker=_shared_worker(prefetch_buffer=4)), horsies.Ok)
+
+
+def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_refused_naming_the_cluster_setting_and_the_worker() -> None:
+    assert isinstance(
+        _create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(1)))), horsies.Ok
+    )
+    problems = _problems(_create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(0)))))
+    assert {subject for _, subject, _ in problems} == {'cluster settings', 'worker'}
+    assert all(code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND for code, _, _ in problems)
+    assert any('`cluster_cap` is 0; the bound is 1..=2147483647' in detail for _, _, detail in problems)
+
+
+@pytest.mark.parametrize(
+    ('setting', 'accepted', 'refused', 'bound'),
+    [
+        pytest.param('stored_value_limit_bytes', (1024, 256 * 1024 * 1024), (1023, 256 * 1024 * 1024 + 1), '1024..=268435456', id='stored_value_limit'),
+        pytest.param('batches_at_once', (0, 10_000), (10_001,), '0..=10000', id='batches_at_once'),
+    ],
+)
+def test_a_number_of_the_cluster_settings_at_its_bounds_is_accepted_and_outside_them_is_refused_with_the_bound(
+    setting: str, accepted: tuple[int, ...], refused: tuple[int, ...], bound: str
+) -> None:
+    def cluster_with(value: int) -> horsies.Cluster:
+        return horsies.Cluster(**{setting: value})  # pyright: ignore[reportArgumentType]
+
+    for value in accepted:
+        assert isinstance(_create(worker=_shared_worker(cluster=cluster_with(value))), horsies.Ok)
+    for value in refused:
+        problems = _problems(_create(worker=_shared_worker(cluster=cluster_with(value))))
+        assert any(bound in detail and subject == 'cluster settings' for _, subject, detail in problems), problems
+
+
+def test_the_record_days_of_the_cluster_are_whole_days_from_one_to_1825() -> None:
+    for days in (1, 1825):
+        cluster = horsies.Cluster(repeat_records=timedelta(days=days))
+        assert isinstance(_create(worker=_shared_worker(cluster=cluster)), horsies.Ok), days
+    for refused in (timedelta(0), timedelta(days=1826)):
+        problems = _problems(_create(worker=_shared_worker(cluster=horsies.Cluster(repeat_records=refused))))
+        assert any('the bound is 1..=1825' in detail for _, _, detail in problems), problems
+    assert isinstance(
+        _create(worker=_shared_worker(cluster=horsies.Cluster(repeat_records=timedelta(days=1, hours=12)))), horsies.Ok
+    ), 'a part of a day is refused by `horsies check`, not by create'
+
+
+# --- child process counts ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('make', 'setting', 'bound', 'accepted', 'refused'),
+    [
+        pytest.param(
+            lambda n: horsies.Worker('w', isolated=horsies.IsolatedProcesses(count=n)),
+            'isolated.count', '1..=1024', (1, 1024), (0, 1025), id='isolated-count',
+        ),
+        pytest.param(
+            lambda n: _shared_worker_with(seats=n),
+            'shared_async.seats_per_process', '1..=1000', (1, 1000), (0, 1001), id='shared-async-seats',
+        ),
+        pytest.param(
+            lambda n: horsies.Worker(
+                'w',
+                shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=n, max_drain_time=5 * SECONDS),
+            ),
+            'shared_thread.seats_per_process', '1..=256', (1, 256), (0, 257), id='shared-thread-seats',
+        ),
+    ],
+)
+def test_a_child_process_count_or_seat_count_at_its_bounds_is_accepted_and_outside_them_is_refused_with_the_bound(
+    make: Any, setting: str, bound: str, accepted: tuple[int, ...], refused: tuple[int, ...]
+) -> None:
+    definitions = _definitions_for(setting)
+    for value in accepted:
+        created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL), worker=make(value))
+        assert isinstance(created, horsies.Ok), (setting, value, created)
+    for value in refused:
+        created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL), worker=make(value))
+        problems = _problems(created)
+        assert any(f'`{setting}`' in detail and bound in detail for _, _, detail in problems), problems
+
+
+def _shared_worker_with(*, seats: int) -> horsies.Worker:
+    return horsies.Worker(
+        'w',
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=seats, max_drain_time=5 * SECONDS),
+    )
+
+
+def _definitions_for(setting: str) -> horsies.Definitions:
+    """Definitions that the worker of the setting can serve, so that only the bound is in question."""
+    if setting.startswith('shared_thread'):
+        return horsies.Definitions(tasks=(_blocking_task,))
+    if setting.startswith('isolated'):
+        return horsies.Definitions(tasks=(_isolated_task,))
+    return DEFINITIONS
+
+
+@horsies.task(
+    'pu_blocking',
+    execution=horsies.Execution.SHARED,
+    timeout=5 * SECONDS,
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+def _blocking_task(attempt: horsies.Attempt, value: Num) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value.n)
+
+
+@horsies.task(
+    'pu_isolated',
+    execution=horsies.Execution.ISOLATED,
+    timeout=5 * SECONDS,
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+def _isolated_task(attempt: horsies.Attempt, value: Num) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value.n)
+
+
+def test_a_worker_with_no_child_process_group_is_refused_with_both_the_no_child_and_the_no_seat_problem() -> None:
+    problems = _problems(_create(worker=horsies.Worker('w')))
+    assert {code for code, _, _ in problems} == {
+        horsies.CheckProblemCode.WORKER_HAS_NO_CHILD_PROCESSES,
+        horsies.CheckProblemCode.WORKER_HAS_NO_SEAT_FOR_TASK_MODE,
+    }
+
+
+# --- every problem of one configuration in one answer -------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='every independent problem of one worker is in one InvalidConfig: a worker with a claim lease of 0, a '
+    'prefetch buffer above its bound and a self stop that is not above the beat interval lists the first problem only',
+)
+def test_several_independent_problems_of_one_worker_are_one_invalid_config_that_lists_each() -> None:
+    worker = _shared_worker(
+        claim_lease=timedelta(0),
+        beat_interval=timedelta(seconds=30),
+        self_stop_after=timedelta(seconds=30),
+        prefetch_buffer=2_147_483_648,
+    )
+    created = _create(worker=worker)
+    problems = _problems(created)
+    codes = [code for code, _, _ in problems]
+    assert codes.count(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND) == 2
+    assert codes.count(horsies.CheckProblemCode.SELF_STOP_NOT_ABOVE_BEAT_INTERVAL) == 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='every independent problem of one configuration is in one InvalidConfig: a problem of the database stops '
+    'the check, so the problems of the worker are not listed',
+)
+def test_independent_problems_of_the_database_and_of_the_worker_are_listed_in_one_invalid_config() -> None:
+    created = _create(
+        database=horsies.Database(url='mysql://h/d'), worker=_shared_worker(claim_lease=timedelta(0))
+    )
+    codes = {code for code, _, _ in _problems(created)}
+    assert codes == {horsies.CheckProblemCode.DATABASE_URL_MALFORMED, horsies.CheckProblemCode.VALUE_OUT_OF_BOUND}
+
+
+def test_one_problem_is_one_invalid_config_with_one_problem() -> None:
+    created = _create(worker=_shared_worker(claim_lease=timedelta(0)))
+    assert len(_problems(created)) == 1
+
+
+# --- the settings that create must refuse and does not -----------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a setting below its range is an InvalidConfig with VALUE_OUT_OF_BOUND: create raises OverflowError '
+    '(out of range integral type conversion attempted) for a negative number',
+)
+@pytest.mark.parametrize(
+    'make',
+    [
+        pytest.param(lambda: {'database': horsies.Database(url=URL, pool_size=-1)}, id='pool_size-1'),
+        pytest.param(
+            lambda: {'database': horsies.Database(url=URL, acquire_timeout=timedelta(seconds=-1))}, id='acquire_timeout-1s'
+        ),
+        pytest.param(
+            lambda: {'database': horsies.Database(url=URL, recycle_after=timedelta(seconds=-1))}, id='recycle_after-1s'
+        ),
+        pytest.param(
+            lambda: {'database': horsies.Database(url=URL, tcp_user_timeout=timedelta(milliseconds=-1))},
+            id='tcp_user_timeout-1ms',
+        ),
+        pytest.param(lambda: {'worker': _shared_worker(prefetch_buffer=-1)}, id='prefetch_buffer-1'),
+        pytest.param(
+            lambda: {'worker': _shared_worker(cluster=horsies.Cluster(lock_entries_for_other_apps=-1))}, id='lock_entries-1'
+        ),
+    ],
+)
+def test_a_negative_setting_is_refused_as_an_invalid_config_and_create_does_not_raise(make: Any) -> None:
+    created = _create(**make())
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a queue priority outside 1 to 100 is refused at create (InvalidConfig): create accepts it, and the first '
+    'registration of the queue panics in the core (core/src/refusal/defect.rs:508) and does not answer',
+)
+@pytest.mark.parametrize('priority', [0, 101, -1])
+def test_a_queue_priority_outside_1_to_100_is_refused_at_create(priority: int) -> None:
+    @horsies.task(
+        'pu_priority',
+        execution=horsies.Execution.SHARED,
+        timeout=5 * SECONDS,
+        cancel_grace=SECONDS,
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+        queue=horsies.Queue('pu_q', priority=priority),
+    )
+    async def pu_priority(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(value.n)
+
+    created = horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(pu_priority,)), database=horsies.Database(url=URL)
+    )
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a shared task timeout of 1 s to 49.7 days and a cancel grace above 0 are the documented bounds: create '
+    'accepts a timeout of 0 and of 36,500 days and a cancel grace of 0',
+)
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        pytest.param({'timeout': timedelta(0)}, id='timeout-0'),
+        pytest.param({'timeout': timedelta(milliseconds=999)}, id='timeout-below-1s'),
+        pytest.param({'timeout': timedelta(days=50)}, id='timeout-above-49.7-days'),
+        pytest.param({'cancel_grace': timedelta(0)}, id='cancel-grace-0'),
+    ],
+)
+def test_a_shared_task_timeout_outside_1_second_to_49_days_or_a_cancel_grace_of_zero_is_refused_at_create(
+    arguments: dict[str, timedelta],
+) -> None:
+    options: dict[str, Any] = {'timeout': 5 * SECONDS, 'cancel_grace': SECONDS, **arguments}
+
+    @horsies.task(
+        'pu_timeout',
+        execution=horsies.Execution.SHARED,
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+        **options,
+    )
+    async def pu_timeout(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(value.n)
+
+    created = horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(pu_timeout,)), database=horsies.Database(url=URL)
+    )
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='the scheduler check interval is whole seconds from 1 to 60: create accepts 0 s, 61 s and 500 ms',
+)
+@pytest.mark.parametrize(
+    'interval',
+    [pytest.param(timedelta(0), id='0s'), pytest.param(timedelta(seconds=61), id='61s'), pytest.param(timedelta(milliseconds=500), id='500ms')],
+)
+def test_a_scheduler_check_interval_outside_1_to_60_whole_seconds_is_refused_at_create(interval: timedelta) -> None:
+    created = _create(scheduler=horsies.Scheduler(check_interval=interval))
+    assert isinstance(created, horsies.Err), created
+
+
+def test_a_scheduler_check_interval_of_one_and_of_sixty_seconds_is_accepted() -> None:
+    for seconds in (1, 60):
+        assert isinstance(_create(scheduler=horsies.Scheduler(check_interval=seconds * SECONDS)), horsies.Ok)
+
+
+def test_the_largest_metrics_port_is_accepted() -> None:
+    assert isinstance(_create(telemetry=horsies.Telemetry(metrics_port=65535)), horsies.Ok)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a metrics port outside 1 to 65535 is an InvalidConfig: create raises ValueError (metrics_port must be '
+    '1..=65535) for 0 and OverflowError for 65536',
+)
+@pytest.mark.parametrize('port', [0, 65536])
+def test_a_metrics_port_outside_1_to_65535_is_refused_as_an_invalid_config(port: int) -> None:
+    created = _create(telemetry=horsies.Telemetry(metrics_port=port))
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+# --- the name of a queue ----------------------------------------------------------------------------------------
+
+
+def _create_with_queue(name: str) -> Any:
+    @horsies.task(
+        'pu_queue_name',
+        execution=horsies.Execution.SHARED,
+        timeout=5 * SECONDS,
+        cancel_grace=SECONDS,
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+        queue=horsies.Queue(name, priority=3),
+    )
+    async def pu_queue_name(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(value.n)
+
+    return horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(pu_queue_name,)), database=horsies.Database(url=URL)
+    )
+
+
+@pytest.mark.parametrize('name', ['x', 'x' * 255, 'é' * 127, 'priority', 'a-b'])
+def test_a_queue_name_of_1_to_255_bytes_is_accepted_and_the_bytes_are_counted_not_the_characters(name: str) -> None:
+    assert isinstance(_create_with_queue(name), horsies.Ok)
+
+
+@pytest.mark.parametrize(
+    ('name', 'size'),
+    [pytest.param('', 0, id='empty'), pytest.param('x' * 256, 256, id='256-bytes'), pytest.param('é' * 128, 256, id='128-two-byte-characters')],
+)
+def test_a_queue_name_outside_1_to_255_bytes_is_refused_naming_the_byte_count(name: str, size: int) -> None:
+    problems = _problems(_create_with_queue(name))
+    assert problems[0][0] is horsies.CheckProblemCode.NAME_INVALID
+    assert f'a name is 1 to 255 bytes; the name `{name}` has {size} bytes' in problems[0][2]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a queue name that UTF-8 cannot encode (a lone surrogate) is an InvalidConfig: create raises '
+    'UnicodeEncodeError',
+)
+def test_a_queue_name_with_a_lone_surrogate_is_refused_as_an_invalid_config() -> None:
+    created = _create_with_queue('\ud800')
+    assert isinstance(created, horsies.Err), created

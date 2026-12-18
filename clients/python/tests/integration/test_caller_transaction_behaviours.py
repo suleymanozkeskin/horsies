@@ -1,0 +1,529 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportArgumentType=false, reportCallIssue=false
+"""Sends and reruns in a caller transaction on the horsies database: what a Python caller sees when a call fails.
+
+A failed call leaves the caller transaction able only to roll back (the stub of `AsyncCallerTransaction`); the commit
+of the caller decides. Held calls (keyed calls, starts, signals) wait for a core package, see the xfail tests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+import psycopg
+import pytest
+
+import horsies
+
+RETRY_AFTER_RESTART = horsies.RetryCondition.AFTER_CALLER_TRANSACTION_RESTART
+
+
+class Rejected(horsies.Error, code='CTX_REJECTED'):
+    why: str
+
+
+@dataclass(frozen=True)
+class WithTransactionField:
+    transaction: str
+    count: int
+
+
+def _task(name: str, **kwargs: Any) -> Any:
+    return horsies.task(
+        name,
+        execution=horsies.Execution.SHARED,
+        timeout=timedelta(seconds=10),
+        cancel_grace=timedelta(seconds=1),
+        retention=horsies.Retention.days(7),
+        **kwargs,
+    )
+
+
+@_task('ctx_double')
+async def _double(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value * 2)
+
+
+@_task('ctx_reject', retry=horsies.Retry.none())
+async def _reject(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int, Rejected]:
+    _ = attempt
+    return horsies.Err(Rejected(why=f'rejected {value}'))
+
+
+@_task('ctx_named_transaction')
+async def _named_transaction(attempt: horsies.AsyncAttempt, value: WithTransactionField) -> horsies.TaskResult[str]:
+    _ = attempt
+    return horsies.Ok(f'{value.transaction}:{value.count}')
+
+
+DEFS = horsies.Definitions(tasks=(_double, _reject, _named_transaction))
+
+
+async def _open(db_url: str) -> horsies.TestRuntime:
+    created = await horsies.TestRuntime.create(DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+async def _idle(rt: horsies.TestRuntime) -> None:
+    result = await rt.run_until_idle(max_steps=500)
+    assert isinstance(result, horsies.Ok), result
+
+
+async def _run_count(db_url: str) -> int:
+    async with await psycopg.AsyncConnection.connect(db_url) as connection:
+        cursor = await connection.execute('SELECT count(*) FROM horsies.horsies_task_runs')
+        row = await cursor.fetchone()
+        assert row is not None
+        return int(row[0])
+
+
+async def _can_only_roll_back(connection: psycopg.AsyncConnection[Any]) -> bool:
+    try:
+        await connection.execute('SELECT 1')
+    except psycopg.errors.InFailedSqlTransaction:
+        return True
+    return False
+
+
+async def _failed_rerun_source(rt: horsies.TestRuntime) -> Any:
+    sent = await rt.app.send(_reject, 1)
+    assert isinstance(sent, horsies.Sent), sent
+    await _idle(rt)
+    assert isinstance(await rt.app.wait(sent.run, max_wait=timedelta(seconds=5)), Rejected)
+    return sent.run
+
+
+def _caller_failed(outcome: Any) -> horsies.CallerTransactionFailed[Any]:
+    assert isinstance(outcome, (horsies.NotSent, horsies.NotRerun)), outcome
+    assert isinstance(outcome.reason, horsies.CallerTransactionFailed), outcome
+    return outcome.reason
+
+
+# --- a commit and a rollback
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_committed_rerun_is_a_new_task_that_names_its_source_and_a_rolled_back_rerun_writes_nothing(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        source = await _failed_rerun_source(rt)
+        before = await _run_count(db_url)
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                answer = await rt.app.transaction(connection).rerun(source, reason='fixed upstream')
+                assert isinstance(answer, horsies.RerunOnCommit), answer
+                inside = await rt.app.state(answer.run)
+                committed = answer.run
+        after_commit = await rt.app.state(committed)
+        count_after_commit = await _run_count(db_url)
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            with pytest.raises(RuntimeError):
+                async with connection.transaction():
+                    rolled = await rt.app.transaction(connection).rerun(source, reason='rolled back')
+                    assert isinstance(rolled, horsies.RerunOnCommit), rolled
+                    raise RuntimeError('roll back')
+        count_after_rollback = await _run_count(db_url)
+    assert isinstance(inside, horsies.NotRead), 'the new run is not visible before the commit'
+    assert isinstance(after_commit, horsies.Found), after_commit
+    assert after_commit.value.origin == horsies.RerunOf(source=source.id), after_commit.value.origin
+    assert (before, count_after_commit, count_after_rollback) == (before, before + 1, before + 1)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_rerun_of_a_source_that_has_not_ended_is_refused_naming_its_state_and_the_transaction_can_only_roll_back(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        live = await rt.app.send(_double, 1)
+        assert isinstance(live, horsies.Sent), live
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                refused = await rt.app.transaction(connection).rerun(live.run, reason='too early')
+                aborted = await _can_only_roll_back(connection)
+    assert isinstance(refused, horsies.NotRerun) and isinstance(refused.reason, horsies.RerunRefusedSourceNotEnded)
+    assert 'Waiting' in refused.reason.detail, refused.reason.detail
+    assert aborted, 'a failed call leaves the caller transaction able only to roll back (stub of the transaction)'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_rerun_of_a_run_that_does_not_exist_is_refused_as_not_found(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        never_committed: Any = None
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            with pytest.raises(RuntimeError):
+                async with connection.transaction():
+                    never_committed = await rt.app.transaction(connection).send(_double, 1)
+                    assert isinstance(never_committed, horsies.SentOnCommit), never_committed
+                    raise RuntimeError('roll back: the run never exists')
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                refused = await rt.app.transaction(connection).rerun(never_committed.run, reason='no such run')
+    assert isinstance(refused, horsies.NotRerun), refused
+    assert isinstance(refused.reason, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit)), refused
+
+
+# --- calls that fail on the caller connection
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_and_a_rerun_after_a_failed_statement_are_refused_as_an_aborted_transaction_and_write_nothing(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        source = await _failed_rerun_source(rt)
+        before = await _run_count(db_url)
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            with pytest.raises(psycopg.errors.DivisionByZero):
+                await connection.execute('SELECT 1/0')
+            sent = await rt.app.transaction(connection).send(_double, 1)
+            rerun = await rt.app.transaction(connection).rerun(source, reason='after a failure')
+        count = await _run_count(db_url)
+    for outcome in (sent, rerun):
+        reason = _caller_failed(outcome)
+        assert reason.cause is horsies.CallerTransactionCode.TRANSACTION_ALREADY_ABORTED, outcome
+        assert reason.retry is RETRY_AFTER_RESTART
+    assert count == before
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_and_a_rerun_on_a_closed_connection_are_refused_as_a_lost_connection_and_write_nothing(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        source = await _failed_rerun_source(rt)
+        before = await _run_count(db_url)
+        connection = await psycopg.AsyncConnection.connect(db_url)
+        await connection.close()
+        sent = await rt.app.transaction(connection).send(_double, 1)
+        rerun = await rt.app.transaction(connection).rerun(source, reason='closed')
+        count = await _run_count(db_url)
+    for outcome in (sent, rerun):
+        reason = _caller_failed(outcome)
+        assert reason.cause is horsies.TransientCode.DATABASE_CONNECTION_LOST, outcome
+        assert reason.retry is RETRY_AFTER_RESTART
+    assert count == before
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_connection_that_the_server_ends_before_the_send_fails_the_send_and_the_whole_transaction_retries(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as victim:
+            cursor = await victim.execute('SELECT pg_backend_pid()')
+            row = await cursor.fetchone()
+            assert row is not None
+            async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as killer:
+                await killer.execute('SELECT pg_terminate_backend(%s)', (row[0],))
+                for _ in range(200):  # the backend ends a moment after the signal: wait until the server lists it no more
+                    listed = await (await killer.execute('SELECT count(*) FROM pg_stat_activity WHERE pid = %s', (row[0],))).fetchone()
+                    if listed is not None and listed[0] == 0:
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise AssertionError('the terminated backend is still listed after 10 s')
+            sent = await rt.app.transaction(victim).send(_double, 1)
+    reason = _caller_failed(sent)
+    assert reason.cause is horsies.TransientCode.DATABASE_SERVER_UNAVAILABLE, sent  # the server said: terminated by the administrator
+    assert reason.retry is RETRY_AFTER_RESTART
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_that_waits_longer_than_the_lock_timeout_fails_with_the_lock_cause_and_aborts_the_transaction(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as holder:
+            await holder.execute('LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE')
+            async with await psycopg.AsyncConnection.connect(db_url) as caller:
+                await caller.execute("SET lock_timeout = '300ms'")
+                sent = await rt.app.transaction(caller).send(_double, 1)
+                aborted = await _can_only_roll_back(caller)
+    reason = _caller_failed(sent)
+    assert reason.cause is horsies.TransientCode.DATABASE_LOCK_WAIT_TIMED_OUT, sent
+    assert reason.retry is RETRY_AFTER_RESTART
+    assert aborted
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_to_a_database_that_has_no_schema_is_a_deploy_error_and_aborts_the_transaction(
+    db_url: str,
+) -> None:
+    created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url))
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as app:
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            sent = await app.transaction(connection).send(_double, 1)
+            aborted = await _can_only_roll_back(connection)
+    assert isinstance(sent, horsies.NotSent) and isinstance(sent.reason, horsies.DeployError), sent
+    assert sent.reason.code is horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, sent
+    assert aborted
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_with_a_priority_outside_the_range_is_an_invalid_call_and_aborts_the_transaction(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        before = await _run_count(db_url)
+        outcomes: list[Any] = []
+        for priority in (0, 101):
+            async with await psycopg.AsyncConnection.connect(db_url) as connection:
+                outcomes.append(await rt.app.transaction(connection).send(_double, 1, priority=priority))
+        count = await _run_count(db_url)
+    for outcome in outcomes:
+        assert isinstance(outcome, horsies.NotSent) and isinstance(outcome.reason, horsies.InvalidCall), outcome
+        assert outcome.reason.code is horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, outcome
+    assert count == before
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_send_that_names_an_app_database_that_the_app_does_not_declare_is_refused_naming_the_declared_ones(
+    db_url: str,
+) -> None:
+    declared = horsies.AppDatabase('billing', url=db_url, relay_wake=horsies.RelayWake.poll(timedelta(seconds=1)))
+    async with await _open(db_url):
+        created = horsies.AsyncHorsies.create(
+            DEFS, database=horsies.Database(url=db_url), app_databases=(declared,)
+        )
+        assert isinstance(created, horsies.Ok), created
+        async with created.value as app:
+            async with await psycopg.AsyncConnection.connect(db_url) as connection:
+                refused = await app.transaction(connection, database='shipping').send(_double, 1)
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert refused.reason.code is horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG, refused
+    assert '"shipping"' in refused.reason.detail and 'billing' in refused.reason.detail, refused.reason.detail
+
+
+# --- inputs and listeners
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_task_input_with_a_field_named_transaction_is_sent_in_a_caller_transaction_and_stored_as_the_input(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                answer = await rt.app.transaction(connection).send(
+                    _named_transaction, WithTransactionField(transaction='t-1', count=2)
+                )
+                assert isinstance(answer, horsies.SentOnCommit), answer
+                run = answer.run
+        await _idle(rt)
+        read = await rt.app.input(run)
+        end = await rt.app.wait(run, max_wait=timedelta(seconds=5))
+    assert isinstance(read, horsies.Found) and read.value == WithTransactionField(transaction='t-1', count=2), read
+    assert end == horsies.Completed('t-1:2')
+
+
+# --- held calls: the answer of a keyed call in a caller transaction
+
+
+HELD_REASON = (
+    'a keyed call in a caller transaction is held; the client raises a defect "the answer of a held call carries no '
+    'pre-assigned run id (waits for the core package of per-verb held answers)" instead of giving SendHeld'
+)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, reason=f'held keyed send: {HELD_REASON}')
+async def test_a_keyed_send_in_a_caller_transaction_is_held_and_after_the_commit_the_answer_is_the_first_run_or_a_key_conflict(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        key = horsies.Once('ctx-held', keep=timedelta(days=1))
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                tx = rt.app.transaction(connection)
+                first = await tx.send_keyed(_double, 1, key=key)
+                second = await tx.send_keyed(_double, 2, key=key)
+        assert isinstance(first, horsies.SendHeld) and isinstance(second, horsies.SendHeld), (first, second)
+        answers = [await rt.app.call_answer(held.call) for held in (first, second)]
+    assert isinstance(answers[0], horsies.Found) and isinstance(answers[1], horsies.Found), answers
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.xfail(strict=True, reason=f'held keyed rerun: {HELD_REASON}')
+async def test_a_keyed_rerun_in_a_caller_transaction_is_held_and_its_call_text_parses_back_to_the_same_call(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        source = await _failed_rerun_source(rt)
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                held = await rt.app.transaction(connection).rerun_keyed(
+                    source, reason='again', key=horsies.Once('ctx-rerun', keep=timedelta(days=1))
+                )
+        assert isinstance(held, horsies.RerunHeld), held
+        parsed = horsies.DeferredCall.parse(held.call.to_text())
+    assert isinstance(parsed, horsies.Ok), parsed
+
+
+# --- the blocking client in a caller transaction
+
+
+def _blocking_app(db_url: str) -> horsies.Horsies:
+    created = horsies.Horsies.create(DEFS, database=horsies.Database(url=db_url))
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_blocking_send_and_rerun_on_a_thread_that_runs_an_event_loop_raise_a_defect_that_names_the_loop(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        source = await _failed_rerun_source(rt)
+        sync_app = _blocking_app(db_url)
+        try:
+            with psycopg.connect(db_url) as connection:
+                with connection.transaction():
+                    with pytest.raises(horsies.HorsiesDefect, match='event loop'):
+                        _ = sync_app.transaction(connection).send(_double, 1)
+                    with pytest.raises(horsies.HorsiesDefect, match='event loop'):
+                        _ = sync_app.transaction(connection).rerun(source, reason='on a loop thread')
+        finally:
+            await asyncio.to_thread(sync_app.__exit__, None, None, None)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_blocking_send_and_rerun_on_a_closed_connection_give_the_same_refusal_as_the_async_forms(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        source = await _failed_rerun_source(rt)
+
+        def blocking() -> tuple[Any, Any]:
+            with _blocking_app(db_url) as sync_app:
+                connection = psycopg.connect(db_url)
+                connection.close()
+                return (
+                    sync_app.transaction(connection).send(_double, 1),
+                    sync_app.transaction(connection).rerun(source, reason='closed'),
+                )
+
+        sent, rerun = await asyncio.to_thread(blocking)
+    for outcome in (sent, rerun):
+        reason = _caller_failed(outcome)
+        assert reason.cause is horsies.TransientCode.DATABASE_CONNECTION_LOST, outcome
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    strict=True,
+    reason='send in a caller transaction through a handle that cannot reach the database: the call gives '
+    'NotSent(TransientError DATABASE_UNREACHABLE), a reason that TxSendOutcome does not list; the stub lists '
+    'NotSent(CallerTransactionFailed) with cause DATABASE_UNREACHABLE',
+)
+async def test_a_send_in_a_caller_transaction_through_a_handle_that_cannot_reach_the_database_is_a_caller_transaction_failure(
+    db_url: str,
+) -> None:
+    unreachable = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/x'))
+    assert isinstance(unreachable, horsies.Ok), unreachable
+    async with unreachable.value as app:
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            sent = await app.transaction(connection).send(_double, 1)
+    reason = _caller_failed(sent)
+    assert reason.cause is horsies.TransientCode.DATABASE_UNREACHABLE, sent
+
+
+# --- driver faults, transaction blocks, ids and keys
+
+
+class _DriverThatBreaksWithoutTheServer:
+    """A caller connection whose driver fails with an error that is not a database error (no SQLSTATE)."""
+
+    async def execute(self, query: str, params: Any, /) -> object:
+        _ = (query, params)
+        raise RuntimeError('the driver broke before it reached the server')
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_driver_error_that_carries_no_server_reply_is_a_defect_that_names_the_cause(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        before = await _run_count(db_url)
+        with pytest.raises(horsies.HorsiesDefect, match='CallerDriverFailedOutsideTheServer'):
+            _ = await rt.app.transaction(_DriverThatBreaksWithoutTheServer()).send(_double, 1)
+        count = await _run_count(db_url)
+    assert count == before
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_transaction_block_on_an_autocommit_connection_holds_the_send_until_the_block_commits(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        before = await _run_count(db_url)
+        async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as connection:
+            async with connection.transaction():
+                inside = await rt.app.transaction(connection).send(_double, 1)
+                assert isinstance(inside, horsies.SentOnCommit), inside
+                during = await _run_count(db_url)
+            after_commit = await _run_count(db_url)
+            with pytest.raises(RuntimeError):
+                async with connection.transaction():
+                    _ = await rt.app.transaction(connection).send(_double, 2)
+                    raise RuntimeError('roll back the block')
+            after_rollback = await _run_count(db_url)
+        await _idle(rt)
+        end = await rt.app.wait(inside.run, max_wait=timedelta(seconds=5))
+    assert (during, after_commit, after_rollback) == (before, before + 1, before + 1)
+    assert end == horsies.Completed(2)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_task_run_id_text_round_trips_and_a_text_that_is_not_an_id_is_refused_as_a_malformed_text_form(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(_double, 1)
+    assert isinstance(sent, horsies.Sent), sent
+    assert horsies.TaskRunId.parse(sent.run.id.to_text()) == horsies.Ok(sent.run.id)
+    uuid_text = '01a28855-3f1c-7197-834a-8167ee210acc'
+    for text in ('not-a-run-id', '', sent.run.id.to_text().upper(), uuid_text):
+        parsed = horsies.TaskRunId.parse(text)
+        assert isinstance(parsed, horsies.Err) and isinstance(parsed.error, horsies.InvalidCall), (text, parsed)
+        assert parsed.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED, (text, parsed)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_that_names_the_first_run_and_writes_nothing(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        key = horsies.Once('ctx-conflict', keep=timedelta(days=1))
+        first = await rt.app.send_keyed(_double, 1, key=key)
+        assert isinstance(first, horsies.Sent), first
+        before = await _run_count(db_url)
+        conflicts = [await rt.app.send_keyed(_double, 2, key=key) for _ in range(2)]
+        count = await _run_count(db_url)
+        again = await rt.app.send_keyed(_double, 1, key=key)
+    assert all(isinstance(c, horsies.KeyConflict) and c.run.id == first.run.id for c in conflicts), conflicts
+    assert count == before, 'a conflict writes no run, and it is the same answer each time'
+    assert isinstance(again, horsies.Sent) and again.already_sent and again.run.id == first.run.id, again

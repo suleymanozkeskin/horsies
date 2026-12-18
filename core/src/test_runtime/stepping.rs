@@ -5,9 +5,11 @@
 //! 1. the recovery turn of the coordinator (the reaper, the lease, deadline
 //!    and arrival passes, the relay of held commands, the purge);
 //! 2. one sequencer pass of the feed (it did work when it moved a group);
-//! 3. the due wake-up of a workflow run (claim, begin, the durable or graph
+//! 3. one scheduler tick, the tick of a worker's scheduler on the test clock
+//!    (it did work when it fired or refused a due slot);
+//! 4. the due wake-up of a workflow run (claim, begin, the durable or graph
 //!    engine);
-//! 4. the due attempt of a task (claim, begin, the stand-in body, the end).
+//! 5. the due attempt of a task (claim, begin, the stand-in body, the end).
 
 #![deny(
     clippy::too_many_lines,
@@ -52,6 +54,7 @@ use crate::worker::executor::slots::outcome::{compute_retry_delay, ReadEnd};
 use crate::worker::executor::slots::{ClaimedTask, Settlement};
 use crate::worker::from_manifest::claimed::claimed_task_of;
 use crate::worker::probation::{ChildExitTrigger, ChildOccupantFacts};
+use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, WorkerCoordinatorError};
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
@@ -173,10 +176,48 @@ impl Stepper<'_> {
         if self.sequencer_turn().await? == StepWork::Ran {
             return Ok(StepWork::Ran);
         }
+        if self.schedule_turn().await? == StepWork::Ran {
+            return Ok(StepWork::Ran);
+        }
         if self.wake_up_turn().await? == StepWork::Ran {
             return Ok(StepWork::Ran);
         }
         self.attempt_turn().await
+    }
+
+    /// One tick of the scheduler of a worker ([`SchedulerService::tick`], the
+    /// tick that the worker's scheduler loop runs): it fires each due slot of
+    /// each due schedule by the fire rules of the worker, on the clock of the
+    /// database, which is the test clock.
+    ///
+    /// A schedule that fails to fire is logged by the tick and stays due, as in
+    /// a worker's scheduler loop: it does not fail the step.
+    ///
+    /// Errors: [`StepError::Engine`] when the due scan failed; what the tick
+    /// committed stays.
+    async fn schedule_turn(&self) -> Result<StepWork, StepError> {
+        let scheduler = SchedulerService::new(
+            Arc::clone(&self.worker.pool),
+            StatementLog::Off,
+            Arc::clone(&self.worker.pools),
+            SchedulerConfig::default(),
+            SchedulerStop::new(),
+        )
+        .map_err(|error| StepError::Engine {
+            stage: "schedule fire pass",
+            cause: error.to_string(),
+            retryable: false,
+        })?;
+        let report = scheduler
+            .tick()
+            .await
+            .map_err(|error| broker_error("schedule fire pass", &error))?;
+        Ok(
+            match report.slots_fired.saturating_add(report.slots_refused) {
+                0 => StepWork::NothingDue,
+                _ => StepWork::Ran,
+            },
+        )
     }
 
     /// One sequencer pass: moves the pending groups of the feed, as the

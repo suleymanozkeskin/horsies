@@ -386,6 +386,87 @@ async fn a_claim_ahead_worker_holds_waiting_tasks_up_to_its_budget() {
     database.drop().await;
 }
 
+/// A profile of one isolated child, one shared async child of 4 seats and
+/// one shared thread child of 2 seats, with the claim of up to 7 tasks for
+/// each queue and pass.
+fn mixed_profile_of_seven_seats() -> Value {
+    let recycle = json!({"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}});
+    json!({
+        "isolated": {
+            "kind": "CHILDREN",
+            "count": 1,
+            "recycle": recycle,
+            "pool": {"min_size": 0, "max_size": 1, "pre_ping": false}
+        },
+        "shared_async": {
+            "kind": "CHILDREN",
+            "count": 1,
+            "seats": 4,
+            "recycle": recycle,
+            "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
+            "executor": {"kind": "THREADS", "threads": 1},
+            "max_drain_time_micros": 15_000_000,
+            "database_step_connections": 0
+        },
+        "shared_thread": {
+            "kind": "CHILDREN",
+            "count": 1,
+            "seats": 2,
+            "recycle": recycle,
+            "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
+            "max_drain_time_micros": 15_000_000,
+            "database_step_connections": 0
+        },
+        "pool": {"max_size": {"kind": "FROM_SEATS"}},
+        "claim": {
+            "per_queue_per_pass": {"kind": "TASKS", "tasks": 7},
+            "claimed_per_worker": {"kind": "NO_LIMIT"}
+        },
+        "drain_timeout_micros": 5_000_000,
+        "preload": "NO_PRELOAD",
+        "parent_cpu": "SHARED"
+    })
+}
+
+/// A worker of 1 isolated seat, 4 shared async seats and 2 shared thread
+/// seats, with no claim-ahead option, with 7 isolated runs waiting, claims
+/// exactly 1 of them: the free seats of the isolated mode, not the free
+/// seats of every mode. The other 6 stay waiting, free for another worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mixed_worker_claims_the_free_seats_of_each_mode_not_the_sum_of_all_modes() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_holding_its_first_run(Path::new(&pid_file));
+    let profile = mixed_profile_of_seven_seats();
+    let manifest = manifest_with(database.url(), &command, &profile, "ISOLATED", 0);
+    let worker = RunningWorker::start(manifest, definitions());
+
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let ids = send_tasks(&pool, class, 7, 1).await;
+    pool.close();
+    let begun = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+                 WHERE task_run_id = ANY($1) AND state = 3";
+    let claimed = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+                   WHERE task_run_id = ANY($1) AND state = 2";
+    let waiting = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+                   WHERE task_run_id = ANY($1) AND state = 1";
+    until_count(&database, "one run begins on the seat", begun, &ids, 1).await;
+    let watched = Instant::now();
+    while watched.elapsed() < HELD_WATCH {
+        assert_eq!(count_of(&database, begun, &ids).await, 1, "one on the seat");
+        assert_eq!(count_of(&database, claimed, &ids).await, 0, "none held");
+        assert_eq!(count_of(&database, waiting, &ids).await, 6, "six wait");
+        tokio::time::sleep(POLL).await;
+    }
+
+    let _stopped = worker.stop().await;
+    let pid = super::tests::recorded_pid(Path::new(&pid_file));
+    assert!(process_ended(pid), "the child {pid} ended");
+    database.drop().await;
+}
+
 /// A task of 100 attempts (its run frame carries a retry budget of 99,
 /// above the 20 that the frame once held) runs in a child and ends
 /// completed.

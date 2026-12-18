@@ -45,13 +45,6 @@ async def test_a_code_schedule_is_stored_with_a_next_fire_after_the_clock_and_no
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a due schedule fires at a step of the test runtime (TestRuntime.step: "a schedule fire"): after the clock '
-        'passes next_fire_at, run_until_idle runs 0 steps, the fire history stays empty and no task run exists'
-    ),
-)
 async def test_a_schedule_that_is_due_on_the_test_clock_fires_at_the_next_step_and_its_task_run_completes(db_url: str) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
