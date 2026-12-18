@@ -25,6 +25,7 @@ const POLL_MS = 150;
 /** A local HTTP collector: answers every POST with 200 and keeps the bytes of all bodies. */
 function startCollector(): Promise<{ readonly server: Server; readonly endpoint: string; readonly bodies: Buffer[] }> {
   const bodies: Buffer[] = [];
+
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
 
@@ -54,6 +55,7 @@ describe("ended spans (live worker with an OTLP trace endpoint)", () => {
     try {
       await withTempDatabase("e2e_ended_spans", async (dbUrl) => {
         const holdQueue = Queue("e2e_span_q", { priority: 50 });
+
         const holdTask = defineTask({
           name: TASK_NAME,
           input: h.object({ n: h.int() }),
@@ -66,6 +68,7 @@ describe("ended spans (live worker with an OTLP trace endpoint)", () => {
           retry: Retry.none(),
           retention: Retention.days(7),
         });
+
         const defs = Definitions({
           tasks: [
             implement(holdTask, async (_attempt, input) => {
@@ -141,6 +144,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
           env: { ...process.env, HORSIES_E2E_DB_URL: dbUrl, HORSIES_E2E_OTLP_ENDPOINT: collector.endpoint },
           stdio: ["ignore", "pipe", "pipe"],
         });
+
         let workerStderr = "";
 
         worker.stderr.on("data", (chunk: Buffer) => {
@@ -160,10 +164,12 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
             const health = await client.ops.health();
 
             live = health.kind === "FOUND" && health.value.workers.some((w) => w.state === "LIVE");
+
             if (!live) {
               await sleep(POLL_MS);
             }
           }
+
           assert.ok(live, `no LIVE worker; stderr=${workerStderr}`);
 
           let sent = await client.send(holdTask, { n: 1 });
@@ -172,6 +178,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
             await sleep(250);
             sent = await client.send(holdTask, { n: 1 });
           }
+
           const run = assertOk(sent).run;
           const ended = await client.wait(run, { maxWait: Duration.seconds(30) });
 
@@ -184,10 +191,12 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
             seen = collector.bodies.some(
               (body) => body.includes(Buffer.from(TASK_NAME)) && body.includes(Buffer.from("TASK_TIMEOUT")),
             );
+
             if (!seen) {
               await sleep(200);
             }
           }
+
           assert.ok(
             seen,
             `no span for the killed attempt reached the collector: ${collector.bodies.length} bodies; stderr=${workerStderr}`,
