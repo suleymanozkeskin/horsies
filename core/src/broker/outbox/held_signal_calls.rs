@@ -30,6 +30,8 @@
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
+#[cfg(test)]
+use super::held_workflow_calls::test_definition_of;
 use super::held_workflow_calls::{
     admit_and_hold_starts, check_items_at_clock, insert_held_row, read_clock_and_limit,
     resolve_period_ranges, run_entries_of, write_outbox_row, EntryRanges, HeldInsert, HeldWrite,
@@ -521,6 +523,7 @@ pub(crate) async fn signal_in_caller_tx(
     })
 }
 
+#[cfg(test)]
 /// Holds one signal-or-start in the caller's open transaction on the horsies
 /// database through the core's own transaction: the one implementation of the
 /// call is
@@ -536,9 +539,15 @@ pub(crate) async fn signal_or_start_in_caller_tx(
 ) -> Result<HeldWorkflowCall, OutboxError> {
     let mut own = OwnTransaction::new(tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    let held = hold_signal_or_start_on_horsies(&mut run, codec, prepared, app_database)
-        .await
-        .map_err(outbox_error_of)?;
+    let held = hold_signal_or_start_on_horsies(
+        &mut run,
+        codec,
+        prepared,
+        &test_definition_of(std::slice::from_ref(&prepared.start)),
+        app_database,
+    )
+    .await
+    .map_err(outbox_error_of)?;
     match held {
         HeldCallAnswer::SameDatabase {
             call,
@@ -592,6 +601,7 @@ pub(crate) async fn outbox_signal_in_tx(
         .map_err(OutboxError::from)
 }
 
+#[cfg(test)]
 /// Writes one signal-or-start as an outbox row of kind 5 in the caller's open
 /// transaction on a separate app database, under the shared call lock, through
 /// the core's own transaction (see [`signal_or_start_in_caller_tx`]).
@@ -605,9 +615,15 @@ pub(crate) async fn outbox_signal_or_start_in_tx(
 ) -> Result<DeferredCallRecord, OutboxError> {
     let mut own = OwnTransaction::new(app_tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    let held = hold_signal_or_start_in_outbox(&mut run, codec, prepared, outbox)
-        .await
-        .map_err(outbox_error_of)?;
+    let held = hold_signal_or_start_in_outbox(
+        &mut run,
+        codec,
+        prepared,
+        &test_definition_of(std::slice::from_ref(&prepared.start)),
+        outbox,
+    )
+    .await
+    .map_err(outbox_error_of)?;
     match held {
         HeldCallAnswer::AppOutbox { call } => Ok(call),
         HeldCallAnswer::SameDatabase { .. } => Err(OutboxError::CallStorageMismatch {

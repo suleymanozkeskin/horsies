@@ -39,7 +39,7 @@ use super::{
     read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
     AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
     DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, Keying, OutboxError,
-    WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
+    RunDefinition, WorkflowBatchAppliedItem, ANSWER_DETAIL_VERSION, CALLER_COMMAND_PAYLOAD_MAXIMUM,
     COMMAND_PAYLOAD_VERSION, HELD_CALLER_COMMAND_INSERT, MAX_INLINE_BATCH_ANSWER_ITEMS,
 };
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
@@ -450,6 +450,7 @@ pub(crate) async fn start_in_caller_tx(
             Keying::of_once(&item.once),
         ),
         payload: &payload,
+        definition: test_definition_of(std::slice::from_ref(item)),
     };
     let items = std::slice::from_ref(item);
     hold_workflow_command(tx, log, app_database, &held, items, deadline).await
@@ -481,6 +482,7 @@ pub(crate) async fn start_batch_in_caller_tx(
             batch_keying(&batch.items),
         ),
         payload: &payload,
+        definition: test_definition_of(&batch.items),
     };
     hold_workflow_command(tx, log, app_database, &held, &batch.items, deadline).await
 }
@@ -495,6 +497,20 @@ pub(crate) struct HeldWrite<'a> {
     pub command_id: Uuid,
     pub verb: DeferredVerb,
     pub payload: &'a [u8],
+    /// What every run of the call is, as the caller stated it.
+    pub definition: RunDefinition,
+}
+
+/// The definition of the starts in a test: graph runs of the version that
+/// the first item names.
+#[cfg(test)]
+pub(crate) fn test_definition_of(items: &[PreparedWorkflowStart]) -> RunDefinition {
+    let first = items.first().expect("a test start names an item");
+    RunDefinition::Workflow {
+        workflow_name: first.workflow_name.clone(),
+        version: first.version.expect("a test start names a version"),
+        form: crate::broker::registries::WorkflowForm::Graph,
+    }
 }
 
 #[cfg(test)]
@@ -520,6 +536,7 @@ async fn hold_workflow_command(
             verb: held.verb,
             command_id: held.command_id,
             run_entries: run_entries_of(items),
+            definition: held.definition.clone(),
         },
         caller_transaction,
     })
@@ -845,6 +862,7 @@ pub(crate) async fn outbox_start_in_tx(
             Keying::of_once(&item.once),
         ),
         payload: &payload,
+        definition: test_definition_of(std::slice::from_ref(item)),
     };
     let entries = run_entries_of(std::slice::from_ref(item));
     write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
@@ -876,6 +894,7 @@ pub(crate) async fn outbox_start_batch_in_tx(
             batch_keying(&batch.items),
         ),
         payload: &payload,
+        definition: test_definition_of(&batch.items),
     };
     let entries = run_entries_of(&batch.items);
     write_outbox_row(app_tx, log, outbox, &held, entries, deadline).await
@@ -912,6 +931,7 @@ pub(super) async fn write_outbox_row(
         verb: held.verb,
         command_id: held.command_id,
         run_entries,
+        definition: held.definition.clone(),
     })
 }
 
@@ -1156,6 +1176,7 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
         verb: held.verb,
         command_id: held.command_id,
         run_entries,
+        definition: held.definition.clone(),
     })
 }
 

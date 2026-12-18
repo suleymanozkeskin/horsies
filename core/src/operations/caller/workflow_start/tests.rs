@@ -13,6 +13,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::test_definition_of;
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -414,7 +415,12 @@ async fn a_start_is_held_on_the_caller_transaction_and_the_relay_starts_the_run(
     let on = connected(&h).await;
     let prepared = prepared_start(&h, "{\"held\":1}");
     let run = prepared.workflow_run_id;
-    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let op = StartWorkflowInCaller::new(
+        prepared.clone(),
+        test_definition_of(std::slice::from_ref(&prepared)),
+        CallerDatabase::Horsies,
+        main_database(),
+    );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
     let HeldCallAnswer::SameDatabase { call, .. } = answer else {
         panic!("the horsies database holds the row");
@@ -438,8 +444,11 @@ async fn a_start_writes_the_same_row_through_the_adapter_and_through_the_core_tr
     let h = harness().await;
     let on = connected(&h).await;
     for (commit_through, input) in [(true, "{\"x\":1}"), (false, "{\"x\":2}")] {
+        let keyed =
+            prepared_keyed_start(&h, input, if commit_through { "k-driver" } else { "k-own" });
         let op = StartWorkflowInCaller::new(
-            prepared_keyed_start(&h, input, if commit_through { "k-driver" } else { "k-own" }),
+            keyed.clone(),
+            test_definition_of(std::slice::from_ref(&keyed)),
             CallerDatabase::Horsies,
             main_database(),
         );
@@ -472,7 +481,12 @@ async fn a_batch_of_a_thousand_starts_is_held_as_one_row_and_the_relay_starts_ev
         &PrepareWorkflowStartConfig::default(),
     )
     .expect("a batch of 1,000");
-    let op = StartWorkflowBatchInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let op = StartWorkflowBatchInCaller::new(
+        prepared.clone(),
+        test_definition_of(&prepared.items),
+        CallerDatabase::Horsies,
+        main_database(),
+    );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
     assert!(matches!(answer, HeldCallAnswer::SameDatabase { .. }));
     assert_eq!(row_count(&h, "horsies_caller_commands").await, 1);
@@ -500,7 +514,8 @@ async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
     let prepared = prepared_start(&h, "{\"outbox\":1}");
     let run = prepared.workflow_run_id;
     let op = StartWorkflowInCaller::new(
-        prepared,
+        prepared.clone(),
+        test_definition_of(std::slice::from_ref(&prepared)),
         CallerDatabase::App(outbox.clone()),
         main_database(),
     );
@@ -545,7 +560,12 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
         || 42,
     );
     prepared.workflow_run_id = generator.mint().expect("an old id");
-    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let op = StartWorkflowInCaller::new(
+        prepared.clone(),
+        test_definition_of(std::slice::from_ref(&prepared)),
+        CallerDatabase::Horsies,
+        main_database(),
+    );
     let refusal = run_driver(&h, &on, op, true).await.expect_err("too old");
     assert_eq!(refusal.code(), RefusalCode::ClientClockSkewTooLarge);
     assert_eq!(refusal.subject.call, crate::operations::CallName::Start);
@@ -559,7 +579,12 @@ async fn a_start_of_a_class_that_is_not_a_workflow_class_is_refused() {
     let on = connected(&h).await;
     let mut prepared = prepared_start(&h, "{\"class\":1}");
     prepared.retention_class_id = h.task_class_id;
-    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, main_database());
+    let op = StartWorkflowInCaller::new(
+        prepared.clone(),
+        test_definition_of(std::slice::from_ref(&prepared)),
+        CallerDatabase::Horsies,
+        main_database(),
+    );
     let refusal = run_driver(&h, &on, op, true)
         .await
         .expect_err("a task class");

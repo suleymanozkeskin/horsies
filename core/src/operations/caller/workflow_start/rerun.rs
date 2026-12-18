@@ -65,7 +65,7 @@ impl RerunWorkflowRunInCaller {
         caller: &mut T,
     ) -> Result<CallerWorkflowRerunOutcome, crate::refusal::Failure> {
         let prelude = prelude_site();
-        let command =
+        let (command, definition) =
             prepare_workflow_rerun_in_caller(pool, log, Some(codec), &self.request, &self.database)
                 .await
                 .map_err(|error| error.failure(&prelude))?;
@@ -80,6 +80,7 @@ impl RerunWorkflowRunInCaller {
             &self.database,
             &self.request.key,
             &command,
+            &definition,
         )
         .await
         .map_err(|error| write_failure(error, &transaction_site(Self::CALL)))

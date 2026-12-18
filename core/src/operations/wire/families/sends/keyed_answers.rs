@@ -20,16 +20,20 @@ use uuid::Uuid;
 use crate::broker::history_reads::KeyedTaskRunRead;
 use crate::broker::outbox::{
     AppliedCommandOutcome, BatchAppliedItem, DeferredCallRecord, DeferredCallStorage,
-    DeferredRunEntry, DeferredVerb, WorkflowBatchAppliedItem,
+    DeferredRunEntry, DeferredVerb, RunDefinition, WorkflowBatchAppliedItem,
 };
+use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
 use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, TEXT_FORM_MAX_DEFERRED_CALL};
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, DEFINITION_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
+};
 use crate::operations::sends::keyed::CallAnswerState;
 use crate::operations::wire::families::sends::answers::{
     raise_unwritable, unit_union, wire_end_of, BatchCount, ClassId, Int8, U32_HIGHEST,
 };
+use crate::operations::wire::families::sends::requests::WorkflowVersion;
 use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::workflow_engine::signals::{SentSignalRef, SignalDelivery, SignalSendAnswer};
@@ -87,6 +91,18 @@ wire_union!(DeferredRunEntry, "kind", {
     },
 });
 
+wire_union!(RunDefinition, "kind", {
+    RunDefinition::Task { task_name } => "task" {
+        task_name: Text<DEFINITION_NAME_MAX_BYTES> = Text(task_name.clone()),
+    },
+    RunDefinition::Workflow { workflow_name, version, form } => "workflow" {
+        workflow_name: Text<DEFINITION_NAME_MAX_BYTES> = Text(workflow_name.clone()),
+        version: WorkflowVersion = Int(i64::from(*version)),
+        form: WorkflowForm = *form,
+    },
+    RunDefinition::SignalTarget => "signal_target" {},
+});
+
 /// The text form of a deferred call record. A record that an operation
 /// answers always holds 1 to `BATCH_ITEM_MAXIMUM` runs, so its text form
 /// writes.
@@ -105,6 +121,7 @@ wire_answer!(DeferredCallRecord {
     verb: DeferredVerb = |call| call.verb,
     command_id: Uuid = |call| call.command_id,
     runs: Items<DeferredRunEntry, BATCH_ITEM_MAXIMUM> = |call| Items(call.run_entries.clone()),
+    definition: RunDefinition = |call| call.definition.clone(),
 });
 
 wire_answer!(WorkflowRunLocation {

@@ -33,10 +33,10 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::ReplayedRunEnd;
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::OutboxError;
+use crate::broker::outbox::{OutboxError, RunDefinition};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::registries::RunLimitScope;
+use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::repeat::{probe_operator_command_repeat, OperatorCommandRepeatProbe};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_reads::{
@@ -241,6 +241,22 @@ struct RerunSource {
     /// The name of the schedule that fired the source (origin 2).
     schedule_name: Option<String>,
     run_limit: SourceRunLimit,
+}
+
+impl RerunSource {
+    /// What a rerun of this source is: a run of the source's workflow and
+    /// version, in the form of the source (a graph run has no segment, a
+    /// durable function run has one). Pure.
+    fn definition(&self) -> RunDefinition {
+        RunDefinition::Workflow {
+            workflow_name: self.workflow_name.clone(),
+            version: self.version,
+            form: match self.segment {
+                None => WorkflowForm::Graph,
+                Some(_) => WorkflowForm::DurableFunction,
+            },
+        }
+    }
 }
 
 /// The key of the run limit of a rerun, from the scope of its limit and the

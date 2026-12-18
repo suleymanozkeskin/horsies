@@ -129,7 +129,7 @@ pub(crate) fn workflow_start_item(
     WorkflowStartItem {
         workflow_run_id,
         workflow_name: workflow.name.as_str().to_owned(),
-        version: workflow.version.map(|version| narrow(version.0)),
+        version: Some(narrow(workflow.version.0)),
         priority_override: item.priority.map(|priority| narrow(priority.0)),
         retention_class_id,
         plain_input: item.input.0,
@@ -143,7 +143,7 @@ pub(crate) fn workflow_start_item(
 }
 
 /// A wire integer whose type bounds it inside `i16`.
-fn narrow(value: i64) -> i16 {
+pub(super) fn narrow(value: i64) -> i16 {
     match i16::try_from(value) {
         Ok(narrowed) => narrowed,
         Err(_) => crate::refusal::HorsiesDefect {

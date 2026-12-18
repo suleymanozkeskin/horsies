@@ -27,9 +27,9 @@ pub use crate::broker::ops::limits::{
     LimitRunsRequestError, LimitStanding, LimitedRun,
 };
 pub use crate::broker::ops::list_runs::{
-    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunListRequestError,
-    RunPage, RunPageScan, RunState, RunSubject, RunSummary, RunsBefore, TaskRunScope, TaskTarget,
-    WorkflowRunScope, WorkflowTarget,
+    NotCompletedEnd, OpenTaskState, RunFilter, RunForm, RunListCursor, RunListRequest,
+    RunListRequestError, RunPage, RunPageScan, RunState, RunSubject, RunSummary, RunsBefore,
+    TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
 pub use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
 pub use crate::broker::ops::worker_facts::{

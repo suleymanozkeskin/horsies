@@ -166,6 +166,11 @@ async fn a_wire_send_on_a_declared_app_database_is_queued_in_its_outbox() {
         answered(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
     assert_eq!(answer["kind"], "queued");
     assert_eq!(answer["call"]["verb"]["kind"], "task_send");
+    assert_eq!(
+        answer["call"]["definition"],
+        json!({ "kind": "task", "task_name": "plain_task" }),
+        "a task call holds the name of its task"
+    );
     assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
     assert_eq!(answer["call"]["storage"]["kind"], "separate_app_outbox");
     let command =
@@ -236,7 +241,7 @@ async fn a_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database
     let client = client_on(h.db.url());
     let input = b"{}";
     let args = on_horsies(
-        json!({ "workflow": { "name": GRAPH, "version": 1 }, "item": workflow_item(whole(input)) }),
+        json!({ "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } }, "item": workflow_item(whole(input)) }),
     );
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let (answer, _) = answered(
@@ -251,6 +256,11 @@ async fn a_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database
     );
     assert_eq!(answer["kind"], "same_database");
     assert_eq!(answer["call"]["verb"]["kind"], "workflow_start");
+    assert_eq!(
+        answer["call"]["definition"],
+        json!({ "kind": "workflow", "workflow_name": GRAPH, "version": 1, "form": { "kind": "graph" } }),
+        "the call holds the definition that the client stated"
+    );
     assert_eq!(answer["call"]["runs"].as_array().map(Vec::len), Some(1));
     assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
     assert_eq!(
@@ -266,7 +276,9 @@ async fn a_wire_start_batch_in_the_callers_transaction_holds_one_call_for_every_
     let client = client_on(h.db.url());
     let values = b"{\"i\":0}{\"i\":1}";
     let items = vec![workflow_item(slot(0, 7)), workflow_item(slot(7, 7))];
-    let args = on_horsies(json!({ "workflow": { "name": GRAPH, "version": 1 }, "items": items }));
+    let args = on_horsies(
+        json!({ "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } }, "items": items }),
+    );
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let reply = call_in(
         &client,
@@ -411,7 +423,7 @@ async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsie
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("held-order");
     let args = on_horsies(json!({
-        "workflow": { "name": DURABLE, "version": 1 },
+        "workflow": { "name": DURABLE, "version": 1, "form": { "kind": "durable_function" } },
         "item": item,
         "signal": { "name": "approval", "payload": slot(2, 4) },
     }));
@@ -426,6 +438,11 @@ async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsie
     let (answer, _) = answered(reply.await);
     assert_eq!(answer["kind"], "same_database");
     assert_eq!(answer["call"]["verb"]["kind"], "signal_or_start");
+    assert_eq!(
+        answer["call"]["definition"],
+        json!({ "kind": "workflow", "workflow_name": DURABLE, "version": 1, "form": { "kind": "durable_function" } }),
+        "a signal or start holds the definition of the run that it may start"
+    );
     assert_eq!(answer["runs"].as_array().map(Vec::len), Some(1), "{answer}");
     caller.commit().await;
 }
