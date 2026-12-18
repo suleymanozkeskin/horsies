@@ -30,12 +30,12 @@ fn malformed_child_meta(meta: &Value, body: &[u8]) -> MalformedFrame {
 }
 
 /// The parent frame refused for `meta` and `body`.
-fn malformed_parent_meta(meta: &Value, body: &[u8]) -> MalformedFrame {
+pub(super) fn malformed_parent_meta(meta: &Value, body: &[u8]) -> MalformedFrame {
     malformed_parent(&framed(&meta.to_string(), body))
 }
 
 /// `meta` with `key` set to `value`, or without `key` for `None`.
-fn with_field(meta: &Value, key: &str, value: Option<Value>) -> Value {
+pub(super) fn with_field(meta: &Value, key: &str, value: Option<Value>) -> Value {
     let mut meta = meta.clone();
     let object = meta.as_object_mut().unwrap();
     match value {
@@ -448,7 +448,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
 }
 
 /// The metadata of an isolated run frame with every field.
-fn run_meta() -> Value {
+pub(super) fn run_meta() -> Value {
     with_field(
         &run_meta_without_trace(),
         "trace",
@@ -457,7 +457,7 @@ fn run_meta() -> Value {
 }
 
 /// The metadata of a shared run frame with every field.
-fn shared_run_meta() -> Value {
+pub(super) fn shared_run_meta() -> Value {
     json!({
         "kind": "shared_run",
         "dispatch": 1,
@@ -481,7 +481,7 @@ fn shared_run_meta() -> Value {
 }
 
 /// Each refusal of `cases`, for the field `key` of both run frames.
-fn assert_run_field_refusals(key: &str, cases: &[(Option<Value>, MalformedFrame)]) {
+pub(super) fn assert_run_field_refusals(key: &str, cases: &[(Option<Value>, MalformedFrame)]) {
     for meta in [run_meta(), shared_run_meta()] {
         for (value, expected) in cases {
             let changed = with_field(&meta, key, value.clone());
