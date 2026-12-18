@@ -8,8 +8,8 @@ use super::*;
 
 /// The one place that pins the number of the version of this build.
 #[test]
-fn this_build_speaks_version_fifteen() {
-    assert_eq!(PROTOCOL_VERSION, 17);
+fn this_build_speaks_version_eighteen() {
+    assert_eq!(PROTOCOL_VERSION, 18);
 }
 
 /// A version-9 child: its ready frame is named as a mismatch, so the parent
