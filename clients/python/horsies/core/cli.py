@@ -1,4 +1,4 @@
-"""Command-line entry point (`horsies worker`, `horsies check`, `horsies installation reset`)."""
+"""Command-line entry point (`horsies worker`, `check`, `installation reset`, `skills install`, `get-docs`, `--version`)."""
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
@@ -8,8 +8,10 @@ import asyncio
 import os
 import sys
 import uuid
+from pathlib import Path
 from typing import Final, assert_never
 
+import horsies
 import horsies._core as _core
 from horsies._app import AsyncHorsies, CheckPassed, ConfigProblem, InvalidConfig, WorkerStopped, check
 from horsies._blocking import Horsies
@@ -18,6 +20,19 @@ from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, Liv
 from horsies._reasons import DeployError, InvalidCall, TransientError
 from horsies.core.compile import compile_database_config
 from horsies.core.worker import load_app_object
+from horsies.core.docs_fetcher import (
+    DEFAULT_OUTPUT_DIR,
+    DocsFetchError,
+    fetch_docs,
+    resolve_docs_ref,
+)
+from horsies.core.skills_installer import (
+    SkillAlreadyCurrent,
+    SkillInstalled,
+    SkillIoFailed,
+    describe_install_error,
+    install_skill,
+)
 
 EXIT_OK: Final[int] = 0
 EXIT_FINDINGS: Final[int] = 1
@@ -25,6 +40,8 @@ EXIT_REFUSED: Final[int] = 2
 EXIT_TRANSIENT: Final[int] = 3
 EXIT_BAD_ARGS: Final[int] = 4
 EXIT_IMPORT_ERROR: Final[int] = 5
+EXIT_TOOL_FAILED: Final[int] = 1
+"""`skills install` and `get-docs` give this for every failure: a refused install, no matching tag, a failed download or write."""
 
 
 type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | TransientError]
@@ -170,8 +187,48 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
     return EXIT_TRANSIENT
 
 
+def _cmd_skills_install(target: str, *, force: bool) -> int:
+    """Copies the packaged skill folder to `<target>/horsies/`. Exit 0: written or already current; 1: any failure."""
+    match install_skill(target=Path(target), overwrite_changed=force):
+        case Err(SkillIoFailed() as failure):
+            sys.stderr.write(f'error: {describe_install_error(failure)}\n')
+            return EXIT_TOOL_FAILED
+        case Err(refusal):
+            sys.stderr.write(f'error: {describe_install_error(refusal)}\n')
+            return EXIT_TOOL_FAILED
+        case Ok(outcome):
+            pass
+    match outcome:
+        case SkillInstalled(destination=destination, file_count=count):
+            sys.stdout.write(f'installed {count} files to {destination}\n')
+        case SkillAlreadyCurrent(destination=destination):
+            sys.stdout.write(f'{destination} is already current\n')
+    return EXIT_OK
+
+
+def _cmd_get_docs(output: str, *, use_main_branch: bool) -> int:
+    """Downloads the docs of the release tag of the installed version (`--ref main`: the main branch). Exit 0: written; 1: no tag matches the version, or the download or a write failed."""
+    match resolve_docs_ref(installed_version=_core_version(), use_main_branch=use_main_branch):
+        case Err(no_tag):
+            sys.stderr.write(f'error: {no_tag.message()}\n')
+            return EXIT_TOOL_FAILED
+        case Ok(ref):
+            pass
+    try:
+        fetch_docs(ref=ref, output_dir=output)
+    except (DocsFetchError, OSError) as exc:
+        sys.stderr.write(f'error: {exc}\n')
+        return EXIT_TOOL_FAILED
+    return EXIT_OK
+
+
+def _core_version() -> str:
+    return str(getattr(horsies, '__version__'))
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog='horsies', description='horsies task queue and workflow CLI')
+    parser.add_argument('--version', action='version', version=f'horsies {_core_version()}')
     sub = parser.add_subparsers(dest='command', required=True)
 
     p_worker = sub.add_parser('worker', help='run a worker process for an app')
@@ -186,6 +243,25 @@ def _build_parser() -> argparse.ArgumentParser:
     p_reset = inst_sub.add_parser('reset', help='reset installation id after restoring a database copy')
     p_reset.add_argument('app', help='Python locator (module:attr)')
     p_reset.add_argument('--current', required=True, help='current installation UUID')
+
+    p_skills = sub.add_parser('skills', help='manage the horsies agent skill folder')
+    skills_sub = p_skills.add_subparsers(dest='skills_command', required=True)
+    p_skills_install = skills_sub.add_parser('install', help='copy the packaged skill folder to <target>/horsies/')
+    p_skills_install.add_argument(
+        '--target', required=True, help='skills directory of your agent tool, for example .claude/skills'
+    )
+    p_skills_install.add_argument(
+        '--force', action='store_true', help='replace an existing copy that differs from the packaged skill'
+    )
+
+    p_docs = sub.add_parser('get-docs', help='fetch the docs of the installed version for AI agents')
+    p_docs.add_argument('--output', default=DEFAULT_OUTPUT_DIR, help=f'output directory (default: {DEFAULT_OUTPUT_DIR})')
+    p_docs.add_argument(
+        '--ref',
+        choices=['main'],
+        default=None,
+        help='download the main branch docs instead of the release tag of the installed version',
+    )
 
     return parser
 
@@ -202,6 +278,10 @@ def main(argv: list[str] | None = None) -> int:
         code = _cmd_worker(ns.app)
     elif ns.command == 'check':
         code = _cmd_check(ns.app, live=bool(ns.live))
+    elif ns.command == 'skills' and ns.skills_command == 'install':
+        code = _cmd_skills_install(ns.target, force=bool(ns.force))
+    elif ns.command == 'get-docs':
+        code = _cmd_get_docs(ns.output, use_main_branch=ns.ref == 'main')
     elif ns.command == 'installation' and ns.inst_command == 'reset':
         code = _cmd_installation_reset(ns.app, ns.current)
     else:
