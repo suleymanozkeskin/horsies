@@ -374,6 +374,14 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
+  test("a key with a surrogate pair is sent, as its 4 bytes of UTF-8", async () => {
+    await withRuntime("oldsend9", async (runtime) => {
+      const sent = (await runtime.app.sendKeyed(Echo, 1 as never, { key: Once("\u{1F642}", { keep: Duration.days(1) }) } as never)) as unknown as { readonly kind: string };
+
+      assert.equal(sent.kind, "SENT");
+    });
+  });
+
   test.failing("a key with a lone surrogate is refused as a call (it raises a HorsiesDefect that the metadata is not JSON)", async () => {
     await withRuntime("oldsend8", async (runtime) => {
       const refused = (await runtime.app.sendKeyed(Echo, 1 as never, { key: Once("\ud800", { keep: Duration.days(1) }) } as never)) as unknown as { readonly kind: string };
