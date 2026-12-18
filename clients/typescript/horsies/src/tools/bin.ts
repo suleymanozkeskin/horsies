@@ -4,9 +4,8 @@
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { check } from "../v9/app.ts";
 import { childFlagIndex } from "../v9/child_flag.ts";
-import { checkChildMode, serveChildProcess } from "../v9/child_host.ts";
+import { processToolDeps, runTool } from "./run.ts";
 import type { Definitions, Horsies } from "../v9/types.ts";
 
 function printUsage(): void {
@@ -15,6 +14,9 @@ function printUsage(): void {
       "Usage:",
       "  horsies check <module-path> [--live]  Check definitions exported by <module-path>; --live also checks the database",
       "  horsies worker <module-path>  Run app.serve() on the Horsies app exported by <module-path>",
+      "  horsies get-docs [--output DIR] [--ref main]  Fetch the docs of this release",
+      "  horsies skills install --target DIR [--force]  Copy the agent skill folder to DIR/horsies/",
+      "  horsies --version             Print the package version",
       "",
     ].join("\n"),
   );
@@ -131,6 +133,14 @@ async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): P
 
 async function run(): Promise<number> {
   const args = process.argv.slice(2);
+  const command = args[0];
+
+  // The tool commands load no native addon: this branch runs before any module of the addon is imported.
+  if (command === "get-docs" || command === "skills" || command === "-V" || command === "--version") {
+    return runTool(args, processToolDeps());
+  }
+
+  const { checkChildMode, serveChildProcess } = await import("../v9/child_host.ts");
   const childMode = checkChildMode(process.argv);
 
   if (childMode.mode === "CHILD") {
@@ -160,7 +170,6 @@ async function run(): Promise<number> {
     });
   }
 
-  const command = args[0];
   const parsed = parseCommandArguments(args.slice(1), command === "check" ? ["--live"] : []);
 
   if (parsed.kind === "UNKNOWN_FLAG") {
@@ -188,6 +197,7 @@ async function run(): Promise<number> {
   const mod = await importUserModule(modulePath);
 
   if (command === "check") {
+    const { check } = await import("../v9/app.ts");
     const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
 
     if (definitions === undefined) {
