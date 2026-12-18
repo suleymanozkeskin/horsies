@@ -1,0 +1,45 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Shared reads of the scenarios of group g (DUR-03 to DUR-06, GRF-02, LIM-02, LIM-03, QUE-01, SCH-01, SCH-02, TSK-01).
+
+These helpers add to `harness.py`, `invariants.py` and `helpers_a.py` without changing them.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios.harness import WorkerProcess
+
+
+def max_overlap(intervals: list[tuple[datetime, datetime]]) -> int:
+    """The largest number of intervals that hold one instant. An interval that ends at an instant frees it for one
+    that begins at that instant."""
+    points: list[tuple[datetime, int]] = []
+    for begin, end in intervals:
+        points.append((begin, 1))
+        points.append((end, -1))
+    points.sort(key=lambda point: (point[0], point[1]))
+    held = 0
+    most = 0
+    for _, change in points:
+        held += change
+        most = max(most, held)
+    return most
+
+
+def pids_of(worker: WorkerProcess) -> set[int]:
+    """The pids of the worker process and of every process of its tree that is alive now."""
+    return {worker.pid} | {p.pid for p in worker.descendants()}
+
+
+async def task_run_refs(app: horsies.AsyncHorsies, run: Any, definition: Any, numbers: list[int]) -> list[Any]:
+    """The task run refs that the steps `numbers` of a durable run made, as `definition` refs, in the given order."""
+    refs: list[Any] = []
+    for number in numbers:
+        made = await inv.step_run_id(app, run, number, definition)
+        assert made is not None, f'{run.id} step {number} made no run'
+        refs.append(definition.ref(made))
+    return refs
