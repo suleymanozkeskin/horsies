@@ -14,6 +14,7 @@ from typing import Any, Final
 from urllib.parse import urlsplit
 
 import psycopg
+from psycopg import sql
 
 import horsies
 from tests.e2e.scenarios import ledger
@@ -119,7 +120,9 @@ class DatabaseOutage:
     def begin(self) -> None:
         """Refuse new connections and end every backend of the database."""
         with psycopg.connect(self.control_url, autocommit=True) as connection:
-            connection.execute(f'ALTER DATABASE "{self.subject_name}" ALLOW_CONNECTIONS false')
+            connection.execute(
+                sql.SQL('ALTER DATABASE {} ALLOW_CONNECTIONS false').format(sql.Identifier(self.subject_name))
+            )
             deadline = time.monotonic() + OUTAGE_TERMINATE_BOUND.total_seconds()
             while True:
                 connection.execute(
@@ -139,7 +142,9 @@ class DatabaseOutage:
     def end(self) -> None:
         """Accept connections again."""
         with psycopg.connect(self.control_url, autocommit=True) as connection:
-            connection.execute(f'ALTER DATABASE "{self.subject_name}" ALLOW_CONNECTIONS true')
+            connection.execute(
+                sql.SQL('ALTER DATABASE {} ALLOW_CONNECTIONS true').format(sql.Identifier(self.subject_name))
+            )
 
     def close(self) -> None:
         from tests.conftest import drop_temp_database

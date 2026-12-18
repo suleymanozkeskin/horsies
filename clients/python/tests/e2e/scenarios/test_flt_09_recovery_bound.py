@@ -11,7 +11,7 @@ import pytest
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until
+from tests.e2e.scenarios.harness import live_worker_id, open_app
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, wait_for_end
 from tests.e2e.scenarios.helpers_i import DEATH_SPAN_OF_PROFILE, DEATH_WATCH_BOUND, is_lost_with_worker
 from tests.e2e.scenarios.mix import send_task, wait_body_starts

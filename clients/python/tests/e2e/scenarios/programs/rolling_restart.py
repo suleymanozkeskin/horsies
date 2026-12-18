@@ -136,6 +136,8 @@ def program(mode: Mode) -> Program:
                         done.append(step.key)
                     case horsies.NotCompleted() as failure:
                         return failure
+                    case other:
+                        raise RuntimeError(f'onboarding_batch: a step end that the step does not have: {other!r}')
             return horsies.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
 
     else:
@@ -151,6 +153,8 @@ def program(mode: Mode) -> Program:
                         done.append(step.key)
                     case horsies.NotCompleted() as failure:
                         return failure
+                    case other:
+                        raise RuntimeError(f'onboarding_batch: a step end that the step does not have: {other!r}')
             return horsies.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
 
     definitions = horsies.Definitions(tasks=(quick, held), workflows=(onboarding_batch,))

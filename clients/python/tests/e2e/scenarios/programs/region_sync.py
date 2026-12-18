@@ -118,8 +118,6 @@ def program(mode: Mode) -> Program:
                 return horsies.Ok(done)
             case horsies.NotCompleted() as failure:
                 return failure
-            case other:
-                raise RuntimeError(f'leaf_durable: a step end that the step does not have: {other!r}')
 
     @horsies.durable_function('flt03_region_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
     async def region_durable(ctx: horsies.AsyncWorkflowContext, value: RegionIn) -> horsies.WorkflowResult[RegionDone]:
@@ -136,8 +134,6 @@ def program(mode: Mode) -> Program:
                         )
                     case horsies.NotCompleted() as failure:
                         return failure
-                    case other:
-                        raise RuntimeError(f'region_durable: a step end that the step does not have: {other!r}')
             case (horsies.NotCompleted() as failure, _, _) | (_, horsies.NotCompleted() as failure, _) | (
                 _, _, horsies.NotCompleted() as failure
             ):

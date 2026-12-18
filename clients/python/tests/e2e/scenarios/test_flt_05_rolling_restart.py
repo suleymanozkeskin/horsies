@@ -37,7 +37,7 @@ CLEAN_EXIT: Final = 0
 # The specification of FLT-05 (catalog entry): the eight steps each apply their effect once; the long step's first
 # attempt is lost at the shutdown of its worker and runs again; every other step runs once.
 EXPECTED_DONE: Final = BatchDone(batch_id=BATCH, keys=STEP_ORDER)
-EXPECTED_EFFECTS: Final = {'quick': set(QUICK_KEYS), 'held': set(HELD_KEYS)}
+EXPECTED_EFFECTS: Final[dict[str, set[str]]] = {'quick': set(QUICK_KEYS), 'held': set(HELD_KEYS)}
 EXPECTED_BODY_STARTS: Final = (
     {('quick', key): 1 for key in QUICK_KEYS} | {('held', DRAIN_KEY): 1} | {('held', LONG_KEY): 2}
 )
@@ -72,6 +72,7 @@ async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[
     for key, step in zip(STEP_ORDER, tasks, strict=True):
         assert isinstance(step.run, horsies.StepHasRun), f'step of {key}: {step}'
         definition = prog.held if key in HELD_KEYS else prog.quick
+        assert isinstance(step.run.run, horsies.TaskRunId), f'step of {key}: {step}'
         refs[key] = definition.ref(step.run.run)
     return refs
 

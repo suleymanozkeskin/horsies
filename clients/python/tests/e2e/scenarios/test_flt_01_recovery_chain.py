@@ -9,7 +9,6 @@ import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
-from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, describe_run, wait_for_end
@@ -24,7 +23,6 @@ from tests.e2e.scenarios.helpers_i import (
 )
 from tests.e2e.scenarios.mix import start_run, wait_body_starts
 from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.gated import Done
 from tests.e2e.scenarios.programs.recovery_chain import (
     RECOVERY_QUEUE_NAME,
     AfterOut,

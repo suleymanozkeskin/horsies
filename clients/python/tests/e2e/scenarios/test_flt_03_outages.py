@@ -14,11 +14,11 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import CHILD_EXIT_BOUND, live_worker_id, open_app, wait_until
+from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, wait_for_end
 from tests.e2e.scenarios.helpers_i import RECOVERED_WORK_BOUND, DatabaseOutage, attempt_interval
-from tests.e2e.scenarios.mix import start_run, task_step_run, wait_body_starts
-from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, SELF_STOP_AFTER, Mode
+from tests.e2e.scenarios.mix import start_run, wait_body_starts
+from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.region_sync import (
     DURABLE_LEAF_KEY,
     FIRST_WAVE_KEYS,
@@ -73,10 +73,10 @@ async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> di
     """The runs of the scenario, as refs, once every first-wave step has made its run: the five task runs of the first
     wave by key, and the workflow runs `d_child`, `g_child`, `d_leaf` and `g_in_d`."""
     runs: dict[str, Any] = {}
-    runs[ROOT_KEY] = await task_step_run(app, root, 'root_sync', prog.sync)
+    runs[ROOT_KEY] = prog.sync.ref(await wait_made(app, root, 'root_sync', prog.sync))
     g_child_id = await wait_made(app, root, 'g_child', prog.leaf_graph)
     runs['g_child'] = prog.leaf_graph.ref(g_child_id)
-    runs[GRAPH_LEAF_KEY] = await task_step_run(app, runs['g_child'], 'sync', prog.sync)
+    runs[GRAPH_LEAF_KEY] = prog.sync.ref(await wait_made(app, runs['g_child'], 'sync', prog.sync))
     d_child_id = await wait_made(app, root, 'd_child', prog.region_durable)
     runs['d_child'] = prog.region_durable.ref(d_child_id)
 
@@ -95,12 +95,12 @@ async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: Any) -> di
     runs[REGION_A_KEY] = prog.sync.ref(tasks[0].run.run)
     runs['d_leaf'] = prog.leaf_durable.ref(children[0].run.run)
     runs['g_in_d'] = prog.leaf_graph.ref(children[1].run.run)
-    runs[DURABLE_LEAF_KEY] = await task_step_run(app, runs['d_leaf'], 1, prog.sync)
-    runs[GRAPH_IN_DURABLE_KEY] = await task_step_run(app, runs['g_in_d'], 'sync', prog.sync)
+    runs[DURABLE_LEAF_KEY] = prog.sync.ref(await wait_made(app, runs['d_leaf'], 1, prog.sync))
+    runs[GRAPH_IN_DURABLE_KEY] = prog.sync.ref(await wait_made(app, runs['g_in_d'], 'sync', prog.sync))
     return runs
 
 
-async def wait_made(app: horsies.AsyncHorsies, run: Any, node: str, definition: Any) -> Any:
+async def wait_made(app: horsies.AsyncHorsies, run: Any, node: str | int, definition: Any) -> Any:
     async def read() -> Any | None:
         return await inv.step_run_id(app, run, node, definition)
 

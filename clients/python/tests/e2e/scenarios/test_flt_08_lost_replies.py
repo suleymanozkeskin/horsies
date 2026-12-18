@@ -35,6 +35,7 @@ BUG_UNTIL_GIVE_UP: Final = (
 
 async def drive_until_ended(rt: horsies.TestRuntime, runs: list[Any]) -> None:
     """Run the engine until idle and advance the clock, until every run of `runs` has ended."""
+    open_runs: list[Any] = list(runs)
     for _ in range(DRIVE_ROUNDS):
         idle = await rt.run_until_idle(max_steps=IDLE_STEPS)
         assert isinstance(idle, horsies.Ok), idle
@@ -277,4 +278,4 @@ async def test_flt_08_repro_the_stored_text_of_a_lost_call_reads_back_and_repeat
                 raise AssertionError(other)
         assert isinstance(parsed, horsies.Ok), parsed
         repeated = await rt.app.repeat(parsed.value)
-        assert repeated.run.id == lost.run.id, repeated
+        assert isinstance(repeated, (horsies.Sent, horsies.Started)) and repeated.run.id == lost.run.id, repeated
