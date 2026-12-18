@@ -81,8 +81,31 @@ class CoreRefusedValue:
         return self.detail
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class MemberNotInType:
+    """A record has a member that its type does not name (an attribute set after construction, or an extra member of a
+    model that allows them). `path` is the member from the encoded root, for example `order.line.note`."""
+
+    path: str
+
+    @property
+    def message(self) -> str:
+        return f'{self.path}: the member is not named by its type, so it would be dropped'
+
+    def under(self, parent: str) -> MemberNotInType:
+        """The same member, seen from a parent whose member `parent` holds the record."""
+        return MemberNotInType(f'{parent}.{self.path}' if not self.path.startswith('[') else f'{parent}{self.path}')
+
+
 type EncodeFailure = (
-    TypeCannotCrossWire | NumberNotFinite | DatetimeNotTimezoneAware | NestingTooDeep | ObjectKeyNotText | CoreRefusedValue
+    TypeCannotCrossWire
+    | NumberNotFinite
+    | DatetimeNotTimezoneAware
+    | NestingTooDeep
+    | ObjectKeyNotText
+    | CoreRefusedValue
+    | MemberNotInType
 )
 
 

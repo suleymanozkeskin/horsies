@@ -230,3 +230,26 @@ async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused
         assert refused.reason.code is horsies.InvalidCallCode.TIME_ZONE_MISSING, refused.reason
     assert isinstance(before, horsies.Found) and before.value.items == (), before
     assert isinstance(after, horsies.Found) and len(after.value.items) == 1, after
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', TASKS)
+async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
+    db_url: str, task: Any
+) -> None:
+    order = apps.order_of(3)
+    object.__setattr__(order.line, 'note', 'extra')
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            refused = await app.send(task, order)
+            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            sent = await _send_ready(app, task, apps.order_of(4))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
+    assert 'line.note' in refused.reason.detail, refused.reason.detail
+    assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert isinstance(ended, horsies.Completed), ended

@@ -42,6 +42,7 @@ from horsies.core.codec_failures import (
     DecodeFailure,
     EncodeFailure,
     MemberMissing,
+    MemberNotInType,
     NestingTooDeep,
     NoUnionBranch,
     NumberNotFinite,
@@ -278,10 +279,10 @@ def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeF
 
 def _native_items(items: Sequence[object], *, depth: int) -> Ok[list[object]] | Err[EncodeFailure]:
     out: list[object] = []
-    for item in items:
+    for index, item in enumerate(items):
         native = to_json_native(item, depth=depth + 1)
         if isinstance(native, Err):
-            return native
+            return Err(_under(native.error, f'[{index}]'))
         out.append(native.value)
     return Ok(out)
 
@@ -291,9 +292,18 @@ def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, 
     for name, item in fields.items():
         native = to_json_native(item, depth=depth + 1)
         if isinstance(native, Err):
-            return native
+            return Err(_under(native.error, name))
         out[name] = native.value
     return Ok(out)
+
+
+def _under(failure: EncodeFailure, parent: str) -> EncodeFailure:
+    """`failure` seen from the parent member `parent`: only a member path grows; every other failure is unchanged."""
+    return failure.under(parent) if isinstance(failure, MemberNotInType) else failure
+
+
+def _undeclared_members(declared: Sequence[str], present: Mapping[str, object]) -> list[str]:
+    return [name for name in present if name not in declared]
 
 
 def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
@@ -327,9 +337,17 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
             text_keyed[k] = v
         return _native_fields(text_keyed, depth=depth)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _native_fields({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, depth=depth)
+        names = [f.name for f in dataclasses.fields(value)]
+        extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
+        if extra:
+            return Err(MemberNotInType(extra[0]))
+        return _native_fields({name: getattr(value, name) for name in names}, depth=depth)
     if _is_pydantic_model_instance(value):
         fields_dict = cast('Mapping[str, object]', getattr(type(value), 'model_fields'))
+        extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
+        extra = [*extra_members, *_undeclared_members([*fields_dict, *extra_members], vars(value))]
+        if extra:
+            return Err(MemberNotInType(extra[0]))
         return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
     return Err(TypeCannotCrossWire(type(value).__name__))
 
