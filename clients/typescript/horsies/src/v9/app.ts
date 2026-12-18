@@ -164,6 +164,8 @@ import {
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunIdFromWire,
+  knownTaskName,
+  knownWorkflowName,
   makeWorkflowRunRef,
   TaskRunRef as TaskRunRefValue,
   taskRunIdToUuid,
@@ -1114,7 +1116,7 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
   const def = internal._definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
 
   if (internal._isUntyped || def === undefined) {
-    const name = typeof ref.taskName === "string" && ref.taskName.length > 0 ? ref.taskName : null;
+    const name = knownTaskName(ref) ?? null;
 
     return {
       expected: internal._isUntyped ? null : name,
@@ -1151,8 +1153,7 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
     | undefined;
 
   if (internal._isUntyped || def === undefined) {
-    const name =
-      typeof ref.workflowName === "string" && ref.workflowName.length > 0 ? ref.workflowName : null;
+    const name = knownWorkflowName(ref) ?? null;
 
     return {
       expected: internal._isUntyped ? null : name,
@@ -2927,11 +2928,23 @@ export function createHorsiesApp(
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
     }
 
-    const refMeta = getWorkflowRefMeta(run);
+    let workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
+
+    if (workflowName === null || workflowName === undefined) {
+      // A ref from an id alone has no name; the signal names the workflow of the run, so the call reads it first.
+      const read = encodeReadWorkflowState({ run: workflowRunIdToUuid(run.id), expected: null });
+      const readReply = await unwrapAsync(subject, () => client.runWire(read.meta, read.values));
+
+      if (!readReply.answered) {
+        return failedWrite(refusalFromWireMeta(readReply.meta), spec);
+      }
+
+      workflowName = decodeReadWorkflowStateAnswer(readReply.meta, readReply.values).run.workflowName;
+    }
 
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
-      workflow: refMeta.expected ?? "",
+      workflow: workflowName,
       signal: {
         name: signalDef.name,
         payload: payloadBytes,
@@ -3788,7 +3801,12 @@ export function createHorsiesApp(
       }
 
       const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
-      const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, ans.run.form);
+      const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(
+        id,
+        { name: ans.run.workflowName, version: ans.run.version },
+        true,
+        ans.run.form,
+      );
 
       // SAFETY: the answer is `FOUND` of the call.
       return makeOutcome("FOUND", { value: ref }, undefined, "app.workflowRun") as never;

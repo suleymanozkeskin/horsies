@@ -55,8 +55,12 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import {
+  factsDefinitionOf,
+  knownWorkflowName,
   makeTaskRunIdFromUuid,
+  makeTaskRunRef,
   makeWorkflowRunIdFromUuid,
+  makeWorkflowRunRef,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
@@ -170,8 +174,10 @@ function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
 type AnySignalDefinition = SignalDefinition<string, unknown, unknown>;
 
 function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string {
-  if (typeof run.workflowName === "string" && run.workflowName.length > 0) {
-    return run.workflowName;
+  const known = knownWorkflowName(run);
+
+  if (known !== undefined) {
+    return known;
   }
 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
@@ -193,15 +199,7 @@ function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: stri
     return def.ref(newId);
   }
 
-  const refObj = {
-    id: newId,
-    taskName: source.taskName,
-    _definition: internal._definition,
-    _isUntyped: internal._isUntyped,
-  };
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(refObj) as unknown as TaskRunRef<I, O, E>;
+  return makeTaskRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped);
 }
 
 function makeRerunWorkflowRef<I, O, E>(
@@ -218,17 +216,7 @@ function makeRerunWorkflowRef<I, O, E>(
     return def.ref(newId);
   }
 
-  const refObj = {
-    id: newId,
-    form: source.form,
-    workflowName: source.workflowName,
-    workflowVersion: source.workflowVersion,
-    _definition: internal._definition,
-    _isUntyped: internal._isUntyped,
-  };
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(refObj) as unknown as WorkflowRunRef<I, O, E>;
+  return makeWorkflowRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped, source.form);
 }
 
 function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention {
