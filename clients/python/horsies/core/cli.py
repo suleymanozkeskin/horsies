@@ -18,6 +18,7 @@ from horsies._blocking import Horsies
 from horsies._definitions import Definitions
 from horsies._outcomes import Err, LiveCheckFoundProblems, LiveCheckOutcome, LiveCheckPassed, NotChecked, Ok
 from horsies._reasons import DeployError, InvalidCall, TransientError
+from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core.compile import compile_database_config
 from horsies.core.worker import load_app_object
 from horsies.core.docs_fetcher import (
@@ -41,6 +42,8 @@ EXIT_TRANSIENT: Final[int] = 3
 EXIT_BAD_ARGS: Final[int] = 4
 EXIT_IMPORT_ERROR: Final[int] = 5
 EXIT_TOOL_FAILED: Final[int] = 1
+WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
+"""`horsies worker` exits with this when importing the module of the app raised (its own code: 5 is the liveness stop)."""
 """`skills install` and `get-docs` give this for every failure: a refused install, no matching tag, a failed download or write."""
 
 
@@ -124,7 +127,7 @@ def _cmd_worker(locator: str) -> int:
         obj = load_app_object(locator)
     except BaseException as exc:
         sys.stderr.write(f'APP_IMPORT_RAISED: {exc}\n')
-        return EXIT_IMPORT_ERROR
+        return WORKER_EXIT_MODULE_IMPORT_FAILED
 
     if isinstance(obj, Horsies):
         with obj:
@@ -138,7 +141,7 @@ def _cmd_worker(locator: str) -> int:
         res = asyncio.run(_serve(obj))
     else:
         sys.stderr.write(f'worker requires AsyncHorsies or Horsies app, got {type(obj).__name__}\n')
-        return EXIT_BAD_ARGS
+        return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
 
     match res:
         case Ok(stopped):
@@ -146,10 +149,15 @@ def _cmd_worker(locator: str) -> int:
             return EXIT_OK
         case Err(TransientError() as reason):
             sys.stderr.write(f'worker transient error ({reason.code.value}): {reason.detail}\n')
-            return EXIT_TRANSIENT
-        case Err(reason):
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE]
+        case Err(DeployError() as reason):
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
-            return EXIT_REFUSED
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM]
+        case Err(InvalidCall() as reason):
+            sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
+            if reason.code.value == 'WORKER_CONFIG_MISSING':
+                return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_CONFIG_MISSING]
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
         case _:
             assert_never(res)
 

@@ -46,6 +46,9 @@ const USAGE_EXIT_STATUS = 2;
 /** The exit status of a check that found problems, and of a `horsies worker` refused for its configuration. */
 const CONFIG_INVALID_EXIT_STATUS = 1;
 
+/** The exit status of `horsies worker` when importing the module of the app raised (`MODULE_IMPORT_FAILED`). */
+const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
+
 /** The exit statuses of `WorkerExitCode`, by its names. */
 const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;
 const DEPLOYMENT_PROBLEM_EXIT_STATUS = 3;
@@ -192,7 +195,15 @@ async function run(): Promise<number> {
     return 2;
   }
 
-  const mod = await importUserModule(modulePath);
+  let mod: Record<string, unknown>;
+
+  try {
+    mod = await importUserModule(modulePath);
+  } catch (error) {
+    process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? error.message : String(error)}\n`);
+
+    return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : CONFIG_INVALID_EXIT_STATUS;
+  }
 
   if (command === "check") {
     const { check } = await import("../v9/app.ts");
