@@ -180,6 +180,7 @@ async fn begin(h: &GraphTestHarness, workflow: &str) -> BegunWakeUp {
         worker_id: h.ids.worker_id,
         routes,
         limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, LOG, &claim)
         .await

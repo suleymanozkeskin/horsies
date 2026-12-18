@@ -262,6 +262,7 @@ async fn claim_the_wake_up(h: &GraphTestHarness, run: Uuid) -> BeginWakeUpReques
             worker_id: h.ids.worker_id,
             routes: h.all_wake_up_routes(),
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            runs_held_by_worker: Vec::new(),
         },
     )
     .await

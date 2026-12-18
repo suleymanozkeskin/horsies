@@ -1578,6 +1578,7 @@ mod dead_worker_releaser_tests {
                 worker_id: dead.worker_id,
                 routes: vec![route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(2),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -1727,6 +1728,7 @@ mod dead_worker_releaser_tests {
                 worker_id: peer.worker_id,
                 routes: vec![route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(2),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await

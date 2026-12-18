@@ -807,6 +807,15 @@ async fn claim_wake_ups(
 /// strictly into its open seats, and dispatches each to the pool of the
 /// budget. Returns how many it began. A failed turn is logged; the next
 /// step claims again.
+///
+/// The claim skips the runs whose earlier wake-up the worker still holds
+/// (read before the claim): the end of a held wake-up reaches the database
+/// (the child's commit, the release at a child exit) before its task
+/// settles it and forgets the run, and the claim loop runs meanwhile. Only
+/// the claim loop adds a run to the held wake-ups, so a run that was not
+/// held at the read is not held when its claim is dispatched, and
+/// [`DispatchedWakeUps::keep`](super::child_exits::DispatchedWakeUps::keep)
+/// never meets a second wake-up of one run.
 async fn claim_wake_ups_of(
     serving: &Serving<'_>,
     dispatch: &WakeUpDispatch,
@@ -819,9 +828,10 @@ async fn claim_wake_ups_of(
         return 0;
     }
     let modes = serving.claim_plan.served_by(budget);
+    let held = dispatch.dispatched.wake_ups.held_runs().into_iter().collect();
     let turn = match serving
         .coordinator
-        .run_wake_up_claim_turn(&modes, open, stop)
+        .run_wake_up_claim_turn(&modes, open, held, stop)
         .await
     {
         Ok(turn) => turn,

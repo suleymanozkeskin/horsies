@@ -478,6 +478,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                     .value(&b.queue_pool_ids)
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
+                    .value(&self.request.runs_held_by_worker)
                     .finish(),
             ),
             false => (
@@ -498,6 +499,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                     .value(&b.queue_pool_ids)
                     .value(&b.cluster_pool_id)
                     .value(&b.only_without_permit_pools)
+                    .value(&self.request.runs_held_by_worker)
                     .finish(),
             ),
         }

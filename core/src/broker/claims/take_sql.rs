@@ -520,6 +520,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
                AND e.due_at <= horsies.horsies_now() \
+               AND e.workflow_run_id <> ALL($15::uuid[]) \
              ORDER BY e.due_at, e.workflow_run_id \
              LIMIT $4 \
              FOR UPDATE OF e SKIP LOCKED \
@@ -653,6 +654,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array, // queue_pool_ids
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
+        ParameterType::UuidArray, // runs_held_by_worker
     ],
 );
 
@@ -716,6 +718,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
                AND e.due_at <= horsies.horsies_now() \
+               AND e.workflow_run_id <> ALL($16::uuid[]) \
              ORDER BY e.due_at, e.workflow_run_id \
              LIMIT least($5, p.queue_limit) \
              FOR UPDATE OF e SKIP LOCKED \
@@ -863,5 +866,6 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array, // queue_pool_ids
         ParameterType::Int2,      // cluster_pool_id
         ParameterType::Bool,      // only_without_permit_pools
+        ParameterType::UuidArray, // runs_held_by_worker
     ],
 );

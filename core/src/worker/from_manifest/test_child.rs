@@ -67,6 +67,10 @@ pub(super) const ECHO_TASK: &str = "app.tasks.echo";
 pub(super) const DURABLE_FLOW: &str = "app.flows.durable";
 /// The durable function whose first wake-up ends its child process.
 pub(super) const CRASH_ONCE_FLOW: &str = "app.flows.crash_once";
+/// The body of [`CRASH_ONCE_FLOW`] under a name of its own, for the test
+/// that holds the settle task of its crashed wake-up (`forget_hold`): no
+/// other test arms or meets a hold of this name.
+pub(super) const HELD_CRASH_ONCE_FLOW: &str = "app.flows.crash_once_held";
 /// The input of the task step of [`DURABLE_FLOW`].
 pub(super) const STEP_INPUT: &[u8] = br#"{"n":1}"#;
 /// The sleep of [`DURABLE_FLOW`] between its task step and its record.
@@ -228,6 +232,7 @@ fn test_app() -> ChildApp {
     let bodies = [
         (DURABLE_FLOW, durable_flow()),
         (CRASH_ONCE_FLOW, crash_once_flow()),
+        (HELD_CRASH_ONCE_FLOW, crash_once_flow()),
         (
             LINGER_FLOW,
             step_then_wait_flow(PAUSE_TASK, StepEnd::MustSucceed),

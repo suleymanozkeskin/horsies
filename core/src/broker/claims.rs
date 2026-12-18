@@ -437,6 +437,14 @@ pub struct ClaimWakeUpsRequest {
     pub worker_id: i32,
     pub routes: Vec<WakeUpClaimRouteInput>,
     pub limit: ClaimLimit,
+    /// The runs whose earlier wake-up the claiming worker still holds (on a
+    /// seat, waiting for a seat, kept for a fresh confirmation, or claimed
+    /// and waiting for its fresh child). The claim skips their entries: the
+    /// end of a held wake-up can reach the database (the child's commit, a
+    /// release at a child exit) before the worker settles it, and a run has
+    /// at most one wake-up held by one worker. A skipped entry stays due
+    /// for every worker. Bounded by the wake-ups that the worker holds.
+    pub runs_held_by_worker: Vec<Uuid>,
 }
 
 /// One claimed wake-up entry returned by [`claim_wake_ups`].

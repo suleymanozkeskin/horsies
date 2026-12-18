@@ -810,6 +810,7 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             routes,
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            runs_held_by_worker: Vec::new(),
         };
         let entry = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
             .await
@@ -869,6 +870,7 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
             .await
@@ -899,6 +901,7 @@ impl GraphTestHarness {
             worker_id: self.ids.worker_id,
             routes: self.all_wake_up_routes(),
             limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            runs_held_by_worker: Vec::new(),
         };
         let claimed = claim_wake_ups(&self.pool, StatementLog::Off, &claim_req)
             .await

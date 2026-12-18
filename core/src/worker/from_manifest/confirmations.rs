@@ -31,7 +31,8 @@ use uuid::Uuid;
 
 use super::child_exits::Dispatched;
 use super::wake_ups::{
-    after_settled, count_release, log_left_to_the_reaper, settle_end, AfterWakeUp, WakeUpDispatch,
+    after_settled, count_release, forget_settled, log_left_to_the_reaper, settle_end, AfterWakeUp,
+    WakeUpDispatch,
 };
 use crate::broker::claims::ClaimedWakeUp;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
@@ -186,10 +187,10 @@ async fn settle_confirmation(
     let run = confirmation.workflow_run_id();
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
-        (WakeUpEnd::NotBegun, _) => dispatch.dispatched.wake_ups.forget(run),
+        (WakeUpEnd::NotBegun, _) => forget_settled(&dispatch, run),
         (WakeUpEnd::NotDispatched(cause), None) => {
             release_unbegun(&dispatch, &confirmation, cause).await;
-            dispatch.dispatched.wake_ups.forget(run);
+            forget_settled(&dispatch, run);
         }
         (WakeUpEnd::NotDispatched(cause), Some(begun)) => {
             let released = dispatch
@@ -197,7 +198,7 @@ async fn settle_confirmation(
                 .release_unreached_confirmation(&begun)
                 .await;
             count_release(&dispatch, run, cause, released);
-            dispatch.dispatched.wake_ups.forget(run);
+            forget_settled(&dispatch, run);
         }
         (end, Some(begun)) => {
             dispatch

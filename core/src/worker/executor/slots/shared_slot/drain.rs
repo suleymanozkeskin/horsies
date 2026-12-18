@@ -1,17 +1,21 @@
 //! The drain of a shared slot: the child of the slot that drains beside the
 //! child that the slot serves, in its own task.
 //!
-//! A shared child with a stuck occupant drains: it takes no new occupant,
-//! its other occupants go on to their own ends, and the worker kills it
-//! when only stuck occupants remain in it, or at the `max_drain_time` of
-//! its pool. While it drains, its slot boots a replacement child that serves
-//! new occupants. A slot holds at most two generations:
+//! A shared child that closes while it holds an occupant with time left
+//! drains here, for every close reason but the stop of the pools: it takes
+//! no new occupant, its occupants go on to their own ends, it retires after
+//! its last occupant, and the worker kills it when only stuck occupants
+//! remain in it, or at the `max_drain_time` of its pool after its first
+//! stuck occupant. While it drains, its slot boots a replacement child that
+//! serves new occupants, so the wake-ups that its occupants wait for (a
+//! stop, a deadline of their runs) find a seat. A slot holds at most two
+//! generations:
 //! - the generation that the slot task serves;
 //! - at most one [`DrainingGeneration`], in the task of [`SlotDrain`].
 //!
-//! A generation that begins to drain while the drain of its slot is taken
-//! drains in the slot task, and moves to the drain once the earlier
-//! draining child ended: the slot never runs a third generation.
+//! A generation that closes while the drain of its slot is taken drains in
+//! the slot task, and moves to the drain once the earlier draining child
+//! ended: the slot never runs a third generation.
 //!
 //! The draining generation writes only its own entries: the draining child
 //! of its slot on the board and the draining load in placement. Its end
@@ -39,15 +43,15 @@ use super::super::defects::{
 use super::super::replacement::{tell_replaced, ChildLeave, GenerationChild};
 use super::super::shared::{SharedPoolShared, SlotRole};
 use super::{
-    end_generation, note_finished, serve_step, ChildService, DrainClock, DrainSeat, Flow,
+    end_generation, note_finished, serve_step, ChildService, DrainSeat, Flow,
     Generation, GenerationExit, GenerationRole, KillSent,
 };
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::ProcessId;
 
-/// A generation whose child drains: it is closed to new occupants, its
-/// drain clock runs, no kill was sent, and it holds an occupant. Only
-/// [`DrainingGeneration::of`] builds one; the task that serves it never
+/// A generation whose child drains: it is closed to new occupants, no kill
+/// was sent, and it holds an occupant; its drain clock runs from its first
+/// stuck occupant. Only [`DrainingGeneration::of`] builds one; the task that serves it never
 /// takes an occupant ([`GenerationRole::Draining`]), and a closed child never
 /// opens again, so a slot never holds two children that take occupants.
 pub(super) struct DrainingGeneration(Generation);
@@ -57,17 +61,16 @@ impl DrainingGeneration {
     ///
     /// # Panics
     ///
-    /// When `generation` is open, does not drain, was killed or holds no
-    /// occupant: the slot task hands off only a draining generation
+    /// When `generation` is open, was killed or holds no occupant: the slot
+    /// task hands off only a closed generation with occupants
     /// ([`super::hand_off_or_continue`]), so another one is a defect.
     pub(super) fn of(generation: Generation) -> Self {
         let closed = matches!(generation.service, ChildService::Closing(_));
-        let drains = matches!(generation.drain, DrainClock::Draining { .. });
         let not_killed = generation.kill == KillSent::NotSent;
         assert!(
-            closed && drains && not_killed && generation.occupant_count() > 0,
-            "the slot handed off the child {} that does not drain: closed {closed}, draining \
-             {drains}, not killed {not_killed}, occupants {}",
+            closed && not_killed && generation.occupant_count() > 0,
+            "the slot handed off the child {} that does not drain: closed {closed}, not killed \
+             {not_killed}, occupants {}",
             generation.channel.pid().get(),
             generation.occupant_count(),
         );
@@ -151,8 +154,9 @@ impl SlotDrain {
             slot = index,
             pid = pid.get(),
             occupants = runs,
-            "a draining shared child goes on in its own task; its slot boots a replacement child \
-             that serves new tasks",
+            service = ?draining.0.service,
+            "a closed shared child goes on with its occupants in its own task; its slot boots a \
+             replacement child that serves new tasks and wake-ups",
         );
         let ended = CancellationToken::new();
         let task = tokio::spawn(run_drain(

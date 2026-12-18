@@ -919,10 +919,13 @@ impl WorkerCoordinator {
     /// Executes one wake-up claim -> version check -> begin pass on the
     /// wake-up routes whose execution mode is one of `modes` (the routes that
     /// one seat budget serves), strictly up to `free_seats` (zero prefetch).
+    /// The claim skips `runs_held_by_worker`, the runs whose earlier wake-up
+    /// this worker still holds ([`ClaimWakeUpsRequest::runs_held_by_worker`]).
     pub async fn run_wake_up_claim_turn(
         &self,
         modes: &[ExecutionMode],
         free_seats: usize,
+        runs_held_by_worker: Vec<Uuid>,
         stop: &CancellationToken,
     ) -> Result<WorkerWakeUpClaimTurn, WorkerCoordinatorError> {
         let routes: Vec<WakeUpClaimRouteInput> = self
@@ -949,6 +952,7 @@ impl WorkerCoordinator {
             worker_id: self.worker_id,
             routes,
             limit: self.claim_limit.min_usize(free_seats_nz),
+            runs_held_by_worker,
         };
         let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
         let pass = run_wake_up_claim_and_begin_pass(
@@ -1904,7 +1908,7 @@ mod tests {
         let stop = CancellationToken::new();
         let modes = [ExecutionMode::Isolated, ExecutionMode::SharedAsync];
         let turn = coord
-            .run_wake_up_claim_turn(&modes, 3, &stop)
+            .run_wake_up_claim_turn(&modes, 3, Vec::new(), &stop)
             .await
             .unwrap();
         assert!(turn.worker_live);

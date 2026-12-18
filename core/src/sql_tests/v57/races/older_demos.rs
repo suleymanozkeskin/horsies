@@ -391,6 +391,7 @@ async fn a_claim_that_re_reads_an_entry_a_newer_claim_took_and_released_takes_a_
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        runs_held_by_worker: Vec::new(),
     };
     let (late, first_generation) = tokio::join!(
         claim_wake_ups(&h.pool, StatementLog::Off, &request),

@@ -114,6 +114,7 @@ pub(super) async fn begin_next(h: &GraphTestHarness) -> Option<BegunWakeUp> {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
         limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await
