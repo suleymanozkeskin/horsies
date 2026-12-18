@@ -868,12 +868,21 @@ interface TransactionEnvironment {
  * can only roll back. `runIds`: the runs that the calls wrote or held, for `OUTCOME_UNKNOWABLE` of a lost `COMMIT`. */
 interface TransactionState {
   failed: boolean;
+  /** False once the body of the transaction has ended: a call after that writes nothing and answers `CALLER_TRANSACTION_NOT_OPEN`. */
+  open: boolean;
   readonly runIds: (TaskRunId | WorkflowRunId)[];
 }
 
 function newTransactionState(): TransactionState {
-  return { failed: false, runIds: [] };
+  return { failed: false, open: true, runIds: [] };
 }
+
+/**
+ * The answer that a call on a transaction that is not open gets instead of a core answer. `NOT_OPEN_META` is the only
+ * value of its `meta`: `#reasonOf` tells this answer by that identity and builds `CALLER_TRANSACTION_NOT_OPEN` from it.
+ */
+const NOT_OPEN_META = new Uint8Array(0);
+const NOT_OPEN_REPLY: NativeWireReply = { answered: false, meta: NOT_OPEN_META, values: new Uint8Array(0) };
 
 /** The part of a wire call record that every answer holds: its text and the runs that it pre-assigned. */
 interface WireCallFacts {
@@ -906,6 +915,30 @@ type SendOptionsOf = Omit<SendOptions, "key"> & { readonly key?: Once | undefine
 
 type StartOptionsOf = Omit<StartOptions, "key"> & { readonly key?: Once | undefined };
 
+/** The call name of the subject text of a transaction call (`tx.sendBatchKeyed` is `SEND_BATCH`). */
+function callNameOfSubject(subject: string): CallName {
+  const verb = subject.replace(/^tx\./u, "").replace(/Keyed$/u, "");
+
+  switch (verb) {
+    case "send":
+      return "SEND";
+    case "sendBatch":
+      return "SEND_BATCH";
+    case "start":
+      return "START";
+    case "startBatch":
+      return "START_BATCH";
+    case "signal":
+      return "SIGNAL";
+    case "signalOrStart":
+      return "SIGNAL_OR_START";
+    case "rerun":
+      return "RERUN";
+    default:
+      throw new HorsiesDefect(subject, "the subject of a transaction call names no call");
+  }
+}
+
 class HorsiesCallerTransaction<Conn extends CallerConnection> {
   readonly connection: Conn;
   readonly #dispatch: CallerWireDispatcher;
@@ -921,7 +954,8 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     state: TransactionState,
   ) {
     this.connection = connection;
-    this.#dispatch = dispatch;
+    this.#dispatch = (call: WireCall): Promise<NativeWireReply> =>
+      state.open ? dispatch(call) : Promise.resolve(NOT_OPEN_REPLY);
     this.#database = database;
     this.#env = env;
     this.#state = state;
@@ -982,6 +1016,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
   /** The reason of a refused call. A wire fact that no caller-transaction call can give is a defect. */
   #reasonOf(meta: Uint8Array, subject: string): Reason {
+    if (meta === NOT_OPEN_META) {
+      return makeInvalidCall(
+        "CALLER_TRANSACTION_NOT_OPEN",
+        callNameOfSubject(subject),
+        "the transaction has ended (commit or rollback); the call wrote nothing",
+      );
+    }
+
     const refusal = refusalFromWireMeta(meta);
 
     if (!("retry" in refusal)) {
@@ -1676,10 +1718,13 @@ export async function runInTransaction<Conn extends CallerConnection, T>(
   try {
     value = await body(tx);
   } catch (err) {
+    state.open = false;
     await rollbackQuietly(connection);
 
     throw err;
   }
+
+  state.open = false;
 
   if (state.failed) {
     await rollbackQuietly(connection);
