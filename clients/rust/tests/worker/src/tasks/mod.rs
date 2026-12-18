@@ -6,8 +6,8 @@ use chrono_tz::Tz;
 use horsies::{Definitions, Schedule, SchedulePattern, Task};
 
 use crate::instance::{
-    Instance, SCHEDULED_VALUE, SCHEDULE_CATCH_UP, SCHEDULE_CRON_EVERY_MINUTE,
-    SCHEDULE_INTERVAL_SECONDS, SCHEDULE_SIMPLE_INTERVAL, SCHEDULE_WITH_ARGS,
+    Instance, SCHEDULE_CATCH_UP, SCHEDULE_CRON_EVERY_MINUTE, SCHEDULE_INTERVAL_SECONDS,
+    SCHEDULE_SIMPLE_INTERVAL, SCHEDULE_WITH_ARGS, SCHEDULED_VALUE,
 };
 
 pub mod basic;
@@ -54,6 +54,7 @@ fn default_definitions() -> Definitions {
         .blocking_task::<basic::CrashMidBody>()
         .task::<basic::Idempotent>()
         .blocking_task::<basic::SlowIdempotent>()
+        .blocking_task::<basic::SlowRetriedOnLoss>()
         .task::<basic::AsyncSends>()
         .task::<basic::Stamp>()
         // Retry tasks
@@ -100,6 +101,8 @@ fn default_definitions() -> Definitions {
         .graph::<workflow::FanOutQuorumGraph>()
         .graph::<workflow::DictDataflowGraph>()
         .graph::<workflow::AnyOfGraph>()
+        .graph::<workflow::LinearGraph>()
+        .graph::<workflow::FanOutAllGraph>()
         .durable_function::<workflow::DurableApprovalWf>()
         // Sub-workflow tasks, graphs, and durable functions
         .task::<subworkflow::ChildDoubleTask>()

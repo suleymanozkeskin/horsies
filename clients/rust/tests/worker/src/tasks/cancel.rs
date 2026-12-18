@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    blocking, Attempt, BlockingTask, Execution, HorsiesError, OnStopRequest, Retention, Retry,
-    StopRequested, Task, TaskDefinitionSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest,
+    Retention, StopRequestAnswer, Task, TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,10 +40,10 @@ fn note_pid(token: &str, suffix: &str) -> Result<(), CancelCode> {
     .map_err(|cause| marker_failed(&cause))
 }
 
-fn note_stop(token: &str, stop: Option<StopRequested>) -> Result<(), CancelCode> {
+fn note_stop(token: &str, stop: StopRequestAnswer) -> Result<(), CancelCode> {
     let label = match stop {
-        Some(req) => format!("{:?}", req.cause),
-        None => "None".to_owned(),
+        StopRequestAnswer::StopRequested(req) => format!("{:?}", req.cause),
+        StopRequestAnswer::NoStopRequest => "None".to_owned(),
     };
     markers::create_once(
         &format!("{token}-saw"),
@@ -53,12 +53,15 @@ fn note_stop(token: &str, stop: Option<StopRequested>) -> Result<(), CancelCode>
     .map_err(|cause| marker_failed(&cause))
 }
 
-async fn wait_for_stop_async(attempt: &Attempt, token: &str) -> Result<String, CancelCode> {
+async fn wait_for_stop_async(
+    attempt: &Attempt,
+    token: &str,
+) -> Result<String, AttemptStop<CancelCode>> {
     note_pid(token, "started")?;
     let deadline = tokio::time::Instant::now() + CANCEL_WAIT;
     while tokio::time::Instant::now() < deadline {
-        if let Some(stop) = attempt.stop_request() {
-            note_stop(token, Some(stop))?;
+        if let stop @ StopRequestAnswer::StopRequested(_) = attempt.stop_request() {
+            note_stop(token, stop)?;
             return Ok("returned after stop".to_owned());
         }
         tokio::time::sleep(STATE_POLL).await;
@@ -67,11 +70,14 @@ async fn wait_for_stop_async(attempt: &Attempt, token: &str) -> Result<String, C
     Ok("timed out waiting".to_owned())
 }
 
-fn wait_for_stop_blocking(attempt: &blocking::Attempt, token: &str) -> Result<String, CancelCode> {
+fn wait_for_stop_blocking(
+    attempt: &blocking::Attempt,
+    token: &str,
+) -> Result<String, AttemptStop<CancelCode>> {
     note_pid(token, "started")?;
     for _ in 0..STATE_POLLS {
-        if let Some(stop) = attempt.stop_request() {
-            note_stop(token, Some(stop))?;
+        if let stop @ StopRequestAnswer::StopRequested(_) = attempt.stop_request() {
+            note_stop(token, stop)?;
             return Ok("returned after stop".to_owned());
         }
         std::thread::sleep(STATE_POLL);
@@ -86,19 +92,13 @@ impl Task for CancelIsolatedAsync {
     type Input = TokenInput;
     type Output = String;
     type Error = CancelCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::isolated(
-                DEFAULT_QUEUE,
-                Duration::from_secs(2),
-                OnStopRequest::KillAfterGrace,
-            ),
-            Duration::from_secs(300),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, input: TokenInput) -> Result<String, CancelCode> {
+    async fn run(attempt: Attempt, input: TokenInput) -> Result<String, AttemptStop<CancelCode>> {
         wait_for_stop_async(&attempt, &input.token).await
     }
 }
@@ -109,19 +109,16 @@ impl BlockingTask for CancelIsolatedBlocking {
     type Input = TokenInput;
     type Output = String;
     type Error = CancelCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            Execution::isolated(
-                DEFAULT_QUEUE,
-                Duration::from_secs(2),
-                OnStopRequest::KillAfterGrace,
-            ),
-            Duration::from_secs(300),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(attempt: blocking::Attempt, input: TokenInput) -> Result<String, CancelCode> {
+    fn run(
+        attempt: blocking::Attempt,
+        input: TokenInput,
+    ) -> Result<String, AttemptStop<CancelCode>> {
         wait_for_stop_blocking(&attempt, &input.token)
     }
 }
@@ -132,15 +129,13 @@ impl Task for CancelSharedAsync {
     type Input = TokenInput;
     type Output = String;
     type Error = CancelCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(DEFAULT_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(300),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, input: TokenInput) -> Result<String, CancelCode> {
+    async fn run(attempt: Attempt, input: TokenInput) -> Result<String, AttemptStop<CancelCode>> {
         wait_for_stop_async(&attempt, &input.token).await
     }
 }
@@ -151,15 +146,15 @@ impl BlockingTask for CancelSharedThread {
     type Input = TokenInput;
     type Output = String;
     type Error = CancelCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            Execution::shared_thread(DEFAULT_QUEUE),
-            Duration::from_secs(300),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
     }
-    fn run(attempt: blocking::Attempt, input: TokenInput) -> Result<String, CancelCode> {
+    fn run(
+        attempt: blocking::Attempt,
+        input: TokenInput,
+    ) -> Result<String, AttemptStop<CancelCode>> {
         wait_for_stop_blocking(&attempt, &input.token)
     }
 }
@@ -170,15 +165,16 @@ impl BlockingTask for CancelIgnoredWithGrace {
     type Input = TokenInput;
     type Output = String;
     type Error = CancelCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            Execution::isolated(DEFAULT_QUEUE, KILL_GRACE, OnStopRequest::KillAfterGrace),
-            Duration::from_secs(300),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(KILL_GRACE)
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: TokenInput) -> Result<String, CancelCode> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: TokenInput,
+    ) -> Result<String, AttemptStop<CancelCode>> {
         note_pid(&input.token, "started")?;
         std::thread::sleep(CANCEL_WAIT);
         note_pid(&input.token, "ended")?;
@@ -192,19 +188,17 @@ impl BlockingTask for CancelIgnoredLeaveToBody {
     type Input = TokenInput;
     type Output = String;
     type Error = CancelCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            Execution::isolated(
-                DEFAULT_QUEUE,
-                Duration::from_secs(1),
-                OnStopRequest::LeaveToBody,
-            ),
-            Duration::from_secs(300),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(1))
+            .on_stop_request(OnStopRequest::LeaveToBody)
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: TokenInput) -> Result<String, CancelCode> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: TokenInput,
+    ) -> Result<String, AttemptStop<CancelCode>> {
         note_pid(&input.token, "started")?;
         std::thread::sleep(IGNORED_RUN);
         note_pid(&input.token, "ended")?;

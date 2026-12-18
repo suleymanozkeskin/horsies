@@ -28,3 +28,6 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 # The same pin as the client's rerun adapter.
 tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]

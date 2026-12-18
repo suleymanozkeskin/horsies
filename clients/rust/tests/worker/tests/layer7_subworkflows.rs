@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use horsies::{DurableFunction, Graph, WorkflowWaitError};
-use horsies_test_worker::harness::Suite;
+use horsies::{DurableFunction, Graph, WaitError};
+use horsies_test_worker::harness::{Must, Suite, end_join_not_met, failed, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::subworkflow::{DurableParentWf, GrandparentGraph, ParentGraph};
 use horsies_test_worker::tasks::workflow::{MaybeFailInput, WfCode};
@@ -28,15 +28,8 @@ async fn test_nested_graph_subworkflows_and_failure_propagation() {
             should_fail: false,
         }))
         .await
-        .expect("start parent graph");
-    assert_eq!(
-        suite
-            .app
-            .wait(&parent.run, RESULT_WAIT)
-            .await
-            .expect("parent graph completes"),
-        10
-    );
+        .must("start parent graph");
+    assert_eq!(succeeded(&suite.app, &parent.run, RESULT_WAIT).await, 10);
 
     // GrandparentGraph(4) -> Parent(4 -> 8) -> double -> 16
     let grand = suite
@@ -46,15 +39,8 @@ async fn test_nested_graph_subworkflows_and_failure_propagation() {
             should_fail: false,
         }))
         .await
-        .expect("start grandparent graph");
-    assert_eq!(
-        suite
-            .app
-            .wait(&grand.run, RESULT_WAIT)
-            .await
-            .expect("grandparent graph completes"),
-        16
-    );
+        .must("start grandparent graph");
+    assert_eq!(succeeded(&suite.app, &grand.run, RESULT_WAIT).await, 16);
 
     // Leaf child failure propagates up to ParentGraph
     let failing = suite
@@ -64,11 +50,8 @@ async fn test_nested_graph_subworkflows_and_failure_propagation() {
             should_fail: true,
         }))
         .await
-        .expect("start failing parent graph");
-    assert!(matches!(
-        suite.app.wait(&failing.run, RESULT_WAIT).await,
-        Err(WorkflowWaitError::EndJoinNotMet(_))
-    ));
+        .must("start failing parent graph");
+    end_join_not_met(&failed(&suite.app, &failing.run, RESULT_WAIT).await);
 }
 
 #[tokio::test]
@@ -84,15 +67,8 @@ async fn test_durable_parent_runs_child_graph_success_and_failure() {
             should_fail: false,
         }))
         .await
-        .expect("start durable parent");
-    assert_eq!(
-        suite
-            .app
-            .wait(&ok_run.run, RESULT_WAIT)
-            .await
-            .expect("durable parent completes"),
-        112
-    );
+        .must("start durable parent");
+    assert_eq!(succeeded(&suite.app, &ok_run.run, RESULT_WAIT).await, 112);
 
     let fail_run = suite
         .app
@@ -101,9 +77,9 @@ async fn test_durable_parent_runs_child_graph_success_and_failure() {
             should_fail: true,
         }))
         .await
-        .expect("start failing durable parent");
+        .must("start failing durable parent");
     assert!(matches!(
-        suite.app.wait(&fail_run.run, RESULT_WAIT).await,
-        Err(WorkflowWaitError::Failed(WfCode::UpstreamNotOk { .. }))
+        failed(&suite.app, &fail_run.run, RESULT_WAIT).await,
+        WaitError::Failed(WfCode::UpstreamNotOk { .. })
     ));
 }

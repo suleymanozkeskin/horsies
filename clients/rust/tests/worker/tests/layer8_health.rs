@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use horsies_test_support::poll;
-use horsies_test_worker::harness::Suite;
+use horsies_test_worker::harness::{Must, Suite};
 use horsies_test_worker::instance::{Instance, Profile};
 use serial_test::serial;
 
@@ -20,7 +20,7 @@ async fn test_database_time_returns_valid_timestamp() {
         .ops()
         .database_time()
         .await
-        .expect("read database time");
+        .must("read database time");
     assert!(now.timestamp() > 0);
 }
 

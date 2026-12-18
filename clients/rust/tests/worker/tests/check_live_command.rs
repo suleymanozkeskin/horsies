@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies_test_support::process::TestProcess;
 use horsies_test_worker::harness::Suite;
-use horsies_test_worker::instance::{Instance, Profile, DATABASE_URL_ENV};
+use horsies_test_worker::instance::{DATABASE_URL_ENV, Instance, Profile};
 use serial_test::serial;
 
 const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");

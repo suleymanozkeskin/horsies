@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use horsies::{AttemptEnd, Task};
-use horsies_test_worker::harness::{succeeded, Suite};
+use horsies::{AttemptEnd, AttemptFacts, Task};
+use horsies_test_worker::harness::{Must, Suite, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
@@ -23,7 +23,7 @@ async fn each_attempt_records_its_lifecycle(instance: Instance) {
             .app
             .send(Simple::call(SimpleInput { x }))
             .await
-            .expect("send e2e_simple");
+            .must("send e2e_simple");
         assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, x * 2);
         runs.push(sent.run);
     }
@@ -33,16 +33,18 @@ async fn each_attempt_records_its_lifecycle(instance: Instance) {
             .app
             .attempts(run)
             .await
-            .expect("read attempts of completed run");
+            .must("read attempts of completed run");
         assert_eq!(attempts.len(), 1, "expected 1 attempt, got {attempts:?}");
-        let attempt = &attempts[0];
+        let AttemptFacts::Ended(attempt) = &attempts[0] else {
+            panic!("expected an ended attempt, got {:?}", attempts[0]);
+        };
         assert_eq!(attempt.number, 1);
         assert_eq!(attempt.claims, 1);
         let began = attempt
             .began_at
-            .expect("began_at should be recorded on completed attempt");
+            .must("began_at should be recorded on completed attempt");
         let ended = match &attempt.end {
-            Some(AttemptEnd::Completed { ended_at }) => *ended_at,
+            AttemptEnd::Completed { ended_at } => *ended_at,
             other => panic!("expected AttemptEnd::Completed, got {other:?}"),
         };
         assert!(attempt.claimed_at <= began, "claimed <= began: {attempt:?}");

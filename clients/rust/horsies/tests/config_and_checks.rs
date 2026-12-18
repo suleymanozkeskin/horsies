@@ -1264,3 +1264,268 @@ fn a_zero_give_up_after_is_one_try_and_is_accepted_by_the_config_and_by_with_giv
     let longer = one_try.with_give_up_after(Duration::from_secs(1));
     drop((one_try, longer));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pool size, empty definitions, refusal order, seats and cancel grace
+// ---------------------------------------------------------------------------------------------------------------------
+
+macro_rules! unknown_retry_code_task {
+    ($name:ident, $text:literal) => {
+        struct $name;
+        impl Task for $name {
+            const NAME: &'static str = $text;
+            type Input = ();
+            type Output = ();
+            type Error = WorkErr;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+                    .queue(Q_DEFAULT)
+                    .cancel_grace(Duration::from_secs(2))
+                    .retry(
+                        Retry::fixed(2, Duration::from_secs(1))
+                            .on(ErrorCode::<WorkErr>::declared("NO_SUCH_CODE")),
+                    )
+                    .retention(Retention::days(7))
+            }
+            async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<WorkErr>> {
+                Ok(())
+            }
+        }
+    };
+}
+
+unknown_retry_code_task!(ZetaTask, "zeta");
+unknown_retry_code_task!(AlphaTask, "alpha");
+unknown_retry_code_task!(MidTask, "mid");
+
+macro_rules! isolated_grace_task {
+    ($name:ident, $text:literal, $grace:expr) => {
+        struct $name;
+        impl Task for $name {
+            const NAME: &'static str = $text;
+            type Input = ();
+            type Output = ();
+            type Error = NoError;
+            fn spec() -> TaskSpec<Self> {
+                TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+                    .queue(Q_DEFAULT)
+                    .cancel_grace($grace)
+                    .retry(Retry::none())
+                    .retention(Retention::days(7))
+            }
+            async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+                Ok(())
+            }
+        }
+    };
+}
+
+isolated_grace_task!(ZeroGraceTask, "zero_grace", Duration::ZERO);
+isolated_grace_task!(
+    OneMillisecondGraceTask,
+    "one_ms_grace",
+    Duration::from_millis(1)
+);
+// The largest cancel grace that a definition may name: `i64::MAX` milliseconds.
+isolated_grace_task!(
+    LargestGraceTask,
+    "largest_grace",
+    Duration::from_millis(i64::MAX as u64)
+);
+
+struct BlockingSharedWithGraceTask;
+impl BlockingTask for BlockingSharedWithGraceTask {
+    const NAME: &'static str = "blocking_shared_with_grace";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+    }
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+fn isolated_only_worker() -> Config {
+    Config::new(Database::new(UNUSED_DB))
+        .worker(Worker::new("isolated-only").isolated(IsolatedProcesses::new(1)))
+}
+
+#[test]
+#[ignore = "known bug: Client::create accepts Database::pool_size(0); the core manifest parse refuses it (database.pool_size, 1 to 10,000)"]
+fn a_database_pool_size_outside_the_core_bound_is_refused_by_create() {
+    for refused in [0, u32::MAX] {
+        let err = Client::create(
+            Definitions::new().task::<HighQueueTask>(),
+            Config::new(Database::new(UNUSED_DB).pool_size(refused)),
+        )
+        .expect_err("a pool size outside the bound must fail");
+        assert!(
+            err.problems.iter().any(|problem| {
+                problem.code == CheckProblemCode::ValueOutOfBound
+                    && problem.subject.text.contains("database")
+            }),
+            "pool size {refused}: {err:?}"
+        );
+    }
+    Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB).pool_size(1)),
+    )
+    .expect("a pool of one connection is inside the bound");
+}
+
+#[test]
+fn an_empty_definitions_passes_and_several_refusals_come_in_name_order() {
+    let passed = horsies::check(&Definitions::new()).expect("an empty definitions passes");
+    assert_eq!(passed.definitions, 0);
+    assert_eq!(passed.builders_run, 0);
+    assert!(passed.findings.is_empty(), "{:?}", passed.findings);
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<ZetaTask>()
+            .task::<AlphaTask>()
+            .task::<MidTask>(),
+    )
+    .expect_err("three tasks with an undeclared retry code must fail");
+    let subjects: Vec<&str> = err
+        .problems
+        .iter()
+        .filter(|problem| problem.code == CheckProblemCode::RetryCodeNotDeclaredByTask)
+        .map(|problem| problem.subject.text.as_str())
+        .collect();
+    assert_eq!(subjects.len(), 3, "{err:?}");
+    let mut sorted = subjects.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        subjects, sorted,
+        "the problems come in ascending task name order"
+    );
+}
+
+#[test]
+fn client_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Client>();
+    assert_send_sync::<horsies::blocking::Client>();
+}
+
+#[test]
+fn seat_and_cancel_grace_rules_are_refused() {
+    // (a) an isolated task on a worker that has only shared child processes has no seat. The other way round is
+    // allowed: the isolated children serve a shared task.
+    let shared_only = || {
+        Config::new(Database::new(UNUSED_DB)).worker(Worker::new("shared-only").shared_async(
+            SharedAsyncProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 2,
+                max_drain_time: Duration::from_secs(5),
+            }),
+        ))
+    };
+    let err = Client::create(Definitions::new().task::<HighQueueTask>(), shared_only())
+        .expect_err("an isolated task needs an isolated child process");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkerHasNoSeatForTaskMode),
+        "{err:?}"
+    );
+    Client::create(
+        Definitions::new().task::<GoodTask>(),
+        isolated_only_worker(),
+    )
+    .expect("the isolated children serve a shared task");
+}
+
+#[test]
+#[ignore = "known bug: Client::create refuses a cancel grace on a blocking shared task with ValueOutOfBound (detail GraceNotTaken) and a second problem DefinitionReferencedNotListed, not with CancelGraceOnBlockingSharedTask"]
+fn a_cancel_grace_on_a_blocking_shared_task_is_refused_with_its_own_code() {
+    // (c) a cancel grace on a blocking shared task.
+    let err = Client::create(
+        Definitions::new().blocking_task::<BlockingSharedWithGraceTask>(),
+        Config::new(Database::new(UNUSED_DB)).worker(Worker::new("shared-thread").shared_thread(
+            SharedThreadProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 2,
+                max_drain_time: Duration::from_secs(5),
+            }),
+        )),
+    )
+    .expect_err("a thread seat cannot be cancelled");
+    assert!(
+        has_code(&err, CheckProblemCode::CancelGraceOnBlockingSharedTask),
+        "{err:?}"
+    );
+}
+
+#[test]
+#[ignore = "known bug: Client::create refuses cancel_grace(Duration::ZERO) of an isolated task with ValueOutOfBound (detail GraceOutOfRange) and the follow-on problems DefinitionReferencedNotListed and DefinitionNotListed, not with DurationNotAboveZero"]
+fn a_zero_cancel_grace_of_an_isolated_task_is_refused_with_its_own_code() {
+    let err = Client::create(
+        Definitions::new().task::<ZeroGraceTask>(),
+        isolated_only_worker(),
+    )
+    .expect_err("a zero cancel grace must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::DurationNotAboveZero),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn the_smallest_cancel_grace_of_an_isolated_task_is_accepted() {
+    Client::create(
+        Definitions::new().task::<OneMillisecondGraceTask>(),
+        isolated_only_worker(),
+    )
+    .expect("one millisecond is above zero");
+}
+
+#[test]
+#[ignore = "known bug: Client::create refuses cancel_grace(i64::MAX ms) with ValueOutOfBound (\"the cancel grace is above 64 bits of microseconds\"); the cancel grace has no maximum below i64::MAX ms"]
+fn the_largest_cancel_grace_of_an_isolated_task_is_accepted() {
+    Client::create(
+        Definitions::new().task::<LargestGraceTask>(),
+        isolated_only_worker(),
+    )
+    .expect("the largest cancel grace is accepted");
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+enum NamesABuiltInCode {
+    #[horsies(code = "TASK_TIMEOUT")]
+    Timeout,
+}
+
+struct NamesABuiltInCodeTask;
+impl Task for NamesABuiltInCodeTask {
+    const NAME: &'static str = "names_a_built_in_code";
+    type Input = ();
+    type Output = ();
+    type Error = NamesABuiltInCode;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::none())
+            .retention(Retention::days(7))
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NamesABuiltInCode>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_declared_error_code_that_is_a_built_in_code_is_refused_by_check() {
+    let err = horsies::check(&Definitions::new().task::<NamesABuiltInCodeTask>())
+        .expect_err("a declared code equal to a built-in code must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::ErrorCodeReserved),
+        "{err:?}"
+    );
+}

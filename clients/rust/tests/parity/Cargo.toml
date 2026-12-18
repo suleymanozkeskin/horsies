@@ -20,5 +20,11 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 uuid = "1"
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]

@@ -3,16 +3,12 @@
 use std::time::Duration;
 
 use horsies::{
-    blocking, Attempt, BlockingTask, Execution, NoError, OnStopRequest, Queue, Retention, Retry,
-    Task, TaskDefinitionSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention, Task,
+    TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::instance::{RECOVERY_DEFAULT_QUEUE, RECOVERY_QUEUE};
-
-fn isolated_on(queue: Queue) -> Execution<horsies::AnyBody> {
-    Execution::isolated(queue, Duration::from_secs(2), OnStopRequest::KillAfterGrace)
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryStepInput {
@@ -26,15 +22,13 @@ impl Task for RecoveryHealthcheck {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_on(RECOVERY_DEFAULT_QUEUE),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(RECOVERY_DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("ready".to_owned())
     }
 }
@@ -45,15 +39,16 @@ impl BlockingTask for RecoveryWfStep {
     type Input = RecoveryStepInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_on(RECOVERY_QUEUE),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(RECOVERY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: RecoveryStepInput) -> Result<String, NoError> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: RecoveryStepInput,
+    ) -> Result<String, AttemptStop<NoError>> {
         if input.sleep_ms > 0 {
             std::thread::sleep(Duration::from_millis(input.sleep_ms));
         }

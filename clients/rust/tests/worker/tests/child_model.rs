@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{BlockingTask, BuiltInCode, FailureCode, Task, TaskWaitError};
-use horsies_test_worker::harness::{failed, succeeded, Suite};
+use horsies::{BlockingTask, Task, TaskRunEndFailure};
+use horsies_test_worker::harness::{Must, Suite, failed, succeeded, system_failure};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::basic::{CrashMidBody, Pid, PidInput, TokenInput};
 use horsies_test_worker::tasks::classes::{
@@ -23,7 +23,7 @@ async fn isolated_pid(suite: &Suite) -> u32 {
         .app
         .send(Pid::call(PidInput { sleep_ms: 0 }))
         .await
-        .expect("send e2e_pid");
+        .must("send e2e_pid");
     succeeded(&suite.app, &sent.run, RESULT_WAIT).await
 }
 
@@ -34,8 +34,8 @@ fn stamp_parts(stamp: &str) -> (String, u128, u128) {
     };
     (
         (*pid).to_owned(),
-        start.parse().expect("start ms"),
-        end.parse().expect("end ms"),
+        start.parse().must("start ms"),
+        end.parse().must("end ms"),
     )
 }
 
@@ -50,7 +50,7 @@ async fn shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
         .app
         .send(SharedHang::call(()))
         .await
-        .expect("send e2e_shared_hang");
+        .must("send e2e_shared_hang");
     let mut sleepers = Vec::new();
     for _ in 0..3 {
         sleepers.push(
@@ -60,7 +60,7 @@ async fn shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
                     milliseconds: 1_500,
                 }))
                 .await
-                .expect("send e2e_shared_sleep"),
+                .must("send e2e_shared_sleep"),
         );
     }
 
@@ -70,12 +70,10 @@ async fn shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
             &succeeded(&suite.app, &sleeper.run, RESULT_WAIT).await,
         ));
     }
-    match failed(&suite.app, &hang.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(sf) => {
-            assert_eq!(sf.code, FailureCode::BuiltIn(BuiltInCode::TaskTimeout));
-        }
-        other => panic!("expected TaskTimeout system failure, got {other:?}"),
-    }
+    assert_eq!(
+        system_failure(&failed(&suite.app, &hang.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
 
     let pids: BTreeSet<&str> = stamps.iter().map(|(pid, _, _)| pid.as_str()).collect();
     assert_eq!(pids.len(), 1, "sleepers share one shared-async child");
@@ -89,18 +87,16 @@ async fn shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished() {
 #[serial]
 async fn shared_cooperative_body_times_out_cleanly() {
     let suite = Suite::start(BIN, Instance::Default).await;
-    let _worker = suite.worker(Profile::SharedOnly1x4).await;
+    let _worker = suite.worker(Profile::SplitShared1x4).await;
     let sent = suite
         .app
         .send(SharedCooperative::call(()))
         .await
-        .expect("send e2e_shared_cooperative");
-    match failed(&suite.app, &sent.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(sf) => {
-            assert_eq!(sf.code, FailureCode::BuiltIn(BuiltInCode::TaskTimeout));
-        }
-        other => panic!("expected TaskTimeout, got {other:?}"),
-    }
+        .must("send e2e_shared_cooperative");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
 }
 
 #[tokio::test]
@@ -119,7 +115,7 @@ async fn shared_thread_tasks_run_concurrently_and_survive_timeout() {
                     milliseconds: 1_000,
                 }))
                 .await
-                .expect("send e2e_thread_sleep"),
+                .must("send e2e_thread_sleep"),
         );
     }
     let mut stamps = Vec::new();
@@ -143,13 +139,11 @@ async fn shared_thread_tasks_run_concurrently_and_survive_timeout() {
         .app
         .send(ThreadHang::call(()))
         .await
-        .expect("send e2e_thread_hang");
-    match failed(&suite.app, &hang.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(sf) => {
-            assert_eq!(sf.code, FailureCode::BuiltIn(BuiltInCode::TaskStuck));
-        }
-        other => panic!("expected TaskStuck on uncooperative thread hang, got {other:?}"),
-    }
+        .must("send e2e_thread_hang");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &hang.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskStuck
+    );
 }
 
 #[tokio::test]
@@ -179,11 +173,16 @@ async fn crash_mid_body_fails_once_and_worker_stays_healthy() {
             token: token.clone(),
         }))
         .await
-        .expect("send crash_mid_body");
-    match failed(&suite.app, &sent.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(_) => {}
-        other => panic!("expected SystemFailure on crash, got {other:?}"),
-    }
+        .must("send crash_mid_body");
+    let crash = system_failure(&failed(&suite.app, &sent.run, RESULT_WAIT).await);
+    assert!(
+        matches!(
+            crash,
+            TaskRunEndFailure::AttemptCrashedItsChildProcess
+                | TaskRunEndFailure::AttemptLostWhenReusedChildProcessDied
+        ),
+        "a crashed child ends the attempt with a process-crash code, got {crash:?}"
+    );
     let body_starts = suite
         .markers
         .read(&format!("{token}-body"))

@@ -4,26 +4,18 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, ChildError, DurableFunction, DurableFunctionDefinitionSpec, Execution, Graph,
-    GraphBuilder, GraphDefinitionSpec, GraphEnd, NoError, NodeOutcome, OnStopRequest, Retention,
-    Retry, RunEnd, Task, TaskDefinitionSpec, WorkflowContext, WorkflowExecution, WorkflowResult,
+    AllOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, Graph,
+    GraphBuilder, GraphEnd, GraphNodeEndReason, GraphSpec, NoError, NodeOutcomeValue, Retention,
+    RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::instance::DEFAULT_QUEUE;
 use crate::tasks::workflow::{MaybeFailInput, ProduceIntTask, WfCode};
 
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        DEFAULT_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChildDoubleInput {
-    pub upstream: NodeOutcome<i64, ChildError<NoError>>,
+    pub upstream: NodeOutcomeValue<i64, NoError, GraphNodeEndReason>,
 }
 
 pub struct ChildDoubleTask;
@@ -32,44 +24,42 @@ impl Task for ChildDoubleTask {
     type Input = ChildDoubleInput;
     type Output = i64;
     type Error = WfCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ChildDoubleInput) -> Result<i64, WfCode> {
-        match input.upstream {
-            NodeOutcome::Completed(v) => Ok(v * 2),
-            other => Err(WfCode::UpstreamNotOk {
+    async fn run(_attempt: Attempt, input: ChildDoubleInput) -> Result<i64, AttemptStop<WfCode>> {
+        match input.upstream.into_inner() {
+            Ok(v) => Ok(v * 2),
+            Err(other) => Err(WfCode::UpstreamNotOk {
                 detail: format!("{other:?}"),
-            }),
+            }
+            .into()),
         }
     }
 }
 
 /// Leaf child graph: produces `input.value` (or fails when `should_fail`).
 pub struct LeafChildGraph;
+#[horsies::workflow]
 impl Graph for LeafChildGraph {
     const NAME: &'static str = "e2e_leaf_child_graph";
     const VERSION: u16 = 1;
     type Input = MaybeFailInput;
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            (
-                MaybeFailInput {
-                    value: 3,
-                    should_fail: false,
-                },
-                Vec::new(),
-            ),
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::NoDeadline,
+            MaybeFailInput {
+                value: 3,
+                should_fail: false,
+            },
         )
+        .queue(DEFAULT_QUEUE)
+        .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
         let p = g.task("produce", ProduceIntTask::call(input));
@@ -79,24 +69,23 @@ impl Graph for LeafChildGraph {
 
 /// Parent graph: invokes `LeafChildGraph`, then doubles its output.
 pub struct ParentGraph;
+#[horsies::workflow]
 impl Graph for ParentGraph {
     const NAME: &'static str = "e2e_parent_graph";
     const VERSION: u16 = 1;
     type Input = MaybeFailInput;
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            (
-                MaybeFailInput {
-                    value: 3,
-                    should_fail: false,
-                },
-                Vec::new(),
-            ),
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::NoDeadline,
+            MaybeFailInput {
+                value: 3,
+                should_fail: false,
+            },
         )
+        .queue(DEFAULT_QUEUE)
+        .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
         let child = g.child("child", LeafChildGraph::call(input));
@@ -113,24 +102,23 @@ impl Graph for ParentGraph {
 
 /// Grandparent graph: invokes `ParentGraph` (3 levels deep!).
 pub struct GrandparentGraph;
+#[horsies::workflow]
 impl Graph for GrandparentGraph {
     const NAME: &'static str = "e2e_grandparent_graph";
     const VERSION: u16 = 1;
     type Input = MaybeFailInput;
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            (
-                MaybeFailInput {
-                    value: 3,
-                    should_fail: false,
-                },
-                Vec::new(),
-            ),
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::NoDeadline,
+            MaybeFailInput {
+                value: 3,
+                should_fail: false,
+            },
         )
+        .queue(DEFAULT_QUEUE)
+        .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
         let parent = g.child("parent", ParentGraph::call(input));
@@ -147,25 +135,25 @@ impl Graph for GrandparentGraph {
 
 /// Durable parent invoking `LeafChildGraph` as a durable child step!
 pub struct DurableParentWf;
+#[horsies::workflow]
 impl DurableFunction for DurableParentWf {
     const NAME: &'static str = "e2e_durable_parent_wf";
     const VERSION: u16 = 1;
     type Input = MaybeFailInput;
     type Output = i64;
     type Error = WfCode;
-    fn spec() -> DurableFunctionDefinitionSpec<Self> {
-        DurableFunctionDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            Some(Duration::from_secs(120)),
-            Retention::days(7),
-        )
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Isolated, Duration::from_secs(120))
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
     }
-    async fn run(ctx: WorkflowContext, input: MaybeFailInput) -> WorkflowResult<i64, WfCode> {
+    async fn run(ctx: WorkflowContext, input: MaybeFailInput) -> Result<i64, RunStop<WfCode>> {
         match ctx.run_child(LeafChildGraph::call(input)).await {
-            RunEnd::Completed(v) => WorkflowResult::Completed(v + 100),
-            other => WorkflowResult::Failed(WfCode::UpstreamNotOk {
+            Ok(v) => Ok(v + 100),
+            Err(other) => Err(WfCode::UpstreamNotOk {
                 detail: format!("{other:?}"),
-            }),
+            }
+            .into()),
         }
     }
 }
