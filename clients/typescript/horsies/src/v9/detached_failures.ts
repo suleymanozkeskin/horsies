@@ -16,7 +16,10 @@ export async function whileRunning<T>(taskRunId: string, body: () => Promise<T>)
   }
 }
 
-function describeFailure(kind: "unhandled rejection" | "uncaught error", reason: unknown): string {
+/** What a detached part of a body rejects or throws: any JavaScript value. */
+type ThrownValue = Error | string | number | boolean | bigint | symbol | object | null | undefined;
+
+function describeFailure(kind: "unhandled rejection" | "uncaught error", reason: ThrownValue): string {
   const text = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
   const runs = runningTaskRuns.size === 0 ? "no body is running" : `running runs: ${[...runningTaskRuns].join(", ")}`;
 
@@ -28,7 +31,7 @@ function describeFailure(kind: "unhandled rejection" | "uncaught error", reason:
  * detached failure. Starts no work; the effect is on the process-wide handlers.
  */
 export function installDetachedFailureHandlers(): void {
-  process.on("unhandledRejection", (reason: unknown) => {
+  process.on("unhandledRejection", (reason: ThrownValue) => {
     process.stderr.write(describeFailure("unhandled rejection", reason));
   });
   process.on("uncaughtException", (error: Error) => {
