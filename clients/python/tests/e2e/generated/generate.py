@@ -1,0 +1,724 @@
+"""The generator: one seed makes one valid case (design 1.3 to 1.6).
+
+Valid by construction: the generator keeps a scope (labels made and not yet used, open handles, run budget, time left) and
+only picks productions that the scope allows. `validate` then checks the result; a failure is a generator defect and
+crashes with the seed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Final
+
+from tests.e2e.generated.bounds import (
+    DEPTH_CHAIN_ONE_IN,
+    ENGINE_RUN_DEPTH_LIMIT,
+    FAULT_STEP_FACTOR,
+    GEN_VERSION,
+    LAST_WINDOW,
+    MAX_EVENTS,
+    MAX_EVENTS_PER_WINDOW,
+    MAX_FANOUT,
+    MAX_FAULTS,
+    MAX_GRAPH_NODES,
+    MAX_RUN_DEPTH,
+    MAX_SIGNALS_PER_RUN,
+    MAX_STATEMENTS,
+    MAX_WAIT_MEMBERS,
+    MAX_DURATION_UNITS,
+    MAX_RUNS,
+)
+from tests.e2e.generated.case import (
+    AllOf,
+    AnyOf,
+    ArrivalMember,
+    AtParentEnd,
+    Behaviour,
+    Bound,
+    Case,
+    ChildNode,
+    Durable,
+    Ending,
+    Event,
+    Fault,
+    Graph,
+    GraphEnd,
+    Join,
+    JoinNode,
+    ListLimit,
+    Member,
+    Mode,
+    Node,
+    OnFail,
+    OnFailContinue,
+    OnFailReturnErr,
+    OnFailReturnOutcome,
+    OutcomeOf,
+    PendingMember,
+    QuorumOf,
+    Ref,
+    ReturnErr,
+    ReturnOk,
+    Run,
+    RunChild,
+    RunStep,
+    ScriptDeclaredError,
+    ScriptOk,
+    ScriptRaises,
+    SendSignal,
+    SignalWaitNode,
+    SignalNameText,
+    Sleep,
+    SleepNode,
+    StartChild,
+    StartStep,
+    StartStepList,
+    Stmt,
+    StopSteps,
+    TaskNode,
+    ValueOf,
+    WaitAll,
+    WaitAllList,
+    WaitFirst,
+    Work,
+    PaletteTaskName,
+    StepKindName,
+    seed_text,
+    seed_value,
+)
+from tests.e2e.generated.palette_spec import (
+    CRASH_POINTS,
+    DATABASE_TASKS,
+    DURABLE_SIGNALS,
+    ERROR_CODES,
+    FANOUT_TASK,
+    GRAPH_SIGNALS,
+    QUEUED_TASKS,
+    RETRY_SPECS,
+)
+from tests.e2e.generated.rng import Rng
+from tests.e2e.generated.validate import (
+    Violation,
+    consumers_of,
+    declared_signals,
+    iter_runs,
+    validate,
+    worst_length,
+    works_of,
+)
+
+# Swarm groups (design 1.5 step 2): the seed turns each group on or off, so a case holds many uses of few features.
+SWARM_GROUPS: Final[tuple[str, ...]] = (
+    'signals',
+    'faults',
+    'graphs',
+    'children',
+    'waits',
+    'timers',
+    'retries',
+    'lists',
+    'steps_other',
+)
+
+# Every decision site and its weights. Generator tuning: a weight changes the share of a shape, never a verdict.
+WEIGHTS: Final[Mapping[str, Mapping[str, int]]] = {
+    'swarm_group': {'on': 1, 'off': 1},
+    'mode': {'isolated': 3, 'shared_async': 3, 'shared_thread': 2, 'mixed': 2},
+    'root_form': {'durable': 3, 'graph': 2},
+    'child_form': {'durable': 3, 'graph': 2},
+    'run_budget': {'small': 5, 'medium': 3, 'large': 1},
+    'time_budget': {'tight': 3, 'medium': 3, 'wide': 2},
+    'stmt_kind': {
+        'run_step': 5,
+        'start_step': 3,
+        'start_step_list': 2,
+        'run_child': 3,
+        'start_child': 3,
+        'wait_first': 3,
+        'wait_all': 3,
+        'wait_all_list': 2,
+        'stop_steps': 2,
+        'sleep': 3,
+    },
+    'step_kind': {'queued': 6, 'inline': 2, 'database': 2},
+    'queued_task': {
+        'gen_task_none': 3,
+        'gen_task_declared': 3,
+        'gen_task_loss': 3,
+        'gen_task_exponential': 2,
+        'gen_task_slow': 1,
+    },
+    'database_task': {'gen_db_step': 3, 'gen_db_step_retry': 2},
+    'behaviour': {'ok': 6, 'declared_error': 3, 'raises': 1},
+    'on_fail': {'continue': 6, 'return_err': 2, 'return_outcome': 2},
+    'ending': {'ok': 5, 'err': 1},
+    'at_parent_end': {'CANCEL': 1, 'KEEP_RUNNING': 1},
+    'list_limit': {'per_creating_run': 1, 'none': 1},
+    'wait_member': {'pending': 3, 'arrival': 2},
+    'match_key': {'none': 1, 'key': 2},
+    'node_kind': {'task': 6, 'child': 2, 'signal_wait': 2, 'sleep': 2, 'join': 1},
+    'node_root': {'root': 1, 'dependent': 4},
+    'join_kind': {'all': 4, 'any': 2, 'quorum': 2},
+    'ref_ended': {'plain': 3, 'ended': 1},
+    'bind_kind': {'none': 4, 'value': 2, 'outcome': 2},
+    'end_ref': {'plain': 3, 'ended': 1},
+    'event_target': {'consumer': 3, 'any': 1},
+    'event_key': {'matching': 3, 'other': 1},
+    'dedup': {'fresh': 4, 'none': 2, 'duplicate': 1},
+}
+
+RUN_BUDGETS: Final[Mapping[str, tuple[int, int]]] = {'small': (1, 6), 'medium': (6, 16), 'large': (16, MAX_RUNS)}
+TIME_BUDGETS: Final[Mapping[str, tuple[int, int]]] = {'tight': (0, 3), 'medium': (4, 7), 'wide': (8, LAST_WINDOW)}
+
+
+class GeneratorDefect(Exception):
+    """The generator made an invalid case. Subject and cause are in the message."""
+
+    def __init__(self, seed: str, violations: tuple[Violation, ...]) -> None:
+        lines = '; '.join(f'{v.rule} {v.subject}: {v.cause}' for v in violations)
+        super().__init__(f'generator defect for seed {seed}: {lines}')
+        self.seed = seed
+        self.violations = violations
+
+
+@dataclass
+class _Scope:
+    """What a durable body has made so far."""
+
+    open_steps: list[str] = field(default_factory=lambda: [])
+    open_lists: list[str] = field(default_factory=lambda: [])
+    open_children: list[str] = field(default_factory=lambda: [])
+    arrivals: set[tuple[str, str | None]] = field(default_factory=lambda: set())
+    labels_made: int = 0
+
+
+class _Generator:
+    def __init__(self, seed: int) -> None:
+        self.rng = Rng(seed)
+        self.groups = {g: self.rng.pick_text('swarm_group', WEIGHTS['swarm_group']) == 'on' for g in SWARM_GROUPS}
+        self.mode: Mode = self._pick_mode()
+        self.runs_left = 0
+
+    def _pick_mode(self) -> Mode:
+        text = self.rng.pick_text('mode', WEIGHTS['mode'])
+        match text:
+            case 'isolated' | 'shared_async' | 'shared_thread' | 'mixed':
+                return text
+            case _:
+                raise AssertionError(f'mode site gave {text}')
+
+    # --- helpers ---------------------------------------------------------------------------------------------
+
+    def _gated(self, site: str, blocked: set[str]) -> dict[str, int]:
+        return {key: (0 if key in blocked else weight) for key, weight in WEIGHTS[site].items()}
+
+    def _units(self, site: str, limit: int) -> int:
+        return self.rng.between(site, 1, min(MAX_DURATION_UNITS, limit))
+
+    def _code(self) -> str:
+        return ERROR_CODES[self.rng.choose_index('error_code', len(ERROR_CODES))]
+
+    def _key(self) -> str:
+        return f'k{self.rng.between("key_number", 1, 2)}'
+
+    # --- works -----------------------------------------------------------------------------------------------
+
+    def _behaviour(self) -> Behaviour:
+        match self.rng.pick_text('behaviour', WEIGHTS['behaviour']):
+            case 'ok':
+                return ScriptOk()
+            case 'declared_error':
+                return ScriptDeclaredError(self._code())
+            case _:
+                return ScriptRaises()
+
+    def _work(self, path: str, kind: StepKindName, fanout: bool, time_room: int) -> Work:
+        task = self._task(kind, fanout, time_room)
+        length = self.rng.between('script_len', 1, RETRY_SPECS[task].max_attempts)
+        script = tuple(self._behaviour() for _ in range(length))
+        return Work(path, task, script)
+
+    def _task(self, kind: StepKindName, fanout: bool, time_room: int) -> PaletteTaskName:
+        if fanout:
+            return FANOUT_TASK
+        if kind == 'database':
+            return self._pick_task('database_task', set(), DATABASE_TASKS)
+        blocked: set[str] = set()
+        if not self.groups['retries']:
+            blocked.update(t for t in QUEUED_TASKS if t != 'gen_task_none')
+        if time_room < RETRY_SPECS['gen_task_slow'].delay_units:
+            blocked.add('gen_task_slow')
+        return self._pick_task('queued_task', blocked, QUEUED_TASKS)
+
+    def _pick_task(self, site: str, blocked: set[str], allowed: tuple[PaletteTaskName, ...]) -> PaletteTaskName:
+        text = self.rng.pick_text(site, self._gated(site, blocked))
+        for task in allowed:
+            if task == text:
+                return task
+        raise AssertionError(f'site {site} gave {text}, not one of {allowed}')
+
+    def _step_kind(self) -> StepKindName:
+        blocked: set[str] = set()
+        if not self.groups['steps_other']:
+            blocked.update({'inline', 'database'})
+        if self.mode != 'shared_async':
+            blocked.add('inline')
+        match self.rng.pick_text('step_kind', self._gated('step_kind', blocked)):
+            case 'queued':
+                return 'queued'
+            case 'inline':
+                return 'inline'
+            case _:
+                return 'database'
+
+    def _on_fail(self) -> OnFail:
+        match self.rng.pick_text('on_fail', WEIGHTS['on_fail']):
+            case 'continue':
+                return OnFailContinue()
+            case 'return_err':
+                return OnFailReturnErr(self._code())
+            case _:
+                return OnFailReturnOutcome()
+
+    # --- durable ---------------------------------------------------------------------------------------------
+
+    def durable(self, path: str, depth: int, time_left: int) -> Durable:
+        """A durable run whose worst length is at most `time_left` units."""
+        scope = _Scope()
+        body: list[Stmt] = []
+        count = self.rng.between('body_len', 1, MAX_STATEMENTS)
+        for index in range(count):
+            stmt = self._statement(path, index, depth, time_left, tuple(body), scope)
+            if stmt is None:
+                break
+            body.append(stmt)
+        ending: Ending = ReturnOk()
+        if self.rng.pick_text('ending', WEIGHTS['ending']) == 'err':
+            ending = ReturnErr(self._code())
+        return Durable(path, 1, tuple(body), ending)
+
+    def _statement(
+        self, path: str, index: int, depth: int, time_left: int, body: tuple[Stmt, ...], scope: _Scope
+    ) -> Stmt | None:
+        blocked = self._blocked_statements(depth, time_left, body, scope)
+        weights = self._gated('stmt_kind', blocked)
+        if sum(weights.values()) == 0:
+            return None
+        used = Durable(path, 1, body, ReturnOk())
+        room = time_left - worst_length(used)
+        kind = self.rng.pick_text('stmt_kind', weights)
+        where = f'{path}.s{index}'
+        candidate = self._build(kind, where, depth, time_left, room, scope)
+        if candidate is None:
+            return None
+        if worst_length(Durable(path, 1, (*body, candidate), ReturnOk())) > time_left:
+            return None
+        return candidate
+
+    def _blocked_statements(self, depth: int, time_left: int, body: tuple[Stmt, ...], scope: _Scope) -> set[str]:
+        blocked: set[str] = set()
+        handles = scope.open_steps + scope.open_children
+        room = time_left - worst_length(Durable('x', 1, body, ReturnOk()))
+        if self.runs_left < 1:
+            blocked.update({'run_step', 'start_step', 'run_child', 'start_child'})
+        if self.runs_left < 2 or not self.groups['lists']:
+            blocked.add('start_step_list')
+        if not self.groups['waits']:
+            blocked.update({'start_step', 'wait_first', 'wait_all', 'wait_all_list', 'stop_steps'})
+        if not self.groups['children'] or depth >= MAX_RUN_DEPTH:
+            blocked.update({'run_child', 'start_child'})
+        if not handles and not (self.groups['signals'] and self.groups['waits']):
+            blocked.add('wait_first')
+        if not handles:
+            blocked.add('wait_all')
+        if not scope.open_lists:
+            blocked.add('wait_all_list')
+        if not scope.open_steps:
+            blocked.add('stop_steps')
+        if room < 1 or not self.groups['timers']:
+            blocked.update({'sleep', 'wait_first'})
+        return blocked
+
+    def _label(self, scope: _Scope) -> str:
+        scope.labels_made += 1
+        return f'L{scope.labels_made}'
+
+    def _build(self, kind: str, where: str, depth: int, time_left: int, room: int, scope: _Scope) -> Stmt | None:
+        match kind:
+            case 'run_step':
+                step_kind = self._step_kind()
+                self.runs_left -= 1
+                return RunStep(step_kind, self._work(where, step_kind, False, room), self._on_fail())
+            case 'start_step':
+                self.runs_left -= 1
+                label = self._label(scope)
+                scope.open_steps.append(label)
+                return StartStep(label, self._work(where, 'queued', False, room))
+            case 'start_step_list':
+                return self._list(where, room, scope)
+            case 'run_child':
+                return RunChild(self._child(where, depth, room), self._on_fail())
+            case 'start_child':
+                label = self._label(scope)
+                scope.open_children.append(label)
+                return StartChild(label, self._child(where, depth, room), self._at_parent_end())
+            case 'wait_first':
+                return self._wait_first(scope, room)
+            case 'wait_all':
+                return self._wait_all(scope)
+            case 'wait_all_list':
+                return WaitAllList(scope.open_lists.pop(self.rng.choose_index('wait_list_pick', len(scope.open_lists))))
+            case 'stop_steps':
+                return self._stop_steps(scope)
+            case 'sleep':
+                return Sleep(self._units('sleep_units', room))
+            case _:
+                raise AssertionError(f'unknown statement kind {kind}')
+
+    def _at_parent_end(self) -> AtParentEnd:
+        return 'CANCEL' if self.rng.pick_text('at_parent_end', WEIGHTS['at_parent_end']) == 'CANCEL' else 'KEEP_RUNNING'
+
+    def _list(self, where: str, room: int, scope: _Scope) -> Stmt:
+        size = self.rng.between('list_size', 2, min(MAX_FANOUT, self.runs_left))
+        self.runs_left -= size
+        limit: ListLimit = 'per_creating_run' if self.rng.pick_text('list_limit', WEIGHTS['list_limit']) == 'per_creating_run' else 'none'
+        works = tuple(self._work(f'{where}.m{j}', 'queued', limit == 'per_creating_run', room) for j in range(size))
+        label = self._label(scope)
+        scope.open_lists.append(label)
+        return StartStepList(label, works, limit)
+
+    def _child(self, where: str, depth: int, room: int) -> Run:
+        return self.run(where, depth + 1, room, can_be_graph=self.groups['graphs'])
+
+    def _wait_first(self, scope: _Scope, room: int) -> Stmt | None:
+        wanted = self.rng.between('wait_members', 1, MAX_WAIT_MEMBERS)
+        members: list[Member] = []
+        for _ in range(wanted):
+            member = self._member(scope)
+            if member is not None:
+                members.append(member)
+        if not members:
+            return None
+        return WaitFirst(tuple(members), self._units('until_units', room))
+
+    def _member(self, scope: _Scope) -> Member | None:
+        handles = scope.open_steps + scope.open_children
+        blocked: set[str] = set()
+        if not handles:
+            blocked.add('pending')
+        if not self.groups['signals']:
+            blocked.add('arrival')
+        weights = self._gated('wait_member', blocked)
+        if sum(weights.values()) == 0:
+            return None
+        if self.rng.pick_text('wait_member', weights) == 'pending':
+            label = handles[self.rng.choose_index('member_pick', len(handles))]
+            _remove(scope, label)
+            return PendingMember(label)
+        return self._arrival(scope)
+
+    def _arrival(self, scope: _Scope) -> Member | None:
+        signal = DURABLE_SIGNALS[self.rng.choose_index('arrival_signal', len(DURABLE_SIGNALS))]
+        key = self._key() if self.rng.pick_text('match_key', WEIGHTS['match_key']) == 'key' else None
+        if (signal, key) in scope.arrivals:
+            return None
+        scope.arrivals.add((signal, key))
+        return ArrivalMember(self._label(scope), signal, key)
+
+    def _wait_all(self, scope: _Scope) -> Stmt:
+        handles = scope.open_steps + scope.open_children
+        wanted = min(self.rng.between('wait_members', 1, MAX_WAIT_MEMBERS), len(handles))
+        labels: list[str] = []
+        for _ in range(wanted):
+            label = handles[self.rng.choose_index('member_pick', len(handles))]
+            handles.remove(label)
+            _remove(scope, label)
+            labels.append(label)
+        return WaitAll(tuple(labels))
+
+    def _stop_steps(self, scope: _Scope) -> Stmt:
+        wanted = min(self.rng.between('wait_members', 1, MAX_WAIT_MEMBERS), len(scope.open_steps))
+        labels = [scope.open_steps.pop(self.rng.choose_index('member_pick', len(scope.open_steps))) for _ in range(wanted)]
+        return StopSteps(tuple(labels))
+
+    # --- graph -----------------------------------------------------------------------------------------------
+
+    def graph(self, path: str, depth: int, time_left: int) -> Graph:
+        """A graph run whose worst length is at most `time_left` units."""
+        nodes: list[Node] = []
+        wanted = self.rng.between('node_count', 1, MAX_GRAPH_NODES)
+        for index in range(wanted):
+            node = self._node(path, index, depth, time_left, tuple(nodes))
+            if node is None:
+                break
+            nodes.append(node)
+        if not nodes:
+            nodes.append(self._fallback_node(path, 0))
+        return Graph(path, tuple(nodes), self._graph_end(tuple(nodes)))
+
+    def _fallback_node(self, path: str, index: int) -> Node:
+        """A fast task node: used when the budget allows nothing else (the run budget is not charged below one)."""
+        self.runs_left -= 1
+        return TaskNode(f'n{index}', Work(f'{path}.n{index}', 'gen_task_none', (ScriptOk(),)), None, ())
+
+    def _node(self, path: str, index: int, depth: int, time_left: int, earlier: tuple[Node, ...]) -> Node | None:
+        node_id = f'n{index}'
+        where = f'{path}.{node_id}'
+        waits_for = self._waits_for(earlier)
+        blocked: set[str] = set()
+        if self.runs_left < 1:
+            blocked.update({'task', 'child'})
+        if not self.groups['children'] or depth >= MAX_RUN_DEPTH:
+            blocked.add('child')
+        if not self.groups['signals']:
+            blocked.add('signal_wait')
+        if not self.groups['timers']:
+            blocked.update({'sleep', 'signal_wait'})
+        if index == 0:
+            blocked.update({'signal_wait', 'sleep', 'join'})
+        if not earlier:
+            blocked.add('join')
+        weights = self._gated('node_kind', blocked)
+        if sum(weights.values()) == 0:
+            return None
+        kind = self.rng.pick_text('node_kind', weights)
+        draft = self._node_of_kind(kind, node_id, where, depth, time_left, waits_for, earlier)
+        if draft is None:
+            return None
+        if worst_length(Graph(path, (*earlier, draft), GraphEnd(draft.id, AllOf((Ref(draft.id, False),))))) > time_left:
+            return None
+        return draft
+
+    def _node_of_kind(
+        self, kind: str, node_id: str, where: str, depth: int, time_left: int, waits_for: Join | None, earlier: tuple[Node, ...]
+    ) -> Node | None:
+        room = max(0, time_left - _ready_estimate(waits_for, earlier))
+        match kind:
+            case 'task':
+                self.runs_left -= 1
+                work = self._work(where, 'queued', False, room)
+                return TaskNode(node_id, work, waits_for, self._bind(waits_for, earlier))
+            case 'child':
+                return ChildNode(node_id, self.run(where, depth + 1, room, can_be_graph=self.groups['graphs']), waits_for)
+            case 'signal_wait':
+                signal = GRAPH_SIGNALS[self.rng.choose_index('node_signal', len(GRAPH_SIGNALS))]
+                key = self._key() if self.rng.pick_text('match_key', WEIGHTS['match_key']) == 'key' else None
+                if room < 1 or (signal, key) in _graph_consumers(earlier):
+                    return None
+                return SignalWaitNode(node_id, signal, key, self._units('until_units', room), waits_for)
+            case 'sleep':
+                if room < 1:
+                    return None
+                return SleepNode(node_id, self._units('sleep_units', room), waits_for)
+            case 'join':
+                return JoinNode(node_id, waits_for) if waits_for is not None else None
+            case _:
+                raise AssertionError(f'unknown node kind {kind}')
+
+    def _waits_for(self, earlier: tuple[Node, ...]) -> Join | None:
+        if not earlier or self.rng.pick_text('node_root', WEIGHTS['node_root']) == 'root':
+            return None
+        size = self.rng.between('join_size', 1, min(3, len(earlier)))
+        pool = [n.id for n in earlier]
+        chosen: list[str] = []
+        for _ in range(size):
+            chosen.append(pool.pop(self.rng.choose_index('join_member', len(pool))))
+        chosen.sort(key=lambda node_id: int(node_id[1:]))
+        refs = tuple(Ref(n, self.rng.pick_text('ref_ended', WEIGHTS['ref_ended']) == 'ended') for n in chosen)
+        match self.rng.pick_text('join_kind', WEIGHTS['join_kind']):
+            case 'any':
+                return AnyOf(refs)
+            case 'quorum':
+                return QuorumOf(self.rng.between('quorum_k', 1, len(refs)), refs)
+            case _:
+                return AllOf(refs)
+
+    def _bind(self, join: Join | None, earlier: tuple[Node, ...]) -> tuple[Bound, ...]:
+        if join is None:
+            return ()
+        has_value = {n.id for n in earlier if isinstance(n, (TaskNode, ChildNode, SignalWaitNode))}
+        match self.rng.pick_text('bind_kind', WEIGHTS['bind_kind']):
+            case 'value':
+                needed = [r.node for r in join.refs if isinstance(join, AllOf) and not r.ended and r.node in has_value]
+                return (ValueOf(needed[0]),) if needed else ()
+            case 'outcome':
+                return (OutcomeOf(join.refs[self.rng.choose_index('bind_pick', len(join.refs))].node),)
+            case _:
+                return ()
+
+    def _graph_end(self, nodes: tuple[Node, ...]) -> GraphEnd:
+        valued = [n.id for n in nodes if isinstance(n, (TaskNode, ChildNode, SignalWaitNode))]
+        output = valued[self.rng.choose_index('graph_output', len(valued))]
+        depended: set[str] = set()
+        for node in nodes:
+            join = node.join if isinstance(node, JoinNode) else node.waits_for
+            if join is not None:
+                depended.update(r.node for r in join.refs)
+        sinks = [n.id for n in nodes if n.id not in depended]
+        members = sorted({output, *sinks}, key=lambda node_id: int(node_id[1:]))
+        refs = tuple(
+            Ref(m, m != output and self.rng.pick_text('end_ref', WEIGHTS['end_ref']) == 'ended') for m in members
+        )
+        return GraphEnd(output, AllOf(refs))
+
+    # --- run, case -------------------------------------------------------------------------------------------
+
+    def run(self, path: str, depth: int, time_left: int, can_be_graph: bool) -> Run:
+        """A run of either form whose worst length is at most `time_left` units."""
+        self.runs_left -= 1
+        blocked: set[str] = set() if can_be_graph else {'graph'}
+        if self.rng.pick_text('child_form', self._gated('child_form', blocked)) == 'graph':
+            return self.graph(path, depth, time_left)
+        return self.durable(path, depth, time_left)
+
+    def chain(self, path: str, depth: int) -> Durable:
+        """The depth-limit chain: a durable run of one `RunChild` down to the engine limit."""
+        if depth == ENGINE_RUN_DEPTH_LIMIT:
+            return Durable(path, 1, (), ReturnOk())
+        child = self.chain(f'{path}.s0', depth + 1)
+        return Durable(path, 1, (RunChild(child, OnFailContinue()),), ReturnOk())
+
+    def events(self, program: Run) -> tuple[Event, ...]:
+        if not self.groups['signals']:
+            return ()
+        runs = [run for run, _ in iter_runs(program)]
+        horizon = min(LAST_WINDOW, worst_length(program) + 1)
+        made: list[Event] = []
+        per_window: dict[int, int] = {}
+        per_run: dict[str, int] = {}
+        dedup_of: dict[tuple[str, str], str] = {}
+        for index in range(self.rng.between('event_count', 0, MAX_EVENTS)):
+            target, signal, key = self._event_target(runs)
+            window = self.rng.between('event_window', 0, horizon)
+            if per_window.get(window, 0) >= MAX_EVENTS_PER_WINDOW or per_run.get(target.path, 0) >= MAX_SIGNALS_PER_RUN:
+                continue
+            dedup = self._dedup(index, target.path, signal, dedup_of)
+            per_window[window] = per_window.get(window, 0) + 1
+            per_run[target.path] = per_run.get(target.path, 0) + 1
+            made.append(Event(window, SendSignal(target.path, signal, f'p{index}', key, dedup)))
+        return tuple(sorted(made, key=lambda event: event.window))
+
+    def _event_target(self, runs: list[Run]) -> tuple[Run, SignalNameText, str | None]:
+        consumers = [r for r in runs if consumers_of(r)]
+        blocked: set[str] = set() if consumers else {'consumer'}
+        if self.rng.pick_text('event_target', self._gated('event_target', blocked)) == 'consumer':
+            run = consumers[self.rng.choose_index('event_run', len(consumers))]
+            pairs = consumers_of(run)
+            signal_text, key = pairs[self.rng.choose_index('event_consumer', len(pairs))]
+            if self.rng.pick_text('event_key', WEIGHTS['event_key']) == 'other':
+                key = self._key()
+            return run, _signal(signal_text), key
+        run = runs[self.rng.choose_index('event_run', len(runs))]
+        declared = declared_signals(run)
+        return run, _signal(declared[self.rng.choose_index('event_signal', len(declared))]), None
+
+    def _dedup(self, index: int, path: str, signal: SignalNameText, dedup_of: dict[tuple[str, str], str]) -> str | None:
+        blocked: set[str] = set() if (path, signal) in dedup_of else {'duplicate'}
+        match self.rng.pick_text('dedup', self._gated('dedup', blocked)):
+            case 'fresh':
+                key = f'd{index}'
+                dedup_of[(path, signal)] = key
+                return key
+            case 'duplicate':
+                return dedup_of[(path, signal)]
+            case _:
+                return None
+
+    def faults(self, program: Run) -> tuple[Fault, ...]:
+        if not self.groups['faults']:
+            return ()
+        units = sum(RETRY_SPECS[w.palette_task].max_attempts for r, _ in iter_runs(program) for w in works_of(r))
+        units += sum(1 for _ in iter_runs(program))
+        steps = self.rng.between('fault_count', 0, MAX_FAULTS)
+        indexes: list[int] = []
+        for _ in range(steps):
+            index = self.rng.below('fault_step', FAULT_STEP_FACTOR * units)
+            if index not in indexes:
+                indexes.append(index)
+        return tuple(
+            Fault(index, CRASH_POINTS[self.rng.choose_index('fault_point', len(CRASH_POINTS))]) for index in sorted(indexes)
+        )
+
+
+def _signal(text: str) -> SignalNameText:
+    match text:
+        case 'GenNote' | 'GenTight' | 'GenAsk':
+            return text
+        case _:
+            raise AssertionError(f'unknown signal {text}')
+
+
+def _remove(scope: _Scope, label: str) -> None:
+    if label in scope.open_steps:
+        scope.open_steps.remove(label)
+    if label in scope.open_children:
+        scope.open_children.remove(label)
+
+
+def _graph_consumers(nodes: tuple[Node, ...]) -> set[tuple[str, str | None]]:
+    return {(n.signal, n.match_key) for n in nodes if isinstance(n, SignalWaitNode)}
+
+
+def _ready_estimate(join: Join | None, nodes: tuple[Node, ...]) -> int:
+    """Worst start of a node behind `join`: the worst end of its latest member."""
+    if join is None:
+        return 0
+    ends = {n.id: _node_end(nodes, n) for n in nodes}
+    return max((ends[r.node] for r in join.refs), default=0)
+
+
+def _node_end(nodes: tuple[Node, ...], target: Node) -> int:
+    """Worst end of `target` inside the graph of `nodes`."""
+    end_of: dict[str, int] = {}
+    for node in nodes:
+        join = node.join if isinstance(node, JoinNode) else node.waits_for
+        start = max((end_of[r.node] for r in join.refs), default=0) if join is not None else 0
+        match node:
+            case TaskNode(work=work):
+                spec = RETRY_SPECS[work.palette_task]
+                end_of[node.id] = start + (spec.max_attempts - 1) * spec.delay_units
+            case ChildNode(child=child):
+                end_of[node.id] = start + worst_length(child)
+            case SignalWaitNode(until=until):
+                end_of[node.id] = start + until
+            case SleepNode(units=units):
+                end_of[node.id] = start + units
+            case JoinNode():
+                end_of[node.id] = start
+        if node.id == target.id:
+            break
+    return end_of[target.id]
+
+
+def generate(seed: int) -> Case:
+    """The case of `seed`. Crashes with the seed when the result is not valid."""
+    gen = _Generator(seed)
+    rng = gen.rng
+    gen.runs_left = rng.between('run_budget', *RUN_BUDGETS[rng.pick_text('run_budget', WEIGHTS['run_budget'])])
+    time_left = rng.between('time_budget', *TIME_BUDGETS[rng.pick_text('time_budget', WEIGHTS['time_budget'])])
+    program: Run
+    if rng.one_in('depth_chain', DEPTH_CHAIN_ONE_IN):
+        program = gen.chain('r', 1)
+        events: tuple[Event, ...] = ()
+    else:
+        can_be_graph = gen.groups['graphs']
+        form = rng.pick_text('root_form', {'durable': 1, 'graph': 1 if can_be_graph else 0})
+        gen.runs_left -= 1
+        program = gen.graph('r', 1, time_left) if form == 'graph' else gen.durable('r', 1, time_left)
+        events = gen.events(program)
+    case = Case(GEN_VERSION, seed_text(seed), 'test_runtime', gen.mode, program, events, gen.faults(program))
+    problems = validate(case)
+    if problems:
+        raise GeneratorDefect(case.seed, problems)
+    return case
+
+
+def generate_from_text(seed: str) -> Case:
+    """The case of a seed text (16 hex digits)."""
+    return generate(seed_value(seed))
+
+
+def count_runs(case: Case) -> int:
+    """Workflow runs plus task runs of the case (the quantity MAX_RUNS bounds)."""
+    return sum(1 + len(works_of(run)) for run, _ in iter_runs(case.program))
