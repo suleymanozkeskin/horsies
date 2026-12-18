@@ -1945,6 +1945,42 @@ mod tests {
         assert!(err_data.is_none());
     }
 
+    /// Every code that the engine writes is registered by a worker
+    /// registration, so an attempt that ends failed with any of them is ended,
+    /// not refused with "error code is not registered".
+    #[tokio::test]
+    async fn a_failed_end_with_each_engine_written_code_ends_the_attempt() {
+        let fx = TaskSendFixture::new().await;
+        let codes = crate::catalog::engine_written_error_codes();
+        for (index, code) in codes.iter().enumerate() {
+            let fence = send_and_begin(&fx, &format!("engine-code-{index}"), 1, None, None).await;
+            let item = EndTaskRunItem::worker_failed(
+                fence,
+                fx.period_14d_class,
+                SeatEndCode::BodyEnded,
+                None,
+                *code,
+                Some(format!("end with {code}")),
+                None,
+                None,
+            );
+            let outcome = end_task_run(
+                &fx.core,
+                StatementLog::Off,
+                None,
+                &item,
+                EndBatchOptions::default(),
+                None,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the end with {code} is refused: {error}"));
+            assert!(
+                matches!(outcome, EndTaskRunItemOutcome::Applied { .. }),
+                "{code}: {outcome:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn retry_past_deadline_ends_terminally_instead_of_requeuing() {
         let fx = TaskSendFixture::new().await;

@@ -43,6 +43,8 @@ mod guard;
 mod recovery;
 #[cfg(test)]
 mod retention_tests;
+#[cfg(test)]
+mod schedule_tests;
 mod stepping;
 
 use std::collections::BTreeMap;
