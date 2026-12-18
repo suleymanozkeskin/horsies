@@ -1,0 +1,444 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CMP-01: batch fulfilment.
+
+Graph fulfil_batch prices the batch (a retry on a declared error), then runs one durable fulfil_order per order. Each
+order reserves stock, packs through a child graph pack_order (built from the order's items, one node per item), waits
+for an Approved signal of its order, and ships. A damaged item makes its child graph end EndJoinNotMet; the order then
+fails with the declared error PackFailed. The report node reads every order's outcome.
+
+`program(mode)` builds the definitions for one seat mode; `app_<mode>` is the worker app of that mode (locator
+`tests.e2e.scenarios.programs.fulfilment:app_<mode>`).
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import (
+    BODY_TIMEOUT,
+    GATED_BODY_TIMEOUT,
+    LOSS_CODES,
+    RETRY_DELAY,
+    Mode,
+    facts_of,
+    mixed_worker,
+    worker_app,
+)
+
+PACK_GATE: Final = 'pack'
+APPROVAL_WINDOW: Final = timedelta(minutes=5)
+"""The until bound of the approval wait: far above the scenario's run time, so only a signal ends the wait."""
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+UNIT_PRICE_CENTS: Final = 500
+
+
+@dataclass(frozen=True)
+class Order:
+    order_id: str
+    items: tuple[str, ...]
+    damaged_item: str | None
+
+
+@dataclass(frozen=True)
+class Batch:
+    batch_id: str
+    orders: tuple[Order, ...]
+
+
+@dataclass(frozen=True)
+class PriceIn:
+    batch_id: str
+
+
+@dataclass(frozen=True)
+class Prices:
+    batch_id: str
+    unit_cents: int
+
+
+@dataclass(frozen=True)
+class OrderIn:
+    order: Order
+    prices: Prices
+
+
+@dataclass(frozen=True)
+class ReserveIn:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class Reservation:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class PackIn:
+    order_id: str
+    items: tuple[str, ...]
+    damaged_item: str | None
+
+
+@dataclass(frozen=True)
+class PackItemIn:
+    order_id: str
+    item: str
+    damaged: bool
+
+
+@dataclass(frozen=True)
+class PackedItem:
+    order_id: str
+    item: str
+
+
+@dataclass(frozen=True)
+class SealIn:
+    order_id: str
+    packed: tuple[PackedItem, ...]
+
+
+@dataclass(frozen=True)
+class Packed:
+    order_id: str
+    items: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ShipIn:
+    order_id: str
+    approver: str
+
+
+@dataclass(frozen=True)
+class Shipment:
+    order_id: str
+    approver: str
+
+
+class PricingBusy(horsies.Error, code='PRICING_BUSY'):
+    batch_id: str
+
+
+class ItemDamaged(horsies.Error, code='ITEM_DAMAGED'):
+    item: str
+
+
+class PackFailed(horsies.Error, code='PACK_FAILED'):
+    order_id: str
+
+
+class ApprovalExpired(horsies.Error, code='APPROVAL_EXPIRED'):
+    order_id: str
+
+
+type OrderError = PackFailed | ApprovalExpired
+
+
+@dataclass(frozen=True)
+class SummaryIn:
+    batch_id: str
+    order_ids: tuple[str, ...]
+    outcomes: tuple[horsies.NodeOutcome[Shipment, OrderError], ...]
+
+
+@dataclass(frozen=True)
+class BatchReport:
+    batch_id: str
+    shipped: tuple[str, ...]
+    failed: tuple[tuple[str, str], ...]
+
+
+@horsies.signal('approved', buffer_limit=4)
+@dataclass(frozen=True)
+class Approved(horsies.Signal):
+    approver: str
+
+
+def report_of(summary: SummaryIn) -> BatchReport:
+    """The report of the outcomes, in order: a Shipment ships; a declared error or a NotCompleted fails with its code."""
+    shipped: list[str] = []
+    failed: list[tuple[str, str]] = []
+    for order_id, outcome in zip(summary.order_ids, summary.outcomes, strict=True):
+        match outcome:
+            case horsies.Completed():
+                shipped.append(order_id)
+            case PackFailed() | ApprovalExpired():
+                failed.append((order_id, outcome.code))
+            case horsies.NotCompleted(reason=reason):
+                failed.append((order_id, str(reason.code)))
+            case horsies.NodeNotEnded():
+                failed.append((order_id, 'NOT_ENDED'))
+    return BatchReport(batch_id=summary.batch_id, shipped=tuple(shipped), failed=tuple(failed))
+
+
+@dataclass(frozen=True)
+class Program:
+    """The definitions of one mode and the handles that the scenario test reads."""
+
+    mode: Mode
+    definitions: horsies.Definitions
+    fulfil_batch: horsies.Graph[Batch, BatchReport]
+    fulfil_order: horsies.DurableFunction[OrderIn, Shipment, OrderError]
+    pack_order: horsies.Graph[PackIn, Packed]
+    price_batch: horsies.Task[PriceIn, Prices, PricingBusy]
+    pack_item: horsies.Task[PackItemIn, PackedItem, ItemDamaged]
+    reserve_stock: horsies.Task[ReserveIn, Reservation, Any]
+    ship_order: horsies.Task[ShipIn, Shipment, Any]
+
+
+def _tasks(mode: Mode) -> dict[str, Any]:
+    execution = mode.execution
+    price_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(PricingBusy,))
+    pack_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
+    tasks: dict[str, Any] = {}
+    if mode.blocking:
+
+        @horsies.task('cmp01_price_batch', execution=execution, timeout=BODY_TIMEOUT, retry=price_retry)
+        def price_batch(attempt: horsies.Attempt, value: PriceIn) -> horsies.TaskResult[Prices, PricingBusy]:
+            ledger.record_start('price', value.batch_id, facts_of(attempt))
+            if attempt.number == 1:
+                return horsies.Err(PricingBusy(batch_id=value.batch_id))
+            ledger.apply_effect('price', value.batch_id, facts_of(attempt))
+            return horsies.Ok(Prices(batch_id=value.batch_id, unit_cents=UNIT_PRICE_CENTS))
+
+        @horsies.task('cmp01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT)
+        def reserve_stock(attempt: horsies.Attempt, value: ReserveIn) -> horsies.TaskResult[Reservation]:
+            ledger.record_start('reserve', value.order_id, facts_of(attempt))
+            ledger.apply_effect('reserve', value.order_id, facts_of(attempt))
+            return horsies.Ok(Reservation(order_id=value.order_id))
+
+        @horsies.task('cmp01_pack_item', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=pack_retry)
+        def pack_item(attempt: horsies.Attempt, value: PackItemIn) -> horsies.TaskResult[PackedItem, ItemDamaged]:
+            key = f'{value.order_id}:{value.item}'
+            ledger.record_start('pack', key, facts_of(attempt))
+            closed = ledger.wait_gate(PACK_GATE)
+            if closed is not None:
+                raise RuntimeError(f'pack {key}: the gate {closed.gate} was never opened')
+            if value.damaged:
+                return horsies.Err(ItemDamaged(item=value.item))
+            ledger.apply_effect('pack', key, facts_of(attempt))
+            return horsies.Ok(PackedItem(order_id=value.order_id, item=value.item))
+
+        @horsies.task('cmp01_seal_box', execution=execution, timeout=BODY_TIMEOUT)
+        def seal_box(attempt: horsies.Attempt, value: SealIn) -> horsies.TaskResult[Packed]:
+            ledger.record_start('seal', value.order_id, facts_of(attempt))
+            ledger.apply_effect('seal', value.order_id, facts_of(attempt))
+            return horsies.Ok(Packed(order_id=value.order_id, items=tuple(p.item for p in value.packed)))
+
+        @horsies.task('cmp01_ship_order', execution=execution, timeout=BODY_TIMEOUT)
+        def ship_order(attempt: horsies.Attempt, value: ShipIn) -> horsies.TaskResult[Shipment]:
+            ledger.record_start('ship', value.order_id, facts_of(attempt))
+            ledger.apply_effect('ship', value.order_id, facts_of(attempt))
+            return horsies.Ok(Shipment(order_id=value.order_id, approver=value.approver))
+
+        @horsies.task('cmp01_summarize', execution=execution, timeout=BODY_TIMEOUT)
+        def summarize(attempt: horsies.Attempt, value: SummaryIn) -> horsies.TaskResult[BatchReport]:
+            ledger.record_start('summary', value.batch_id, facts_of(attempt))
+            ledger.apply_effect('summary', value.batch_id, facts_of(attempt))
+            return horsies.Ok(report_of(value))
+
+    else:
+
+        @horsies.task('cmp01_price_batch', execution=execution, timeout=BODY_TIMEOUT, retry=price_retry)
+        async def price_batch(attempt: horsies.AsyncAttempt, value: PriceIn) -> horsies.TaskResult[Prices, PricingBusy]:
+            await ledger.record_start_async('price', value.batch_id, facts_of(attempt))
+            if attempt.number == 1:
+                return horsies.Err(PricingBusy(batch_id=value.batch_id))
+            await ledger.apply_effect_async('price', value.batch_id, facts_of(attempt))
+            return horsies.Ok(Prices(batch_id=value.batch_id, unit_cents=UNIT_PRICE_CENTS))
+
+        @horsies.task('cmp01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT)
+        async def reserve_stock(attempt: horsies.AsyncAttempt, value: ReserveIn) -> horsies.TaskResult[Reservation]:
+            await ledger.record_start_async('reserve', value.order_id, facts_of(attempt))
+            await ledger.apply_effect_async('reserve', value.order_id, facts_of(attempt))
+            return horsies.Ok(Reservation(order_id=value.order_id))
+
+        @horsies.task('cmp01_pack_item', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=pack_retry)
+        async def pack_item(attempt: horsies.AsyncAttempt, value: PackItemIn) -> horsies.TaskResult[PackedItem, ItemDamaged]:
+            key = f'{value.order_id}:{value.item}'
+            await ledger.record_start_async('pack', key, facts_of(attempt))
+            closed = await ledger.wait_gate_async(PACK_GATE)
+            if closed is not None:
+                raise RuntimeError(f'pack {key}: the gate {closed.gate} was never opened')
+            if value.damaged:
+                return horsies.Err(ItemDamaged(item=value.item))
+            await ledger.apply_effect_async('pack', key, facts_of(attempt))
+            return horsies.Ok(PackedItem(order_id=value.order_id, item=value.item))
+
+        @horsies.task('cmp01_seal_box', execution=execution, timeout=BODY_TIMEOUT)
+        async def seal_box(attempt: horsies.AsyncAttempt, value: SealIn) -> horsies.TaskResult[Packed]:
+            await ledger.record_start_async('seal', value.order_id, facts_of(attempt))
+            await ledger.apply_effect_async('seal', value.order_id, facts_of(attempt))
+            return horsies.Ok(Packed(order_id=value.order_id, items=tuple(p.item for p in value.packed)))
+
+        @horsies.task('cmp01_ship_order', execution=execution, timeout=BODY_TIMEOUT)
+        async def ship_order(attempt: horsies.AsyncAttempt, value: ShipIn) -> horsies.TaskResult[Shipment]:
+            await ledger.record_start_async('ship', value.order_id, facts_of(attempt))
+            await ledger.apply_effect_async('ship', value.order_id, facts_of(attempt))
+            return horsies.Ok(Shipment(order_id=value.order_id, approver=value.approver))
+
+        @horsies.task('cmp01_summarize', execution=execution, timeout=BODY_TIMEOUT)
+        async def summarize(attempt: horsies.AsyncAttempt, value: SummaryIn) -> horsies.TaskResult[BatchReport]:
+            await ledger.record_start_async('summary', value.batch_id, facts_of(attempt))
+            await ledger.apply_effect_async('summary', value.batch_id, facts_of(attempt))
+            return horsies.Ok(report_of(value))
+
+    tasks.update(
+        price_batch=price_batch, reserve_stock=reserve_stock, pack_item=pack_item, seal_box=seal_box,
+        ship_order=ship_order, summarize=summarize,
+    )
+    return tasks
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    tasks = _tasks(mode)
+    price_batch = tasks['price_batch']
+    reserve_stock = tasks['reserve_stock']
+    pack_item = tasks['pack_item']
+    seal_box = tasks['seal_box']
+    ship_order = tasks['ship_order']
+    summarize = tasks['summarize']
+
+    @horsies.graph(
+        'cmp01_pack_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(PackIn(order_id='check', items=('a', 'b'), damaged_item=None),),
+    )
+    def pack_order(g: horsies.GraphBuilder, value: PackIn) -> horsies.GraphEnd[Packed]:
+        packs = [
+            g.task(
+                f'pack_{item}', pack_item,
+                PackItemIn(order_id=value.order_id, item=item, damaged=item == value.damaged_item),
+            )
+            for item in value.items
+        ]
+        seal = g.task(
+            'seal', seal_box, SealIn(order_id=value.order_id, packed=horsies.values_of(packs)),
+            waits_for=horsies.AllOf(*packs),
+        )
+        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+
+    if mode.blocking:
+
+        @horsies.durable_function(
+            'cmp01_fulfil_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+        )
+        def fulfil_order(ctx: horsies.WorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Shipment, OrderError]:
+            order_id = value.order.order_id
+            match ctx.run_step(reserve_stock, ReserveIn(order_id=order_id)):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            pack_in = PackIn(order_id=order_id, items=value.order.items, damaged_item=value.order.damaged_item)
+            match ctx.run_child(pack_order, pack_in):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted(horsies.EndJoinNotMet()):
+                    return horsies.Err(PackFailed(order_id=order_id))
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match ctx.wait_first(Approved.arrival(match_key=order_id), until=APPROVAL_WINDOW):
+                case horsies.First(horsies.SignalReceived(payload=Approved(approver=approver))):
+                    pass
+                case horsies.TimeReached():
+                    return horsies.Err(ApprovalExpired(order_id=order_id))
+            match ctx.run_step(ship_order, ShipIn(order_id=order_id, approver=approver)):
+                case horsies.Completed(shipment):
+                    return horsies.Ok(shipment)
+                case horsies.NotCompleted() as failure:
+                    return failure
+
+    else:
+
+        @horsies.durable_function(
+            'cmp01_fulfil_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+        )
+        async def fulfil_order(ctx: horsies.AsyncWorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Shipment, OrderError]:
+            order_id = value.order.order_id
+            match await ctx.run_step(reserve_stock, ReserveIn(order_id=order_id)):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            pack_in = PackIn(order_id=order_id, items=value.order.items, damaged_item=value.order.damaged_item)
+            match await ctx.run_child(pack_order, pack_in):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted(horsies.EndJoinNotMet()):
+                    return horsies.Err(PackFailed(order_id=order_id))
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match await ctx.wait_first(Approved.arrival(match_key=order_id), until=APPROVAL_WINDOW):
+                case horsies.First(horsies.SignalReceived(payload=Approved(approver=approver))):
+                    pass
+                case horsies.TimeReached():
+                    return horsies.Err(ApprovalExpired(order_id=order_id))
+            match await ctx.run_step(ship_order, ShipIn(order_id=order_id, approver=approver)):
+                case horsies.Completed(shipment):
+                    return horsies.Ok(shipment)
+                case horsies.NotCompleted() as failure:
+                    return failure
+
+    check_batch = Batch(batch_id='check', orders=(Order(order_id='check', items=('a',), damaged_item=None),))
+
+    @horsies.graph(
+        'cmp01_fulfil_batch', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(check_batch,),
+    )
+    def fulfil_batch(g: horsies.GraphBuilder, batch: Batch) -> horsies.GraphEnd[BatchReport]:
+        price = g.task('price', price_batch, PriceIn(batch_id=batch.batch_id))
+        orders = [
+            g.child(
+                f'order_{order.order_id}', fulfil_order, OrderIn(order=order, prices=price.value()),
+                waits_for=horsies.AllOf(price),
+            )
+            for order in batch.orders
+        ]
+        report = g.task(
+            'report', summarize,
+            SummaryIn(
+                batch_id=batch.batch_id, order_ids=tuple(o.order_id for o in batch.orders),
+                outcomes=horsies.outcomes_of(orders),
+            ),
+            waits_for=horsies.AllOf(*[node.ended() for node in orders]),
+        )
+        return g.end(output=report, completes_when=horsies.AllOf(report))
+
+    definitions = horsies.Definitions(
+        tasks=(price_batch, reserve_stock, pack_item, seal_box, ship_order, summarize),
+        workflows=(fulfil_batch, fulfil_order, pack_order),
+    )
+    return Program(
+        mode=mode, definitions=definitions, fulfil_batch=fulfil_batch, fulfil_order=fulfil_order,
+        pack_order=pack_order, price_batch=price_batch, pack_item=pack_item, reserve_stock=reserve_stock,
+        ship_order=ship_order,
+    )
+
+
+SEATS_PER_SHARED_PROCESS: Final = 8
+"""Seats of each shared child: room for every pack body of the batch (8) at once."""
+ISOLATED_PROCESSES: Final = 4
+
+
+def _app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'cmp01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    match name:
+        case 'app_isolated':
+            return _app(Mode.ISOLATED)
+        case 'app_shared_async':
+            return _app(Mode.SHARED_ASYNC)
+        case 'app_shared_thread':
+            return _app(Mode.SHARED_THREAD)
+        case _:
+            raise AttributeError(name)
