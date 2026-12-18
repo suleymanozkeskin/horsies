@@ -66,6 +66,12 @@ describe("a value outside its closed union, and a text with a lone surrogate", (
     assert.throws(() => Horsies.create(DEFINITIONS, untyped({ database: { url: URL }, telemetry: { logs: "YAML" } })), HorsiesDefect);
   });
 
+  test("each log format is accepted, and a config with no telemetry is accepted", () => {
+    assert.equal(Horsies.create(DEFINITIONS, { database: { url: URL }, telemetry: { logs: "TEXT" } }).kind, "OK");
+    assert.equal(Horsies.create(DEFINITIONS, { database: { url: URL }, telemetry: { logs: "JSON" } }).kind, "OK");
+    assert.equal(Horsies.create(DEFINITIONS, { database: { url: URL } }).kind, "OK");
+  });
+
   test("the defect of a lone surrogate holds no part of the text", () => {
     try {
       Horsies.create(DEFINITIONS, { database: { url: `postgresql://user:${PASSWORD}\ud800@127.0.0.1:55433/x` } });

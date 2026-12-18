@@ -42,8 +42,8 @@ export function workerModuleSource(tasksSource: string): string {
   ].join("\n");
 }
 
-export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}): { readonly child: ChildProcess; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
-  const child = spawn(process.execPath, [...commandArguments], {
+export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}, runtimePath: string = process.execPath): { readonly child: ChildProcess; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
+  const child = spawn(runtimePath, [...commandArguments], {
     cwd: TS_ROOT,
     env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl, ...extraEnvironment },
     stdio: ["ignore", "pipe", "pipe"],
