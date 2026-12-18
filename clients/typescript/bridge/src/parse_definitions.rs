@@ -80,8 +80,8 @@ pub struct DefinitionsBundleDto {
 
 /// Parsed bundle ready for `check_definitions`, `check_client`, or `TestRuntimeInputs`.
 pub struct ParsedDefinitionsBundle {
+    /// The definitions with the queues of the bundle as their declared queues.
     pub definitions: AppDefinitions,
-    pub queues: Vec<QueueDeclaration>,
     pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,
     pub blueprints: Vec<BuiltBlueprint>,
@@ -339,7 +339,6 @@ pub struct HostProblemDto {
 pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBundle, BundleRefused> {
     let dto: DefinitionsBundleDto = serde_json::from_str(json)
         .map_err(|err| format!("invalid definitions bundle JSON: {err}"))?;
-    let definitions = convert_app_definitions(dto.definitions)?;
     let queues = dto
         .queues
         .into_iter()
@@ -350,6 +349,7 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
             stripe_count: q.stripe_count,
         })
         .collect();
+    let definitions = convert_app_definitions(dto.definitions, queues)?;
     let task_checks = dto
         .task_checks
         .into_iter()
@@ -373,7 +373,6 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ParsedDefinitionsBundle {
         definitions,
-        queues,
         task_checks,
         body_scans,
         blueprints,
@@ -381,7 +380,10 @@ pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBund
     })
 }
 
-fn convert_app_definitions(dto: AppDefinitionsDto) -> Result<AppDefinitions, String> {
+fn convert_app_definitions(
+    dto: AppDefinitionsDto,
+    queues: Vec<QueueDeclaration>,
+) -> Result<AppDefinitions, String> {
     let retention_classes = dto
         .retention_classes
         .into_iter()
@@ -414,6 +416,7 @@ fn convert_app_definitions(dto: AppDefinitionsDto) -> Result<AppDefinitions, Str
         .collect::<Result<Vec<_>, _>>()?;
     let cluster_settings = convert_cluster_settings(dto.cluster_settings);
     Ok(AppDefinitions {
+        queues,
         retention_classes,
         error_codes: dto.error_codes,
         run_limits,

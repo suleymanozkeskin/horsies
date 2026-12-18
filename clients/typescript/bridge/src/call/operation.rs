@@ -27,6 +27,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
+use horsies_core::operations::wire::WireCall;
+
 use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::process_core::runtime::{core_for_call, Core};
@@ -83,14 +85,56 @@ where
     Build: FnOnce(&'static Core) -> Operation,
     Operation: Future<Output = T> + Send + 'static,
 {
+    spawn_operation_prepared(env, subject, || (kind, build))
+}
+
+/// [`spawn_operation`] for a wire call: the kind is the one of the operation
+/// that `call` names. A metadata that is not a call of the app is the defect
+/// `CallShapeRefused`, which resolves the Promise with `CORE_PANIC`.
+pub fn spawn_wire_operation<'env, T, Build, Operation>(
+    env: &'env Env,
+    subject: &'static str,
+    call: WireCall,
+    build: Build,
+) -> napi::Result<Object<'env>>
+where
+    T: ToNapiValue + Send + 'static,
+    Build: FnOnce(&'static Core, WireCall) -> Operation,
+    Operation: Future<Output = T> + Send + 'static,
+{
+    spawn_operation_prepared(env, subject, move || {
+        let kind = CallKind::from(call.kind());
+        (kind, move |core| build(core, call))
+    })
+}
+
+/// [`spawn_operation`] where `prepare` gives the kind and the build on the
+/// JavaScript thread, inside the same panic guard as the start.
+fn spawn_operation_prepared<'env, T, Build, Operation>(
+    env: &'env Env,
+    subject: &'static str,
+    prepare: impl FnOnce() -> (CallKind, Build),
+) -> napi::Result<Object<'env>>
+where
+    T: ToNapiValue + Send + 'static,
+    Build: FnOnce(&'static Core) -> Operation,
+    Operation: Future<Output = T> + Send + 'static,
+{
     let (deferred, promise) = env.create_deferred::<Envelope<T>, EnvelopeResolver<T>>()?;
-    match guarded_start(subject, || start_operation(subject, build)) {
+    let started = guarded_start(subject, || {
+        let (kind, build) = prepare();
+        start_operation(subject, build).map(|started| (kind, started))
+    });
+    match started {
         Err(thrown) => resolve(deferred, Envelope::Thrown(thrown)),
-        Ok(Started {
-            core,
-            slot,
-            operation,
-        }) => {
+        Ok((
+            kind,
+            Started {
+                core,
+                slot,
+                operation,
+            },
+        )) => {
             let _detached = core.runtime_handle().spawn(async move {
                 let guarded = guard(core, subject, operation).await;
                 drop(slot);

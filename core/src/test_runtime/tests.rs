@@ -216,6 +216,7 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
 
 fn app() -> AppDefinitions {
     AppDefinitions {
+        queues: Vec::new(),
         retention_classes: vec![task_class(), workflow_class()],
         error_codes: vec!["FAKE".to_owned()],
         run_limits: vec![RunLimitDeclaration {

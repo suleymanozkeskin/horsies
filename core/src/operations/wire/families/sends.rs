@@ -50,10 +50,10 @@ use crate::operations::sends::workflow_start::{
 };
 use crate::operations::wire::families::caller::database::expected_horsies_name;
 use crate::operations::wire::operation::{
-    built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
+    built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::{CallName, CoreOperation, NoWaitOperation};
-use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
+use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, SubjectTarget};
 use build::CallContract;
 use requests::{
     CallAnswerRequest, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
@@ -104,6 +104,11 @@ impl WireOperation for SendTask {
     const NAME: &'static str = "send_task";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = SendTaskRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(request: SendTaskRequest, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(build::task_send(request, context))
@@ -114,6 +119,11 @@ impl WireOperation for SendTaskBatch {
     const NAME: &'static str = "send_task_batch";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = SendTaskBatchRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: SendTaskBatchRequest,
@@ -127,6 +137,11 @@ impl WireOperation for RerunTaskRun {
     const NAME: &'static str = "rerun_task_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = RerunTaskRunRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: RerunTaskRunRequest,
@@ -140,6 +155,11 @@ impl WireOperation for StartWorkflow {
     const NAME: &'static str = "start_workflow";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = StartWorkflowRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: StartWorkflowRequest,
@@ -156,6 +176,11 @@ impl WireOperation for StartWorkflowBatch {
     const NAME: &'static str = "start_workflow_batch";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = StartWorkflowBatchRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: StartWorkflowBatchRequest,
@@ -173,6 +198,11 @@ impl WireOperation for RerunWorkflowRun {
     const NAME: &'static str = "rerun_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = RerunWorkflowRunRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: RerunWorkflowRunRequest,
@@ -189,6 +219,11 @@ impl WireOperation for SignalWorkflow {
     const NAME: &'static str = "signal_workflow";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = SignalWorkflowRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: SignalWorkflowRequest,
@@ -205,6 +240,11 @@ impl WireOperation for SignalOrStartWorkflow {
     const NAME: &'static str = "signal_or_start_workflow";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = SignalOrStartWorkflowRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.subject_target()
+    }
 
     fn build<'a>(
         request: SignalOrStartWorkflowRequest,
@@ -221,6 +261,11 @@ impl WireOperation for TaskRunForKey {
     const NAME: &'static str = "task_run_for_key";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request)
@@ -231,6 +276,11 @@ impl WireOperation for WorkflowRunForKey {
     const NAME: &'static str = "workflow_run_for_key";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request)
@@ -317,6 +367,11 @@ impl WireOperation for CallAnswer {
     const NAME: &'static str = "call_answer";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = CallAnswerRequest;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
 
     fn build<'a>(
         request: CallAnswerRequest,

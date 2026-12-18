@@ -25,7 +25,7 @@ use crate::app_code::{
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::{sync_call, CallKind};
-use crate::call::operation::{resolve, spawn_operation};
+use crate::call::operation::{resolve, spawn_operation, spawn_wire_operation};
 use crate::call::service_run::spawn_service_run;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::caller_tx::{JsCallerTransaction, NativeCallerStatement};
@@ -214,11 +214,11 @@ impl CoreClient {
     ) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
         let call = wire_call_of(&meta, &values);
-        spawn_operation(
+        spawn_wire_operation(
             env,
             "CoreClient.run_wire",
-            CallKind::Write,
-            move |_core| async move {
+            call,
+            move |_core, call| async move {
                 let reply = dispatch_wire_on_target(target, call, CallForm::Async).await;
                 NativeWireReply::from(reply)
             },

@@ -31,8 +31,9 @@ use crate::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
 use crate::operations::wire::operation::{
-    built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
+    built, BuildContext, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
+use crate::refusal::{CallField, SubjectTarget};
 use serde_json::Value;
 
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
@@ -40,7 +41,6 @@ use crate::operations::wire::scalars::RawBytes;
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
-use crate::refusal::CallField;
 use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 crate::wire_family!(Repeat);
@@ -111,6 +111,11 @@ impl WireOperation for Repeat {
     const NAME: &'static str = "repeat";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = RepeatRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(&request.lost.repeat)
+    }
 
     fn build<'a>(request: RepeatRequest, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request.lost.repeat)

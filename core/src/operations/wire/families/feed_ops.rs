@@ -41,14 +41,20 @@ use crate::operations::ops::{
     DrainWorker, ListRuns, ReadDatabaseTime, ReadHealth, ReadRegisteredWorkflow,
 };
 use crate::operations::wire::operation::{
-    built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
+    built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
 use crate::operations::CallName;
+use crate::refusal::{NameKind, SubjectTarget};
 
 impl WireOperation for RegisterFeedReader {
     const NAME: &'static str = "register_feed_reader";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request)
@@ -59,6 +65,11 @@ impl WireOperation for UnregisterFeedReader {
     const NAME: &'static str = "unregister_feed_reader";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request)
@@ -69,6 +80,11 @@ impl WireOperation for ReadFeed {
     const NAME: &'static str = "read_feed";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     /// A read waits for the connect at most as long as it waits for an
     /// event.
@@ -85,6 +101,11 @@ impl WireOperation for ReadFeedPosition {
     const NAME: &'static str = "read_feed_position";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request)
@@ -95,6 +116,11 @@ impl WireOperation for ListRuns {
     const NAME: &'static str = "list_runs";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = ListRunsRequest;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
 
     fn build<'a>(
         request: ListRunsRequest,
@@ -112,6 +138,11 @@ impl WireOperation for ReadHealth {
     const NAME: &'static str = "read_health";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NoArguments;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
 
     /// The health read keeps the memory of the sequencer check of its
     /// database for the life of the process.
@@ -126,6 +157,11 @@ impl WireOperation for DrainWorker {
     const NAME: &'static str = "drain_worker";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = DrainWorkerRequest;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
 
     /// Mints the command id of the drain from the clock of the client.
     fn build<'a>(
@@ -147,6 +183,11 @@ impl WireOperation for ReadRegisteredWorkflow {
     const NAME: &'static str = "read_registered_workflow";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = RegisteredWorkflowRequest;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Workflow, &request.name)
+    }
 
     fn build<'a>(
         request: RegisteredWorkflowRequest,
@@ -163,6 +204,11 @@ impl WireOperation for ReadDatabaseTime {
     const NAME: &'static str = "read_database_time";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = Self;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        crate::operations::CoreOperation::target(request)
+    }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         built(request)
@@ -173,6 +219,11 @@ impl WireOperation for ReplayTest {
     const NAME: &'static str = "replay_test";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = ReplayTestRequest;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
 
     /// The replay runs the durable bodies of the code of the client.
     fn build<'a>(
@@ -191,6 +242,11 @@ impl WireOperation for CheckLive {
     const NAME: &'static str = "check_live";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
     type Request = NoArguments;
+    const KIND: WireCallKind = WireCallKind::Read;
+
+    fn target_of(_request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::NoTarget
+    }
 
     /// The check compares the definitions, the code and the settings of the
     /// client with its database.

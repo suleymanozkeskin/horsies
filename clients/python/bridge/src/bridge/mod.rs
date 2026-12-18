@@ -33,11 +33,12 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
+use horsies_core::operations::wire::{WireCall, WireCallKind};
 use horsies_core::refusal::{CoreComponent, HorsiesDefect};
 use pyo3::prelude::*;
 use tracing::instrument::WithSubscriber;
 
-use crate::defect::{defect_py_err, panic_to_defect};
+use crate::defect::{catch_defect, defect_py_err, panic_to_defect};
 use crate::errors::CoreStopped;
 use crate::logging::RecordLevel;
 use crate::process_core::{Core, PanicReport};
@@ -53,6 +54,15 @@ pub enum CallKind {
     Write,
 }
 
+impl From<WireCallKind> for CallKind {
+    fn from(kind: WireCallKind) -> Self {
+        match kind {
+            WireCallKind::Read => Self::Read,
+            WireCallKind::Write => Self::Write,
+        }
+    }
+}
+
 impl CallKind {
     /// What remains true when the caller leaves before the end.
     pub const fn state_after_leave(self) -> &'static str {
@@ -61,6 +71,18 @@ impl CallKind {
             Self::Write => "outcome_unknown",
         }
     }
+}
+
+/// The [`CallKind`] of the app call `call`, from its operation.
+///
+/// Errors: a metadata that is not a call of the app is the defect
+/// `CallShapeRefused`, as the call itself would raise it.
+pub fn wire_call_kind(
+    py: Python<'_>,
+    component: CoreComponent,
+    call: &WireCall,
+) -> PyResult<CallKind> {
+    catch_defect(py, component, || Ok(CallKind::from(call.kind())))
 }
 
 /// How one guarded operation ended.

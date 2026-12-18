@@ -371,6 +371,7 @@ def compile_app_definitions(
             code_schedules.append(code_schedule)
 
     app_defs: dict[str, object] = {
+        'queues': _collect_queue_declarations(definitions),
         'retention_classes': retention_classes,
         'error_codes': sorted(error_codes_seen),
         'run_limits': list(run_limits_seen.values()),
@@ -1015,7 +1016,6 @@ def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     return {
         'code': code,
         'definitions': app_defs,
-        'queues': _collect_queue_declarations(definitions),
         'host_problems': host_problems,
         'blueprints': blueprints,
         'task_checks': task_checks,

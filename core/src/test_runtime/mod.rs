@@ -82,8 +82,8 @@ use crate::broker::migrations::{install_schema_on, InstallLockPlan};
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
-    check_client_with_queues, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs,
-    DurableBodyScan, InvalidConfig, TaskCheckDeclaration,
+    check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
+    InvalidConfig, TaskCheckDeclaration,
 };
 use crate::client::SchedulerSettings;
 use crate::client::{
@@ -117,15 +117,13 @@ pub const RUN_UNTIL_IDLE_STEPS_MAXIMUM: u32 = 1_000_000;
 
 /// What `TestRuntime::create` takes: the inputs of a client, with the code
 /// of the app as its parts (the runtime wraps the bodies of the database
-/// steps so that a test can replace them), and the queues of the in-process
-/// worker.
+/// steps so that a test can replace them). The in-process worker serves the
+/// queues of `definitions` (none: one queue `default` at
+/// [`DEFAULT_QUEUE_PRIORITY`]).
 pub struct TestRuntimeInputs {
     pub family: ClientFamily,
     pub definitions: AppDefinitions,
     pub code: AppCodeParts,
-    /// The queues of the in-process worker. Empty: one queue `default`
-    /// at [`crate::core::config::queue::DEFAULT_QUEUE_PRIORITY`].
-    pub queues: Vec<QueueDeclaration>,
     /// The problems of the checks that only the host can run.
     pub host_problems: Vec<crate::check::ClientCheckProblem>,
     pub blueprints: Vec<BuiltBlueprint>,
@@ -141,7 +139,6 @@ impl TestRuntimeInputs {
             family,
             definitions,
             code,
-            queues: Vec::new(),
             host_problems: Vec::new(),
             blueprints: Vec::new(),
             task_checks: Vec::new(),
@@ -380,7 +377,7 @@ impl TestRuntime {
             })?;
         check_bodies(&inputs)?;
         let stand_ins = StandIns::new();
-        let queues = queues_of(inputs.queues.clone());
+        let queues = queues_of(inputs.definitions.queues.clone());
         let checked_inputs = checked_inputs_of(inputs, &url, &stand_ins)?;
         let CheckedInputs {
             checked,
@@ -737,7 +734,6 @@ fn checked_inputs_of(
         family,
         definitions,
         mut code,
-        queues,
         host_problems,
         blueprints,
         task_checks,
@@ -746,19 +742,16 @@ fn checked_inputs_of(
     wrap_database_steps(&mut code, &definitions, stand_ins);
     let kit = CodeKit::of(&code);
     let workflows = code.workflows.clone();
-    let checked = check_client_with_queues(
-        ClientInputs {
-            family,
-            config: client_config_of(url, code.codec.clone()),
-            definitions,
-            code: AppCode::new(code),
-            host_problems,
-            blueprints,
-            task_checks,
-            body_scans,
-        },
-        &queues,
-    )
+    let checked = check_client(ClientInputs {
+        family,
+        config: client_config_of(url, code.codec.clone()),
+        definitions,
+        code: AppCode::new(code),
+        host_problems,
+        blueprints,
+        task_checks,
+        body_scans,
+    })
     .map_err(TestRuntimeError::InvalidConfig)?;
     Ok(CheckedInputs {
         checked,

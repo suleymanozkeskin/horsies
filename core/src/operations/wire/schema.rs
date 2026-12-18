@@ -12,7 +12,9 @@
 
 use serde_json::Value;
 
-use crate::operations::wire::operation::{ReachedFrom, WireCallerOperation, WireOperation};
+use crate::operations::wire::operation::{
+    ReachedFrom, WireCallKind, WireCallerOperation, WireOperation,
+};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ValueArea};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
@@ -41,6 +43,8 @@ pub struct OperationSchema {
     pub entry: WireEntry,
     /// Who may run it.
     pub reached_from: ReachedFrom,
+    /// Whether it changes database state.
+    pub kind: WireCallKind,
     /// The members of `args`.
     pub request: WireType,
     /// The `answer` member of an answered call.
@@ -62,6 +66,7 @@ impl OperationSchema {
             call: O::CALL,
             entry: WireEntry::Client,
             reached_from: O::REACHED_FROM,
+            kind: O::KIND,
             request: <O::Request as WireShape>::SHAPE,
             answer: <O::Answer as WireShape>::SHAPE,
             refusals: <O as CoreOperation>::REFUSALS,
@@ -80,6 +85,8 @@ impl OperationSchema {
             call: O::CALL,
             entry: WireEntry::CallerTransaction,
             reached_from: ReachedFrom::AppOnly,
+            // A call in the caller's transaction writes to the caller's database.
+            kind: WireCallKind::Write,
             request: <O::Request as WireShape>::SHAPE,
             answer: <O::Answer as WireShape>::SHAPE,
             refusals: <O as CallerOperation>::REFUSALS,

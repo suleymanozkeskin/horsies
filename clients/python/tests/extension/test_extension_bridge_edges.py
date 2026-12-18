@@ -581,11 +581,6 @@ async def test_the_health_read_on_an_unreachable_database_is_not_read_with_a_tra
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='cancelled wait: the caller gets CancelledError at once, but the close of the test runtime then waits '
-    'until the max_wait of the cancelled wait has passed (the existing cancel test takes 30.8 s for a 30 s wait)',
-)
 async def test_closing_the_test_runtime_after_a_cancelled_wait_does_not_wait_for_the_max_wait_of_that_wait(
     db_url: str,
 ) -> None:

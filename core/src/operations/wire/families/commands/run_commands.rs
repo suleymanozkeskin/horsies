@@ -29,7 +29,8 @@ use crate::operations::commands::{
 };
 use crate::operations::reads::ExpectedDefinition;
 use crate::operations::wire::operation::{
-    AttemptRunFuture, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
+    AttemptRunFuture, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind,
+    WireOperation,
 };
 use crate::operations::{CoreOperation, NoWaitOperation};
 use crate::refusal::{CallField, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId};
@@ -173,6 +174,11 @@ impl WireOperation for CancelTaskRun {
     const NAME: &'static str = "cancel_task_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = CancelTaskRunArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -203,6 +209,11 @@ impl WireOperation for CancelWorkflowRun {
     const NAME: &'static str = "cancel_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = EndingArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -231,6 +242,11 @@ impl WireOperation for PauseWorkflowRun {
     const NAME: &'static str = "pause_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = WorkflowRunArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -258,6 +274,11 @@ impl WireOperation for ResumeWorkflowRun {
     const NAME: &'static str = "resume_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = WorkflowRunArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -285,6 +306,11 @@ impl WireOperation for UnblockWorkflowRun {
     const NAME: &'static str = "unblock_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = UnblockArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -313,6 +339,11 @@ impl WireOperation for FailWorkflowRun {
     const NAME: &'static str = "fail_workflow_run";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = EndingArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -341,6 +372,11 @@ impl WireOperation for RequestWorkflowEnd {
     const NAME: &'static str = "request_workflow_end";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = RequestEndArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
@@ -369,6 +405,11 @@ impl WireOperation for MoveWorkflowToVersion {
     const NAME: &'static str = "move_workflow_to_version";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = MoveToVersionArgs;
+    const KIND: WireCallKind = WireCallKind::Write;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(request.run))
+    }
 
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where

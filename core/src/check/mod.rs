@@ -23,7 +23,6 @@ pub(crate) mod rules;
 pub mod types;
 
 pub use blueprint::BuiltBlueprint;
-pub(crate) use client::check_client_with_queues;
 pub use client::{check_client, check_definitions, DefinitionInputs};
 pub use client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,

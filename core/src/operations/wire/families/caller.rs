@@ -43,10 +43,10 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, BuildFuture, StepCallerFuture, WireCallerOperation,
+    BuildContext, BuildFailure, BuildFuture, StepCallerFuture, WireCallKind, WireCallerOperation,
 };
 use crate::operations::CallerOperation;
-use crate::refusal::CallField;
+use crate::refusal::{CallField, SubjectTarget};
 use crate::wire_request;
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 use database::{resolve_database, CallerDatabaseWire, ResolvedDatabase};
@@ -119,6 +119,10 @@ impl WireCallerOperation for SendTaskInCaller {
     const NAME: &'static str = "send_task_in_caller";
     type Request = InCaller<SendTaskRequest>;
 
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
+
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
@@ -142,6 +146,10 @@ impl WireCallerOperation for SendTaskInCaller {
 impl WireCallerOperation for SendTaskBatchInCaller {
     const NAME: &'static str = "send_task_batch_in_caller";
     type Request = InCaller<SendTaskBatchRequest>;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
 
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -171,6 +179,10 @@ impl WireCallerOperation for RerunTaskRunInCaller {
     const NAME: &'static str = "rerun_task_run_in_caller";
     type Request = InCaller<RerunTaskRunRequest>;
 
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
+
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
@@ -198,6 +210,10 @@ impl WireCallerOperation for RerunTaskRunInCaller {
 impl WireCallerOperation for StartWorkflowInCaller {
     const NAME: &'static str = "start_workflow_in_caller";
     type Request = InCaller<StartWorkflowRequest>;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
 
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -228,6 +244,10 @@ impl WireCallerOperation for StartWorkflowBatchInCaller {
     const NAME: &'static str = "start_workflow_batch_in_caller";
     type Request = InCaller<StartWorkflowBatchRequest>;
 
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
+
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
@@ -257,6 +277,10 @@ impl WireCallerOperation for RerunWorkflowRunInCaller {
     const NAME: &'static str = "rerun_workflow_run_in_caller";
     type Request = InCaller<RerunWorkflowRunRequest>;
 
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
+
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
@@ -284,6 +308,10 @@ impl WireCallerOperation for RerunWorkflowRunInCaller {
 impl WireCallerOperation for SignalWorkflowInCaller {
     const NAME: &'static str = "signal_workflow_in_caller";
     type Request = InCaller<SignalWorkflowRequest>;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
 
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {
@@ -317,6 +345,10 @@ impl WireCallerOperation for SignalWorkflowInCaller {
 impl WireCallerOperation for SignalOrStartWorkflowInCaller {
     const NAME: &'static str = "signal_or_start_workflow_in_caller";
     type Request = InCaller<SignalOrStartWorkflowRequest>;
+
+    fn target_of(request: &Self::Request) -> SubjectTarget {
+        request.call.subject_target()
+    }
 
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
         Box::pin(async move {

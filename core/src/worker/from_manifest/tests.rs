@@ -127,6 +127,7 @@ pub(super) fn task_class() -> RetentionClassDeclaration {
 /// The definitions of an app of one isolated task on the default queue.
 pub(super) fn definitions() -> AppDefinitions {
     AppDefinitions {
+        queues: Vec::new(),
         retention_classes: vec![task_class()],
         error_codes: Vec::new(),
         run_limits: Vec::new(),

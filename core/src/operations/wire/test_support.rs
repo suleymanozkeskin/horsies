@@ -82,6 +82,39 @@ impl WireFixture {
     }
 }
 
+/// A client of the family Rust whose database does not answer: its connect is
+/// refused at once. It never opens a connection that works.
+pub(crate) fn unreachable_client() -> ClientCore {
+    ClientCore::create_with(
+        checked_on(
+            small_config("postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests"),
+            SendsAndStarts::Allowed,
+            CheckedWorker::NoWorker,
+        ),
+        FaultSeam::Production,
+        IdClock::Wall,
+    )
+}
+
+/// The target of the transient refusal that the call `op` with `args` gets
+/// from `client`, as the refusal record writes it (`null`: no target).
+pub(crate) async fn refusal_target_of(
+    client: &ClientCore,
+    op: &str,
+    args: Value,
+    values: &[u8],
+) -> Value {
+    let meta = serde_json::to_vec(&serde_json::json!({ "op": op, "args": args }))
+        .expect("the metadata writes");
+    let call = WireCall {
+        meta,
+        values: values.to_vec(),
+    };
+    let record = refused(client.run_wire(call, CallForm::Async).await);
+    assert_eq!(record["class"], "Transient", "{op}: {record}");
+    record["subject"]["target"].clone()
+}
+
 /// The `answer` member and the value bytes of an answered reply.
 pub(crate) fn answered(reply: WireReply) -> (Value, Vec<u8>) {
     match reply {

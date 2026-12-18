@@ -23,6 +23,7 @@ fn task(name: &str, queue: Option<&str>, published: &[&str]) -> TaskDeclaration 
 
 fn definitions_with(tasks: Vec<TaskDeclaration>) -> AppDefinitions {
     AppDefinitions {
+        queues: Vec::new(),
         retention_classes: vec![RetentionClassDeclaration {
             family: RetentionFamily::Task,
             kind: RetentionKind::Period { days: 14 },

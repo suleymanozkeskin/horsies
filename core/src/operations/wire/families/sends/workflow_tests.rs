@@ -236,3 +236,20 @@ async fn a_wire_signal_or_start_with_no_run_of_its_key_starts_a_run_with_the_sig
     assert_eq!(answer["kind"], "started_with_signal");
     assert_eq!(answer["limit"]["kind"], "unlimited");
 }
+
+#[tokio::test]
+async fn a_start_names_its_workflow_when_the_database_does_not_answer() {
+    let client = crate::operations::wire::test_support::unreachable_client();
+    let input = b"{\"n\":1}";
+    let started = crate::operations::wire::test_support::refusal_target_of(
+        &client,
+        "start_workflow",
+        start_args(GRAPH, workflow_item(whole(input))),
+        input,
+    )
+    .await;
+    assert_eq!(
+        started,
+        json!({"kind": "named", "named": {"name_kind": "WORKFLOW", "name": GRAPH}})
+    );
+}

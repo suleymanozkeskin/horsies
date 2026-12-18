@@ -56,6 +56,7 @@ pub(crate) fn small_config(url: &str) -> PostgresConfig {
 
 pub(crate) fn empty_definitions() -> AppDefinitions {
     AppDefinitions {
+        queues: Vec::new(),
         retention_classes: Vec::new(),
         error_codes: Vec::new(),
         run_limits: Vec::new(),

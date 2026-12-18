@@ -91,6 +91,7 @@ const EMPTY_SCHEMA: OperationSchema = OperationSchema {
     call: crate::operations::CallName::Send,
     entry: crate::operations::wire::schema::WireEntry::Client,
     reached_from: crate::operations::wire::operation::ReachedFrom::AppOnly,
+    kind: crate::operations::wire::operation::WireCallKind::Read,
     request: crate::operations::wire::shape::WireType::Bool,
     answer: crate::operations::wire::shape::WireType::Bool,
     refusals: &[],

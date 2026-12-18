@@ -122,3 +122,43 @@ async fn every_call_refuses_an_empty_reason_and_an_empty_name_on_its_own_argumen
         }
     }
 }
+
+/// The target that each operation of the family names when its database does
+/// not answer: the run of a run command, the schedule, queue or run limit of
+/// the others. The expectation is written here, not read from the operation.
+fn expected_target(op: &str, run: &str) -> Value {
+    let run_target = |kind: &str| json!({"kind": "run", "run": {"kind": kind, "id": run}});
+    let named = |kind: &str, name: &str| json!({"kind": "named", "named": {"name_kind": kind, "name": name}});
+    match op {
+        "cancel_task_run" => run_target("task"),
+        "cancel_workflow_run"
+        | "pause_workflow_run"
+        | "resume_workflow_run"
+        | "unblock_workflow_run"
+        | "fail_workflow_run"
+        | "request_workflow_end"
+        | "move_workflow_to_version" => run_target("workflow"),
+        "create_schedule" | "change_schedule" => named("SCHEDULE", "wire.every"),
+        "remove_schedule"
+        | "pause_schedule"
+        | "resume_schedule"
+        | "fire_schedule"
+        | "read_schedule_state"
+        | "list_schedule_fires" => named("SCHEDULE", "default"),
+        "read_queue_state" | "pause_queue" | "resume_queue" => named("QUEUE", "default"),
+        "set_max_open" | "read_limit_state" | "list_limit_runs" => named("RUN_LIMIT", "default"),
+        other => panic!("the test names no target for {other}"),
+    }
+}
+
+#[tokio::test]
+async fn every_call_names_its_target_when_the_database_does_not_answer() {
+    let client = crate::operations::wire::test_support::unreachable_client();
+    let run = "0192f6b0-0000-7000-8000-000000000000";
+    for (op, args) in every_call(run) {
+        let target =
+            crate::operations::wire::test_support::refusal_target_of(&client, op, args, INPUT)
+                .await;
+        assert_eq!(target, expected_target(op, run), "{op}");
+    }
+}

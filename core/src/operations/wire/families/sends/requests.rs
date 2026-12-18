@@ -32,7 +32,9 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{CallField, KeyText, RegisteredName, TaskRunId, WorkflowRunId};
+use crate::refusal::{
+    CallField, KeyText, NameKind, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
+};
 use crate::wire_request;
 use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
 use serde_json::Value;
@@ -331,3 +333,54 @@ pub struct CallAnswerRequest {
 wire_request!(CallAnswerRequest {
     call: Text<TEXT_FORM_MAX_DEFERRED_CALL> => CallField::Call,
 });
+
+/// What a refusal of a send names before the build mints a run id: the task
+/// or the workflow of the call, or the source run of a rerun, or the run of a
+/// signal.
+impl SendTaskRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Task, &self.task.name)
+    }
+}
+
+impl SendTaskBatchRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Task, &self.task.name)
+    }
+}
+
+impl RerunTaskRunRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Task(self.source))
+    }
+}
+
+impl StartWorkflowRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Workflow, &self.workflow.name)
+    }
+}
+
+impl StartWorkflowBatchRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Workflow, &self.workflow.name)
+    }
+}
+
+impl RerunWorkflowRunRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.source))
+    }
+}
+
+impl SignalWorkflowRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::Run(RunId::Workflow(self.run))
+    }
+}
+
+impl SignalOrStartWorkflowRequest {
+    pub fn subject_target(&self) -> SubjectTarget {
+        SubjectTarget::named(NameKind::Workflow, &self.workflow.name)
+    }
+}

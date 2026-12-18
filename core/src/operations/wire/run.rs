@@ -35,16 +35,18 @@ use crate::client::{
     AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ClientCore,
     ConnectWait, Connected, GiveUpAfter, IdClock,
 };
-use crate::operations::list::{caller_operation_of, client_operation_of};
+use crate::operations::list::{caller_operation_of, client_operation_of, OPERATION_SCHEMAS};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, ReachedFrom, WireAnswer, WireCallerOperation, WireOperation,
+    BuildContext, BuildFailure, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation,
+    WireOperation,
 };
 use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
 };
 use crate::operations::wire::refusal_record::refusal_record;
+use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use crate::operations::CallName;
@@ -77,21 +79,26 @@ impl<'a> WireHost<'a> {
         }
     }
 
-    /// The connected client for the call `call`, after the guards and the
-    /// check of turned-off sends and starts.
+    /// The connected client for the call `call` on `target`, after the guards
+    /// and the check of turned-off sends and starts.
     ///
-    /// Errors: the refusals of those steps for the subject of `call`.
+    /// Errors: the refusals of those steps for the subject of `call` and
+    /// `target`.
     async fn connected(
         self,
         call: CallName,
+        target: SubjectTarget,
         allowed: &[crate::refusal::RefusalCode],
         form: CallForm,
         wait: ConnectWait,
     ) -> Result<Arc<Connected>, Refusal> {
         match self {
-            WireHost::App(core) => core.connected_for_wire(call, allowed, form, wait).await,
+            WireHost::App(core) => {
+                core.connected_for_wire(call, target, allowed, form, wait)
+                    .await
+            }
             WireHost::Attempt { handle, facts } => {
-                facts.admitted_subject(call, SubjectTarget::NoTarget)?;
+                facts.admitted_subject(call, target)?;
                 Ok(handle.here().0)
             }
         }
@@ -270,7 +277,10 @@ async fn build_operation<O: WireOperation>(
     form: CallForm,
     wait: ConnectWait,
 ) -> Result<O, Refusal> {
-    let connected = host.connected(O::CALL, O::REFUSALS, form, wait).await?;
+    let target = O::target_of(&request);
+    let connected = host
+        .connected(O::CALL, target, O::REFUSALS, form, wait)
+        .await?;
     let (checked, ids) = host.build_facts();
     let context = BuildContext {
         connected: &connected,
@@ -382,8 +392,15 @@ async fn build_caller_operation<O: WireCallerOperation>(
     request: O::Request,
     form: CallForm,
 ) -> Result<O, Refusal> {
+    let target = O::target_of(&request);
     let connected = core
-        .connected_for_wire(O::CALL, O::REFUSALS, form, ConnectWait::ForConnectBound)
+        .connected_for_wire(
+            O::CALL,
+            target,
+            O::REFUSALS,
+            form,
+            ConnectWait::ForConnectBound,
+        )
         .await?;
     let (checked, ids) = core.wire_facts();
     let context = BuildContext {
@@ -410,6 +427,31 @@ pub fn wire_call_of<O: WireOperation>(request: &O::Request) -> WireCall {
     WireCall {
         meta,
         values: out.into_values(),
+    }
+}
+
+/// Whether the app call with the metadata `meta` changes database state.
+///
+/// A metadata that is not a call of the app raises the defect
+/// `CallShapeRefused`, as [`ClientCore::run_wire`] does for the same call.
+pub(crate) fn wire_call_kind(meta: &[u8]) -> WireCallKind {
+    let meta = parse_meta(meta, WIRE_META_MAXIMUM);
+    let (op, _args, _give_up) = meta.op_args_and_give_up();
+    if client_operation_of(op).is_none() {
+        raise_shape(
+            None,
+            &ShapeRefused {
+                path: "meta.op".to_owned(),
+                cause: ShapeCause::VariantUnknown,
+            },
+        );
+    }
+    let schema = OPERATION_SCHEMAS
+        .iter()
+        .find(|schema| schema.entry == WireEntry::Client && schema.name == op);
+    match schema {
+        Some(schema) => schema.kind,
+        None => unreachable!("every operation that the client list names has a schema"),
     }
 }
 

@@ -110,3 +110,89 @@ async fn a_negative_give_up_after_raises_call_shape_refused_with_its_path() {
         path.as_str()
     );
 }
+
+/// The operations of the app that only read: the reads, the waits, the lists
+/// and the checks. Every other operation of the app may change database state.
+const READING_OPERATIONS: &[&str] = &[
+    "read_task_state",
+    "read_workflow_state",
+    "read_task_input",
+    "read_workflow_input",
+    "read_task_published",
+    "read_workflow_published",
+    "read_attempts",
+    "read_steps",
+    "read_step",
+    "read_run_end_hooks",
+    "read_step_end_hooks",
+    "read_history",
+    "wait_task_run",
+    "wait_workflow_run",
+    "wait_change",
+    "wait_change_after",
+    "wait_task_published",
+    "wait_task_published_after",
+    "wait_workflow_published",
+    "wait_workflow_published_after",
+    "wait_reply",
+    "wait_output",
+    "read_schedule_state",
+    "list_schedule_fires",
+    "read_queue_state",
+    "read_limit_state",
+    "list_limit_runs",
+    "read_feed",
+    "read_feed_position",
+    "list_runs",
+    "read_health",
+    "read_registered_workflow",
+    "read_database_time",
+    "replay_test",
+    "check_live",
+    "task_run_for_key",
+    "workflow_run_for_key",
+    "call_answer",
+    "read_published_from_attempt",
+];
+
+#[test]
+fn an_operation_is_a_read_exactly_when_it_only_reads() {
+    use crate::operations::list::OPERATION_SCHEMAS;
+    use crate::operations::wire::WireCallKind;
+    for schema in OPERATION_SCHEMAS {
+        let expected = match READING_OPERATIONS.contains(&schema.name) {
+            true => WireCallKind::Read,
+            false => WireCallKind::Write,
+        };
+        assert_eq!(schema.kind, expected, "{}", schema.name);
+    }
+}
+
+#[test]
+fn the_kind_of_a_call_is_the_kind_of_the_operation_that_its_metadata_names() {
+    use crate::operations::wire::WireCallKind;
+    for (op, expected) in [
+        ("wait_task_run", WireCallKind::Read),
+        ("send_task", WireCallKind::Write),
+        ("cancel_task_run", WireCallKind::Write),
+        ("read_queue_state", WireCallKind::Read),
+    ] {
+        let call = call_of(&json!({"op": op, "args": {}}));
+        assert_eq!(call.kind(), expected, "{op}");
+    }
+}
+
+#[test]
+fn the_kind_of_a_call_of_an_unknown_operation_is_the_defect_call_shape_refused() {
+    let call = call_of(&json!({"op": "no_such_operation", "args": {}}));
+    let payload =
+        std::panic::catch_unwind(|| call.kind()).expect_err("an unknown operation is a defect");
+    let defect = crate::refusal::defect_of_panic(
+        payload,
+        crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+    );
+    let crate::refusal::DefectCause::CallShapeRefused { path } = &defect.cause else {
+        panic!("expected CallShapeRefused, got {:?}", defect.cause);
+    };
+    assert!(path.as_str().starts_with("meta.op"), "{}", path.as_str());
+}

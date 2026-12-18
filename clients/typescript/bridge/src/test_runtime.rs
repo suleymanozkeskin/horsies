@@ -29,7 +29,7 @@ use crate::app_code::{
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::{sync_call, CallKind};
-use crate::call::operation::{resolve, spawn_operation};
+use crate::call::operation::{resolve, spawn_operation, spawn_wire_operation};
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::client::CoreClient;
 use crate::parse_definitions::parse_definitions_bundle_json;
@@ -130,11 +130,11 @@ impl CoreTestRuntime {
     ) -> napi::Result<Object<'env>> {
         let slot = Arc::clone(&self.slot);
         let call = wire_call_of(&meta, &values);
-        spawn_operation(
+        spawn_wire_operation(
             env,
             "CoreTestRuntime.run_wire",
-            CallKind::Write,
-            move |_core| async move {
+            call,
+            move |_core, call| async move {
                 let guard = slot.read().await;
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
@@ -398,7 +398,6 @@ pub fn create_test_runtime<'env>(
             family: ClientFamily::TypeScript,
             definitions: bundle.definitions,
             code: code_parts,
-            queues: bundle.queues,
             host_problems: bundle.host_problems,
             blueprints: bundle.blueprints,
             task_checks: bundle.task_checks,

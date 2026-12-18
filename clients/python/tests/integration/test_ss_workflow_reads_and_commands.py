@@ -261,11 +261,6 @@ async def test_reads_and_commands_through_an_app_whose_database_does_not_answer_
     assert state_after == horsies.WorkflowRunOpen(horsies.WorkflowRunStateCode.ACTIVE)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a read that fails because the database does not answer names its run: the reason subject has target None '
-    'while the same call on a run that does not exist names the run',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_read_through_an_app_whose_database_does_not_answer_names_the_run_in_the_subject_of_its_reason(
@@ -314,11 +309,6 @@ async def test_a_cancel_and_the_reads_of_a_task_run_through_an_app_whose_databas
     assert state.value.state == horsies.TaskRunOpen(horsies.TaskRunStateCode.WAITING)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a cancel or a read of a task run that fails because the database does not answer names the task run: '
-    'the reason subject has target None',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_cancel_of_a_task_run_through_an_app_whose_database_does_not_answer_names_the_task_run_in_the_subject(
