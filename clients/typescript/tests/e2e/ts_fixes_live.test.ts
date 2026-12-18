@@ -173,6 +173,7 @@ describe("a worker with a bad schedule", () => {
       try {
         await withTempDatabase("tsfix_sched", async (databaseUrl) => {
           const scriptPath = path.join(directory, "worker_script.ts");
+
           const source = [
             `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Schedule, SchedulePattern } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
             `const task = defineTask({ name: "sched_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
