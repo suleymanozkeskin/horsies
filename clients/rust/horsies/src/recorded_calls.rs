@@ -1717,7 +1717,10 @@ mod tests {
             );
         });
         assert!(
-            defect.cause.contains("max_open") && defect.cause.contains("no public read of the current maximum"),
+            defect.cause.contains("max_open")
+                && defect
+                    .cause
+                    .contains("no public read of the current maximum"),
             "{defect}"
         );
     }
