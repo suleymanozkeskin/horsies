@@ -44,6 +44,7 @@ const NOT_A_RESULT = defineTask({ name: "live_not_a_result", input: h.int(), out
 const WRONG_TYPE = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...OPTIONS });
 const UNDECLARED = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...OPTIONS });
 const FRACTIONAL = defineTask({ name: "live_fractional", input: h.int(), output: h.int(), ...OPTIONS });
+
 /** The sender names the input as text; the worker's schema is an integer, so the stored input does not read there. */
 const TEXT_INPUT = defineTask({ name: "live_strict_input", input: h.string(), output: h.int(), ...OPTIONS });
 const DATED = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...OPTIONS });
@@ -151,6 +152,7 @@ describe("a live worker ends and refuses as the spec says", () => {
       ];
 
       type Refused = { readonly kind: string; readonly reason?: { readonly code: string } };
+
       const keyOf = (label: string) => Once(`option-${label}`, { keep: Duration.days(1) });
       const pg = new Client({ connectionString: databaseUrl });
 

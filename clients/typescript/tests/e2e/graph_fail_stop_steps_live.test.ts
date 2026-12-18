@@ -16,8 +16,10 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
 const POLL_MS = 150;
+
 /** The body of the step runs this long when nothing stops it: well past the cancel grace and the wait bound of the test. */
 const BODY_SLEEP_MS = 3 * WAIT_BOUND_MS;
+
 /** The task run states (`TaskRunStateCode`) that mean a body still runs or is being stopped. */
 const OPEN_BODY_STATES = [3, 5] as const;
 
@@ -61,10 +63,17 @@ describe("a graph run failed with STOP_RUNNING_STEPS", () => {
         writeFileSync(modulePath, moduleSource(), "utf8");
 
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
-        const created = Horsies.create(
-          Definitions({ tasks: [implement(SLOW, async () => ok(null))], workflows: [implement(GRAPH, { checkInputs: [null], build(g) { const step = g.task("slow_step", SLOW, null); return g.end({ output: step, completesWhen: AllOf([step]) }); } })] }),
-          { database: { url: databaseUrl } },
-        );
+
+        const sender = Definitions({ tasks: [implement(SLOW, async () => ok(null))], workflows: [implement(GRAPH, { checkInputs: [null], build(g) {
+      const step = g.task("slow_step", SLOW, null);
+
+      return g.end({ output: step, completesWhen: AllOf([step]) });
+    },
+  })],
+        });
+
+        const created = Horsies.create(sender, { database: { url: databaseUrl } });
+
         const pg = new Client({ connectionString: databaseUrl });
 
         assert.ok(created.kind === "OK");

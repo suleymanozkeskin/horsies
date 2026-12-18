@@ -107,6 +107,7 @@ describe("the check command: problem subjects", () => {
 
     try {
       const modulePath = path.join(directory, "check_module.ts");
+
       const source = [
         `import { Definitions, defineTask, Duration, h, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
         `const task = defineTask({ name: "cli_thread_task", input: h.none(), output: h.none(), execution: "SHARED_THREAD", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
