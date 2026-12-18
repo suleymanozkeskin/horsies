@@ -417,11 +417,6 @@ async def test_workflow_pause_resume_and_cancel_apply_to_a_live_run_and_conflict
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='web meta: horsies_version is "0.8.2" (the version of the core crate, core/Cargo.toml) while the package '
-    'is horsies.__version__ 0.9.0',
-)
 async def test_the_meta_route_reports_the_version_of_the_installed_package(db_url: str) -> None:
     async with await _open(db_url):
         app, web = await _web(db_url, allow_commands=False)

@@ -1,6 +1,6 @@
 [package]
 name = "horsies"
-version = "0.9.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 description = "Rust client of the horsies task queue and workflow engine"
@@ -16,7 +16,7 @@ tokio-postgres = ["dep:tokio-postgres"]
 sqlx = ["dep:sqlx"]
 
 [dependencies]
-horsies-core = { version = "0.8.2", path = "../../../core", features = ["web"] }
+horsies-core = { version = "0.9.0", path = "../../../core", features = ["web"] }
 horsies-derive = { version = "0.9.0", path = "../macros" }
 tokio-postgres = { version = "=0.7.18", optional = true, features = ["with-uuid-1", "with-chrono-0_4"] }
 sqlx = { version = "=0.9.1", default-features = false, optional = true, features = ["postgres", "runtime-tokio", "chrono", "uuid"] }

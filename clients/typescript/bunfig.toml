@@ -2,6 +2,8 @@
 # `bun test` in this folder runs the files under tests/ only. The vendored
 # RuleTester files in lint/ need Node; tests/lint/ runs them there.
 root = "tests"
+# The dev build of the native addon loads first; the published loader reads no environment variable.
+preload = ["./tests/support/dev_addon_preload.ts"]
 
 [install]
 # A version is used only when it is at least 10 days old (864000 seconds).

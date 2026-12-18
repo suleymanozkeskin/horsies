@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import ast
 import sys
+import tomllib
 from pathlib import Path
+
+PYPROJECT = Path(__file__).resolve().parent.parent / 'pyproject.toml'
 
 MODULES = (
     '_app', '_blocking', '_codes', '_context', '_definitions', '_outcomes', '_reasons', '_runs', '_testing',
@@ -35,13 +38,19 @@ def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
     return sorted({n for n in names if not n.startswith('_')})
 
 
+def package_version() -> str:
+    """The version of `pyproject.toml`: the one source of the Python package version."""
+    return tomllib.loads(PYPROJECT.read_text(encoding='utf-8'))['project']['version']
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__)
         return 2
     stubs, package = Path(argv[1]), Path(argv[2])
+    version = package_version()
     lines = [
-        '"""horsies Python client public API (0.9.0).',
+        f'"""horsies Python client public API ({version}).',
         '',
         'Importing `horsies` starts no runtime, no thread, and no database connection.',
         'Written by tools/gen_init.py from the public names of the v10 stubs. Do not edit.',
@@ -68,7 +77,7 @@ def main(argv: list[str]) -> int:
         '',
         'horsies._outcomes.bind_runtime_names()',
         '',
-        "__version__ = '0.9.0'",
+        f"__version__ = '{version}'",
         '',
         '_core.set_defect_class(HorsiesDefect)',
         '',
