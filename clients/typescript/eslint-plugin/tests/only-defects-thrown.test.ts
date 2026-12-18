@@ -44,6 +44,13 @@ const suspendBoundary = [
   },
 ] as const;
 
+const privateBoundary = [
+  {
+    defectClass: "HorsiesDefect",
+    boundaries: [{ file: "fixtures/file.ts", function: "#suspend", reason: "unwinds the body of the user at a wait" }],
+  },
+] as const;
+
 ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
   valid: [
     { name: "the defect class", code: `${classes}export function f(): never { throw new HorsiesDefect("s", "c"); }`, options: noBoundary },
@@ -64,8 +71,35 @@ ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
       code: `${classes}export const holder = { suspend() { try { return 1; } catch (err) { throw err; } } };`,
       options: suspendBoundary,
     },
+    {
+      name: "a defect thrown in a private method",
+      code: `${classes}export class Holder { #fail(): never { throw new HorsiesDefect("s", "c"); } run(): never { return this.#fail(); } }`,
+      options: noBoundary,
+    },
+    {
+      name: "an Error thrown in a private method that a boundary names with its `#`",
+      code: `${classes}export class Holder { #suspend(): never { throw new Unrelated("unwind"); } run(): never { return this.#suspend(); } }`,
+      options: privateBoundary,
+    },
+    {
+      name: "an Error thrown in an arrow function held by a private field that a boundary names with its `#`",
+      code: `${classes}export class Holder { #suspend = (): never => { throw new Unrelated("unwind"); }; run(): never { return this.#suspend(); } }`,
+      options: privateBoundary,
+    },
   ],
   invalid: [
+    {
+      name: "an Error thrown in a private method that no boundary names",
+      code: `${classes}export class Holder { #fail(): never { throw new Unrelated("no"); } run(): never { return this.#fail(); } }`,
+      options: privateBoundary,
+      errors: [{ messageId: "notADefect", data: { defectClass: "HorsiesDefect", function: "#fail" } }],
+    },
+    {
+      name: "an Error thrown in a private field arrow function that no boundary names",
+      code: `${classes}export class Holder { #fail = (): never => { throw new Unrelated("no"); }; run(): never { return this.#fail(); } }`,
+      options: privateBoundary,
+      errors: [{ messageId: "notADefect", data: { defectClass: "HorsiesDefect", function: "#fail" } }],
+    },
     {
       name: "an Error",
       code: `${classes}export function f(): never { throw new Error("no"); }`,
@@ -101,6 +135,12 @@ ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
       code: `${classes}declare const either: HorsiesDefect | Error;\nexport function f(): never { throw either; }`,
       options: noBoundary,
       errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a throw outside every function",
+      code: `${classes}throw new Unrelated("no");`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect", data: { defectClass: "HorsiesDefect", function: "<module>" } }],
     },
     {
       name: "a boundary of another function name",

@@ -64,11 +64,25 @@ export function extendsDefectClass(checker: ts.TypeChecker, type: ts.Type, defec
   return checker.getBaseTypes(type).some((base) => extendsDefectClass(checker, base, defectClass, depth + 1));
 }
 
-/** The name of the function that holds `node`, or `<module>` for a throw outside every function. */
-function enclosingFunctionName(node: TSESTree.Node): string {
-  let current: TSESTree.Node | undefined = node.parent;
+/** The name of a method or a property key: the text of an identifier, or `#name` for a private one. `undefined` for a
+ * computed or literal key, which names no function. */
+function keyName(key: TSESTree.Node): string | undefined {
+  switch (key.type) {
+    case AST_NODE_TYPES.Identifier:
+      return key.name;
+    case AST_NODE_TYPES.PrivateIdentifier:
+      return `#${key.name}`;
+    default:
+      return undefined;
+  }
+}
 
-  while (current !== undefined) {
+/** The name of the function that holds `node`, or `<module>` for a throw outside every function. The `parent` of the
+ * program node is `null`, so the walk ends at `null` as well as at `undefined`. */
+function enclosingFunctionName(node: TSESTree.Node): string {
+  let current: TSESTree.Node | null | undefined = node.parent;
+
+  while (current !== undefined && current !== null) {
     switch (current.type) {
       case AST_NODE_TYPES.FunctionDeclaration:
         if (current.id !== null) {
@@ -78,16 +92,18 @@ function enclosingFunctionName(node: TSESTree.Node): string {
         break;
       case AST_NODE_TYPES.FunctionExpression:
       case AST_NODE_TYPES.ArrowFunctionExpression: {
-        const holder = current.parent;
+        const holder: TSESTree.Node = current.parent;
 
-        if (holder.type === AST_NODE_TYPES.MethodDefinition || holder.type === AST_NODE_TYPES.Property) {
-          if (holder.key.type === AST_NODE_TYPES.Identifier) {
-            return holder.key.name;
+        if (
+          holder.type === AST_NODE_TYPES.MethodDefinition ||
+          holder.type === AST_NODE_TYPES.Property ||
+          holder.type === AST_NODE_TYPES.PropertyDefinition
+        ) {
+          const name = keyName(holder.key);
+
+          if (name !== undefined) {
+            return name;
           }
-        }
-
-        if (holder.type === AST_NODE_TYPES.PropertyDefinition && holder.key.type === AST_NODE_TYPES.Identifier) {
-          return holder.key.name;
         }
 
         if (holder.type === AST_NODE_TYPES.VariableDeclarator && holder.id.type === AST_NODE_TYPES.Identifier) {
