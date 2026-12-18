@@ -1,102 +1,185 @@
 ---
 title: Log Setup
 section: python
-summary: The log format of the horsies processes (AppConfig.log_format, JsonLogs), and the task context on log records (TaskContextFilter, JsonLogsFormatter).
-related: [logs, tracing-setup, ../configuration/app-config]
-tags: [observability, logging, json, python]
+summary: Write the records of the core and of your task bodies as JSON lines with Python logging, and put the task run and the attempt on the records of a task body.
+related: [logs, tracing, overview]
+tags: [observability, logging, json, setup]
 ---
 
-`AppConfig.log_format` sets the format of the records of the `horsies` loggers. `TaskContextFilter` puts the task id, the task name, the attempt and the span ids of the running task on each record. The fields of the core's own records are on [Logs](/horsies/observability/logs/).
+# Log Setup
 
-## How To
+Configure Python `logging` in a module that the worker and its children import. The worker parent and each task child import the app, so a call at the top of `app.py` configures every process of the worker.
 
-### Write JSON Lines
+## Write JSON Lines
 
-```python
-from datetime import timedelta
-from pydantic import SecretStr
+`logsetup.py` formats each record as one JSON object. It has the keys `ts`, `level`, `logger`, `message` and `process`, and one key for each correlation field of [Logs](/horsies/observability/logs/). A key that a record does not carry is `null`.
 
-from horsies import AppConfig, OutageTolerance, Horsies, JsonLogs, PostgresConfig
+`logsetup.py`:
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
-    ),
-    log_format=JsonLogs(),
-)
-app = Horsies(config)
-```
-
-`horsies worker`, `horsies scheduler`, `horsies check` and each worker child write the records of the `horsies` loggers to stderr in this format, once they have loaded the app. One record is one line:
-
-```json
-{"ts":"2026-11-20T10:15:30.123456+00:00","level":"INFO","logger":"myapp.orders","message":"charging card","process":4242,"task_id":"0193a5e2-7c41-7d2e-9f10-3b8c2a6d4e51","task_name":"charge_card","attempt":1,"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","span_id":"00f067aa0ba902b7","exc":null}
-```
-
-| Key | Value |
-|-----|-------|
-| `ts` | The time of the record, ISO 8601 in UTC, in microseconds |
-| `level` | The level name |
-| `logger` | The logger name |
-| `message` | The message |
-| `process` | The process id |
-| `task_id`, `task_name`, `attempt`, `trace_id`, `span_id` | The record attributes of these names, or `null` |
-| `exc` | The traceback text of the exception of the record, or `null` |
-
-Each line has every key. The line is ASCII: other characters are escaped. `TextLogs()` (the default) writes one line of text per record.
-
-### Put the Task Context on Your Own Records
-
-The horsies handler has `TaskContextFilter`. Add the filter to a handler of your own to get the same attributes there, and `JsonLogsFormatter` for the same JSON lines:
-
-```python
+```python title="logsetup.py"
+import json
 import logging
+import sys
 
-from horsies import JsonLogsFormatter, TaskContextFilter
+CORRELATION_FIELDS = (
+    "workflow_run_id",
+    "step_seq",
+    "wake_up_generation",
+    "task_run_id",
+    "attempt",
+    "trace_id",
+    "span_id",
+)
 
-order_handler = logging.StreamHandler()
-order_handler.setFormatter(JsonLogsFormatter())
-order_handler.addFilter(TaskContextFilter())
-order_log = logging.getLogger('myapp.orders')
-order_log.addHandler(order_handler)
+
+class JsonLines(logging.Formatter):
+    """One JSON object per record. A correlation field that a record does not carry is null."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        line: dict[str, object] = {
+            "ts": self.formatTime(record),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+            "process": record.process,
+        }
+        for name in CORRELATION_FIELDS:
+            line[name] = getattr(record, name, None)
+        return json.dumps(line)
 
 
-@app.task('charge_card')
-def charge_card(*, amount_cents: int) -> Result[str, TaskError]:
-    order_log.info('charging card')
-    return Ok('charged')
+def configure_json_logs() -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(JsonLines())
+    root = logging.getLogger()
+    root.handlers[:] = [handler]
+    root.setLevel(logging.INFO)
 ```
 
-Inside the body of a task in a worker child, each record of `order_log` gets:
+## Put the Task Run on Your Records
 
-| Attribute | Value |
-|-----------|-------|
-| `task_id` | The task id |
-| `task_name` | The task name |
-| `attempt` | The number of the attempt, from 1 |
-| `trace_id` | The trace id of the attempt span, 32 lowercase hex digits, when the attempt has a span |
-| `span_id` | The span id of the attempt span, 16 lowercase hex digits, when the attempt has a span |
+`tasks.py` logs with the task run and the attempt in `extra`:
 
-Outside a task body each attribute is `None`, so a format string can name every one. A record that has an attribute of one of these names keeps it: the records of the core carry their own `task_id`, `attempt` and `trace_id`. The filter never drops a record.
+`tasks.py`:
 
-The context holds in an isolated child, on each seat of a shared async child and on each seat of a shared thread child: two tasks on two seats of one child each get their own values.
+```python title="tasks.py"
+import logging
+from dataclasses import dataclass
+from datetime import timedelta
 
-## API Reference
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
-### `JsonLogs()`
+LOG = logging.getLogger("billing")
 
-One JSON object per line, with the keys of the table above. A value of `AppConfig.log_format`.
 
-### `TextLogs()`
+@dataclass(frozen=True)
+class Invoice:
+    number: int
 
-One line of text per record: time, component, level, message. The default of `AppConfig.log_format`.
 
-### `TaskContextFilter()`
+@horsies.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def charge(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
+    LOG.info(
+        "charging invoice %s",
+        input.number,
+        extra={"task_run_id": attempt.run.to_text(), "attempt": attempt.number},
+    )
+    return Ok(input.number)
 
-A `logging.Filter`. Sets `task_id`, `task_name`, `attempt`, `trace_id` and `span_id` on each record that does not have them. Returns `True` for every record.
 
-### `JsonLogsFormatter()`
+DEFINITIONS = Definitions(tasks=(charge,))
+```
 
-A `logging.Formatter`. Formats a record as one JSON line with the keys `ts`, `level`, `logger`, `message`, `process`, `task_id`, `task_name`, `attempt`, `trace_id`, `span_id` and `exc`. A context value that is not a text or an integer is written as its text.
+`app.py` calls `configure_json_logs()` before it builds the app:
+
+`app.py`:
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+
+from logsetup import configure_json_logs
+from tasks import DEFINITIONS
+
+configure_json_logs()
+
+WORKER = Worker(
+    "log-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+```
+
+`producer.py` sends one task and waits for it:
+
+`producer.py`:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Completed, Database, Err, Ok, Sent
+
+from tasks import DEFINITIONS, Invoice, charge
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.send(charge, Invoice(number=7)):
+            case Sent(run):
+                print(f"sent {run.id.to_text()}")
+            case other:
+                raise SystemExit(f"send did not commit: {other}")
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(value):
+                print(f"completed with {value}")
+            case other:
+                raise SystemExit(f"charge did not complete: {other}")
+
+
+asyncio.run(main())
+```
+
+Run the worker and the producer:
+
+```bash
+horsies worker app:app
+python producer.py
+```
+
+```text
+sent tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A
+completed with 7
+```
+
+The worker writes these lines to stderr. The first line is a record of the core. The second is the record of the task body, from the task child. The ids and the times differ in each run:
+
+```text
+{"ts": "2026-12-18 15:25:56,765", "level": "INFO", "logger": "horsies.worker", "message": "worker child processes ready: 1/1", "process": 54475, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": null, "attempt": null, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "trace_id": null, "span_id": null}
+```
+
+- `process` is the process id. It tells the worker parent from a task child.
+- `attempt.run.to_text()` is the text form of the task run id, the same text that `run.id.to_text()` gives to the sender.
+- The `extra` keys `task_run_id` and `attempt` are two of the correlation fields that the core names. See [Logs](/horsies/observability/logs/).
+- The level of the root logger decides which records of the core appear. `INFO` shows the records of the start of the worker.
