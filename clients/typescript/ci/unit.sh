@@ -120,8 +120,14 @@ bun check
 print_step_title "Lint with Oxlint"
 bun run lint
 
-print_step_title "Run the unit, typing, lint, and package tool tests with bun test"
-bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint tests/packages
+print_step_title "Run the unit, typing, lint, package tool, and docs check tests with bun test"
+bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint tests/packages tests/docs-check
+
+# Every TypeScript block of the docs pages and the skill files compiles against the
+# client's source with tsc of TypeScript 7 and tsc of TypeScript 6.0. A block that
+# is not meant to compile carries a marker with its reason (tests/docs-check/extract.ts).
+print_step_title "Compile the TypeScript blocks of the docs and the skill files"
+bun tests/docs-check/run.ts
 
 # The unit and typing suites run on Node (`node:test`) as well as Bun, exercising
 # the N-API addon, codec/schema, IDs, definitions, graph builder, config validation,
