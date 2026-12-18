@@ -15,7 +15,7 @@ export const WAIT_BOUND_MS = 30_000;
 
 const POLL_MS = 150;
 
-const HORSIES_INDEX_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/index.ts")).href;
+export const HORSIES_INDEX_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/index.ts")).href;
 
 /** The task of the default module of a worker: it does nothing. */
 export const DEFAULT_TASKS_SOURCE = [
