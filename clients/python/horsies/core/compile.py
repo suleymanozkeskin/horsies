@@ -352,7 +352,7 @@ def _compile_code_schedule(
     one takes the `default_retention` of the definitions (the core refuses that target, `SCHEDULE_TARGET_NOT_QUEUED_TASK`,
     and the wire needs a retention).
     """
-    from horsies._definitions import DatabaseStepTask, Retention, Task, retention_of
+    from horsies._definitions import DatabaseStepTask, Task, retention_of
 
     target: Any = sched._target  # `Any`: a caller can pass a database step; the core refuses it below
     if sched._retention is not None:
