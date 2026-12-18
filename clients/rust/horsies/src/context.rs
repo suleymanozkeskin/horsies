@@ -678,23 +678,15 @@ impl Attempt {
                         ),
                     ),
                 };
-                let origin = match view.workflow_run_id {
-                    Some(workflow_run) => Origin::SentByRun {
-                        run: RunId::Workflow(WorkflowRunId::of_core(
-                            horsies_core::refusal::WorkflowRunId::new(workflow_run),
-                        )),
-                        step: None,
-                    },
-                    None => Origin::SentByCaller,
-                };
+                let origin = attempt_origin_of(&view.origin);
                 AttemptFacts {
                     run: TaskRunId::of_core(core_run),
                     number,
                     fencing_token: u64::from(number),
-                    operation_key: view.task_run_id.to_string(),
+                    operation_key: view.operation_key.to_string(),
                     worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+                    root_origin: root_origin_of(&view.root_origin, &view.origin),
                     origin,
-                    root_origin: Origin::SentByCaller,
                     progress_run: ProgressRun::Claimed(AttemptRun {
                         run: core_run,
                         retention_class,

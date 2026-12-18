@@ -82,7 +82,7 @@ use crate::broker::migrations::{install_schema_on, InstallLockPlan};
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
-    check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
+    check_client_with_queues, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
     InvalidConfig, TaskCheckDeclaration,
 };
 use crate::client::SchedulerSettings;
@@ -736,7 +736,7 @@ fn checked_inputs_of(
         family,
         definitions,
         mut code,
-        queues: _queues,
+        queues,
         host_problems,
         blueprints,
         task_checks,
@@ -745,16 +745,19 @@ fn checked_inputs_of(
     wrap_database_steps(&mut code, &definitions, stand_ins);
     let kit = CodeKit::of(&code);
     let workflows = code.workflows.clone();
-    let checked = check_client(ClientInputs {
-        family,
-        config: client_config_of(url, code.codec.clone()),
-        definitions,
-        code: AppCode::new(code),
-        host_problems,
-        blueprints,
-        task_checks,
-        body_scans,
-    })
+    let checked = check_client_with_queues(
+        ClientInputs {
+            family,
+            config: client_config_of(url, code.codec.clone()),
+            definitions,
+            code: AppCode::new(code),
+            host_problems,
+            blueprints,
+            task_checks,
+            body_scans,
+        },
+        &queues,
+    )
     .map_err(TestRuntimeError::InvalidConfig)?;
     Ok(CheckedInputs {
         checked,

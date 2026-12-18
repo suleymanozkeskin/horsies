@@ -194,6 +194,8 @@ pub enum RecordedRunRefusal {
     /// The key of a REFUSE run limit is full.
     RunLimitFull {
         run_limit_id: i32,
+        /// The name of the limit, as it was when the call was refused.
+        limit_name: String,
         limit_key_digest: Uuid,
     },
     /// The call's input is refused (its cause as text).
@@ -760,10 +762,12 @@ fn send_refusal(
         }),
         SendTaskError::RunLimitFull {
             run_limit_id,
+            limit_name,
             limit_key_digest,
             ..
         } => Ok(RecordedRunRefusal::RunLimitFull {
             run_limit_id,
+            limit_name,
             limit_key_digest,
         }),
         SendTaskError::IdRangeNotOpen {
@@ -871,10 +875,12 @@ pub(super) fn start_refusal(
         }),
         StartWorkflowError::RunLimitFull {
             run_limit_id,
+            limit_name,
             limit_key_digest,
             ..
         } => Ok(RecordedRunRefusal::RunLimitFull {
             run_limit_id,
+            limit_name,
             limit_key_digest,
         }),
         StartWorkflowError::IdRangeNotOpen {

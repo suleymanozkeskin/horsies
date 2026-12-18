@@ -1380,7 +1380,7 @@ impl DurableContext {
                         DeployCode::QueueNotRegistered,
                     ));
                 };
-                (qid, queue_priority.unwrap_or(50))
+                (qid, crate::core::config::queue::queue_priority_or_default(queue_priority))
             };
             let priority = req.priority_override.unwrap_or(base_prio);
 

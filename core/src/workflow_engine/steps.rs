@@ -4813,7 +4813,7 @@ async fn load_registry_lookup_in(
                     run_limit_id: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_name")?,
-                    default_priority: q_prio.unwrap_or(50),
+                    default_priority: crate::core::config::queue::queue_priority_or_default(q_prio),
                 },
             );
         }

@@ -112,6 +112,14 @@ def hold_killable(attempt: horsies.Attempt, value: Token) -> horsies.TaskResult[
     return horsies.Ok(value.token)
 
 
+@_isolated('ig_fail_reporting_origin', 60)
+def fail_reporting_origin(attempt: horsies.Attempt, value: Token) -> horsies.TaskResult[int, Boom]:
+    origin = attempt.origin
+    source = origin.source if isinstance(origin, horsies.RerunOf) else None
+    append_line(value.path, f'{value.token}:{type(origin).__name__}:{type(attempt.root_origin).__name__}:{source}')
+    return horsies.Err(Boom(text='reported'))
+
+
 @_isolated('ig_fail_unlimited', 60)
 def fail_cluster_cap(attempt: horsies.Attempt, value: Slow) -> horsies.TaskResult[int, Boom]:
     _ = attempt
@@ -201,6 +209,7 @@ IG_DEFS = horsies.Definitions(
         token_task_retried,
         hold_killable,
         fail_cluster_cap,
+        fail_reporting_origin,
         always_fails,
         slow_retried_when_lost,
         fence_isolated_def,

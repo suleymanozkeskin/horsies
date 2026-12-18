@@ -3621,12 +3621,19 @@ async fn a_recorded_run_limit_refusal_answers_the_current_capacity_of_its_limit(
             Box::pin(async move {
                 let refusal = || RecordedRunRefusal::RunLimitFull {
                     run_limit_id: limit_id,
+                    limit_name: "refuse_one".to_owned(),
                     limit_key_digest: Uuid::nil(),
                 };
                 let max_open_of = |prepared: PreparedAnswer| match prepared {
-                    PreparedAnswer::Encoded(answer) => answer.json["refusal"]["max_open"]
-                        .as_i64()
-                        .expect("the refusal names its max_open"),
+                    PreparedAnswer::Encoded(answer) => {
+                        assert_eq!(
+                            answer.json["refusal"]["limit_name"], "refuse_one",
+                            "the refusal names the limit that it recorded"
+                        );
+                        answer.json["refusal"]["max_open"]
+                            .as_i64()
+                            .expect("the refusal names its max_open")
+                    }
                     PreparedAnswer::RecordBegun(_) => panic!("a refusal is an encoded answer"),
                 };
                 let sent =

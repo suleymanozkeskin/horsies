@@ -237,6 +237,7 @@ context_union! {
         },
         RunLimitFull = "run_limit_full" {
             run_limit_id: Int32,
+            limit_name: NameText,
             max_open: Int32,
             limit_key_digest: Uuid,
         },
@@ -275,11 +276,13 @@ impl RunRefusalWire {
             (
                 RecordedRunRefusal::RunLimitFull {
                     run_limit_id,
+                    limit_name,
                     limit_key_digest,
                 },
                 RunLimitCapacity::MaxOpen(max_open),
             ) => Self::RunLimitFull {
                 run_limit_id: Int32(run_limit_id),
+                limit_name: Text(limit_name),
                 max_open: Int32(max_open),
                 limit_key_digest,
             },

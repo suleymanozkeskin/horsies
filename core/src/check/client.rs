@@ -16,7 +16,10 @@ use std::time::Duration;
 use crate::broker::client_family::ClientFamily;
 use crate::check::client_problem::ClientCheckProblem;
 use crate::check::merge::merge_problems;
-use crate::check::rules::{config_problems, definition_problems, DefinitionsUnderCheck};
+use crate::broker::registries::QueueDeclaration;
+use crate::check::rules::{
+    config_problems, definition_problems, queue_priority_problems, DefinitionsUnderCheck,
+};
 use crate::check::{
     BuiltBlueprint, CheckPassed, CheckProblem, CheckSeverity, CheckedClient, ClientInputs,
     DurableBodyScan, InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
@@ -175,4 +178,41 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
     };
     let checked = ClientConfig::of_checked(config, connect, worker);
     Ok(CheckedClient::new(family, checked, definitions, code))
+}
+
+/// Checks a client as [`check_client`] does, and the queues that a worker of
+/// the same process registers (the test runtime, whose queues do not come from
+/// the worker settings).
+///
+/// Pure. Reads no file, no variable and no database.
+///
+/// Errors: [`InvalidConfig`] with the problems of [`check_client`] and
+/// `VALUE_OUT_OF_BOUND` for each queue priority outside 1 to 100, in the order
+/// of [`merge_problems`].
+///
+/// # Panics
+///
+/// As [`check_client`].
+pub fn check_client_with_queues(
+    inputs: ClientInputs,
+    queues: &[QueueDeclaration],
+) -> Result<CheckedClient, InvalidConfig> {
+    let queue_problems = queue_priority_problems(queues);
+    match (check_client(inputs), queue_problems.is_empty()) {
+        (Ok(checked), true) => Ok(checked),
+        (Err(invalid), true) => Err(invalid),
+        (Ok(_checked), false) => Err(invalid_of(queue_problems)),
+        (Err(invalid), false) => Err(invalid_of(merge_problems(
+            invalid.problems.problems().to_vec(),
+            queue_problems,
+        ))),
+    }
+}
+
+/// The invalid answer of a list that holds at least one problem.
+fn invalid_of(problems: Vec<CheckProblem>) -> InvalidConfig {
+    match invalid_config_of(problems) {
+        Some(invalid) => invalid,
+        None => unreachable!("a list with a problem is not empty"),
+    }
 }
