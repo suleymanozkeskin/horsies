@@ -13,6 +13,7 @@ from typing import Literal, cast
 from horsies._catalog.wire_common import (
     WireDecodeError,
     WireDecoder,
+    WireEncodeError,
     WireEncoder,
     decode_answer_envelope,
 )
@@ -5665,7 +5666,7 @@ def _enc_CtxRunStepReqEndHooksItemTaskDeadline(val: CtxRunStepReqEndHooksItemTas
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
 
 
 def _enc_CtxRunStepReqEndHooksItemTask(val: CtxRunStepReqEndHooksItemTask, enc: WireEncoder) -> dict[str, object]:
@@ -5693,7 +5694,7 @@ def _enc_CtxRunStepReqEndHooksItem(val: CtxRunStepReqEndHooksItem, enc: WireEnco
             obj['kind'] = 'workflow_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunStepReqEndHooksItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunStepReqEndHooksItem: {type(val).__name__}')
 
 
 def _enc_CtxRunStepReqDeadlineAt(val: CtxRunStepReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -5721,7 +5722,7 @@ def _enc_CtxRunStepReqDeadline(val: CtxRunStepReqDeadline, enc: WireEncoder) -> 
             obj['kind'] = 'after_due'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunStepReqDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunStepReqDeadline: {type(val).__name__}')
 
 
 def _enc_CtxRunStepReq(val: CtxRunStepReq, enc: WireEncoder) -> dict[str, object]:
@@ -5842,7 +5843,7 @@ def _enc_CtxStartStepReqEndHooksItemTaskDeadline(val: CtxStartStepReqEndHooksIte
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
 
 
 def _enc_CtxStartStepReqEndHooksItemTask(val: CtxStartStepReqEndHooksItemTask, enc: WireEncoder) -> dict[str, object]:
@@ -5870,7 +5871,7 @@ def _enc_CtxStartStepReqEndHooksItem(val: CtxStartStepReqEndHooksItem, enc: Wire
             obj['kind'] = 'workflow_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartStepReqEndHooksItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartStepReqEndHooksItem: {type(val).__name__}')
 
 
 def _enc_CtxStartStepReqDeadlineAt(val: CtxStartStepReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -5898,7 +5899,7 @@ def _enc_CtxStartStepReqDeadline(val: CtxStartStepReqDeadline, enc: WireEncoder)
             obj['kind'] = 'after_due'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartStepReqDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartStepReqDeadline: {type(val).__name__}')
 
 
 def _enc_CtxStartStepReq(val: CtxStartStepReq, enc: WireEncoder) -> dict[str, object]:
@@ -6058,7 +6059,7 @@ def _enc_CtxRunInlineStepReqConfigRetry(val: CtxRunInlineStepReqConfigRetry, enc
             obj['kind'] = 'by_task_options'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunInlineStepReqConfigRetry: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunInlineStepReqConfigRetry: {type(val).__name__}')
 
 
 def _enc_CtxRunInlineStepReqConfig(val: CtxRunInlineStepReqConfig, enc: WireEncoder) -> dict[str, object]:
@@ -6092,7 +6093,7 @@ def _enc_CtxRunInlineStepReqEndHooksItemTaskDeadline(val: CtxRunInlineStepReqEnd
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunInlineStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunInlineStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
 
 
 def _enc_CtxRunInlineStepReqEndHooksItemTask(val: CtxRunInlineStepReqEndHooksItemTask, enc: WireEncoder) -> dict[str, object]:
@@ -6120,7 +6121,7 @@ def _enc_CtxRunInlineStepReqEndHooksItem(val: CtxRunInlineStepReqEndHooksItem, e
             obj['kind'] = 'workflow_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunInlineStepReqEndHooksItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunInlineStepReqEndHooksItem: {type(val).__name__}')
 
 
 def _enc_CtxRunInlineStepReq(val: CtxRunInlineStepReq, enc: WireEncoder) -> dict[str, object]:
@@ -6233,7 +6234,7 @@ def _enc_CtxRunDatabaseStepReqConfigRetry(val: CtxRunDatabaseStepReqConfigRetry,
             obj['kind'] = 'by_task_options'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunDatabaseStepReqConfigRetry: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunDatabaseStepReqConfigRetry: {type(val).__name__}')
 
 
 def _enc_CtxRunDatabaseStepReqConfig(val: CtxRunDatabaseStepReqConfig, enc: WireEncoder) -> dict[str, object]:
@@ -6267,7 +6268,7 @@ def _enc_CtxRunDatabaseStepReqEndHooksItemTaskDeadline(val: CtxRunDatabaseStepRe
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunDatabaseStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunDatabaseStepReqEndHooksItemTaskDeadline: {type(val).__name__}')
 
 
 def _enc_CtxRunDatabaseStepReqEndHooksItemTask(val: CtxRunDatabaseStepReqEndHooksItemTask, enc: WireEncoder) -> dict[str, object]:
@@ -6295,7 +6296,7 @@ def _enc_CtxRunDatabaseStepReqEndHooksItem(val: CtxRunDatabaseStepReqEndHooksIte
             obj['kind'] = 'workflow_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunDatabaseStepReqEndHooksItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunDatabaseStepReqEndHooksItem: {type(val).__name__}')
 
 
 def _enc_CtxRunDatabaseStepReq(val: CtxRunDatabaseStepReq, enc: WireEncoder) -> dict[str, object]:
@@ -6478,7 +6479,7 @@ def _enc_CtxStepStatementReqStatementParamsItem(val: CtxStepStatementReqStatemen
             obj['kind'] = 'uuid'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStepStatementReqStatementParamsItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStepStatementReqStatementParamsItem: {type(val).__name__}')
 
 
 def _enc_CtxStepStatementReqStatement(val: CtxStepStatementReqStatement, enc: WireEncoder) -> dict[str, object]:
@@ -6797,7 +6798,7 @@ def _enc_CtxRunChildReqEndHooksItemTaskDeadline(val: CtxRunChildReqEndHooksItemT
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunChildReqEndHooksItemTaskDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunChildReqEndHooksItemTaskDeadline: {type(val).__name__}')
 
 
 def _enc_CtxRunChildReqEndHooksItemTask(val: CtxRunChildReqEndHooksItemTask, enc: WireEncoder) -> dict[str, object]:
@@ -6825,7 +6826,7 @@ def _enc_CtxRunChildReqEndHooksItem(val: CtxRunChildReqEndHooksItem, enc: WireEn
             obj['kind'] = 'workflow_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunChildReqEndHooksItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunChildReqEndHooksItem: {type(val).__name__}')
 
 
 def _enc_CtxRunChildReqDeadlineOfVersion(val: CtxRunChildReqDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -6869,7 +6870,7 @@ def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRunChildReqDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRunChildReqDeadline: {type(val).__name__}')
 
 
 def _enc_CtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder) -> dict[str, object]:
@@ -6990,7 +6991,7 @@ def _enc_CtxStartChildReqEndHooksItemTaskDeadline(val: CtxStartChildReqEndHooksI
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartChildReqEndHooksItemTaskDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartChildReqEndHooksItemTaskDeadline: {type(val).__name__}')
 
 
 def _enc_CtxStartChildReqEndHooksItemTask(val: CtxStartChildReqEndHooksItemTask, enc: WireEncoder) -> dict[str, object]:
@@ -7018,7 +7019,7 @@ def _enc_CtxStartChildReqEndHooksItem(val: CtxStartChildReqEndHooksItem, enc: Wi
             obj['kind'] = 'workflow_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartChildReqEndHooksItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartChildReqEndHooksItem: {type(val).__name__}')
 
 
 def _enc_CtxStartChildReqDeadlineOfVersion(val: CtxStartChildReqDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -7062,7 +7063,7 @@ def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncode
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartChildReqDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartChildReqDeadline: {type(val).__name__}')
 
 
 def _enc_CtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder) -> dict[str, object]:
@@ -7127,7 +7128,7 @@ def _enc_CtxSleepReqTarget(val: CtxSleepReqTarget, enc: WireEncoder) -> dict[str
             obj['kind'] = 'until'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSleepReqTarget: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSleepReqTarget: {type(val).__name__}')
 
 
 def _enc_CtxSleepReq(val: CtxSleepReq, enc: WireEncoder) -> dict[str, object]:
@@ -7303,7 +7304,7 @@ def _enc_CtxRecordFinishReqComputed(val: CtxRecordFinishReqComputed, enc: WireEn
             obj['kind'] = 'raised'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRecordFinishReqComputed: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRecordFinishReqComputed: {type(val).__name__}')
 
 
 def _enc_CtxRecordFinishReq(val: CtxRecordFinishReq, enc: WireEncoder) -> dict[str, object]:
@@ -7442,7 +7443,7 @@ def _enc_CtxSendReqRetention(val: CtxSendReqRetention, enc: WireEncoder) -> dict
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSendReqRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSendReqRetention: {type(val).__name__}')
 
 
 def _enc_CtxSendReqDueImmediate(val: CtxSendReqDueImmediate, enc: WireEncoder) -> dict[str, object]:
@@ -7477,7 +7478,7 @@ def _enc_CtxSendReqDue(val: CtxSendReqDue, enc: WireEncoder) -> dict[str, object
             obj['kind'] = 'after_delay'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSendReqDue: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSendReqDue: {type(val).__name__}')
 
 
 def _enc_CtxSendReqDeadlineAt(val: CtxSendReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -7505,7 +7506,7 @@ def _enc_CtxSendReqDeadline(val: CtxSendReqDeadline, enc: WireEncoder) -> dict[s
             obj['kind'] = 'after_due'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSendReqDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSendReqDeadline: {type(val).__name__}')
 
 
 def _enc_CtxSendReqOnceKeepForever(val: CtxSendReqOnceKeepForever, enc: WireEncoder) -> dict[str, object]:
@@ -7530,7 +7531,7 @@ def _enc_CtxSendReqOnceKeep(val: CtxSendReqOnceKeep, enc: WireEncoder) -> dict[s
             obj['kind'] = 'after_end'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSendReqOnceKeep: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSendReqOnceKeep: {type(val).__name__}')
 
 
 def _enc_CtxSendReqOnce(val: CtxSendReqOnce, enc: WireEncoder) -> dict[str, object]:
@@ -7898,7 +7899,7 @@ def _enc_CtxStartReqRetention(val: CtxStartReqRetention, enc: WireEncoder) -> di
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartReqRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartReqRetention: {type(val).__name__}')
 
 
 def _enc_CtxStartReqDueImmediate(val: CtxStartReqDueImmediate, enc: WireEncoder) -> dict[str, object]:
@@ -7933,7 +7934,7 @@ def _enc_CtxStartReqDue(val: CtxStartReqDue, enc: WireEncoder) -> dict[str, obje
             obj['kind'] = 'after_delay'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartReqDue: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartReqDue: {type(val).__name__}')
 
 
 def _enc_CtxStartReqDeadlineOfVersion(val: CtxStartReqDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -7977,7 +7978,7 @@ def _enc_CtxStartReqDeadline(val: CtxStartReqDeadline, enc: WireEncoder) -> dict
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartReqDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartReqDeadline: {type(val).__name__}')
 
 
 def _enc_CtxStartReqOnceKeepForever(val: CtxStartReqOnceKeepForever, enc: WireEncoder) -> dict[str, object]:
@@ -8002,7 +8003,7 @@ def _enc_CtxStartReqOnceKeep(val: CtxStartReqOnceKeep, enc: WireEncoder) -> dict
             obj['kind'] = 'after_end'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxStartReqOnceKeep: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxStartReqOnceKeep: {type(val).__name__}')
 
 
 def _enc_CtxStartReqOnce(val: CtxStartReqOnce, enc: WireEncoder) -> dict[str, object]:
@@ -8369,7 +8370,7 @@ def _enc_CtxSignalReqTargetRetention(val: CtxSignalReqTargetRetention, enc: Wire
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalReqTargetRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalReqTargetRetention: {type(val).__name__}')
 
 
 def _enc_CtxSignalReqTarget(val: CtxSignalReqTarget, enc: WireEncoder) -> dict[str, object]:
@@ -8401,7 +8402,7 @@ def _enc_CtxSignalReqMatchKey(val: CtxSignalReqMatchKey, enc: WireEncoder) -> di
             obj['kind'] = 'key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalReqMatchKey: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalReqMatchKey: {type(val).__name__}')
 
 
 def _enc_CtxSignalReqDedupByRequestId(val: CtxSignalReqDedupByRequestId, enc: WireEncoder) -> dict[str, object]:
@@ -8426,7 +8427,7 @@ def _enc_CtxSignalReqDedup(val: CtxSignalReqDedup, enc: WireEncoder) -> dict[str
             obj['kind'] = 'by_key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalReqDedup: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalReqDedup: {type(val).__name__}')
 
 
 def _enc_CtxSignalReq(val: CtxSignalReq, enc: WireEncoder) -> dict[str, object]:
@@ -8748,7 +8749,7 @@ def _enc_CtxSignalOrStartReqStartRetention(val: CtxSignalOrStartReqStartRetentio
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalOrStartReqStartRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalOrStartReqStartRetention: {type(val).__name__}')
 
 
 def _enc_CtxSignalOrStartReqStartDueImmediate(val: CtxSignalOrStartReqStartDueImmediate, enc: WireEncoder) -> dict[str, object]:
@@ -8783,7 +8784,7 @@ def _enc_CtxSignalOrStartReqStartDue(val: CtxSignalOrStartReqStartDue, enc: Wire
             obj['kind'] = 'after_delay'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalOrStartReqStartDue: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalOrStartReqStartDue: {type(val).__name__}')
 
 
 def _enc_CtxSignalOrStartReqStartDeadlineOfVersion(val: CtxSignalOrStartReqStartDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -8827,7 +8828,7 @@ def _enc_CtxSignalOrStartReqStartDeadline(val: CtxSignalOrStartReqStartDeadline,
             obj['kind'] = 'no_deadline'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalOrStartReqStartDeadline: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalOrStartReqStartDeadline: {type(val).__name__}')
 
 
 def _enc_CtxSignalOrStartReqStartOnceKeepForever(val: CtxSignalOrStartReqStartOnceKeepForever, enc: WireEncoder) -> dict[str, object]:
@@ -8852,7 +8853,7 @@ def _enc_CtxSignalOrStartReqStartOnceKeep(val: CtxSignalOrStartReqStartOnceKeep,
             obj['kind'] = 'after_end'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalOrStartReqStartOnceKeep: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalOrStartReqStartOnceKeep: {type(val).__name__}')
 
 
 def _enc_CtxSignalOrStartReqStartOnce(val: CtxSignalOrStartReqStartOnce, enc: WireEncoder) -> dict[str, object]:
@@ -8923,7 +8924,7 @@ def _enc_CtxSignalOrStartReqMatchKey(val: CtxSignalOrStartReqMatchKey, enc: Wire
             obj['kind'] = 'key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalOrStartReqMatchKey: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalOrStartReqMatchKey: {type(val).__name__}')
 
 
 def _enc_CtxSignalOrStartReqDedupByRequestId(val: CtxSignalOrStartReqDedupByRequestId, enc: WireEncoder) -> dict[str, object]:
@@ -8948,7 +8949,7 @@ def _enc_CtxSignalOrStartReqDedup(val: CtxSignalOrStartReqDedup, enc: WireEncode
             obj['kind'] = 'by_key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxSignalOrStartReqDedup: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxSignalOrStartReqDedup: {type(val).__name__}')
 
 
 def _enc_CtxSignalOrStartReq(val: CtxSignalOrStartReq, enc: WireEncoder) -> dict[str, object]:
@@ -9626,7 +9627,7 @@ def _enc_CtxRequestEndReqTargetRetention(val: CtxRequestEndReqTargetRetention, e
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxRequestEndReqTargetRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxRequestEndReqTargetRetention: {type(val).__name__}')
 
 
 def _enc_CtxRequestEndReqTarget(val: CtxRequestEndReqTarget, enc: WireEncoder) -> dict[str, object]:
@@ -9818,7 +9819,7 @@ def _enc_CtxCommandWorkflowRunReqTargetRetention(val: CtxCommandWorkflowRunReqTa
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxCommandWorkflowRunReqTargetRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxCommandWorkflowRunReqTargetRetention: {type(val).__name__}')
 
 
 def _enc_CtxCommandWorkflowRunReqTarget(val: CtxCommandWorkflowRunReqTarget, enc: WireEncoder) -> dict[str, object]:
@@ -9889,7 +9890,7 @@ def _enc_CtxCommandWorkflowRunReqAction(val: CtxCommandWorkflowRunReqAction, enc
             obj['kind'] = 'move_to_version'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxCommandWorkflowRunReqAction: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxCommandWorkflowRunReqAction: {type(val).__name__}')
 
 
 def _enc_CtxCommandWorkflowRunReq(val: CtxCommandWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
@@ -10164,7 +10165,7 @@ def _enc_CtxCancelTaskRunReqTargetRetention(val: CtxCancelTaskRunReqTargetRetent
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxCancelTaskRunReqTargetRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxCancelTaskRunReqTargetRetention: {type(val).__name__}')
 
 
 def _enc_CtxCancelTaskRunReqTarget(val: CtxCancelTaskRunReqTarget, enc: WireEncoder) -> dict[str, object]:
@@ -10286,7 +10287,7 @@ def _enc_CtxReadOtherRunReqTargetWorkflowRunRunRetention(val: CtxReadOtherRunReq
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxReadOtherRunReqTargetWorkflowRunRunRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTargetWorkflowRunRunRetention: {type(val).__name__}')
 
 
 def _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val: CtxReadOtherRunReqTargetWorkflowRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -10325,7 +10326,7 @@ def _enc_CtxReadOtherRunReqTargetTaskRunRunRetention(val: CtxReadOtherRunReqTarg
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxReadOtherRunReqTargetTaskRunRunRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTargetTaskRunRunRetention: {type(val).__name__}')
 
 
 def _enc_CtxReadOtherRunReqTargetTaskRunRun(val: CtxReadOtherRunReqTargetTaskRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -10353,7 +10354,7 @@ def _enc_CtxReadOtherRunReqTarget(val: CtxReadOtherRunReqTarget, enc: WireEncode
             obj['kind'] = 'task_run'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxReadOtherRunReqTarget: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqTarget: {type(val).__name__}')
 
 
 def _enc_CtxReadOtherRunReqWhatState(val: CtxReadOtherRunReqWhatState, enc: WireEncoder) -> dict[str, object]:
@@ -10378,7 +10379,7 @@ def _enc_CtxReadOtherRunReqWhat(val: CtxReadOtherRunReqWhat, enc: WireEncoder) -
             obj['kind'] = 'published_value'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxReadOtherRunReqWhat: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxReadOtherRunReqWhat: {type(val).__name__}')
 
 
 def _enc_CtxReadOtherRunReq(val: CtxReadOtherRunReq, enc: WireEncoder) -> dict[str, object]:
@@ -12254,7 +12255,7 @@ def _enc_CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey(val: CtxWaitFir
             obj['kind'] = 'key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemSignalArrivalDeclaredMatchKey: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemSignalArrivalDeclared(val: CtxWaitFirstReqMembersItemSignalArrivalDeclared, enc: WireEncoder) -> dict[str, object]:
@@ -12280,7 +12281,7 @@ def _enc_CtxWaitFirstReqMembersItemSignalArrival(val: CtxWaitFirstReqMembersItem
             obj['kind'] = 'end_request'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemSignalArrival: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemSignalArrival: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemSignal(val: CtxWaitFirstReqMembersItemSignal, enc: WireEncoder) -> dict[str, object]:
@@ -12311,7 +12312,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunReten
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -12353,7 +12354,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val
             obj['kind'] = 'published_value'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder) -> dict[str, object]:
@@ -12385,7 +12386,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -12418,7 +12419,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact(val: Ct
             obj['kind'] = 'published_value'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun, enc: WireEncoder) -> dict[str, object]:
@@ -12439,7 +12440,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatched(val: CtxWaitFirstR
             obj['kind'] = 'task_run'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatched: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveWatched: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet, enc: WireEncoder) -> dict[str, object]:
@@ -12474,7 +12475,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveAfter(val: CtxWaitFirstReq
             obj['kind'] = 'publish_count'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveAfter: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberObserveAfter: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserve(val: CtxWaitFirstReqMembersItemChangeMemberObserve, enc: WireEncoder) -> dict[str, object]:
@@ -12506,7 +12507,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention(val: C
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetention: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver(val: CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver, enc: WireEncoder) -> dict[str, object]:
@@ -12540,7 +12541,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMember(val: CtxWaitFirstReqMembersItemC
             obj['kind'] = 'reply'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMember: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItemChangeMember: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqMembersItemChange(val: CtxWaitFirstReqMembersItemChange, enc: WireEncoder) -> dict[str, object]:
@@ -12564,7 +12565,7 @@ def _enc_CtxWaitFirstReqMembersItem(val: CtxWaitFirstReqMembersItem, enc: WireEn
             obj['kind'] = 'change'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqMembersItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqMembersItem: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqUntilNoTimeBound(val: CtxWaitFirstReqUntilNoTimeBound, enc: WireEncoder) -> dict[str, object]:
@@ -12595,7 +12596,7 @@ def _enc_CtxWaitFirstReqUntilBoundTarget(val: CtxWaitFirstReqUntilBoundTarget, e
             obj['kind'] = 'until'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqUntilBoundTarget: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqUntilBoundTarget: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReqUntilBound(val: CtxWaitFirstReqUntilBound, enc: WireEncoder) -> dict[str, object]:
@@ -12615,7 +12616,7 @@ def _enc_CtxWaitFirstReqUntil(val: CtxWaitFirstReqUntil, enc: WireEncoder) -> di
             obj['kind'] = 'bound'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitFirstReqUntil: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitFirstReqUntil: {type(val).__name__}')
 
 
 def _enc_CtxWaitFirstReq(val: CtxWaitFirstReq, enc: WireEncoder) -> dict[str, object]:
@@ -14099,7 +14100,7 @@ def _enc_CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey(val: CtxWaitAllRe
             obj['kind'] = 'key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemSignalArrivalDeclaredMatchKey: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemSignalArrivalDeclared(val: CtxWaitAllReqMembersItemSignalArrivalDeclared, enc: WireEncoder) -> dict[str, object]:
@@ -14125,7 +14126,7 @@ def _enc_CtxWaitAllReqMembersItemSignalArrival(val: CtxWaitAllReqMembersItemSign
             obj['kind'] = 'end_request'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemSignalArrival: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemSignalArrival: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemSignal(val: CtxWaitAllReqMembersItemSignal, enc: WireEncoder) -> dict[str, object]:
@@ -14156,7 +14157,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetenti
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -14198,7 +14199,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val: 
             obj['kind'] = 'published_value'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder) -> dict[str, object]:
@@ -14230,7 +14231,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention(v
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun, enc: WireEncoder) -> dict[str, object]:
@@ -14263,7 +14264,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact(val: CtxW
             obj['kind'] = 'published_value'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun, enc: WireEncoder) -> dict[str, object]:
@@ -14284,7 +14285,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveWatched(val: CtxWaitAllReqMe
             obj['kind'] = 'task_run'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatched: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveWatched: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet, enc: WireEncoder) -> dict[str, object]:
@@ -14319,7 +14320,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberObserveAfter(val: CtxWaitAllReqMemb
             obj['kind'] = 'publish_count'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveAfter: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberObserveAfter: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberObserve(val: CtxWaitAllReqMembersItemChangeMemberObserve, enc: WireEncoder) -> dict[str, object]:
@@ -14351,7 +14352,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention(val: Ctx
             obj['kind'] = 'forever'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetention: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChangeMemberReplySentReceiver(val: CtxWaitAllReqMembersItemChangeMemberReplySentReceiver, enc: WireEncoder) -> dict[str, object]:
@@ -14385,7 +14386,7 @@ def _enc_CtxWaitAllReqMembersItemChangeMember(val: CtxWaitAllReqMembersItemChang
             obj['kind'] = 'reply'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMember: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItemChangeMember: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqMembersItemChange(val: CtxWaitAllReqMembersItemChange, enc: WireEncoder) -> dict[str, object]:
@@ -14409,7 +14410,7 @@ def _enc_CtxWaitAllReqMembersItem(val: CtxWaitAllReqMembersItem, enc: WireEncode
             obj['kind'] = 'change'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqMembersItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqMembersItem: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey(val: CtxWaitAllReqEarlyItemDeclaredMatchKeyNoKey, enc: WireEncoder) -> dict[str, object]:
@@ -14434,7 +14435,7 @@ def _enc_CtxWaitAllReqEarlyItemDeclaredMatchKey(val: CtxWaitAllReqEarlyItemDecla
             obj['kind'] = 'key'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqEarlyItemDeclaredMatchKey: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqEarlyItemDeclaredMatchKey: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqEarlyItemDeclared(val: CtxWaitAllReqEarlyItemDeclared, enc: WireEncoder) -> dict[str, object]:
@@ -14460,7 +14461,7 @@ def _enc_CtxWaitAllReqEarlyItem(val: CtxWaitAllReqEarlyItem, enc: WireEncoder) -
             obj['kind'] = 'end_request'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqEarlyItem: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqEarlyItem: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqUntilNoTimeBound(val: CtxWaitAllReqUntilNoTimeBound, enc: WireEncoder) -> dict[str, object]:
@@ -14491,7 +14492,7 @@ def _enc_CtxWaitAllReqUntilBoundTarget(val: CtxWaitAllReqUntilBoundTarget, enc: 
             obj['kind'] = 'until'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqUntilBoundTarget: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqUntilBoundTarget: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReqUntilBound(val: CtxWaitAllReqUntilBound, enc: WireEncoder) -> dict[str, object]:
@@ -14511,7 +14512,7 @@ def _enc_CtxWaitAllReqUntil(val: CtxWaitAllReqUntil, enc: WireEncoder) -> dict[s
             obj['kind'] = 'bound'
             return obj
         case _:
-            raise TypeError(f'unexpected variant for CtxWaitAllReqUntil: {type(val).__name__}')
+            raise WireEncodeError(f'unexpected variant for CtxWaitAllReqUntil: {type(val).__name__}')
 
 
 def _enc_CtxWaitAllReq(val: CtxWaitAllReq, enc: WireEncoder) -> dict[str, object]:

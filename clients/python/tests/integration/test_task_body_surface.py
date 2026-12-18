@@ -195,10 +195,6 @@ async def _fail_with_stored_input(task: Any, valid_value: object, stored_text: s
         return await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a stored input that does not decode to the input type ends the attempt as STORED_INPUT_UNREADABLE with no body run: it ends UNHANDLED_EXCEPTION (detail CodecError: expected object for Point, got str)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_input_of_the_wrong_json_type_fails_the_task_as_stored_input_unreadable(db_url: str) -> None:
@@ -207,10 +203,6 @@ async def test_a_stored_input_of_the_wrong_json_type_fails_the_task_as_stored_in
     assert out.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a stored input that does not decode to the input type ends the attempt as STORED_INPUT_UNREADABLE with no body run: it ends UNHANDLED_EXCEPTION (detail CodecError: Person validation failed)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_input_that_fails_a_model_check_fails_the_task_as_stored_input_unreadable(db_url: str) -> None:

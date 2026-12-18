@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, final
+from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final
 from uuid import UUID
 
 import horsies._core as _core
@@ -592,7 +592,7 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
 class AsyncDbConnection(Protocol):
     """An async driver connection in an open transaction."""
 
-    def execute(self, query: str, params: Sequence[object], /) -> Awaitable[object]: ...
+    def execute(self, query: LiteralString, params: Sequence[object], /) -> Awaitable[object]: ...
 
 
 @final

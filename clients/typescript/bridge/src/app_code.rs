@@ -859,6 +859,9 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                 .error_data
                 .and_then(|b| String::from_utf8(b.to_vec()).ok())
                 .and_then(|s| JsonText::parse(&s).ok());
+            if let Some(built_in) = BuiltInCode::from_str_code(&code) {
+                return body_built_in_end(built_in, ans.error_message);
+            }
             match CustomCode::parse(code) {
                 Ok(custom) => RawTaskResult::Err(TaskError {
                     exception: None,
@@ -990,6 +993,19 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
             message: BoundedText::new(&format!("unknown durable answer kind {other:?}")),
         },
     }
+}
+
+/// The end of a body that names a built-in code in its `DECLARED_ERROR` answer: the core decides it
+/// (`task_body_built_in_end`). The client's own encoder always names the message of such an end; none is a
+/// client defect.
+fn body_built_in_end(code: BuiltInCode, message: Option<String>) -> RawTaskResult {
+    let message = message.unwrap_or_else(|| {
+        panic!(
+            "client defect: the body end {} names no message",
+            code.as_str()
+        )
+    });
+    horsies_core::host::task_body_built_in_end(code, message)
 }
 
 fn task_unhandled(message: &str) -> RawTaskResult {

@@ -1,11 +1,10 @@
 // The problems of code schedules that the client finds before it hands the definitions to the core: a value that the
-// core cannot read as a schedule at all (a count outside its type, a pattern text, a time zone, an input that does not
-// fit the task). `check`, `Horsies.create` and `TestRuntime.create` answer them as `INVALID_CONFIG`.
+// core cannot read as a schedule at all (a count outside its type, a pattern text, a time zone; the input of a schedule is checked while the definitions are
+// serialised). `check`, `Horsies.create` and `TestRuntime.create` answer them as `INVALID_CONFIG`.
 
 import { checkSubject } from "../api/invalid_config.ts";
 import type { ConfigProblem } from "../api/types.ts";
 import type { DefinitionsInternal, ScheduleInternal } from "./definitions.ts";
-import { encodeSchemaBytes, SchemaValidationError } from "./schema.ts";
 import type { Definitions } from "./types.ts";
 
 /** The largest catch-up count: the core stores it as a signed 32-bit number. */
@@ -41,20 +40,6 @@ function catchUpProblem(schedule: ScheduleInternal): ConfigProblem | undefined {
     : problem("VALUE_OUT_OF_BOUND", schedule, `catchUp ${String(count)} is not a whole number of at most ${String(CATCH_UP_MAXIMUM)}`);
 }
 
-function inputProblem(schedule: ScheduleInternal): ConfigProblem | undefined {
-  try {
-    encodeSchemaBytes(schedule._target._signature.input, schedule._input);
-
-    return undefined;
-  } catch (error: unknown) {
-    if (error instanceof SchemaValidationError) {
-      return problem("SCHEDULE_INPUT_DOES_NOT_FIT", schedule, error.message);
-    }
-
-    throw error;
-  }
-}
-
 function timeAndPatternProblems(schedule: ScheduleInternal): ConfigProblem[] {
   const ofPattern = patternProblem(schedule, PROBE_TIME_ZONE);
 
@@ -77,7 +62,7 @@ export function scheduleProblems(definitions: Definitions): readonly ConfigProbl
   const found: ConfigProblem[] = [];
 
   for (const schedule of defs._schedules) {
-    const own = [catchUpProblem(schedule), inputProblem(schedule)].filter((p): p is ConfigProblem => p !== undefined);
+    const own = [catchUpProblem(schedule)].filter((p): p is ConfigProblem => p !== undefined);
 
     found.push(...own, ...timeAndPatternProblems(schedule));
   }

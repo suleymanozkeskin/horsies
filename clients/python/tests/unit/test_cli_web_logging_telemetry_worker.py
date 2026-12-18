@@ -56,6 +56,7 @@ from horsies import (
     WorkerStopped,
 )
 from horsies._catalog import producer_metrics as cat_pm
+from horsies._reasons import HorsiesDefect
 from horsies.core import caller_tx as tx_mod
 from horsies.core import cli as cli_mod
 from horsies.core import logging as log_mod
@@ -320,7 +321,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     assert [m['type'] for m in life_out] == ['lifespan.startup.complete', 'lifespan.shutdown.complete']
 
     # 2. Unsupported scope type raises ValueError.
-    with pytest.raises(ValueError, match='unsupported ASGI scope type'):
+    with pytest.raises(HorsiesDefect, match='unsupported scope type'):
         await ui({'type': 'websocket'}, _recv_life, _send_life)
 
     # 3. Oversized body returns 413 before reaching core handler.
@@ -471,8 +472,8 @@ def test_worker_load_app_object_locators(
 
 
 def test_worker_load_app_object_rejects_empty_and_missing() -> None:
-    """`load_app_object` raises `ValueError` on empty locator and `ModuleNotFoundError` on unknown module."""
-    with pytest.raises(ValueError, match='empty'):
+    """`load_app_object` raises a `HorsiesDefect` on empty locator and `ModuleNotFoundError` on unknown module."""
+    with pytest.raises(HorsiesDefect, match='empty'):
         load_app_object('')
     with pytest.raises(ModuleNotFoundError):
         load_app_object('_nonexistent_horsies_module_12345:app')
@@ -523,7 +524,7 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
     defs, worker, codec, handlers = child_main._extract_app_parts(created.value)  # pyright: ignore[reportPrivateUsage]
     assert defs is not None and worker is None and codec is None and handlers == []
 
-    with pytest.raises(TypeError, match='AsyncHorsies or Horsies'):
+    with pytest.raises(HorsiesDefect, match='AsyncHorsies or Horsies'):
         child_main._extract_app_parts(object())  # pyright: ignore[reportPrivateUsage]
 
 
@@ -535,19 +536,19 @@ def test_preload_main_scm_rights_recv_spawn_request() -> None:
         fd_arr = array.array('i', [pipe_r.fileno()])
         s_parent.sendmsg([b'\x53'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
         got_fd = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
-        assert isinstance(got_fd, int) and got_fd >= 0
+        assert isinstance(got_fd, preload_main.SpawnRequest) and got_fd.child_fd >= 0
         import os
 
-        os.close(got_fd)
+        os.close(got_fd.child_fd)
 
-        # Wrong marker byte raises ValueError.
+        # Wrong marker byte answers `BadParentFrame`.
         s_parent.sendmsg([b'\x99'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
-        with pytest.raises(ValueError, match='unexpected spawn request byte'):
-            preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
+        bad = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
+        assert isinstance(bad, preload_main.BadParentFrame) and 'unexpected spawn request byte' in bad.cause
 
-        # Closed peer returns None (EOF).
+        # Closed peer answers `ParentClosed` (EOF).
         s_parent.close()
-        assert preload_main._recv_spawn_request(s_child, 0x53) is None  # pyright: ignore[reportPrivateUsage]
+        assert isinstance(preload_main._recv_spawn_request(s_child, 0x53), preload_main.ParentClosed)  # pyright: ignore[reportPrivateUsage]
     finally:
         s_parent.close()
         s_child.close()
