@@ -337,8 +337,8 @@ value = 4096
 unit = "bytes"
 kind = "ENGINE_TUNING"
 status = "reasoned"
-reason = "The size of one read of a pipe or socket in the preload process; every read loop runs until end of data, so the size changes only the number of reads; chosen, no constraint, change freely."
-reason_source = "the read loops in clients/python/horsies/core/worker/preload_main.py"
+reason = "The size of one `recv` on the preload socket; the frame reader keeps the bytes until a frame is complete, so the size changes only the number of reads; chosen, no constraint, change freely."
+reason_source = "the frame read loop in clients/python/horsies/core/worker/preload_main.py (`push_bytes` after each `recv`)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_READ_CHUNK_BYTES", expr = "4096" },
 ]
