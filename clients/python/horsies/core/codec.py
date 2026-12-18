@@ -17,8 +17,6 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
 
-import pydantic
-
 import horsies._core as _core
 from horsies._errors import ERROR_CODE_ATTR as ERROR_CODE_ATTR
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
@@ -782,10 +780,16 @@ def _decode_decimal(value: object) -> Ok[object] | Err[DecodeFailure]:
     return Ok(dec)
 
 
-def _pydantic_problems(err: pydantic.ValidationError) -> str:
-    """The places and the rules of a model refusal. The refused input and the chained error are left out."""
-    problems = err.errors(include_url=False, include_context=False, include_input=False)
-    return '; '.join(f'{".".join(str(part) for part in p["loc"]) or "<root>"}: {p["msg"]}' for p in problems)
+def _model_problems(err: ValueError) -> str:
+    """The places and the rules of a model refusal (a pydantic `ValidationError` is a `ValueError`). The refused input
+    and the chained error are left out. A `ValueError` that has no `errors()` gives no detail."""
+    errors = getattr(err, 'errors', None)
+    if not callable(errors):
+        return 'the model refused the value'
+    problems = cast('list[dict[str, Any]]', errors(include_url=False, include_context=False, include_input=False))
+    return '; '.join(
+        f'{".".join(str(part) for part in cast("list[object]", p["loc"])) or "<root>"}: {p["msg"]}' for p in problems
+    )
 
 
 def _decode_structured_type(
@@ -827,8 +831,8 @@ def _decode_structured_type(
         validate = getattr(tp, 'model_validate')
         try:
             return Ok(validate(value))
-        except pydantic.ValidationError as err:
-            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {_pydantic_problems(err)}'))
+        except ValueError as err:
+            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {_model_problems(err)}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
 
 
