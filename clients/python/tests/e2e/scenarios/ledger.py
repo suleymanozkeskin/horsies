@@ -19,7 +19,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Final
 
 import psycopg
@@ -153,6 +153,23 @@ def repeats(url: str) -> list[Repeat]:
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute('SELECT effect, key, operation_key, attempt FROM e2e_effect_repeats ORDER BY id').fetchall()
     return [Repeat(r[0], r[1], r[2], r[3]) for r in rows]
+
+
+def start_times(url: str, body: str) -> dict[str, list[datetime]]:
+    """The database time of each start of `body`, by business key, oldest first (new: for order checks)."""
+    times: dict[str, list[datetime]] = {}
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute('SELECT key, started_at FROM e2e_body_starts WHERE body = %s ORDER BY id', (body,)).fetchall()
+    for key, started_at in rows:
+        times.setdefault(key, []).append(started_at)
+    return times
+
+
+def effect_times(url: str, effect: str) -> dict[str, datetime]:
+    """The database time at which each key of `effect` was first applied (new: for order checks)."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute('SELECT key, applied_at FROM e2e_effects WHERE effect = %s', (effect,)).fetchall()
+    return {key: applied_at for key, applied_at in rows}
 
 
 # --- Body side, blocking form (def bodies)

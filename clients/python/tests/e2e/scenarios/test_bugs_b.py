@@ -1,9 +1,8 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Product bugs that scenarios CTL-01, CTL-05, TXN-01 and HOK-01 found, each as the smallest reproduction.
 
-Each test is a strict xfail: it fails today for the named reason and must pass when the bug is fixed (then the
-`xfail` mark is removed and the scenario that carries the behaviour takes it over). The stall of the wake-ups of other
-runs behind a child closed by a body that ignores its stop is fixed: CTL-05 carries it (its case
+The bugs are fixed: each test pins the fixed behaviour as a regression test. The stall of the wake-ups of other runs
+behind a child closed by a body that ignores its stop is fixed too: CTL-05 carries it (its case
 `shared_async-bodies_ignore_their_stop`), and `test_closing_child.py` pins it on each shared seat kind.
 """
 
@@ -18,7 +17,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import wait_until, when_range_open
-from tests.e2e.scenarios.programs import claims, notifications
+from tests.e2e.scenarios.programs import claims_desk as claims, notifications
 from tests.e2e.scenarios.programs.notifications import OrderIn, Release
 from tests.e2e.scenarios.test_composition import STEP_BOUND
 from tests.e2e.scenarios.test_hooks import wait_wait_open
@@ -28,19 +27,9 @@ from tests.e2e.scenarios.test_control import drive_claim_three, wait_end
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    raises=horsies.HorsiesDefect,
-    reason=(
-        'app.history of a durable run that ended with an unconsumed buffered signal raises HorsiesDefect '
-        '(conversion: HistoryReadContract). Suspected: the decode of the UnconsumedSignalAtEnd event '
-        '(core/src/feed/decode.rs, signal_name_of) or the history read that builds it '
-        '(core/src/operations/reads, read_contract_broken).'
-    ),
-)
 async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(scenario: Scenario) -> None:
     prog = claims.program(Mode.ISOLATED)
-    scenario.workers.start('tests.e2e.scenarios.programs.claims:app_isolated', name='w1')
+    scenario.workers.start('tests.e2e.scenarios.programs.claims_desk:app_isolated', name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         run = await drive_claim_three(app, prog, scenario.url, unmatched_evidence=True)
@@ -51,16 +40,6 @@ async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        'EndHookNotStartedEvent.hook of a refused run end hook is 3 where the run has two run end hooks and the refused '
-        'one is the second (the event says the 1-based position of the hook in its list; the core unit test expects 2 '
-        'for the second). Suspected: the index that core/src/workflow_engine/hooks/start.rs writes for a durable '
-        'run, or the list that the Python client sends for a definition with `end_hooks` (all three clients share the core).'
-    ),
-)
 async def test_hok_01_bug_the_refused_end_hook_event_names_its_position_in_the_list(scenario: Scenario) -> None:
     prog = notifications.program(Mode.SHARED_ASYNC)
     scenario.workers.start('tests.e2e.scenarios.programs.notifications:app_shared_async', name='w1')

@@ -1330,7 +1330,13 @@ BEGIN
         INTO v_has_ready;
     END IF;
 
-    v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+    -- A run that is ending (4, or 5 quarantined while ending) has acted on its deadline and end window: a timer
+    -- in the past would make its next wake-up due at once, again and again, while its children end.
+    IF v_run.state IN (4, 5) THEN
+        v_timer := NULL;
+    ELSE
+        v_timer := least(v_run.deadline, v_run.end_window_ends_at);
+    END IF;
 
     IF p_ended_how = 1 AND p_next_due_at IS NULL AND v_timer IS NULL
        AND NOT v_has_inbox AND NOT v_has_ready THEN

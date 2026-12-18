@@ -8,6 +8,7 @@ the difference. Expected values come from the scenario's own specification, neve
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -195,6 +196,61 @@ async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> N
     assert isinstance(state, horsies.Found), state
     assert state.value.origin == origin, f'{run.id}: origin {state.value.origin}, expected {origin}'
 
+
+async def check_end_reads(
+    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, matches: Callable[[Any], bool], *, subject: str
+) -> Any:
+    """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
+    cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's
+    history end event reads the same end. Gives the waited outcome. (New beside `check_workflow_end`, which compares
+    the outcome by equality.)"""
+    waited = await app.wait(run, max_wait=timedelta(0))
+    assert matches(waited), f'{subject}: wait read {waited}'
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found), f'{subject}: {state}'
+    assert state.value.state == horsies.RunEnded(end=end), f'{subject}: state {state.value.state}, expected {end}'
+    if isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)):
+        event = await end_event(app, run)
+        assert event.end is end, f'{subject}: end event {event}, expected {end}'
+    return waited
+
+
+def check_effects_once_after_crash(url: str, expected: dict[str, set[str]], *, max_repeats: int) -> int:
+    """effects_once, for a run that an engine crash may have repeated: the ledger holds exactly the expected effects;
+    a second apply is allowed only by the step that applied the key first (same operation key: the retry of the
+    attempt that the crash ended), and at most `max_repeats` in all. Gives the number of repeats. (New beside
+    `check_effects_once`, which allows no repeat.)"""
+    applied: dict[str, set[str]] = {}
+    first: dict[tuple[str, str], ledger.Effect] = {}
+    for effect in ledger.effects(url):
+        applied.setdefault(effect.effect, set()).add(effect.key)
+        first[(effect.effect, effect.key)] = effect
+    assert applied == {k: v for k, v in expected.items() if v}, f'effects: applied {applied}, expected {expected}'
+    repeats = ledger.repeats(url)
+    for repeat in repeats:
+        original = first[(repeat.effect, repeat.key)]
+        assert repeat.operation_key == original.operation_key, f'{repeat.effect} {repeat.key} applied by another step: {repeat}'
+        assert repeat.attempt > original.attempt, f'{repeat.effect} {repeat.key}: repeat of attempt {repeat.attempt} before {original.attempt}'
+    assert len(repeats) <= max_repeats, f'{len(repeats)} repeated effects, at most {max_repeats} allowed: {repeats}'
+    return len(repeats)
+
+
+def check_body_starts_after_crash(
+    url: str, normal: dict[tuple[str, str], int], *, max_extra: int, may_start_fewer: frozenset[tuple[str, str]] = frozenset()
+) -> int:
+    """bodies_bounded, for a run that an engine crash may have repeated: each body started as often as the program
+    gives, or once less for a key in `may_start_fewer` (a crash ended an attempt before its body ran, and the retry
+    skipped the behaviour of attempt 1), and at most `max_extra` more times in all (the attempt that the crash ended
+    and its retry). Gives the number of extra starts. (New beside `check_body_starts`, which allows no deviation.)"""
+    counted = Counter((start.body, start.key) for start in ledger.body_starts(url))
+    assert set(counted) == set(normal), f'body starts: {dict(counted)}, expected keys {sorted(normal)}'
+    extra = 0
+    for key, count in normal.items():
+        lowest = count - 1 if key in may_start_fewer else count
+        assert counted[key] >= lowest, f'{key}: {counted[key]} starts, at least {lowest} expected'
+        extra += max(0, counted[key] - count)
+    assert extra <= max_extra, f'{extra} extra body starts, at most {max_extra} allowed: {dict(counted)}'
+    return extra
 
 # --- Control scenarios (added for CTL-01, CTL-05)
 

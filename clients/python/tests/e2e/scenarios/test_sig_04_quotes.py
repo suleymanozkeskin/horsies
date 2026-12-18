@@ -1,0 +1,190 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario SIG-04: quote negotiation. Replies to signals: across a worker kill, with no reply, for a signal that no
+wait takes, a buffer that is full and a payload over the registered limit."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
+from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, start_workflow, wait_body_started, wait_end
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.gated import Label
+from tests.e2e.scenarios.programs.quotes import (
+    STORED_VALUE_LIMIT_BYTES,
+    Offer,
+    Plan,
+    Quote,
+    SellerIn,
+    Sold,
+    program,
+)
+
+MODE_PARAMS: Final = [pytest.param(Mode.SHARED_ASYNC, id='shared_async'), pytest.param(Mode.ISOLATED, id='isolated')]
+CRASH, TWO, UNASKED, FULL = 'k1', 'k22', 'k333', 'k4444'
+CENTS_PER_LETTER: Final = 100  # the specification of the price: the same as the seller's, written here again
+
+
+def offer_for(item: str) -> Offer:
+    return Offer(item=item, cents=CENTS_PER_LETTER * len(item))
+
+
+async def wait_starts(url: str, body: str, key: str, count: int, *, what: str) -> None:
+    async def read() -> bool | None:
+        return True if len([s for s in ledger.body_starts(url, body) if s.key == key]) >= count else None
+
+    await wait_until(read, bound=RECOVERY_BOUND, what=what)
+
+
+async def wait_reply(app: horsies.AsyncHorsies, sent: Any, *, bound: timedelta) -> Any:
+    async def read() -> Any | None:
+        outcome = await app.wait_reply(sent, max_wait=timedelta(seconds=1))
+        return None if isinstance(outcome, horsies.StillOpen) else outcome
+
+    return await wait_until(read, bound=bound, what='a reply or the end of the reply')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_sig_04_replies_across_a_crash_with_no_reply_for_a_signal_nobody_takes_and_refusals(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    locator = f'tests.e2e.scenarios.programs.quotes:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+        url = scenario.url
+
+        # 1. A seller whose price step is held when the worker is killed; the reply comes from the new worker.
+        crash_seller = await start_workflow(app, prog.seller, SellerIn(item=CRASH, plan=Plan.NORMAL))
+        crash_signal = await app.signal(crash_seller, Quote(item=CRASH))
+        assert isinstance(crash_signal, horsies.Signaled), crash_signal
+        await wait_starts(url, 'price', CRASH, 1, what='the price step standing at its gate')
+        first.kill_tree()
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        await wait_starts(url, 'price', CRASH, 2, what='the retried price step standing at its gate')
+        ledger.open_gate(url, f'price:{CRASH}')
+        replied = await wait_reply(app, crash_signal.sent, bound=RECOVERY_BOUND)
+        assert replied == horsies.Replied(offer_for(CRASH)), replied
+
+        # 2. A seller that replies to its first Quote and takes a second one without a reply.
+        ledger.open_gate(url, f'price:{TWO}')
+        two = await start_workflow(app, prog.seller, SellerIn(item=TWO, plan=Plan.NORMAL))
+        one = await app.signal(two, Quote(item=TWO))
+        assert isinstance(one, horsies.Signaled), one
+        assert await wait_reply(app, one.sent, bound=STEP_BOUND) == horsies.Replied(offer_for(TWO))
+        two_more = await app.signal(two, Quote(item=TWO))
+        assert isinstance(two_more, horsies.Signaled), two_more
+        no_reply = await wait_reply(app, two_more.sent, bound=STEP_BOUND)
+        assert isinstance(no_reply, horsies.ReplyNotComing), no_reply
+        assert no_reply.cause is horsies.ReplyNotComingCause.CONSUMED_WITH_NO_REPLY, no_reply
+
+        # 3. A seller that ends before it waits: the Quote that it never takes.
+        unasked = await start_workflow(app, prog.seller, SellerIn(item=UNASKED, plan=Plan.ENDS_UNASKED))
+        await wait_body_started(url, 'hold', {UNASKED}, what='the hold step standing at its gate')
+        pending = await app.signal(unasked, Quote(item=UNASKED))
+        assert isinstance(pending, horsies.Signaled), pending
+        ledger.open_gate(url, f'hold:{UNASKED}')
+        never = await wait_reply(app, pending.sent, bound=STEP_BOUND)
+        assert isinstance(never, horsies.ReplyNotComing), never
+        assert never.cause is horsies.ReplyNotComingCause.SIGNAL_NOT_CONSUMED, never
+
+        # 4. A seller that does not wait yet: the buffer of two is full at the third Quote; an oversized payload is
+        # refused before any write.
+        full = await start_workflow(app, prog.seller, SellerIn(item=FULL, plan=Plan.HELD))
+        await wait_body_started(url, 'hold', {FULL}, what='the held seller standing at its gate')
+        for _ in range(2):
+            accepted = await app.signal(full, Quote(item=FULL))
+            assert isinstance(accepted, horsies.Signaled), accepted
+        refused = await app.signal(full, Quote(item=FULL))
+        assert isinstance(refused, horsies.NotSignaled) and isinstance(refused.reason, horsies.SignalBufferFull), refused
+        oversized = await app.signal(full, Quote(item='x' * (2 * STORED_VALUE_LIMIT_BYTES)), dedup_key='big')
+        assert isinstance(oversized, horsies.NotSignaled), oversized
+        assert isinstance(oversized.reason, horsies.DeployError), oversized
+        assert oversized.reason.code is horsies.DeployCode.VALUE_OVER_REGISTERED_LIMIT, oversized
+        events = await inv.history(app, full)
+        assert len(inv.events_of(events, horsies.SignalAcceptedEvent)) == 2, 'a refused signal was written'
+        cancelled = await app.cancel(full, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='done')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        await wait_end(app, full)
+        ledger.open_gate(url, f'hold:{FULL}')
+
+        # The crash seller takes a second Quote and ends with no reply to it; every seller that ran to its end completed.
+        second_quote = await app.signal(crash_seller, Quote(item=CRASH))
+        assert isinstance(second_quote, horsies.Signaled), second_quote
+        assert isinstance(await wait_reply(app, second_quote.sent, bound=STEP_BOUND), horsies.ReplyNotComing)
+        for run, item in ((crash_seller, CRASH), (two, TWO), (unasked, UNASKED)):
+            end = await wait_end(app, run)
+            assert end == horsies.Completed(Sold(item=item)), end
+            state = await app.state(run)
+            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED)
+            if item != UNASKED:  # (the history of a run that ends with an unconsumed reply signal is the bug test below)
+                await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+            await inv.check_origin(app, run, horsies.SentByCaller())
+
+        # crash_traceable: the price attempt that the kill ended was lost with the killed worker and retried once.
+        price_run = await child_ref(app, crash_seller, 2, prog.price)
+        assert inv.check_lost_then_retried(await inv.attempts(app, price_run), worker=killed_worker, subject='price') == 1
+        inv.check_tokens_grow(url, 'price')
+        await inv.check_lost_wake_ups(app, crash_seller, killed_worker)
+        inv.check_effects_once(url, {'price': {CRASH, TWO}, 'hold': {UNASKED}})
+        inv.check_body_starts(url, {
+            ('price', CRASH): 2, ('price', TWO): 1, ('hold', UNASKED): 1, ('hold', FULL): 1,
+        })
+        await inv.check_no_stuck_run(app)
+
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        'ctx.signal in a durable body is refused: the Python client sends request_id=uuid.uuid4() '
+        '(core/durable.py encode_signal) and the core requires a client UUIDv7, so a buyer cannot signal its seller'
+    ),
+)
+async def test_sig_04_bug_a_buyer_signals_its_seller_and_waits_for_the_reply_through_recorded_calls(
+    scenario: Scenario,
+) -> None:
+    mode = Mode.SHARED_ASYNC
+    prog = program(mode)
+    scenario.workers.start('tests.e2e.scenarios.programs.quotes:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        ledger.open_gate(scenario.url, 'price:b1')
+        buyer = await start_workflow(app, prog.buyer, Label(label='b1'))
+        end = await wait_end(app, buyer)
+        assert end == horsies.Completed(offer_for('b1')), end
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_sig_04_bug_the_history_of_a_run_that_ends_with_an_untaken_reply_signal_is_readable(
+    scenario: Scenario,
+) -> None:
+    mode = Mode.SHARED_ASYNC
+    prog = program(mode)
+    scenario.workers.start('tests.e2e.scenarios.programs.quotes:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        url = scenario.url
+        run = await start_workflow(app, prog.seller, SellerIn(item=UNASKED, plan=Plan.ENDS_UNASKED))
+        await wait_body_started(url, 'hold', {UNASKED}, what='the hold step standing at its gate')
+        sent = await app.signal(run, Quote(item=UNASKED))
+        assert isinstance(sent, horsies.Signaled), sent
+        ledger.open_gate(url, f'hold:{UNASKED}')
+        await wait_end(app, run)
+        events = await inv.history(app, run)
+        assert len(inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)) == 1

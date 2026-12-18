@@ -1503,11 +1503,11 @@ fn of_event_gives_the_record_of_its_own_type_only() {
 }
 
 // ---------------------------------------------------------------------------
-// Hook numbers count from 1; the store counts hooks from 0
+// Hook numbers count from 1, as the store counts them
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from_one() {
+fn the_notice_of_a_step_event_gives_the_step_and_the_hook_as_stored() {
     use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
     let zero_step = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
         run: vector_run(),
@@ -1538,7 +1538,7 @@ fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from
     let not_started = FeedEvent::WorkflowRun(WorkflowRunEvent::EndHookNotStarted {
         run: vector_run(),
         step: Some(2),
-        hook: 0,
+        hook: 2,
         cause: HookNotStartedCause::RunLimitFull,
     });
     let FeedEventNotice::WorkflowRun {
@@ -1553,7 +1553,7 @@ fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from
             value: StepNumber::try_from(2).expect("a step number")
         }
     );
-    assert_eq!(hook, HookNumber::try_from(1).expect("a hook number"));
+    assert_eq!(hook, HookNumber::try_from(2).expect("a hook number"));
 }
 
 #[test]

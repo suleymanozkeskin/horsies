@@ -114,20 +114,6 @@ fn step(field: &'static str, value: u32) -> Result<StepNumber, NoticeRefusal> {
     number(field, value)
 }
 
-/// The number that counts from 1 for a stored index that counts from 0.
-fn counted_from_one<const MIN: u32, const MAX: u32>(
-    field: &'static str,
-    stored: u32,
-) -> Result<BoundedU32<MIN, MAX>, NoticeRefusal> {
-    match stored.checked_add(1) {
-        Some(counted) => number(field, counted),
-        None => Err(NoticeRefusal::NumberOutOfBound {
-            field,
-            value: i64::from(stored),
-        }),
-    }
-}
-
 fn small(field: &'static str, value: u32) -> Result<SmallNumber, NoticeRefusal> {
     number(field, value)
 }
@@ -199,9 +185,9 @@ fn optional_step(field: &'static str, source: Option<u32>) -> Result<OptionalSte
     }
 }
 
-/// A hook number: the store counts hooks from 0, the number from 1.
+/// A hook number: the store and the number both count hooks from 1.
 fn hook_number(field: &'static str, source: u16) -> Result<HookNumber, NoticeRefusal> {
-    counted_from_one::<1, MAX_EVENT_HOOK>(field, u32::from(source))
+    number::<1, MAX_EVENT_HOOK>(field, u32::from(source))
 }
 
 fn origin(source: &RunOrigin) -> Result<OriginNotice, NoticeRefusal> {

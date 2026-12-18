@@ -156,7 +156,8 @@ impl Worker {
         )
         .map_err(|error| WorkerBootRefused::WakeUpPolicy(error.to_string()))?;
         let queue_names = QueueNames::of_registered(&ids.queues);
-        let (coordinator, writer) = coordinator_of(&pools, &ids, inputs, policy);
+        let end_options = end_options_of(inputs.definitions);
+        let (coordinator, writer) = coordinator_of(&pools, &ids, inputs, policy, end_options);
         Ok(Worker {
             _handle: handle,
             pools,
@@ -306,12 +307,24 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
     )
 }
 
+/// The end options that carry the registered stored value limit of
+/// `definitions`.
+///
+/// Defect: a limit below zero; the registration of the worker refuses it
+/// before the options are made.
+fn end_options_of(definitions: &AppDefinitions) -> EndBatchOptions {
+    let limit = u64::try_from(definitions.cluster_settings.stored_value_limit)
+        .expect("the registration kept the stored value limit above zero");
+    EndBatchOptions::of_registered_limit(limit)
+}
+
 /// The coordinator and the outcome writer of a registered worker.
 fn coordinator_of(
     pools: &Arc<OpenPools>,
     ids: &RegisteredIds,
     inputs: &BootInputs<'_>,
     policy: WakeUpPolicy,
+    end_options: EndBatchOptions,
 ) -> (WorkerCoordinator, OutcomeWriter) {
     let (routes, isolated_routes) = claim_routes_of(ids, inputs.queues);
     let (wake_up_routes, wake_up_isolated_routes) = wake_up_routes_of(ids, inputs.queues);
@@ -361,7 +374,7 @@ fn coordinator_of(
             max_claim_renew_age: MAX_CLAIM_RENEW_AGE,
             end_batch_flushers: END_BATCH_FLUSHERS,
             end_batch_queue_capacity: END_BATCH_QUEUE,
-            end_batch_options: EndBatchOptions::default(),
+            end_batch_options: end_options,
             held_ends: held_ends.clone(),
             owner_death_span: OWNER_DEATH_SPAN,
             reaper_options: reaper_options(),

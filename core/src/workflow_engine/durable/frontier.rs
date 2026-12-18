@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, query_in, query_on,
+    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
     query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -210,6 +210,20 @@ static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_wake_up_claimed_at",
     "SELECT claimed_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
+);
+
+/// Whether the run has accepted a stop that its wake-up has not applied: a
+/// cancel or a fail command in its inbox (commands 3 and 5), or a deadline in
+/// the past.
+static READ_STOP_ACCEPTED: TypedStatement = TypedStatement::new(
+    "durable_frontier_read_stop_accepted",
+    "SELECT (EXISTS ( \
+                 SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+                 WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
+             OR coalesce((SELECT deadline <= horsies.horsies_now() \
+                          FROM horsies.horsies_workflow_runs \
+                          WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted",
+    &[ParameterType::Uuid, ParameterType::Int2],
 );
 
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
@@ -4292,8 +4306,46 @@ impl DurableContext {
         match self.version_move {
             MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await,
             MoveReplay::OwnVersion | MoveReplay::Moved => {
-                advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))
+                let decision = advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
+                self.refuse_new_step_after_stop(decision).await
             }
+        }
+    }
+
+    /// A new recorded call of a run that accepted a cancel, a fail or its
+    /// deadline creates nothing: the call suspends the body, and the next
+    /// wake-up (due at once: the stop is in the inbox) applies the stop. A
+    /// replayed step passes.
+    async fn refuse_new_step_after_stop(
+        &mut self,
+        decision: ReplayDecision,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        let ReplayDecision::NewStep { step_seq } = decision else {
+            return Ok(decision);
+        };
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(&self.pool, &READ_STOP_ACCEPTED, deadline).await?;
+        let statement = READ_STOP_ACCEPTED
+            .bind()
+            .value(&self.begun.workflow_run_id)
+            .value(&self.begun.retention_class_id)
+            .finish();
+        let rows = query_on(&mut conn, self.log, &statement, deadline).await?;
+        let row = one_row(rows, &READ_STOP_ACCEPTED).map_err(BrokerError::from)?;
+        let accepted: bool =
+            column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)?;
+        match accepted {
+            true => {
+                let signal = DurableSuspendSignal {
+                    step_seq,
+                    wake_up_generation: self.begun.claim_generation,
+                    reason: DurableSuspendReason::WaitingOnStep,
+                    next_due_at: None,
+                };
+                self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
+            }
+            false => Ok(decision),
         }
     }
 

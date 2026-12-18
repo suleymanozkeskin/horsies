@@ -119,6 +119,7 @@ pub(super) async fn settle_raw_body_end(
     handle: &DurableContextHandle,
     end: RawBodyEnd,
 ) -> Result<DurableBodyResult, DurableBodyError> {
+    handle.raise_recorded_crash();
     match end {
         RawBodyEnd::Finished(Ok(result)) => {
             handle.settle_body_end(HostBodyEnd::Returned(result)).await

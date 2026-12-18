@@ -262,3 +262,19 @@ async def open_app(definitions: horsies.Definitions, database_url: str) -> Async
     app = producer(definitions, database_url)
     async with app:
         yield app
+
+
+async def live_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
+    """The id that `ops.health()` gives the live worker process `pid`, once it is visible (new beside the copy in
+    test_composition, so that every scenario file can use it)."""
+
+    async def read() -> horsies.WorkerId | None:
+        health = await app.ops.health()
+        if not isinstance(health, horsies.Found):
+            return None
+        for facts in health.value.workers:
+            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.state is horsies.WorkerStateCode.LIVE:
+                return facts.id
+        return None
+
+    return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')

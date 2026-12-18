@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use super::tests::{
     app_call, end_outcome, idle, runtime_on, send_args, send_echo, start_flow, workflow_state,
-    ECHO, PANIC_FLOW, TASK_FLOW, WRITE_FLOW,
+    ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED, STOP_FLOW_GO_ON,
+    TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
 use crate::catalog::WorkflowRunState;
@@ -162,6 +163,14 @@ async fn assert_point(point: CrashPoint) {
     }
 }
 
+/// A crash that a call raises, where the body's own task made the call and
+/// ignored its failure, still ends the pass as a crash: the engine settles
+/// the body end with the crash, and the flow completes after the recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_in_a_call_that_a_foreign_task_of_the_body_made_ends_the_pass_as_a_crash() {
+    assert_flow_point(CrashPoint::BeforeDatabaseStepCommit, FOREIGN_WRITE_FLOW).await;
+}
+
 macro_rules! crash_point_test {
     ($name:ident, $point:expr) => {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -237,4 +246,44 @@ fn every_crash_point_has_a_scenario_and_the_list_names_fourteen() {
     for point in CrashPoint::ALL {
         let _scenario = scenario_of(point);
     }
+}
+
+/// A cancel that reaches a run as an inbox command (as the cascade of a
+/// parent's end writes it) while its wake-up runs: the next recorded call of
+/// that wake-up records no step, and the next wake-up ends the run cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recorded_call_after_an_accepted_cancel_records_no_step() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let run = start_flow(&runtime, STOP_FLOW).await;
+    let cancel = async {
+        STOP_FLOW_FIRST_STEP_RECORDED.notified().await;
+        database
+            .client()
+            .execute(
+                "INSERT INTO horsies.horsies_workflow_run_inbox \
+                 (workflow_run_id, seq, kind, command, ending_task_policy) \
+                 VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 4, 3, 1)",
+                &[&run],
+            )
+            .await
+            .expect("insert the cancel command");
+        STOP_FLOW_GO_ON.notify_one();
+    };
+    let (_steps, ()) = tokio::join!(idle(&runtime), cancel);
+    let steps: i64 = database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("count the steps")
+        .get(0);
+    assert_eq!(steps, 1, "the second call recorded no step");
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Cancelled
+    );
+    runtime.close().await.expect("close");
 }
