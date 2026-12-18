@@ -160,7 +160,11 @@ impl DispatchedWakeUps {
     /// # Panics
     ///
     /// When a wake-up of its run is held already: a run has at most one
-    /// wake-up at a time, and its begin gave it to this worker.
+    /// wake-up at a time, its begin gave it to this worker, and the claim
+    /// skips every run that this worker holds
+    /// ([`ClaimWakeUpsRequest::runs_held_by_worker`]).
+    ///
+    /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
     pub(super) fn keep(&self, wake_up: PreparedBegunWakeUp) {
         let run = wake_up.workflow_run_id;
         let mut held = self.lock();
@@ -202,8 +206,6 @@ impl DispatchedWakeUps {
         let _absent = held.begun.insert(run, begun);
     }
 
-    /// Forgets the wake-up of `workflow_run_id`: its end was settled, or
-    /// its claim was released.
     /// The wake-ups that the worker holds: begun, or claimed and waiting
     /// for their fresh child.
     pub(super) fn held_count(&self) -> usize {
@@ -211,6 +213,8 @@ impl DispatchedWakeUps {
         held.begun.len().saturating_add(held.awaiting_begin.len())
     }
 
+    /// Forgets the wake-up of `workflow_run_id`: its end was settled, or
+    /// its claim was released.
     pub(super) fn forget(&self, workflow_run_id: Uuid) {
         let mut held = self.lock();
         let _forgotten = held.begun.remove(&workflow_run_id);

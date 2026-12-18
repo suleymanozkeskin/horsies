@@ -266,7 +266,7 @@ impl Stepper<'_> {
             ExecutionMode::SharedThread,
         ];
         let turn = coordinator
-            .run_wake_up_claim_turn(&modes, 1, &self.worker.stop)
+            .run_wake_up_claim_turn(&modes, 1, Vec::new(), &self.worker.stop)
             .await
             .map_err(|error| coordinator_error("wake-up claim", &error))?;
         let mut begun = turn.ready_to_dispatch;

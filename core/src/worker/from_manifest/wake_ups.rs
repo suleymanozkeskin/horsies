@@ -166,6 +166,8 @@ async fn settle_wake_up(
         .telemetry
         .wake_up_ended(&end, &wake_up, dispatched_at);
     let after = settle_end(&dispatch, &wake_up, end).await;
+    #[cfg(test)]
+    super::forget_hold::before_forget(&wake_up.workflow_name, wake_up.workflow_run_id).await;
     after_settled(&dispatch, wake_up, after);
 }
 
@@ -177,7 +179,7 @@ pub(super) fn after_settled(
     after: AfterWakeUp,
 ) {
     match after {
-        AfterWakeUp::Settled => dispatch.dispatched.wake_ups.forget(wake_up.workflow_run_id),
+        AfterWakeUp::Settled => forget_settled(dispatch, wake_up.workflow_run_id),
         AfterWakeUp::KeptForConfirmation { generation } => dispatch_confirmation(
             dispatch,
             Confirmation::Kept {
@@ -186,6 +188,17 @@ pub(super) fn after_settled(
             },
         ),
     }
+}
+
+/// Forgets `run`, whose wake-up's end was settled or whose claim was
+/// released, and wakes the claim loop: the claim skipped the run while this
+/// worker held it ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its
+/// entry may be due now.
+///
+/// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
+pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid) {
+    dispatch.dispatched.wake_ups.forget(run);
+    dispatch.freed.notify_one();
 }
 
 /// Settles `end`, the end of the begun `wake_up`.

@@ -1825,6 +1825,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: all_routes.clone(),
                 limit: crate::broker::claims::ClaimLimit::from_constant(3),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -1871,6 +1872,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![all_routes[1]],
                 limit: crate::broker::claims::ClaimLimit::from_constant(2),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -1895,6 +1897,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: all_routes,
                 limit: crate::broker::claims::ClaimLimit::from_constant(2),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -1974,11 +1977,13 @@ mod tests {
             worker_id: fx.worker_a,
             routes: vec![route],
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            runs_held_by_worker: Vec::new(),
         };
         let req_b = ClaimWakeUpsRequest {
             worker_id: fx.worker_b,
             routes: vec![route],
             limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            runs_held_by_worker: Vec::new(),
         };
 
         let (res_a, res_b) = tokio::join!(
@@ -1998,6 +2003,69 @@ mod tests {
         );
         let union: HashSet<Uuid> = set_a.union(&set_b).copied().collect();
         assert_eq!(union, expected);
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// The claim skips the runs that the claiming worker still holds
+    /// (`runs_held_by_worker`), on the statement of a queue with no permit
+    /// limit and on the statement of a capped queue: a skipped entry stays
+    /// due and unclaimed, and the next claim that does not name it takes it.
+    #[tokio::test]
+    async fn claim_wake_ups_skips_the_runs_that_the_worker_holds() {
+        let fx = setup_wake_up_fixture().await;
+        let unlimited_route = WakeUpClaimRouteInput {
+            route_id: fx.route_unlimited_shared,
+            workflow_version_id: fx.v_unlimited_id,
+            queue_id: fx.unlimited_queue_id,
+            queue_priority: 30,
+            execution_mode: ExecutionMode::SharedAsync,
+        };
+        let capped_route = WakeUpClaimRouteInput {
+            route_id: fx.route_capped_shared,
+            workflow_version_id: fx.v_capped_id,
+            queue_id: fx.capped_queue_id,
+            queue_priority: 20,
+            execution_mode: ExecutionMode::SharedAsync,
+        };
+        for (name, route) in [
+            ("wu.unlimited", unlimited_route),
+            ("wu.capped", capped_route),
+        ] {
+            let held = start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
+            let other = start_run(&fx, name, WorkflowForm::DurableFunction, None, None, None).await;
+            let claim = |runs_held_by_worker: Vec<Uuid>| ClaimWakeUpsRequest {
+                worker_id: fx.worker_a,
+                routes: vec![route],
+                limit: crate::broker::claims::ClaimLimit::from_constant(4),
+                runs_held_by_worker,
+            };
+
+            let skipping = claim_wake_ups(&fx.pool, StatementLog::Off, &claim(vec![held]))
+                .await
+                .expect("the claim that skips the held run");
+            let claimed: Vec<Uuid> = skipping.claimed.iter().map(|c| c.workflow_run_id).collect();
+            assert_eq!(claimed, vec![other], "{name}: the held run is skipped");
+            let waiting: bool = fx
+                .db
+                .client()
+                .query_one(
+                    "SELECT claimed_at IS NULL FROM horsies.horsies_wake_up_queue \
+                     WHERE workflow_run_id = $1",
+                    &[&held],
+                )
+                .await
+                .expect("read the skipped entry")
+                .get(0);
+            assert!(waiting, "{name}: the skipped entry stays unclaimed");
+
+            let next = claim_wake_ups(&fx.pool, StatementLog::Off, &claim(Vec::new()))
+                .await
+                .expect("the claim that names no held run");
+            let claimed: Vec<Uuid> = next.claimed.iter().map(|c| c.workflow_run_id).collect();
+            assert_eq!(claimed, vec![held], "{name}: the next claim takes it");
+        }
 
         fx.pool.close();
         fx.db.drop().await;
@@ -2032,6 +2100,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2067,6 +2136,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2105,6 +2175,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2182,6 +2253,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2226,6 +2298,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2271,6 +2344,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2394,6 +2468,7 @@ mod tests {
                     worker_id: fx.worker_a,
                     routes: vec![shared_route],
                     limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                    runs_held_by_worker: Vec::new(),
                 },
             )
             .await
@@ -2456,6 +2531,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![shared_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2521,6 +2597,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![isolated_route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await
@@ -2649,6 +2726,7 @@ mod tests {
                 worker_id: fx.worker_a,
                 routes: vec![route],
                 limit: crate::broker::claims::ClaimLimit::from_constant(3),
+                runs_held_by_worker: Vec::new(),
             },
         )
         .await

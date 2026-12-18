@@ -2209,6 +2209,7 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
         worker_id,
         routes: vec![wake_up_route_of(database, run).await],
         limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        runs_held_by_worker: Vec::new(),
     };
     let claimed = claim_wake_ups(pool, StatementLog::Off, &request)
         .await

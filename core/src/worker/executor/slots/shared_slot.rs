@@ -26,9 +26,15 @@
 //!   thread seat ran it past its limit) makes its child drain: the child
 //!   takes no new run, and the worker kills it when only stuck runs remain
 //!   in it, or at the `max_drain_time` of its pool after it began to drain,
-//!   whichever comes first. While it drains, the slot boots a replacement
-//!   child that serves new runs: the draining generation moves to its own
-//!   task ([`drain`]), and a slot holds at most two children.
+//!   whichever comes first.
+//! - A closing child (any close reason but the stop of the pools) that
+//!   still holds an occupant with time left moves to its own task beside
+//!   the slot ([`drain`]), stuck occupant or not, and the slot boots a
+//!   replacement child that serves new runs and wake-ups at once. A closing
+//!   child never holds the seats of its slot: its occupants may wait for
+//!   wake-ups of their own runs (a stop, a deadline), which need a seat of
+//!   the same pool. A slot holds at most two children; its drain clock
+//!   starts at its first stuck occupant, as above.
 //! - At a loss whose exit was seen, a run whose end is its own (a body that
 //!   returned, a lost claim) ends with it; every other run is an occupant
 //!   of the child's exit, and each gets its share of one report of the
@@ -260,8 +266,9 @@ enum SlotEvent {
 /// ends.
 enum Flow {
     Continue,
-    /// The child drains, and the drain of its slot is free: the generation
-    /// moves to the drain, and the slot boots its replacement.
+    /// The child closed with an occupant that has time left, and the drain
+    /// of its slot is free: the generation moves to the drain, and the slot
+    /// boots its replacement.
     HandOff,
     End(GenerationExit),
 }
@@ -295,8 +302,8 @@ enum DrainSeat {
 #[derive(Clone)]
 enum GenerationRole {
     /// The slot task serves the generation: it takes new runs while it is
-    /// open, and it moves to the drain of the slot when it drains and
-    /// `drain` is free.
+    /// open, and it moves to the drain of the slot when it closes with an
+    /// occupant that has time left and `drain` is free.
     Serving(DrainSeat),
     /// The generation drains in its own task beside the serving one: it
     /// never takes a run.
@@ -309,7 +316,8 @@ enum SharedServed {
     PoolEnded,
     /// The generation ended in the slot task.
     Ended(GenerationEnd),
-    /// The child drains: the generation moves to the drain of the slot.
+    /// The child closed with occupants: the generation moves to the drain
+    /// of the slot.
     Drains(Box<DrainingGeneration>),
 }
 
@@ -334,8 +342,8 @@ pub(super) async fn run_shared_slot(pool: Arc<SharedPoolShared>, local: usize) {
 }
 
 /// Boot and serve the generations of slot `local` until the pools stop or
-/// fail. A generation that drains moves to `drain`, and the slot boots its
-/// replacement at once.
+/// fail. A generation that closes with occupants moves to `drain`, and the
+/// slot boots its replacement at once.
 async fn serve_slot(
     pool: &Arc<SharedPoolShared>,
     local: usize,
@@ -427,9 +435,10 @@ async fn boot_and_serve(
 }
 
 /// Serve runs on one child until it is lost, killed, or closed and drained,
-/// or until it drains while the drain of its slot is free: then it moves
-/// to the drain. A panic while the child serves is a defect: the child is
-/// killed, and every run of it ends as at a loss.
+/// or until it closes with an occupant that has time left while the drain
+/// of its slot is free: then it moves to the drain. A panic while the child
+/// serves is a defect: the child is killed, and every run of it ends as at
+/// a loss.
 async fn serve_generation(
     pool: &Arc<SharedPoolShared>,
     local: usize,
@@ -694,7 +703,7 @@ fn note_ready(pool: &SharedPoolShared, generation: &mut Generation) {
 
 /// Wait for the next frame, a backstop, a placement, the stop, the drain
 /// deadline, or the end of the child that drains beside a serving child
-/// that drains too.
+/// that closed and waits for the drain of its slot.
 async fn next_event(
     pool: &SharedPoolShared,
     local: usize,
@@ -717,8 +726,9 @@ async fn next_event(
         DrainClock::NotDraining => None,
     };
     let drain_limit = drain_kill && drain_kill_at.is_some();
+    let closing = matches!(generation.service, ChildService::Closing(_));
     let await_drain_end =
-        drain_limit && matches!(role, GenerationRole::Serving(DrainSeat::Taken { .. }));
+        drain_kill && closing && matches!(role, GenerationRole::Serving(DrainSeat::Taken { .. }));
     tokio::select! {
         () = drain_seat_frees(role), if await_drain_end => SlotEvent::DrainEnded,
         wait = generation.channel.await_frame(bound) => SlotEvent::Frame(wait),
@@ -774,29 +784,26 @@ fn after_change(
     ) {
         (0, _, _) => Flow::End(GenerationExit::Retire(reason)),
         (_, KillSent::NotSent, true) => Flow::End(GenerationExit::KillPastDeadlines(reason)),
-        (_, KillSent::NotSent, false) => {
-            hand_off_or_continue(role, generation.drain, pool.board.not_serving())
-        }
+        (_, KillSent::NotSent, false) => hand_off_or_continue(role, pool.board.not_serving()),
         (_, KillSent::Sent(_), _) => Flow::Continue,
     }
 }
 
 /// Whether a closing child with an occupant that has time left, which was
 /// not killed, moves to the drain of its slot: a child that the slot serves
-/// moves when it drains (its drain clock runs), the drain of its slot is
-/// free, and the pools serve (`not_serving` false), so the slot boots its
-/// replacement. A child that drains while another child of its slot drains
-/// stays with the slot task until that one ended: the slot never runs a
-/// third child. Pure.
-fn hand_off_or_continue(role: &GenerationRole, drain: DrainClock, not_serving: bool) -> Flow {
-    match (role, drain, not_serving) {
-        (GenerationRole::Serving(DrainSeat::Free), DrainClock::Draining { .. }, false) => {
-            Flow::HandOff
-        }
-        (GenerationRole::Serving(DrainSeat::Free), DrainClock::Draining { .. }, true)
-        | (GenerationRole::Serving(_), DrainClock::NotDraining, _)
-        | (GenerationRole::Serving(DrainSeat::Taken { .. }), DrainClock::Draining { .. }, _)
-        | (GenerationRole::Draining, _, _) => Flow::Continue,
+/// moves when the drain of its slot is free and the pools serve
+/// (`not_serving` false), so the slot boots its replacement at once. A
+/// stuck occupant is not needed: a closing child takes no new occupant, and
+/// while the slot task kept it the pool had no open seat for the wake-ups
+/// that its occupants may wait for. A child that closes while another child
+/// of its slot drains stays with the slot task until that one ended: the
+/// slot never runs a third child. Pure.
+fn hand_off_or_continue(role: &GenerationRole, not_serving: bool) -> Flow {
+    match (role, not_serving) {
+        (GenerationRole::Serving(DrainSeat::Free), false) => Flow::HandOff,
+        (GenerationRole::Serving(DrainSeat::Free), true)
+        | (GenerationRole::Serving(DrainSeat::Taken { .. }), _)
+        | (GenerationRole::Draining, _) => Flow::Continue,
     }
 }
 

@@ -277,6 +277,7 @@ async fn claim_on_version(h: &GraphTestHarness, version: i16) -> (Uuid, i64) {
         worker_id: h.ids.worker_id,
         routes,
         limit: crate::broker::claims::ClaimLimit::from_constant(1),
+        runs_held_by_worker: Vec::new(),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

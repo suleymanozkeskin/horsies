@@ -67,6 +67,8 @@ pub(crate) mod claimed;
 mod claimed_ahead;
 #[cfg(test)]
 mod claimed_ahead_tests;
+#[cfg(test)]
+mod closing_drain_tests;
 mod confirmations;
 #[cfg(test)]
 mod death_span_tests;
@@ -77,6 +79,8 @@ mod exit_tests;
 mod feed_sequencer;
 #[cfg(test)]
 mod feed_sequencer_tests;
+#[cfg(test)]
+mod forget_hold;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]
