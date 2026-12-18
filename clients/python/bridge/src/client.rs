@@ -589,7 +589,7 @@ pub fn schedule_pattern_problems<'py>(
     py: Python<'py>,
     schedules: Vec<(String, String)>,
 ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
-    let problems = horsies_core::check::schedule_pattern_text_problems(&schedules);
+    let problems = horsies_core::check::schedule_pattern_text_problems(schedules);
     check_problems_to_py(py, &problems)
 }
 

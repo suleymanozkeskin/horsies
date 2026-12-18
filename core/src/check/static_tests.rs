@@ -1204,7 +1204,7 @@ const PATTERN_TEXT_CODES: [(&str, CheckProblemCode); 6] = [
 #[test]
 fn each_refused_schedule_pattern_text_has_the_code_of_its_cause() {
     for (text, code) in PATTERN_TEXT_CODES {
-        let found = super::schedule_pattern_text_problems(&[("s".to_owned(), text.to_owned())]);
+        let found = super::schedule_pattern_text_problems([("s".to_owned(), text.to_owned())]);
         assert_eq!(found.len(), 1, "text {text:?}: {found:?}");
         assert_eq!(found[0].code, code, "text {text:?}: {found:?}");
     }
@@ -1213,7 +1213,7 @@ fn each_refused_schedule_pattern_text_has_the_code_of_its_cause() {
 #[test]
 fn a_schedule_pattern_text_that_parses_has_no_problem() {
     for text in ["0 9 * * 1-5", r#"{"kind":"interval","every":"PT30S"}"#] {
-        let found = super::schedule_pattern_text_problems(&[("s".to_owned(), text.to_owned())]);
+        let found = super::schedule_pattern_text_problems([("s".to_owned(), text.to_owned())]);
         assert!(found.is_empty(), "text {text:?}: {found:?}");
     }
 }

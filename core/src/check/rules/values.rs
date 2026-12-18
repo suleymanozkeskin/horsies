@@ -85,10 +85,12 @@ pub(crate) fn queue_priority_problems(queues: &[QueueDeclaration]) -> Vec<CheckP
 /// refusal (`CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, or
 /// `VALUE_OUT_OF_BOUND`). A client whose pattern is a text calls it before it
 /// builds the definitions. Pure.
-pub fn schedule_pattern_text_problems(schedules: &[(String, String)]) -> Vec<CheckProblem> {
+pub fn schedule_pattern_text_problems(
+    schedules: impl IntoIterator<Item = (String, String)>,
+) -> Vec<CheckProblem> {
     let mut found = Found::none();
     for (name, text) in schedules {
-        if let Err(cause) = parse_schedule_pattern(text) {
+        if let Err(cause) = parse_schedule_pattern(&text) {
             found.add(
                 cause.check_code(),
                 &format!("schedule {name}"),
