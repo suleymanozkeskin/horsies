@@ -1,0 +1,347 @@
+# pyright: reportPrivateUsage=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false
+"""Live tests of the worker snapshot, of the metrics endpoint and of the trace exporter when they fail or are slow."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Generator
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+import horsies
+from tests.e2e import integration_behaviour_apps as apps
+from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
+from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
+from tests.e2e.test_task_processes_live import _end, _until
+
+ENDPOINT_MAX_CONNECTIONS = 16
+"""The number of connections that the metrics endpoint serves at once (`core/src/telemetry/endpoint.rs`)."""
+
+ENDPOINT_REQUEST_TIMEOUT_S = 5.0
+"""The time after which a connection that sent no request head is closed (same file)."""
+
+STOP_BOUND_S = 25.0
+"""A worker with `shutdown_wait_limit` 10 s and a hung or absent collector ends within this time."""
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return int(probe.getsockname()[1])
+
+
+def _hold_port_on_localhost() -> list[socket.socket]:
+    """Listening sockets on one port of `127.0.0.1` and of `::1`: `localhost` resolves to either."""
+    for _ in range(50):
+        v4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        v4.bind(('127.0.0.1', 0))
+        v6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            v6.bind(('::1', int(v4.getsockname()[1])))
+        except OSError:
+            v4.close()
+            v6.close()
+            continue
+        v4.listen()
+        v6.listen()
+        return [v4, v6]
+    raise AssertionError('no port is free on both 127.0.0.1 and ::1')
+
+
+def _http_get(port: int, path: str) -> tuple[int, bytes] | None:
+    try:
+        with urllib.request.urlopen(f'http://localhost:{port}{path}', timeout=5) as answer:
+            return answer.status, answer.read()
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
+    health = await app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    return [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)]
+
+
+async def _facts_until(app: horsies.AsyncHorsies, condition: Any, *, seconds: float = 60) -> horsies.WorkerFacts:
+    deadline = time.monotonic() + seconds
+    last: list[horsies.WorkerFacts] = []
+    while time.monotonic() < deadline:
+        last = await _worker_facts(app)
+        for facts in last:
+            if condition(facts):
+                return facts
+        await asyncio.sleep(0.3)
+    raise AssertionError(f'no worker snapshot met the condition in {seconds}s: {last}')
+
+
+async def _stop_seconds(worker: subprocess.Popen[str]) -> float:
+    """Send SIGTERM and give the seconds until the worker process ends."""
+    started = time.monotonic()
+    worker.terminate()
+    await asyncio.to_thread(worker.wait, STOP_BOUND_S + 15)
+    return time.monotonic() - started
+
+
+# --- the snapshot of a worker
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_database_time_that_a_live_app_reads_is_the_time_of_the_database_clock(db_url: str) -> None:
+    async with _running_worker(_locator('ig_one_child_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            before = datetime.now(timezone.utc)
+            found = await app.ops.database_time()
+            after = datetime.now(timezone.utc)
+    assert isinstance(found, horsies.Found), found
+    assert before - timedelta(seconds=5) <= found.value <= after + timedelta(seconds=5), found
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_worker_that_ran_a_task_is_listed_in_the_health_report_with_its_pid_and_queue(db_url: str) -> None:
+    async with _running_worker(_locator('ig_one_child_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            run = await _sent(app, apps.isolated_quick, 1)
+            out = await _end(app, run)
+            attempts = await app.attempts(run)
+            assert isinstance(attempts, horsies.Found) and len(attempts.value) == 1, attempts
+            ran_on = attempts.value[0].worker
+            facts = await _facts_until(app, lambda f: f.id == ran_on and f.pid > 0)
+    assert out == horsies.Completed(2)
+    assert 'default' in facts.queues and facts.state is horsies.WorkerStateCode.LIVE, facts
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_snapshot_of_a_worker_with_isolated_and_shared_children_counts_every_seat_and_the_running_task(
+    db_url: str,
+) -> None:
+    async with _running_worker(_locator('ig_split_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            _ = await _sent(app, apps.shared_sleep, 55.0)
+            # The worker writes its snapshot about every 30 s, so the running task shows up in a later snapshot.
+            facts = await _facts_until(app, lambda f: f.attempts_running == 1 and f.seats_busy == 1, seconds=75)
+    assert (facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread) == (1, 8, 0), facts
+    assert facts.seats_total == 9 and facts.seats_down == 0, facts
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_worker_with_only_shared_children_runs_shared_tasks_and_leaves_an_isolated_task_waiting(
+    db_url: str,
+) -> None:
+    async with _running_worker(_locator('ig_short_lease_app'), db_url):  # registers every task, then stops
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+    async with _running_worker(_locator('ig_shared_only_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            # A stopped worker stays `LIVE` until its liveness window has passed and a live worker declares it dead.
+            await _until_no_worker_serves_isolated(app)
+            isolated = await _sent(app, apps.isolated_quick, 1)
+            shared = await _sent(app, apps.shared_sleep, 0.2)
+            shared_out = await _end(app, shared, seconds=30)
+            await asyncio.sleep(3.0)
+            state = await app.state(isolated)
+            live = await app.ops.check_live()
+            workers = [(w.id.to_text(), w.state, getattr(w, 'profile', None)) for w in (await _worker_facts(app))]
+    assert isinstance(shared_out, horsies.Completed), shared_out
+    assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+    assert state.value.state.code is horsies.TaskRunStateCode.WAITING, state
+    assert isinstance(live, horsies.LiveCheckFoundProblems), live
+    assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE in {p.code for p in live.problems}, (live, workers)
+
+
+async def _until_no_worker_serves_isolated(app: horsies.AsyncHorsies, *, seconds: float = 90) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        live = [w for w in await _worker_facts(app) if w.state is horsies.WorkerStateCode.LIVE]
+        if live and all(w.seats_isolated == 0 for w in live):
+            return
+        await asyncio.sleep(0.5)
+    raise AssertionError('a worker with an isolated child stayed live')
+
+
+# --- the metrics endpoint
+
+
+def _hold_connections(port: int, count: int) -> list[socket.socket]:
+    held: list[socket.socket] = []
+    for _ in range(count):
+        connection = socket.create_connection(('localhost', port), timeout=5)
+        held.append(connection)
+    return held
+
+
+def _closed_by_the_server(connection: socket.socket, seconds: float) -> bool:
+    """True when the server closed the connection and sent nothing."""
+    connection.settimeout(seconds)
+    try:
+        return connection.recv(1) == b''
+    except (socket.timeout, TimeoutError):
+        return False
+    except OSError:
+        return True
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpoint_serves_once_the_port_is_free(
+    db_url: str,
+) -> None:
+    holders = _hold_port_on_localhost()
+    port = int(holders[0].getsockname()[1])
+    try:
+        async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)}):
+            async with _producer(apps.IG_DEFS, db_url) as app:
+                await _wait_for_workers(app, 1)
+                first = await _end(app, await _sent(app, apps.isolated_quick, 1))
+                down = await _facts_until(app, lambda f: f.telemetry_state == 'DOWN', seconds=90)  # a snapshot is written about every 30 s
+                for holder in holders:
+                    holder.close()
+                second = await _end(app, await _sent(app, apps.isolated_quick, 2))
+                serving = await _facts_until(app, lambda f: f.telemetry_state == 'SERVING', seconds=60)
+                answer = await asyncio.to_thread(_http_get, port, '/metrics')
+    finally:
+        for holder in holders:
+            holder.close()
+    assert (first, second) == (horsies.Completed(2), horsies.Completed(3))
+    assert down.telemetry_state == 'DOWN' and serving.telemetry_state == 'SERVING'
+    assert answer is not None and answer[0] == 200 and b'horsies_' in answer[1], answer
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_and_every_bound_holds(
+    db_url: str,
+) -> None:
+    port = _free_port()
+    async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)}):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            await _facts_until(app, lambda f: f.telemetry_state == 'SERVING', seconds=60)
+            held = _hold_connections(port, ENDPOINT_MAX_CONNECTIONS)
+            try:
+                (over,) = _hold_connections(port, 1)
+                try:
+                    over_closed = await asyncio.to_thread(_closed_by_the_server, over, 3.0)
+                finally:
+                    over.close()
+                during = await _end(app, await _sent(app, apps.isolated_quick, 1))
+                started = time.monotonic()
+                closed = await asyncio.gather(
+                    *(
+                        asyncio.to_thread(_closed_by_the_server, connection, ENDPOINT_REQUEST_TIMEOUT_S + 6.0)
+                        for connection in held
+                    )
+                )
+                closed_after = time.monotonic() - started
+            finally:
+                for connection in held:
+                    connection.close()
+            answer = await asyncio.to_thread(_http_get, port, '/metrics')
+            after = await _end(app, await _sent(app, apps.isolated_quick, 2))
+    assert over_closed, 'a connection over the bound was not closed at once'
+    assert during == horsies.Completed(2) and after == horsies.Completed(3)
+    assert all(closed), closed
+    assert closed_after <= ENDPOINT_REQUEST_TIMEOUT_S + 6.0
+    assert answer is not None and answer[0] == 200 and b'horsies_' in answer[1], answer
+
+
+# --- the trace exporter
+
+
+@contextlib.contextmanager
+def _collector_that_never_answers() -> Generator[tuple[int, list[socket.socket]]]:
+    """A TCP server that accepts and never writes; it keeps every accepted connection open."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(('127.0.0.1', 0))
+    server.listen()
+    server.settimeout(0.2)
+    accepted: list[socket.socket] = []
+    stop = threading.Event()
+
+    def accept_loop() -> None:
+        while not stop.is_set():
+            try:
+                accepted.append(server.accept()[0])
+            except (socket.timeout, TimeoutError):
+                continue
+            except OSError:
+                return
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+    try:
+        yield int(server.getsockname()[1]), accepted
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+        for connection in accepted:
+            connection.close()
+        server.close()
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collector_is_absent(db_url: str) -> None:
+    endpoint = f'http://127.0.0.1:{_free_port()}/v1/traces'
+    async with _running_worker(
+        _locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}
+    ) as worker:
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            outs = [await _end(app, await _sent(app, apps.isolated_quick, n)) for n in range(3)]
+        stop_seconds = await _stop_seconds(worker)
+    assert outs == [horsies.Completed(n + 1) for n in range(3)], outs
+    assert worker.returncode == 0 and stop_seconds <= STOP_BOUND_S, (worker.returncode, stop_seconds)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collector_never_answers(
+    db_url: str,
+) -> None:
+    with _collector_that_never_answers() as (port, _accepted):
+        endpoint = f'http://127.0.0.1:{port}/v1/traces'
+        async with _running_worker(
+            _locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}
+        ) as worker:
+            async with _producer(apps.IG_DEFS, db_url) as app:
+                await _wait_for_workers(app, 1)
+                outs = [await _end(app, await _sent(app, apps.isolated_quick, n)) for n in range(3)]
+            stop_seconds = await _stop_seconds(worker)
+    assert outs == [horsies.Completed(n + 1) for n in range(3)], outs
+    assert worker.returncode == 0 and stop_seconds <= STOP_BOUND_S, (worker.returncode, stop_seconds)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    strict=True,
+    reason='trace export: a worker whose app names an OTLP trace endpoint never opens a connection to it for a '
+    'completed attempt (15 s), so the export that the absent-collector and hung-collector tests must survive '
+    'is never tried',
+)
+async def test_a_worker_tries_to_export_the_spans_of_its_attempts_to_the_collector(db_url: str) -> None:
+    with _collector_that_never_answers() as (port, accepted):
+        endpoint = f'http://127.0.0.1:{port}/v1/traces'
+        async with _running_worker(_locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+            async with _producer(apps.IG_DEFS, db_url) as app:
+                await _wait_for_workers(app, 1)
+                _ = await _end(app, await _sent(app, apps.isolated_quick, 1))
+                await _until(lambda: len(accepted) > 0, seconds=15, what='a connection from the exporter')
+    assert accepted
+

@@ -4,13 +4,8 @@
 pub enum RepairAction {
     Unblocked,
     MovedToVersion(u16),
-    LeftAlone {
-        reason: String,
-    },
-    CommandRefused {
-        command: &'static str,
-        detail: String,
-    },
+    LeftAlone { reason: String },
+    CommandRefused { command: &'static str, detail: String },
 }
 
 impl RepairAction {
@@ -19,9 +14,7 @@ impl RepairAction {
             RepairAction::Unblocked => "unblocked".to_string(),
             RepairAction::MovedToVersion(version) => format!("moved to version {version}"),
             RepairAction::LeftAlone { reason } => format!("left alone ({reason})"),
-            RepairAction::CommandRefused { command, detail } => {
-                format!("{command} refused: {detail}")
-            }
+            RepairAction::CommandRefused { command, detail } => format!("{command} refused: {detail}"),
         }
     }
 }

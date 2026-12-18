@@ -1,6 +1,6 @@
 //! Shared horsies declarations of graph fan-out: queue, declared error and fan-in input.
 
-use horsies::{HorsiesError, NodeOutcome, Queue};
+use horsies::{HorsiesError, NodeOutcomeValue, Queue};
 use serde::{Deserialize, Serialize};
 
 use crate::graph_fanout::domain::FileProcessed;
@@ -13,7 +13,9 @@ pub enum FileError {
     FileCorrupt { file_name: String, reason: String },
 }
 
+/// The fan-in input: the outcome of every file node. The builder puts stand-ins here; horsies puts the real outcomes
+/// here before the summarize node runs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SummarizeInput {
-    pub outcomes: Vec<NodeOutcome<FileProcessed, FileError>>,
+    pub outcomes: Vec<NodeOutcomeValue<FileProcessed, FileError>>,
 }

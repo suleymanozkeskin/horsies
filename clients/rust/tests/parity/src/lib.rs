@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    blocking, AllOf, Attempt, BlockingTask, ChildError, Client, Config, Database, Definitions,
-    Execution, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, HorsiesError, InvalidConfig,
-    IsolatedProcesses, NoError, NodeOutcome, OnStopRequest, Once, Queue, Retention, Retry,
-    RunningSteps, Schedule, SchedulePattern, Scheduler, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, Task, TaskDefinitionSpec, TaskRunRef, TaskWaitError, Worker,
-    WorkflowExecution, WorkflowPolicy, WorkflowRunRef,
+    blocking, AllOf, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Config,
+    Database, Definitions, Execution, Graph, GraphBuilder, GraphEnd, GraphNodeEndReason,
+    GraphRunRef, GraphSpec, HorsiesError, InvalidConfig, IsolatedProcesses, CommandOutcome, KeyedSendOutcome,
+    NoError, NodeOutcomeValue, OnStopRequest, Once, Queue, Retention, Retry, RunDeadline,
+    RerunOutcome, RunningSteps, Schedule, SchedulePattern, Scheduler, SendOutcome, SharedAsyncProcesses,
+    SharedProcessSpec, SharedThreadProcesses, StartOutcome, StopRequestAnswer, Task, TaskRunRef, TaskSpec, WaitError, Worker,
+    WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -69,34 +70,18 @@ pub struct ValueInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoubleInput {
-    pub upstream: NodeOutcome<i64, NoError>,
+    pub upstream: NodeOutcomeValue<i64, NoError>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoubleChildInput {
-    pub upstream: NodeOutcome<i64, ChildError<NoError>>,
+    pub upstream: NodeOutcomeValue<i64, NoError, GraphNodeEndReason>,
 }
 
 fn transient_retry() -> Retry<ParityCode> {
     Retry::fixed(3, Duration::from_secs(1))
-        .on_error(ParityCode::TRANSIENT)
+        .on(ParityCode::TRANSIENT)
         .jitter_pct(10)
-}
-
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        PARITY_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
-}
-
-fn shared_async_exec() -> Execution<horsies::AsyncBody> {
-    Execution::shared_async(PARITY_QUEUE, DRAIN_TIMEOUT)
-}
-
-fn shared_thread_exec() -> Execution<horsies::BlockingBody> {
-    Execution::shared_thread(PARITY_QUEUE)
 }
 
 // ---- Isolated ----
@@ -107,15 +92,15 @@ impl Task for Add {
     type Input = AddInput;
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: AddInput) -> Result<i64, NoError> {
+    async fn run(_attempt: Attempt, input: AddInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.a + input.b)
     }
 }
@@ -126,18 +111,18 @@ impl Task for Refuse {
     type Input = ValueInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Refused {
             detail: format!("refused {}", input.value),
-        })
+        }.into())
     }
 }
 
@@ -147,18 +132,18 @@ impl Task for Transient {
     type Input = ValueInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            transient_retry(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retry(transient_retry())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Transient {
             detail: format!("transient {}", input.value),
-        })
+        }.into())
     }
 }
 
@@ -168,15 +153,15 @@ impl BlockingTask for SleepPastDeadline {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(1),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(1))
+            .queue(PARITY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, NoError> {
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(PAST_THE_DEADLINE);
         Ok("late".to_owned())
     }
@@ -188,20 +173,20 @@ impl Task for Double {
     type Input = DoubleInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DoubleInput) -> Result<i64, ParityCode> {
-        match input.upstream {
-            NodeOutcome::Completed(value) => Ok(value * 2),
-            _ => Err(ParityCode::UpstreamFailed {
+    async fn run(_attempt: Attempt, input: DoubleInput) -> Result<i64, AttemptStop<ParityCode>> {
+        match input.upstream.into_inner() {
+            Ok(value) => Ok(value * 2),
+            Err(_) => Err(ParityCode::UpstreamFailed {
                 detail: "the upstream failed".to_owned(),
-            }),
+            }.into()),
         }
     }
 }
@@ -212,20 +197,20 @@ impl Task for DoubleChild {
     type Input = DoubleChildInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .on_stop_request(OnStopRequest::KillAfterGrace)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DoubleChildInput) -> Result<i64, ParityCode> {
-        match input.upstream {
-            NodeOutcome::Completed(value) => Ok(value * 2),
-            _ => Err(ParityCode::UpstreamFailed {
+    async fn run(_attempt: Attempt, input: DoubleChildInput) -> Result<i64, AttemptStop<ParityCode>> {
+        match input.upstream.into_inner() {
+            Ok(value) => Ok(value * 2),
+            Err(_) => Err(ParityCode::UpstreamFailed {
                 detail: "the upstream child failed".to_owned(),
-            }),
+            }.into()),
         }
     }
 }
@@ -238,15 +223,13 @@ impl Task for AddAsync {
     type Input = AddInput;
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            shared_async_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: AddInput) -> Result<i64, NoError> {
+    async fn run(_attempt: Attempt, input: AddInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.a + input.b)
     }
 }
@@ -257,18 +240,16 @@ impl Task for RefuseAsync {
     type Input = ValueInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            shared_async_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Refused {
             detail: format!("refused {}", input.value),
-        })
+        }.into())
     }
 }
 
@@ -278,18 +259,16 @@ impl Task for TransientAsync {
     type Input = ValueInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            shared_async_exec(),
-            Duration::from_secs(30),
-            transient_retry(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .retry(transient_retry())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Transient {
             detail: format!("transient {}", input.value),
-        })
+        }.into())
     }
 }
 
@@ -299,18 +278,16 @@ impl Task for AsyncPastDeadline {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            shared_async_exec(),
-            Duration::from_secs(1),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(1))
+            .queue(PARITY_QUEUE)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         let deadline = tokio::time::Instant::now() + PAST_THE_DEADLINE;
         while tokio::time::Instant::now() < deadline {
-            if attempt.stop_request().is_some() {
+            if matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_)) {
                 return Ok("late".to_owned());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -327,15 +304,13 @@ impl BlockingTask for AddThread {
     type Input = AddInput;
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            shared_thread_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: AddInput) -> Result<i64, NoError> {
+    fn run(_attempt: blocking::Attempt, input: AddInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.a + input.b)
     }
 }
@@ -346,18 +321,16 @@ impl BlockingTask for RefuseThread {
     type Input = ValueInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            shared_thread_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+    fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Refused {
             detail: format!("refused {}", input.value),
-        })
+        }.into())
     }
 }
 
@@ -367,18 +340,16 @@ impl BlockingTask for TransientThread {
     type Input = ValueInput;
     type Output = i64;
     type Error = ParityCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            shared_thread_exec(),
-            Duration::from_secs(30),
-            transient_retry(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(PARITY_QUEUE)
+            .retry(transient_retry())
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+    fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, AttemptStop<ParityCode>> {
         Err(ParityCode::Transient {
             detail: format!("transient {}", input.value),
-        })
+        }.into())
     }
 }
 
@@ -388,15 +359,13 @@ impl BlockingTask for ThreadPastDeadline {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            shared_thread_exec(),
-            Duration::from_secs(1),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(1))
+            .queue(PARITY_QUEUE)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, NoError> {
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(PAST_THE_DEADLINE);
         Ok("late".to_owned())
     }
@@ -405,18 +374,16 @@ impl BlockingTask for ThreadPastDeadline {
 // ---- Graphs ----
 
 pub struct ParityChain;
+#[horsies::workflow]
 impl Graph for ParityChain {
     const NAME: &'static str = CHAIN_NAME;
     const VERSION: u16 = 1;
     type Input = ();
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(PARITY_QUEUE),
-            None,
-            Retention::days(7),
-            ((), Vec::new()),
-        )
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Isolated, RunDeadline::NoDeadline, ())
+            .queue(PARITY_QUEUE)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
         let first = g.task("add", Add::call(AddInput { a: 2, b: 3 }));
@@ -432,18 +399,16 @@ impl Graph for ParityChain {
 }
 
 pub struct ParityChild;
+#[horsies::workflow]
 impl Graph for ParityChild {
     const NAME: &'static str = CHILD_NAME;
     const VERSION: u16 = 1;
     type Input = ();
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(PARITY_QUEUE),
-            None,
-            Retention::days(7),
-            ((), Vec::new()),
-        )
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Isolated, RunDeadline::NoDeadline, ())
+            .queue(PARITY_QUEUE)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
         let added = g.task("add", Add::call(AddInput { a: 2, b: 3 }));
@@ -452,18 +417,16 @@ impl Graph for ParityChild {
 }
 
 pub struct ParityParent;
+#[horsies::workflow]
 impl Graph for ParityParent {
     const NAME: &'static str = PARENT_NAME;
     const VERSION: u16 = 1;
     type Input = ();
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(PARITY_QUEUE),
-            None,
-            Retention::days(7),
-            ((), Vec::new()),
-        )
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Isolated, RunDeadline::NoDeadline, ())
+            .queue(PARITY_QUEUE)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
         let child = g.child("child", ParityChild::call(()));
@@ -833,16 +796,35 @@ where
     E: HorsiesError,
 {
     match spec.idempotency_key {
-        Some(key) => client
-            .send_keyed(call, Once::new(key, Duration::from_secs(86_400)))
+        Some(key) => match client
+            .send_keyed(call, Once::keep(key, Duration::from_secs(86_400)))
             .await
-            .map(|sent| sent.run)
-            .map_err(|e| SendRefused(format!("keyed send of {} refused: {e}", spec.task_name))),
-        None => client
-            .send(call)
-            .await
-            .map(|sent| sent.run)
-            .map_err(|e| SendRefused(format!("send of {} refused: {e}", spec.task_name))),
+        {
+            KeyedSendOutcome::Sent(sent) => Ok(sent.run),
+            KeyedSendOutcome::KeyConflict(_) => Err(SendRefused(format!(
+                "keyed send of {} refused: the key names a run of another request",
+                spec.task_name
+            ))),
+            KeyedSendOutcome::NotSent(reason) => Err(SendRefused(format!(
+                "keyed send of {} refused: {reason}",
+                spec.task_name
+            ))),
+            KeyedSendOutcome::MaybeSent(_) => Err(SendRefused(format!(
+                "keyed send of {} may have happened",
+                spec.task_name
+            ))),
+        },
+        None => match client.send(call).await {
+            SendOutcome::Sent(sent) => Ok(sent.run),
+            SendOutcome::NotSent(reason) => Err(SendRefused(format!(
+                "send of {} refused: {reason}",
+                spec.task_name
+            ))),
+            SendOutcome::MaybeSent(_) => Err(SendRefused(format!(
+                "send of {} may have happened",
+                spec.task_name
+            ))),
+        },
     }
 }
 
@@ -984,7 +966,7 @@ async fn rerun_one(
         )));
     };
     match client.wait(run_ref, RESULT_WAIT).await {
-        Err(TaskWaitError::Failed(ParityCode::Refused { .. })) => {}
+        Err(WaitError::Failed(ParityCode::Refused { .. })) => {}
         other => {
             return Err(SendRefused(format!(
                 "the rerun source {} did not end with REFUSED: {other:?}",
@@ -992,11 +974,17 @@ async fn rerun_one(
             )))
         }
     }
-    let rerun_res = client
-        .rerun(run_ref, "parity rerun")
-        .await
-        .map_err(|e| SendRefused(format!("the rerun of {} was refused: {e}", run_ref.id())))?;
-    Ok(SentRun::Refuse(rerun_res.run))
+    match client.rerun(run_ref, "parity rerun").await {
+        RerunOutcome::Rerun(rerun) => Ok(SentRun::Refuse(rerun.run)),
+        RerunOutcome::NotRerun(reason) => Err(SendRefused(format!(
+            "the rerun of {} was refused: {reason}",
+            run_ref.id()
+        ))),
+        RerunOutcome::MaybeRerun(_) => Err(SendRefused(format!(
+            "the rerun of {} may have happened",
+            run_ref.id()
+        ))),
+    }
 }
 
 async fn health_line(client: &Client) -> Result<String, SendRefused> {
@@ -1021,27 +1009,28 @@ async fn health_line(client: &Client) -> Result<String, SendRefused> {
 async fn act(
     client: &Client,
     action: &WorkflowAction,
-    runs: &[WorkflowRunRef<(), i64, NoError>],
+    runs: &[GraphRunRef<(), i64>],
 ) -> Result<(), SendRefused> {
     let run = runs
         .get(action.index)
         .ok_or_else(|| SendRefused(format!("{action:?} names no started workflow")))?;
-    match action.kind {
-        ActionKind::Pause => client
-            .pause(run, "parity pause")
-            .await
-            .map(|_| ())
-            .map_err(|e| SendRefused(format!("{action:?} was refused: {e}"))),
-        ActionKind::Resume => client
-            .resume(run, "parity resume")
-            .await
-            .map(|_| ())
-            .map_err(|e| SendRefused(format!("{action:?} was refused: {e}"))),
-        ActionKind::Cancel => client
-            .cancel(run, RunningSteps::StopRunningSteps, "parity cancel")
-            .await
-            .map(|_| ())
-            .map_err(|e| SendRefused(format!("{action:?} was refused: {e}"))),
+    let outcome = match action.kind {
+        ActionKind::Pause => client.pause(run, "parity pause").await,
+        ActionKind::Resume => client.resume(run, "parity resume").await,
+        ActionKind::Cancel => {
+            client
+                .cancel(run, RunningSteps::StopRunningSteps, "parity cancel")
+                .await
+        }
+    };
+    match outcome {
+        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => Ok(()),
+        CommandOutcome::NotApplied(reason) => {
+            Err(SendRefused(format!("{action:?} was refused: {reason}")))
+        }
+        CommandOutcome::MaybeApplied(_) => {
+            Err(SendRefused(format!("{action:?} may have been applied")))
+        }
     }
 }
 
@@ -1059,10 +1048,10 @@ pub async fn run_sends(client: &Client, scenario: &Scenario) -> Result<Vec<Strin
             serde_json::json!({"kind": "task", "index": index, "id": item.id_text()}).to_string(),
         );
     }
-    let mut runs: Vec<WorkflowRunRef<(), i64, NoError>> =
+    let mut runs: Vec<GraphRunRef<(), i64>> =
         Vec::with_capacity(scenario.workflows.len());
     for (index, workflow) in scenario.workflows.iter().enumerate() {
-        let started = match *workflow {
+        let outcome = match *workflow {
             CHAIN_NAME => client.start(ParityChain::call(())).await,
             PARENT_NAME => client.start(ParityParent::call(())).await,
             other => {
@@ -1070,8 +1059,20 @@ pub async fn run_sends(client: &Client, scenario: &Scenario) -> Result<Vec<Strin
                     "the parity app has no workflow {other}"
                 )))
             }
-        }
-        .map_err(|e| SendRefused(format!("the start of {workflow} was refused: {e}")))?;
+        };
+        let started = match outcome {
+            StartOutcome::Started(started) => started,
+            StartOutcome::NotStarted(reason) => {
+                return Err(SendRefused(format!(
+                    "the start of {workflow} was refused: {reason}"
+                )))
+            }
+            StartOutcome::MaybeStarted(_) => {
+                return Err(SendRefused(format!(
+                    "the start of {workflow} may have happened"
+                )))
+            }
+        };
         lines.push(
             serde_json::json!({"kind": "workflow", "index": index, "id": started.run.id().to_string()})
                 .to_string(),

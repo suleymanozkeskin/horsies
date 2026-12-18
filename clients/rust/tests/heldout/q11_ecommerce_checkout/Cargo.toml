@@ -1,0 +1,14 @@
+# Held-out program q11 (e-commerce checkout) on the horsies API v10 Rust crate.
+[package]
+name = "q11-ecommerce-checkout"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

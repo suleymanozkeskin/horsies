@@ -1,4 +1,5 @@
-//! Outside file processor client. Declared, not implemented. No horsies name.
+//! Outside file processor client. The test double answers from its argument alone: a file name that contains `bad` is corrupt;
+//! every other file has 128 bytes. No horsies name.
 
 #[derive(Debug, Clone)]
 pub struct FileReadOutcome {
@@ -11,8 +12,10 @@ pub struct FileProcessorClient;
 
 impl FileProcessorClient {
     pub async fn process(&self, file_name: &str) -> FileReadOutcome {
-        let _ = file_name;
-        todo!("outside client")
+        if file_name.contains("bad") {
+            return FileReadOutcome { byte_count: 0, corrupt: true, reason: "checksum mismatch".to_string() };
+        }
+        FileReadOutcome { byte_count: 128, corrupt: false, reason: String::new() }
     }
 }
 

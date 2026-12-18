@@ -1,4 +1,5 @@
-//! Outside report generator client. Declared, not implemented. No horsies name.
+//! Outside report generator client. The test double answers from its arguments alone: a report id that starts with `unavailable` has no source;
+//! every other report has a download address. No horsies name.
 
 use crate::keyed_send::domain::ReportFormat;
 
@@ -18,8 +19,15 @@ impl ReportGeneratorClient {
         format: ReportFormat,
         idempotency_key: &str,
     ) -> ReportSourceOutcome {
-        let _ = (report_id, format, idempotency_key);
-        todo!("outside client")
+        let _ = idempotency_key;
+        if report_id.starts_with("unavailable") {
+            return ReportSourceOutcome { download_url: String::new(), unavailable: true, source_name: "warehouse".to_string() };
+        }
+        ReportSourceOutcome {
+            download_url: format!("https://reports.test/{report_id}.{format:?}"),
+            unavailable: false,
+            source_name: "warehouse".to_string(),
+        }
     }
 }
 

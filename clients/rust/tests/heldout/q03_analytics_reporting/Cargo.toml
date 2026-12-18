@@ -1,0 +1,16 @@
+[package]
+name = "q03-analytics-reporting"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Held-out program q03 (analytics reporting) on the horsies API v10 Rust crate."
+
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+
+[lints]
+workspace = true

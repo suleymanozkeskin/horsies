@@ -1,0 +1,284 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""The schedule patterns (what each one fires and what each one refuses, read with `SchedulePattern.fire_times`) and
+the checks that `create` runs on a schedule: its catch-up, its target and its input."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import horsies
+from tests.flow_support import Nums, ok_task, sum_task
+
+UTC = ZoneInfo('UTC')
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+END = datetime(2028, 3, 1, tzinfo=timezone.utc)
+WEEKDAY = horsies.Weekday
+URL = 'postgresql://user:pw@db.example/app'
+
+
+def _fires(pattern: horsies.SchedulePattern, limit: int = 8) -> list[str]:
+    result = pattern.fire_times(UTC, START, END, limit)
+    assert isinstance(result, horsies.Ok), result
+    return [fire.strftime('%Y-%m-%d %H:%M:%S') for fire in result.value]
+
+
+def _refused(pattern: horsies.SchedulePattern) -> str:
+    result = pattern.fire_times(UTC, START, END, 8)
+    assert isinstance(result, horsies.Err) and isinstance(result.error, horsies.InvalidCall), result
+    assert result.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
+    return result.error.detail
+
+
+# --- cron -----------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('expression', 'phrase'),
+    [
+        pytest.param('0 24 * * *', "'hour' field: value 24 out of range 0-23", id='hour-24'),
+        pytest.param('0 0 32 * *', "'day_of_month' field: value 32 out of range 1-31", id='day-of-month-32'),
+        pytest.param('30-10 * * * *', 'range start 30 exceeds end 10', id='numeric-range-backwards'),
+        pytest.param('0 0 * * FRI-MON', 'range start Friday comes after end', id='weekday-range-wraps'),
+        pytest.param('0 0 * DEC-FEB *', 'range start December comes after end', id='month-range-wraps'),
+        pytest.param('*/60 * * * *', 'step 60 exceeds the minute span 59', id='minute-step-60'),
+        pytest.param('0 0 */31 * *', 'step 31 exceeds the day_of_month', id='day-of-month-step-31'),
+        pytest.param('0 0 1 */12 *', 'step 12 exceeds the month span 11', id='month-step-12'),
+        pytest.param('*/0 * * * *', 'step must be >= 1', id='step-0'),
+        pytest.param('* * * *', 'expected 5 whitespace-separated cron fields, got 4', id='four-fields'),
+        pytest.param('0 0 30 2 *', 'can never fire', id='february-30'),
+        pytest.param('0 0 31 4 *', 'can never fire', id='april-31'),
+    ],
+)
+def test_a_cron_expression_outside_the_domain_of_its_fields_is_refused_naming_the_field_and_the_reason(
+    expression: str, phrase: str
+) -> None:
+    assert phrase in _refused(horsies.SchedulePattern.cron(expression))
+
+
+def test_a_cron_step_at_the_span_of_its_field_is_accepted_and_fires_at_the_first_and_the_last_value() -> None:
+    minute = _fires(horsies.SchedulePattern.cron('*/59 * * * *'), 4)
+    day = _fires(horsies.SchedulePattern.cron('0 0 */30 * *'), 3)
+    month = _fires(horsies.SchedulePattern.cron('0 0 1 */11 *'), 3)
+    assert minute == ['2026-01-01 00:00:00', '2026-01-01 00:59:00', '2026-01-01 01:00:00', '2026-01-01 01:59:00']
+    assert day == ['2026-01-01 00:00:00', '2026-01-31 00:00:00', '2026-02-01 00:00:00']
+    assert month == ['2026-01-01 00:00:00', '2026-12-01 00:00:00', '2027-01-01 00:00:00']
+
+
+def test_a_cron_schedule_for_the_29th_of_february_fires_in_a_leap_year_only() -> None:
+    assert _fires(horsies.SchedulePattern.cron('0 0 29 2 *')) == ['2028-02-29 00:00:00']
+
+
+def test_a_cron_schedule_with_a_day_of_month_that_february_lacks_and_a_weekday_fires_on_the_weekday_branch() -> None:
+    fires = _fires(horsies.SchedulePattern.cron('0 0 30 2 FRI'), 4)
+    assert fires == ['2026-02-06 00:00:00', '2026-02-13 00:00:00', '2026-02-20 00:00:00', '2026-02-27 00:00:00']
+
+
+def test_a_cron_text_over_255_bytes_is_refused_naming_the_size() -> None:
+    assert 'must be 1..=255 UTF-8 bytes, got 300' in _refused(horsies.SchedulePattern.cron('x' * 300))
+
+
+# --- interval, hourly, daily, weekly, monthly -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'every', [timedelta(0), timedelta(seconds=-1), timedelta(seconds=1, microseconds=500)], ids=['zero', 'negative', 'part-of-a-second']
+)
+def test_an_interval_of_zero_a_negative_interval_and_one_with_microseconds_are_refused(every: timedelta) -> None:
+    assert 'IntervalSchedule' in _refused(horsies.SchedulePattern.interval(every))
+
+
+@pytest.mark.parametrize('every', [timedelta(seconds=1), timedelta(days=365), timedelta(days=400)])
+def test_an_interval_of_one_second_and_an_interval_above_a_year_are_accepted_because_v10_has_no_maximum(
+    every: timedelta,
+) -> None:
+    assert _fires(horsies.SchedulePattern.interval(every), 1) == ['2026-01-01 00:00:00']
+
+
+def test_an_interval_fires_every_length_from_the_start() -> None:
+    assert _fires(horsies.SchedulePattern.interval(timedelta(seconds=30)), 3) == [
+        '2026-01-01 00:00:00',
+        '2026-01-01 00:00:30',
+        '2026-01-01 00:01:00',
+    ]
+
+
+def test_an_hourly_pattern_fires_at_its_minute_with_second_0_and_at_its_minute_and_second() -> None:
+    assert _fires(horsies.SchedulePattern.hourly(minute=30), 2) == ['2026-01-01 00:30:00', '2026-01-01 01:30:00']
+    assert _fires(horsies.SchedulePattern.hourly(minute=15, second=45), 2) == [
+        '2026-01-01 00:15:45',
+        '2026-01-01 01:15:45',
+    ]
+
+
+@pytest.mark.parametrize(
+    ('make', 'phrase'),
+    [
+        pytest.param(lambda: horsies.SchedulePattern.hourly(minute=-1), 'expected u32', id='minute-below-0'),
+        pytest.param(lambda: horsies.SchedulePattern.hourly(minute=60), 'minute must be between 0 and 59, got 60', id='minute-60'),
+        pytest.param(lambda: horsies.SchedulePattern.hourly(minute=0, second=60), 'second must be between 0 and 59, got 60', id='second-60'),
+        pytest.param(lambda: horsies.SchedulePattern.daily(hour=24, minute=0), 'out of range', id='hour-24'),
+        pytest.param(
+            lambda: horsies.SchedulePattern.weekly(days=frozenset(), hour=9, minute=0), 'at least one weekday', id='no-weekday'
+        ),
+        pytest.param(
+            lambda: horsies.SchedulePattern.monthly(day=0, hour=3, minute=0), 'day_of_month must be between 1 and 31, got 0', id='day-0'
+        ),
+        pytest.param(
+            lambda: horsies.SchedulePattern.monthly(day=32, hour=3, minute=0), 'day_of_month must be between 1 and 31, got 32', id='day-32'
+        ),
+    ],
+)
+def test_a_pattern_with_a_value_outside_its_range_is_refused_naming_the_value(make: Any, phrase: str) -> None:
+    assert phrase in _refused(make())
+
+
+def test_a_daily_a_weekly_and_a_monthly_pattern_fire_at_their_times() -> None:
+    daily = _fires(horsies.SchedulePattern.daily(hour=15, minute=30), 2)
+    weekly = _fires(horsies.SchedulePattern.weekly(days=frozenset({WEEKDAY.MONDAY, WEEKDAY.FRIDAY}), hour=9, minute=0), 4)
+    every_day = _fires(horsies.SchedulePattern.weekly(days=frozenset(WEEKDAY), hour=12, minute=0), 3)
+    monthly = _fires(horsies.SchedulePattern.monthly(day=15, hour=3, minute=0), 3)
+    assert daily == ['2026-01-01 15:30:00', '2026-01-02 15:30:00']
+    assert weekly == ['2026-01-02 09:00:00', '2026-01-05 09:00:00', '2026-01-09 09:00:00', '2026-01-12 09:00:00']
+    assert every_day == ['2026-01-01 12:00:00', '2026-01-02 12:00:00', '2026-01-03 12:00:00']
+    assert monthly == ['2026-01-15 03:00:00', '2026-02-15 03:00:00', '2026-03-15 03:00:00']
+
+
+def test_a_monthly_pattern_for_day_31_skips_the_months_that_have_30_days_or_less() -> None:
+    fires = _fires(horsies.SchedulePattern.monthly(day=31, hour=0, minute=0), 5)
+    assert fires == ['2026-01-31 00:00:00', '2026-03-31 00:00:00', '2026-05-31 00:00:00', '2026-07-31 00:00:00', '2026-08-31 00:00:00']
+
+
+def test_the_weekday_enum_has_the_seven_days_from_monday_to_sunday() -> None:
+    assert [day.value for day in WEEKDAY] == ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY']
+
+
+# --- the checks of a schedule at create -------------------------------------------------------------------------------
+
+EVERY_MINUTE = horsies.SchedulePattern.interval(timedelta(minutes=1))
+
+
+def _schedule(name: str, target: Any, value: Any, *, catch_up: int = 1, pattern: horsies.SchedulePattern = EVERY_MINUTE) -> Any:
+    return horsies.Schedule(name, target, value, pattern=pattern, timezone=UTC, catch_up=catch_up)
+
+
+def _create(*schedules: Any) -> Any:
+    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=tuple(schedules))
+    return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
+
+
+def _problems(created: Any) -> list[tuple[horsies.CheckProblemCode, str, str]]:
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    return [(p.code, p.subject.text, p.detail) for p in created.error.problems]
+
+
+def test_a_schedule_of_a_registered_task_with_a_good_input_is_accepted() -> None:
+    assert isinstance(_create(_schedule('pv_ok', sum_task, Nums(values=(1, 2)))), horsies.Ok)
+
+
+@pytest.mark.parametrize('catch_up', [0, -1])
+def test_a_catch_up_below_one_is_refused_naming_the_schedule_and_the_bound(catch_up: int) -> None:
+    (problem,) = _problems(_create(_schedule('pv_catch_up', sum_task, Nums(values=(1,)), catch_up=catch_up)))
+    assert problem == (
+        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        'schedule pv_catch_up',
+        f'`catch_up` is {catch_up}; the bound is 1..=2147483647',
+    )
+
+
+def test_a_schedule_of_a_task_that_the_definitions_do_not_list_is_refused_naming_the_task() -> None:
+    definitions = horsies.Definitions(tasks=(ok_task,), schedules=(_schedule('pv_unlisted', sum_task, Nums(values=(1,))),))
+    created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
+    (problem,) = _problems(created)
+    assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
+    assert problem[1] == 'schedule pv_unlisted' and 'task `flow_sum` is named and is not in the definitions' in problem[2]
+
+
+def test_a_schedule_input_of_the_wrong_type_is_refused_as_an_input_that_does_not_fit_naming_the_types() -> None:
+    (problem,) = _problems(_create(_schedule('pv_wrong_type', sum_task, 'not an object')))
+    assert problem[0] is horsies.CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT
+    assert problem[1] == 'schedule pv_wrong_type'
+    assert "does not fit target 'flow_sum'" in problem[2] and 'expected' in problem[2]
+
+
+def _text_target() -> Any:
+    @horsies.task(
+        'pv_any_input',
+        execution=horsies.Execution.SHARED,
+        timeout=5 * timedelta(seconds=1),
+        cancel_grace=timedelta(seconds=1),
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(7),
+    )
+    async def any_input(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(1)
+
+    return any_input
+
+
+def _self_holding() -> dict[str, Any]:
+    looped: dict[str, Any] = {}
+    looped['itself'] = looped
+    return looped
+
+
+def _nested(levels: int) -> list[Any]:
+    value: list[Any] = []
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize(
+    ('value', 'phrase'),
+    [
+        pytest.param('\ud800', 'lone UTF-16 surrogate', id='lone-surrogate'),
+        pytest.param(_self_holding(), 'value nesting depth exceeds 300', id='holds-itself'),
+        pytest.param(_nested(400), 'value nesting depth exceeds 300', id='400-levels'),
+    ],
+)
+def test_a_schedule_input_that_json_cannot_hold_is_refused_at_create_naming_the_target_and_the_cause(
+    value: Any, phrase: str
+) -> None:
+    created = horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(_text_target(),), schedules=(_schedule('pv_bad_input', _text_target(), value),)),
+        database=horsies.Database(url=URL),
+    )
+    (problem,) = _problems(created)
+    assert problem[0] is horsies.CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT and problem[1] == 'schedule pv_bad_input'
+    assert phrase in problem[2], problem
+
+
+def test_two_bad_schedules_give_one_problem_each_in_the_order_of_the_schedules() -> None:
+    target = _text_target()
+    schedules = (
+        _schedule('pv_first', target, '\ud800'),
+        _schedule('pv_second', target, _self_holding()),
+        _schedule('pv_third', target, 5),
+    )
+    created = horsies.AsyncHorsies.create(
+        horsies.Definitions(tasks=(target,), schedules=schedules), database=horsies.Database(url=URL)
+    )
+    assert [subject for _, subject, _ in _problems(created)] == ['schedule pv_first', 'schedule pv_second']
+
+
+def test_a_schedule_that_names_a_name_twice_is_refused() -> None:
+    created = _create(_schedule('pv_twice', sum_task, Nums(values=(1,))), _schedule('pv_twice', sum_task, Nums(values=(2,))))
+    assert _problems(created) == [
+        (horsies.CheckProblemCode.SCHEDULE_NAME_REPEATED, 'schedules', '`pv_twice` is declared more than once')
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason='a schedule with a pattern that cannot be read is an InvalidConfig: create raises ValueError '
+    '(invalid schedule pattern "0 24 * * *": ... value 24 out of range 0-23)',
+)
+def test_a_schedule_with_a_cron_pattern_outside_its_domain_is_refused_at_create_and_create_does_not_raise() -> None:
+    bad = _schedule('pv_bad_cron', sum_task, Nums(values=(1,)), pattern=horsies.SchedulePattern.cron('0 24 * * *'))
+    created = _create(bad)
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created

@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity,
-    CheckSubject, ClientCheckCode, ClientCheckProblem, RetryCodeDeclaration, RetryDeclaration,
-    TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+    BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem, CheckProblemCode as CoreCheckCode,
+    CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
+    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
@@ -28,13 +28,13 @@ use horsies_core::host::{
 };
 use horsies_core::refusal::RegisteredName;
 
-use crate::app::{ChildProcessStart, Cluster, ValueCodec};
+use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::reasons::CallName;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, Registry, RetryData, RetryPolicy,
     RunLimitData, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData, WorkflowKindEntry,
 };
-use crate::results::CallName;
 
 /// The definitions of an app, made for the core.
 pub(crate) struct Compiled {
@@ -86,11 +86,7 @@ fn retry_texts(retry: &RetryData) -> Vec<String> {
         .map(|text| (*text).to_owned())
         .collect();
     for code in &retry.on_built_in {
-        texts.push(
-            crate::mirror::built_in_code_to_core(*code)
-                .as_str()
-                .to_owned(),
-        );
+        texts.push(code.text().to_owned());
     }
     texts
 }
@@ -254,11 +250,7 @@ fn task_declaration(
         .map(|code| (*code).to_owned())
         .collect();
     for code in &spec.retry.on_built_in {
-        allowed_retry_codes.push(
-            crate::mirror::built_in_code_to_core(*code)
-                .as_str()
-                .to_owned(),
-        );
+        allowed_retry_codes.push(code.text().to_owned());
     }
     let options = DeclaredTaskOptions {
         task_name: entry.name.to_owned(),
@@ -315,11 +307,7 @@ fn database_step_declaration(
         .collect();
     if let Some(retry_spec) = &entry.spec.retry {
         for code in &retry_spec.on_built_in {
-            allowed_retry_codes.push(
-                crate::mirror::built_in_code_to_core(*code)
-                    .as_str()
-                    .to_owned(),
-            );
+            allowed_retry_codes.push(code.text().to_owned());
         }
     }
     let declared = DeclaredDatabaseStepOptions {
@@ -436,33 +424,37 @@ fn push_unique_wait_target(targets: &mut Vec<WaitTarget>, target: WaitTarget) {
     }
 }
 
+/// The step targets of a durable function: the tasks and children that its body names at a call site
+/// (`#[horsies::workflow]` writes them), its `waits_on`, and, for a kind of call that the body makes without naming
+/// its target, every definition of that kind. A step to any other definition is refused at run time.
 fn durable_step_targets(
     registry: &Registry,
     entry: &crate::registry::WorkflowEntry,
 ) -> Vec<WaitTarget> {
-    let holder_has_limit = entry.run_limit().is_some();
+    use crate::definitions::UnnamedTargets;
     let mut targets: Vec<WaitTarget> = Vec::new();
-    for task in &registry.tasks {
-        if !holder_has_limit || task.spec.run_limit.is_none() {
+    for target in entry
+        .body_targets()
+        .iter()
+        .chain(entry.waits_on())
+        .copied()
+        .map(wait_target_of)
+    {
+        push_unique_wait_target(&mut targets, target);
+    }
+    let (unnamed_tasks, unnamed_children) = entry.body_unnamed();
+    if unnamed_tasks == UnnamedTargets::Some {
+        for task in &registry.tasks {
             push_unique_wait_target(&mut targets, WaitTarget::Task(task.name.to_owned()));
         }
-    }
-    for db_step in &registry.database_steps {
-        push_unique_wait_target(&mut targets, WaitTarget::Task(db_step.name.to_owned()));
-    }
-    let mut limited_workflows: HashSet<&'static str> = HashSet::new();
-    for wf in &registry.workflows {
-        if wf.run_limit().is_some() {
-            limited_workflows.insert(wf.name);
+        for db_step in &registry.database_steps {
+            push_unique_wait_target(&mut targets, WaitTarget::Task(db_step.name.to_owned()));
         }
     }
-    for wf in &registry.workflows {
-        if !limited_workflows.contains(wf.name) {
-            push_unique_wait_target(&mut targets, WaitTarget::Workflow(wf.name.to_owned()));
+    if unnamed_children == UnnamedTargets::Some {
+        for workflow in registry.workflows.iter().filter(|wf| wf.name != entry.name) {
+            push_unique_wait_target(&mut targets, WaitTarget::Workflow(workflow.name.to_owned()));
         }
-    }
-    for target in entry.waits_on().iter().copied().map(wait_target_of) {
-        push_unique_wait_target(&mut targets, target);
     }
     targets
 }
@@ -480,25 +472,6 @@ fn compile_workflows(
     client_problems: &mut Vec<ClientCheckProblem>,
 ) -> (Vec<WorkflowDeclaration>, Vec<WorkflowVersionDeclaration>) {
     let entries = &registry.workflows;
-    let mut all_step_targets: Vec<WaitTarget> = Vec::new();
-    for task in &registry.tasks {
-        push_unique_wait_target(
-            &mut all_step_targets,
-            WaitTarget::Task(task.name.to_owned()),
-        );
-    }
-    for db_step in &registry.database_steps {
-        push_unique_wait_target(
-            &mut all_step_targets,
-            WaitTarget::Task(db_step.name.to_owned()),
-        );
-    }
-    for wf in &registry.workflows {
-        push_unique_wait_target(
-            &mut all_step_targets,
-            WaitTarget::Workflow(wf.name.to_owned()),
-        );
-    }
     let mut workflows: Vec<WorkflowDeclaration> = Vec::new();
     let mut workflow_versions: Vec<WorkflowVersionDeclaration> = Vec::new();
 
@@ -679,7 +652,7 @@ fn compile_workflows(
                 WorkflowVersionBody::DurableFunction {
                     segment_limit,
                     observed_definitions,
-                    sent_definitions: all_step_targets.clone(),
+                    sent_definitions: Vec::new(),
                 }
             }
             WorkflowKindEntry::Graph {
@@ -1265,8 +1238,10 @@ mod tests {
             Duration::from_secs(u64::MAX),
             &mut problems,
         );
-        assert!(problems
-            .iter()
-            .any(|problem| problem.code == CoreCheckCode::ValueOutOfBound));
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.code == CoreCheckCode::ValueOutOfBound)
+        );
     }
 }

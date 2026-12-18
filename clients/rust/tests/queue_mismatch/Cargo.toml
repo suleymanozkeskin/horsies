@@ -1,17 +1,21 @@
 [package]
 name = "horsies-queue-mismatch-tests"
-version = "0.1.0-alpha.1"
-edition = "2021"
-description = "The queue guard of task registration: six scenarios of Python clients/python/tests/unit/test_queue_mismatch_guard.py"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.91"
 publish = false
+description = "The queue guard of task registration: six scenarios of Python clients/python/tests/unit/test_queue_mismatch_guard.py"
+
+[workspace]
 
 [dependencies]
-horsies = { path = "../../horsies" }
+horsies = { path = "../../horsies", features = ["tokio-postgres"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-horsies-test-support = { path = "../support" }
+horsies-program-test-support = { path = "../program-support" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

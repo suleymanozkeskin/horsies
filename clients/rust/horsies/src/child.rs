@@ -7,13 +7,13 @@
 //! the child host with any registered notice handlers.
 
 use horsies_core::host::{
-    child_mode, run_child_host, AppCode, AppCodeParts, BodyScope, ChildApp, ChildArgs,
-    ChildHostFacts, ChildLogSetup, ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet,
-    EventLoopWatch, HandlerChildApp, HostCoreWatch,
+    AppCode, AppCodeParts, BodyScope, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
+    ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    HostCoreWatch, child_mode, run_child_host,
 };
 use horsies_core::process_exit::ProcessExit;
 
-use crate::app::Config;
+use crate::client::Config;
 use crate::compile::compile;
 use crate::registry::Registry;
 
@@ -38,7 +38,7 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
                 .worker
                 .as_ref()
                 .map(|worker| worker.cluster.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(crate::client::Cluster::new);
             let child_start = config
                 .worker
                 .as_ref()

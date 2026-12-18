@@ -13,6 +13,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::CodeEnum;
+use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode, RetrievalCode};
+
 /// Error returned when parsing a closed catalog code from an unknown string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown {catalog} code: {value:?}")]
@@ -376,25 +379,45 @@ pub const TASK_CANCELLED_CODE: &str = "TASK_CANCELLED";
 /// The most codes of [`engine_written_error_codes`]: every member of the
 /// catalogs that it joins, before the repeats are dropped.
 const ENGINE_WRITTEN_CODES_BOUND: usize = BuiltInCode::ALL.len()
+    + OperationalCode::ALL.len()
+    + ContractCode::ALL.len()
+    + RetrievalCode::ALL.len()
+    + OutcomeCode::ALL.len()
     + CancelCause::ALL.len()
     + DeadlineCause::ALL.len()
     + WorkflowFailureCause::ALL.len()
+    + DURABLE_STEP_ERROR_CODES.len()
     + 1;
+
+/// The codes that a durable run writes into a step that it ends itself, when a
+/// value is over the stored size limit. No code catalog holds them.
+const DURABLE_STEP_ERROR_CODES: [&str; 2] = [
+    crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+    crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+];
 
 /// Every error code that the engine itself writes in `horsies_error_codes`
 /// references: the built-in codes of attempts, steps and losses
-/// ([`BuiltInCode`]), the cancel causes ([`CancelCause`]), the deadline
-/// causes ([`DeadlineCause`]), the workflow failure causes
-/// ([`WorkflowFailureCause`]) and [`TASK_CANCELLED_CODE`]. Each code once,
-/// in that order. A worker registration declares them all, so no app
-/// declares a code that only the engine writes. Pure.
+/// ([`BuiltInCode`]), the four families of built-in task codes
+/// ([`OperationalCode`], [`ContractCode`], [`RetrievalCode`], [`OutcomeCode`]:
+/// a task end carries any of them), the cancel causes ([`CancelCause`]), the
+/// deadline causes ([`DeadlineCause`]), the workflow failure causes
+/// ([`WorkflowFailureCause`]), the codes of a durable step over the size
+/// limit, and [`TASK_CANCELLED_CODE`]. Each code once, in that order. A worker
+/// registration declares them all, so no app declares a code that only the
+/// engine writes. Pure.
 pub fn engine_written_error_codes() -> Vec<&'static str> {
     let every = BuiltInCode::ALL
         .iter()
         .map(|code| code.as_str())
+        .chain(OperationalCode::ALL.iter().map(|code| code.wire_value()))
+        .chain(ContractCode::ALL.iter().map(|code| code.wire_value()))
+        .chain(RetrievalCode::ALL.iter().map(|code| code.wire_value()))
+        .chain(OutcomeCode::ALL.iter().map(|code| code.wire_value()))
         .chain(CancelCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(DeadlineCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(WorkflowFailureCause::ALL.iter().map(|cause| cause.as_str()))
+        .chain(DURABLE_STEP_ERROR_CODES)
         .chain(std::iter::once(TASK_CANCELLED_CODE));
     let mut codes: Vec<&'static str> = Vec::with_capacity(ENGINE_WRITTEN_CODES_BOUND);
     for code in every {
@@ -3430,7 +3453,26 @@ mod tests {
         }
         assert!(codes.contains(&TASK_CANCELLED_CODE));
         assert!(codes.contains(&"CANCELLED_BY_RUN"));
-        assert_eq!(codes.len(), 46);
+    }
+
+    /// A task end carries any code of the four families of built-in task
+    /// codes (a task returns one, and the worker writes `OperationalCode`
+    /// codes itself), so each one is registered.
+    #[test]
+    fn the_engine_written_codes_name_each_code_of_the_four_built_in_task_code_families() {
+        let codes = engine_written_error_codes();
+        let mut family_codes: Vec<&'static str> = Vec::new();
+        family_codes.extend(OperationalCode::ALL.iter().map(|code| code.wire_value()));
+        family_codes.extend(ContractCode::ALL.iter().map(|code| code.wire_value()));
+        family_codes.extend(RetrievalCode::ALL.iter().map(|code| code.wire_value()));
+        family_codes.extend(OutcomeCode::ALL.iter().map(|code| code.wire_value()));
+        for code in family_codes {
+            assert!(codes.contains(&code), "{code} is not registered");
+        }
+        assert!(codes.contains(&"WORKER_SERIALIZATION_ERROR"));
+        for code in DURABLE_STEP_ERROR_CODES {
+            assert!(codes.contains(&code), "{code}");
+        }
     }
 
     #[test]

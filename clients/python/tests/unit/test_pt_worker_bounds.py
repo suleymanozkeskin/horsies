@@ -1,0 +1,315 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false, reportPrivateUsage=false
+"""The bounds and the defaults of the worker settings at `AsyncHorsies.create`, the text of the execution class of a
+task and the child command in the compiled configuration, and the whole days of the cluster horizons."""
+
+from __future__ import annotations
+
+import sys
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+import horsies
+from horsies.core import compile as compile_mod
+from tests.flow_support import ok_task
+
+SECOND = timedelta(seconds=1)
+MAX_RECYCLE_COUNT = 2_147_483_647
+MAX_MEMORY_BYTES = 17_592_186_044_416
+
+
+@horsies.task(
+    'pt_blocking_shared',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(1),
+)
+def _blocking_shared(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@horsies.task(
+    'pt_isolated',
+    execution=horsies.Execution.ISOLATED,
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(1),
+)
+def _isolated(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+_ASYNC_DEFINITIONS = horsies.Definitions(tasks=(ok_task,))
+_THREAD_DEFINITIONS = horsies.Definitions(tasks=(_blocking_shared,))
+_ISOLATED_DEFINITIONS = horsies.Definitions(tasks=(_isolated,))
+
+
+def _isolated_processes(**kwargs: Any) -> horsies.Worker:
+    return horsies.Worker('w', isolated=horsies.IsolatedProcesses(**kwargs))
+
+
+def _async_processes(**kwargs: Any) -> horsies.Worker:
+    kwargs.setdefault('count', 1)
+    kwargs.setdefault('seats_per_process', 1)
+    return horsies.Worker('w', shared_async=horsies.SharedAsyncProcesses(max_drain_time=5 * SECOND, **kwargs))
+
+
+def _thread_processes(**kwargs: Any) -> horsies.Worker:
+    kwargs.setdefault('count', 1)
+    kwargs.setdefault('seats_per_process', 1)
+    return horsies.Worker('w', shared_thread=horsies.SharedThreadProcesses(max_drain_time=5 * SECOND, **kwargs))
+
+
+# One builder and one set of definitions for each kind of process: the worker must have a seat for the tasks.
+_KINDS = [
+    pytest.param(_isolated_processes, _ISOLATED_DEFINITIONS, 'isolated', id='isolated'),
+    pytest.param(_async_processes, _ASYNC_DEFINITIONS, 'shared_async', id='shared_async'),
+    pytest.param(_thread_processes, _THREAD_DEFINITIONS, 'shared_thread', id='shared_thread'),
+]
+
+
+def _isolated_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    kwargs = dict(kwargs)
+    kwargs.setdefault('count', 1)
+    return kwargs
+
+
+def _create(worker: horsies.Worker, definitions: horsies.Definitions) -> Any:
+    return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url='postgresql://u@h/d'), worker=worker)
+
+
+def _only_problem(created: Any) -> tuple[horsies.CheckProblemCode, str, str]:
+    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    (problem,) = created.error.problems
+    return problem.code, problem.subject.text, problem.detail
+
+
+def _refused_setting(created: Any, setting: str, bound: str) -> None:
+    code, subject, detail = _only_problem(created)
+    assert code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND and subject == 'worker', (code, subject, detail)
+    assert f'the worker setting `{setting}` is refused: it is outside {bound}' == detail, detail
+
+
+# --- the number of recycle and the memory limit --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(('build', 'definitions', 'kind'), _KINDS)
+def test_a_recycle_count_of_one_and_of_the_largest_value_is_accepted_and_zero_and_one_more_are_refused(
+    build: Any, definitions: horsies.Definitions, kind: str
+) -> None:
+    for accepted in (1, 2, MAX_RECYCLE_COUNT):
+        assert isinstance(_create(build(**_isolated_kwargs({'recycle_after_count': accepted})), definitions), horsies.Ok)
+    for refused in (0, MAX_RECYCLE_COUNT + 1):
+        created = _create(build(**_isolated_kwargs({'recycle_after_count': refused})), definitions)
+        _refused_setting(created, f'{kind}.recycle_after_count', f'1..={MAX_RECYCLE_COUNT}')
+
+
+@pytest.mark.parametrize(('build', 'definitions', 'kind'), _KINDS)
+def test_a_memory_limit_of_one_byte_and_of_the_largest_value_is_accepted_and_zero_and_one_more_are_refused(
+    build: Any, definitions: horsies.Definitions, kind: str
+) -> None:
+    for accepted in (1, 512 * 1024 * 1024 + 1, MAX_MEMORY_BYTES):
+        assert isinstance(
+            _create(build(**_isolated_kwargs({'recycle_above_memory_bytes': accepted})), definitions), horsies.Ok
+        )
+    for refused in (0, MAX_MEMORY_BYTES + 1):
+        created = _create(build(**_isolated_kwargs({'recycle_above_memory_bytes': refused})), definitions)
+        _refused_setting(created, f'{kind}.recycle_above_memory_bytes', f'1..={MAX_MEMORY_BYTES}')
+
+
+# --- the number of processes and of seats --------------------------------------------------------------------------
+
+
+def test_a_count_of_isolated_processes_of_one_four_and_1024_is_accepted_and_zero_and_1025_are_refused() -> None:
+    for accepted in (1, 4, 1024):
+        assert isinstance(_create(_isolated_processes(count=accepted), _ISOLATED_DEFINITIONS), horsies.Ok), accepted
+    for refused in (0, 1025):
+        _refused_setting(_create(_isolated_processes(count=refused), _ISOLATED_DEFINITIONS), 'isolated.count', '1..=1024')
+
+
+@pytest.mark.parametrize(
+    ('build', 'definitions', 'kind', 'seat_limit'),
+    [
+        pytest.param(_async_processes, _ASYNC_DEFINITIONS, 'shared_async', 1000, id='shared_async'),
+        pytest.param(_thread_processes, _THREAD_DEFINITIONS, 'shared_thread', 256, id='shared_thread'),
+    ],
+)
+def test_the_count_and_the_seats_of_a_shared_process_are_accepted_at_their_bounds_and_refused_outside_them(
+    build: Any, definitions: horsies.Definitions, kind: str, seat_limit: int
+) -> None:
+    assert isinstance(_create(build(count=1024, seats_per_process=seat_limit), definitions), horsies.Ok)
+    assert isinstance(_create(build(count=1, seats_per_process=1), definitions), horsies.Ok)
+    for count in (0, 1025):
+        _refused_setting(_create(build(count=count), definitions), f'{kind}.count', '1..=1024')
+    for seats in (0, seat_limit + 1):
+        _refused_setting(
+            _create(build(seats_per_process=seats), definitions), f'{kind}.seats_per_process', f'1..={seat_limit}'
+        )
+
+
+@pytest.mark.parametrize(
+    'constructor',
+    [horsies.IsolatedProcesses, horsies.SharedAsyncProcesses, horsies.SharedThreadProcesses],
+    ids=['isolated', 'shared_async', 'shared_thread'],
+)
+def test_the_count_of_the_processes_is_required(constructor: Any) -> None:
+    with pytest.raises(TypeError, match='count'):
+        constructor()
+
+
+@pytest.mark.parametrize('constructor', [horsies.SharedAsyncProcesses, horsies.SharedThreadProcesses], ids=['shared_async', 'shared_thread'])
+def test_the_seats_of_a_shared_process_are_required(constructor: Any) -> None:
+    with pytest.raises(TypeError, match='seats_per_process'):
+        constructor(count=1, max_drain_time=SECOND)
+
+
+# --- queue priority ------------------------------------------------------------------------------------------------
+
+
+def _queue_task(priority: int) -> Any:
+    @horsies.task(
+        'pt_queue_priority',
+        execution=horsies.Execution.SHARED,
+        queue=horsies.Queue('pt_queue', priority=priority),
+        timeout=timedelta(seconds=5),
+        cancel_grace=timedelta(seconds=1),
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(1),
+    )
+    async def task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(value)
+
+    return task
+
+
+def test_a_queue_priority_of_one_and_of_a_hundred_is_accepted_and_zero_and_101_are_refused_for_a_worker() -> None:
+    for accepted in (1, 50, 100):
+        assert isinstance(_create(_async_processes(), horsies.Definitions(tasks=(_queue_task(accepted),))), horsies.Ok)
+    for refused in (0, 101):
+        created = _create(_async_processes(), horsies.Definitions(tasks=(_queue_task(refused),)))
+        _refused_setting(created, 'queues[0].priority', '1..=100')
+
+
+# --- the largest cluster cap ---------------------------------------------------------------------------------------
+
+
+def test_a_cluster_cap_of_the_largest_value_is_accepted() -> None:
+    worker = horsies.Worker(
+        'w',
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND),
+        cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(2_147_483_647)),
+    )
+    assert isinstance(_create(worker, _ASYNC_DEFINITIONS), horsies.Ok)
+
+
+# --- the compiled configuration ------------------------------------------------------------------------------------
+
+
+@horsies.task(
+    'pt_async_shared',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=5),
+    cancel_grace=timedelta(seconds=1),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(1),
+)
+async def _async_shared(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+def test_each_execution_class_of_a_task_is_compiled_to_its_text() -> None:
+    app_defs: Any
+    app_defs, _ = compile_mod.compile_app_definitions(
+        horsies.Definitions(tasks=(_async_shared, _isolated, _blocking_shared))
+    )
+    assert {task['name']: task['execution_mode'] for task in app_defs['tasks']} == {
+        'pt_async_shared': 'SHARED_ASYNC',
+        'pt_isolated': 'ISOLATED',
+        'pt_blocking_shared': 'SHARED_THREAD',
+    }
+
+
+def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_module_and_the_locator_of_the_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
+    launch = compile_mod._default_child_launch()
+    assert launch == {
+        'command': {
+            'program': sys.executable,
+            'args': ['-m', 'horsies.core.worker.child_main', '--app', 'package.module:app'],
+        },
+        'preload': None,
+        'log_level': 'INFO',
+    }
+    monkeypatch.delenv('HORSIES_APP_LOCATOR')
+    assert compile_mod._default_child_launch()['command'] == {
+        'program': sys.executable,
+        'args': ['-m', 'horsies.core.worker.child_main'],
+    }
+
+
+def _compiled_worker(worker: horsies.Worker, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setenv('HORSIES_APP_LOCATOR', 'package.module:app')
+    config = compile_mod.compile_client_config(
+        _ASYNC_DEFINITIONS,
+        database=horsies.Database(url='postgresql://u@h/d'),
+        worker=worker,
+        scheduler=None,
+        app_databases=(),
+        telemetry=horsies.Telemetry(),
+        refuse_sends_and_starts=False,
+    )
+    return config['worker']  # pyright: ignore[reportReturnType]
+
+
+def test_the_compiled_worker_holds_the_child_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    compiled = _compiled_worker(_async_processes(), monkeypatch)
+    assert compiled['launch'] == compile_mod._default_child_launch()
+    assert compiled['launch']['command']['args'][-2:] == ['--app', 'package.module:app']
+
+
+def test_a_process_class_with_no_recycle_setting_is_compiled_with_no_recycle_and_a_given_setting_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Decision of 0.9.0: there is no default recycle (the old default was 100 tasks); None means no limit
+    # (`clients/python/bridge/src/parse_config.rs`: None gives `RecycleAfterCount::NoLimit`).
+    worker = horsies.Worker(
+        'w',
+        isolated=horsies.IsolatedProcesses(count=1),
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=SECOND),
+        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=SECOND),
+    )
+    compiled = _compiled_worker(worker, monkeypatch)
+    for kind in ('isolated', 'shared_async', 'shared_thread'):
+        assert compiled[kind]['recycle_after_count'] is None, kind
+        assert compiled[kind]['recycle_above_memory_bytes'] is None, kind
+    set_worker = horsies.Worker(
+        'w',
+        isolated=horsies.IsolatedProcesses(count=1, recycle_after_count=100, recycle_above_memory_bytes=1024),
+    )
+    isolated = _compiled_worker(set_worker, monkeypatch)['isolated']
+    assert (isolated['recycle_after_count'], isolated['recycle_above_memory_bytes']) == (100, 1024)
+
+
+def test_a_horizon_of_the_cluster_is_compiled_to_whole_days_and_a_part_of_a_day_is_dropped() -> None:
+    cluster = horsies.Cluster(
+        worker_snapshots=timedelta(days=2),
+        incident_records=timedelta(days=14, hours=23),
+        repeat_records=timedelta(days=3, hours=12),
+    )
+    app_defs: Any
+    app_defs, _ = compile_mod.compile_app_definitions(_ASYNC_DEFINITIONS, cluster=cluster)
+    settings = app_defs['cluster_settings']
+    assert (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days']) == (2, 14, 3)
+    below_a_day: Any
+    below_a_day, _ = compile_mod.compile_app_definitions(
+        _ASYNC_DEFINITIONS, cluster=horsies.Cluster(worker_snapshots=timedelta(hours=12))
+    )
+    assert below_a_day['cluster_settings']['worker_snapshot_days'] == 0

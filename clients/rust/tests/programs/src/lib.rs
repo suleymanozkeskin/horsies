@@ -1,4 +1,5 @@
-//! WP2 standard programs 2 through 6 on the horsies v9 Rust client.
+//! The standard programs on the horsies API v10 Rust crate: quick_start, keyed_send, durable_order, graph_fanout and
+//! operator_repair (acme-billing is its own crate).
 
 pub mod durable_order;
 pub mod graph_fanout;

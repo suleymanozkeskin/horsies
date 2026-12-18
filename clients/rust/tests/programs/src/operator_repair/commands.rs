@@ -1,22 +1,31 @@
-//! Operator commands with exhaustive result matching and one lost-reply repair.
+//! Operator commands with exhaustive outcome matching. A command whose reply was lost (`MaybeApplied`) is safe to
+//! make again, so the tool makes it again once.
 
 use horsies::{
-    Client, CommandError, QuarantineId, RepeatError, RepeatRefusal, WorkflowRunId, WorkflowRunRef,
+    Client, CommandOutcome, DurableRunRef, QuarantineId, Reason, UnblockReason, VersionMoveOutcome, VersionMoveReason,
+    WorkflowRunId,
 };
 
 use crate::operator_repair::domain::RepairAction;
 
-fn describe_repeat_error<S>(command: &'static str, error: RepeatError<S>) -> RepairAction {
-    let detail = match error {
-        RepeatError::Refused(RepeatRefusal::RunAlreadyEnded(ended)) => {
+/// The action of an `unblock` that was not applied.
+fn unblock_refused(reason: &UnblockReason) -> RepairAction {
+    let detail = match reason {
+        UnblockReason::RunAlreadyEnded(ended) => format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
+        other => format!("{}: {}", other.code(), other.detail()),
+    };
+    RepairAction::CommandRefused { command: "unblock", detail }
+}
+
+/// The action of a `move_to_version` that was not applied.
+fn move_refused(reason: &VersionMoveReason) -> RepairAction {
+    let detail = match reason {
+        VersionMoveReason::RunAlreadyEnded(ended) => {
             format!("run already ended ({:?} at {})", ended.end, ended.ended_at)
         }
-        RepeatError::OutcomeUnknowable(r) => {
-            format!("outcome unknowable (runs {:?}): {r}", r.run_ids)
-        }
-        other => other.to_string(),
+        other => format!("{}: {}", other.code(), other.detail()),
     };
-    RepairAction::CommandRefused { command, detail }
+    RepairAction::CommandRefused { command: "move_to_version", detail }
 }
 
 pub async fn unblock_run(
@@ -25,21 +34,19 @@ pub async fn unblock_run(
     quarantine_id: &QuarantineId,
     reason: &str,
 ) -> RepairAction {
-    let run_ref = WorkflowRunRef::of_id(run_id);
-    match app.unblock(&run_ref, quarantine_id, reason).await {
-        Ok(_applied) => RepairAction::Unblocked,
-        Err(CommandError::OutcomeUnknown(lost)) => match app.repeat(lost).await {
-            Ok(_repaired) => RepairAction::Unblocked,
-            Err(error) => describe_repeat_error("unblock", error),
-        },
-        Err(CommandError::RunAlreadyEnded(ended)) => RepairAction::CommandRefused {
-            command: "unblock",
-            detail: format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
-        },
-        Err(other) => RepairAction::CommandRefused {
-            command: "unblock",
-            detail: other.to_string(),
-        },
+    // A ref by id: no definition check, values left encoded. The tool repairs durable-function runs.
+    let run_ref = DurableRunRef::of_id(run_id);
+    let first = app.unblock(&run_ref, quarantine_id, reason).await;
+    let outcome = match first {
+        CommandOutcome::MaybeApplied(_) => app.unblock(&run_ref, quarantine_id, reason).await,
+        other => other,
+    };
+    match outcome {
+        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => RepairAction::Unblocked,
+        CommandOutcome::NotApplied(reason) => unblock_refused(&reason),
+        CommandOutcome::MaybeApplied(maybe) => {
+            RepairAction::CommandRefused { command: "unblock", detail: format!("not confirmed: {}", maybe.reason) }
+        }
     }
 }
 
@@ -49,20 +56,18 @@ pub async fn move_run_to_version(
     version: u16,
     reason: &str,
 ) -> RepairAction {
-    let run_ref = WorkflowRunRef::of_id(run_id);
-    match app.move_to_version(&run_ref, version, reason).await {
-        Ok(recorded) => RepairAction::MovedToVersion(recorded.version),
-        Err(CommandError::OutcomeUnknown(lost)) => match app.repeat(lost).await {
-            Ok(repaired) => RepairAction::MovedToVersion(repaired.answer.version),
-            Err(error) => describe_repeat_error("move_to_version", error),
-        },
-        Err(CommandError::RunAlreadyEnded(ended)) => RepairAction::CommandRefused {
+    let run_ref = DurableRunRef::of_id(run_id);
+    let first = app.move_to_version(&run_ref, version, reason).await;
+    let outcome = match first {
+        VersionMoveOutcome::MaybeApplied(_) => app.move_to_version(&run_ref, version, reason).await,
+        other => other,
+    };
+    match outcome {
+        VersionMoveOutcome::VersionMoveRecorded(recorded) => RepairAction::MovedToVersion(recorded.version),
+        VersionMoveOutcome::NotApplied(reason) => move_refused(&reason),
+        VersionMoveOutcome::MaybeApplied(maybe) => RepairAction::CommandRefused {
             command: "move_to_version",
-            detail: format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
-        },
-        Err(other) => RepairAction::CommandRefused {
-            command: "move_to_version",
-            detail: other.to_string(),
+            detail: format!("not confirmed: {}", maybe.reason),
         },
     }
 }

@@ -1,0 +1,167 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""What `ops.health()` reads from stored worker snapshots, and the live check of the connections of a worker profile."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import psycopg
+import pytest
+
+import horsies
+
+
+@horsies.task(
+    'wsr_one',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=10),
+    cancel_grace=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+async def _one(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value)
+
+
+@horsies.graph(
+    'wsr_graph',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=timedelta(minutes=30),
+    retention=horsies.Retention.days(7),
+    check_inputs=(1,),
+)
+def _graph(g: horsies.GraphBuilder, data: int) -> horsies.GraphEnd[int]:
+    only = g.task('only', _one, data)
+    return g.end(output=only, completes_when=horsies.AllOf(only))
+
+
+DEFS = horsies.Definitions(tasks=(_one,), workflows=(_graph,))
+"""The connection need of a worker depends on the workload: a graph makes the children hold connections."""
+
+SNAPSHOT = (
+    'INSERT INTO horsies.horsies_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
+    'attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, '
+    'child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, '
+    "child_modes, child_states, child_occupants, child_stuck, tasks_without_body, hostname, profile_name) VALUES "
+    "(%s, now() - %s::interval, now() - interval '2 days', %s, %s, 0, 0, 2, 8, 0, %s, 0, 0, %s, 1, '{}', '{}', '{}', "
+    "'{}', '{}', '{}', '{}', 'seed-host', 'seed')"
+)
+
+
+async def _open(db_url: str) -> horsies.TestRuntime:
+    created = await horsies.TestRuntime.create(DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+def _seed(db_url: str) -> None:
+    """Worker 1 (the test runtime's own) gets an old and a new snapshot; worker 2 is a copy of it with one old snapshot."""
+    with psycopg.connect(db_url, autocommit=True) as connection:
+        connection.execute(
+            "INSERT INTO horsies.horsies_workers SELECT (jsonb_populate_record(NULL::horsies.horsies_workers, "
+            "to_jsonb(w) || '{\"worker_id\": 2}')).* FROM horsies.horsies_workers w WHERE worker_id = 1"
+        )
+        connection.execute(SNAPSHOT, (1, '1 hour', 111, 0, 0, 1))  # pyright: ignore[reportArgumentType]
+        connection.execute(SNAPSHOT, (1, '1 minute', 111, 3, 1, 3))  # pyright: ignore[reportArgumentType]
+        connection.execute(SNAPSHOT, (2, '1 day', 222, 5, 0, 1))  # pyright: ignore[reportArgumentType]
+
+
+async def _workers(rt: horsies.TestRuntime) -> dict[int, Any]:
+    health = await rt.app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    return {w.pid: w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)}
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_health_report_lists_each_worker_once_with_its_newest_snapshot_also_when_that_snapshot_is_a_day_old(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        _seed(db_url)
+        workers = await _workers(rt)
+        health = await rt.app.ops.health()
+        assert isinstance(health, horsies.Found), health
+        total = len(health.value.workers)
+    assert sorted(workers) == [111, 222] and total == 2, (workers, total)
+    assert workers[111].attempts_running == 3, 'the new snapshot, not the old one'
+    assert workers[222].attempts_running == 5, 'a worker whose only snapshot is a day old is listed with it'
+    assert workers[111].queues == () and workers[111].tasks_without_body == (), 'unset lists are empty'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_health_report_reads_the_seats_by_mode_the_seats_down_the_busy_seats_and_the_telemetry_state(
+    db_url: str,
+) -> None:
+    async with await _open(db_url) as rt:
+        _seed(db_url)
+        workers = await _workers(rt)
+    newest = workers[111]
+    assert (newest.seats_isolated, newest.seats_shared_async, newest.seats_shared_thread) == (2, 8, 0)
+    assert (newest.seats_total, newest.seats_busy, newest.seats_down) == (10, 3, 1), newest
+    assert newest.telemetry_state == 'SERVING' and workers[222].telemetry_state == 'OFF', (newest, workers[222])
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_the_database_refuses_a_stored_telemetry_state_or_negative_count_that_a_reader_could_not_read(
+    db_url: str,
+) -> None:
+    async with await _open(db_url):
+        with psycopg.connect(db_url, autocommit=True) as connection:
+            with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_telemetry_known'):
+                connection.execute(SNAPSHOT, (1, '1 minute', 111, 0, 0, 9))  # pyright: ignore[reportArgumentType]
+            with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_counts'):
+                connection.execute(SNAPSHOT, (1, '1 minute', 111, -1, 0, 1))  # pyright: ignore[reportArgumentType]
+
+
+# --- the live check of the connections of a worker profile
+
+
+def _shared_async_worker(*, children: int, step_connections: int) -> horsies.Worker:
+    return horsies.Worker(
+        'wsr-profile',
+        shared_async=horsies.SharedAsyncProcesses(
+            count=children,
+            seats_per_process=4,
+            max_drain_time=timedelta(seconds=5),
+            database_step_connections=step_connections,
+        ),
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
+    )
+
+
+async def _connection_problems(db_url: str, worker: horsies.Worker, *, pool_size: int = 5) -> list[Any]:
+    created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url, pool_size=pool_size), worker=worker)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as app:
+        outcome = await app.ops.check_live()
+    assert isinstance(outcome, horsies.LiveCheckFoundProblems), outcome
+    return [p for p in outcome.problems if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_profile_whose_children_need_more_connections_than_the_server_allows_is_a_problem_that_names_the_profile_and_the_sum(
+    db_url: str,
+) -> None:
+    async with await _open(db_url):
+        problems = await _connection_problems(db_url, _shared_async_worker(children=200, step_connections=2))
+    (problem,) = problems
+    assert problem.severity == 'PROBLEM' and 'wsr-profile' in problem.subject.text, problem
+    assert 'needs 1622 connections' in problem.detail and 'shared async children' in problem.detail, problem.detail
+    assert 'database_step_connections 2' in problem.detail and 'parent pool max_size' in problem.detail, problem.detail
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_small_profile_is_no_connection_problem_and_the_pool_size_of_the_handle_is_not_counted_for_the_worker(
+    db_url: str,
+) -> None:
+    async with await _open(db_url):
+        small = await _connection_problems(db_url, _shared_async_worker(children=1, step_connections=0))
+        big_pool = await _connection_problems(db_url, _shared_async_worker(children=1, step_connections=0), pool_size=500)
+    assert small == [] and big_pool == []

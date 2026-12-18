@@ -1,41 +1,23 @@
 //! Durable function process_order: reserve stock, await payment with reply, cool-off sleep, ship with compensation.
+//!
+//! A step that did not complete ends the run as failed with that step as the typed cause (`?`, or
+//! `Err(failure.into())`), so the body writes no error of its own for it.
 
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionDefinitionSpec, FirstOf1, NoError, Retention, StepError, Task,
-    WorkflowContext, WorkflowExecution, WorkflowResult,
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, Retention, RunStop, StepError, Task, WorkflowContext,
 };
 
 use crate::durable_order::domain::{
-    OrderInput, PaymentAck, RefundPaymentInput, ReleaseStockInput, ReserveStockInput,
-    ShipOrderInput, ShipmentRecord,
+    OrderInput, PaymentAck, RefundPaymentInput, ReleaseStockInput, ReserveStockInput, ShipOrderInput, ShipmentRecord,
 };
-use crate::durable_order::shared::{
-    OrderError, ReserveStockError, ShipOrderError, DAY, HOUR, ORDERS, PAYMENT_CONFIRMED,
-};
+use crate::durable_order::shared::{DAY, HOUR, ORDERS, OrderError, PAYMENT_CONFIRMED, ReserveStockError, ShipOrderError};
 use crate::durable_order::tasks::{RefundPayment, ReleaseStock, ReserveStock, ShipOrder};
-
-fn step_unavailable_infallible(step: &str, error: StepError<NoError>) -> OrderError {
-    match error {
-        StepError::Failed(never) => match never {},
-        StepError::SystemFailure(failure) => OrderError::StepUnavailable {
-            step: step.to_string(),
-            detail: format!("{:?}: {}", failure.code, failure.detail),
-        },
-        StepError::Cancelled(cancelled) => OrderError::StepUnavailable {
-            step: step.to_string(),
-            detail: format!("cancelled: {:?}", cancelled.cause),
-        },
-        StepError::DeadlinePassed(deadline) => OrderError::StepUnavailable {
-            step: step.to_string(),
-            detail: format!("deadline passed: {:?}", deadline.cause),
-        },
-    }
-}
 
 pub struct ProcessOrder;
 
+#[horsies::workflow]
 impl DurableFunction for ProcessOrder {
     const NAME: &'static str = "process_order";
     const VERSION: u16 = 1;
@@ -43,17 +25,14 @@ impl DurableFunction for ProcessOrder {
     type Output = ShipmentRecord;
     type Error = OrderError;
 
-    fn spec() -> DurableFunctionDefinitionSpec<Self> {
-        let execution = WorkflowExecution::shared_async(ORDERS);
-        let retention = Retention::days(90);
-        DurableFunctionDefinitionSpec::new(execution, Some(Duration::from_secs(7 * DAY)), retention)
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(7 * DAY))
+            .queue(ORDERS)
+            .retention(Retention::days(90))
             .signal(PAYMENT_CONFIRMED)
     }
 
-    async fn run(
-        ctx: WorkflowContext,
-        input: OrderInput,
-    ) -> WorkflowResult<ShipmentRecord, OrderError> {
+    async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<ShipmentRecord, RunStop<OrderError>> {
         // Step 1: reserve stock.
         let reserve_call = ReserveStock::call(ReserveStockInput {
             order_id: input.order_id.clone(),
@@ -63,45 +42,16 @@ impl DurableFunction for ProcessOrder {
         let reservation = match ctx.run_step(reserve_call).await {
             Ok(reservation) => reservation,
             Err(StepError::Failed(ReserveStockError::OutOfStock { sku, available })) => {
-                return WorkflowResult::Failed(OrderError::OutOfStock { sku, available });
+                return Err(OrderError::OutOfStock { sku, available }.into());
             }
-            Err(StepError::SystemFailure(failure)) => {
-                return WorkflowResult::Failed(OrderError::StepUnavailable {
-                    step: "reserve_stock".to_string(),
-                    detail: format!("{:?}: {}", failure.code, failure.detail),
-                });
-            }
-            Err(StepError::Cancelled(cancelled)) => {
-                return WorkflowResult::Failed(OrderError::StepUnavailable {
-                    step: "reserve_stock".to_string(),
-                    detail: format!("cancelled: {:?}", cancelled.cause),
-                });
-            }
-            Err(StepError::DeadlinePassed(deadline)) => {
-                return WorkflowResult::Failed(OrderError::StepUnavailable {
-                    step: "reserve_stock".to_string(),
-                    detail: format!("deadline passed: {:?}", deadline.cause),
-                });
-            }
+            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
         };
 
-        // Step 2: wait for payment confirmation signal, at most 3 days.
-        let payment_id = match ctx
-            .wait_first((PAYMENT_CONFIRMED.arrival(),), Duration::from_secs(3 * DAY))
-            .await
-        {
+        // Step 2: wait for the payment confirmation, at most 3 days.
+        let payment_id = match ctx.wait_first((PAYMENT_CONFIRMED.arrival(),), Duration::from_secs(3 * DAY)).await {
             FirstOf1::First(received) => {
                 let recorded_at = ctx.now().await;
-                let ack = PaymentAck {
-                    order_id: input.order_id.clone(),
-                    recorded_at,
-                };
-                match ctx.reply(&received, ack).await {
-                    Ok(()) => {}
-                    Err(already) => {
-                        let _ = already.replied_at;
-                    }
-                }
+                ctx.reply(&received, PaymentAck { order_id: input.order_id.clone(), recorded_at }).await;
                 received.payload.payment_id
             }
             FirstOf1::TimeReached(_) => {
@@ -109,79 +59,38 @@ impl DurableFunction for ProcessOrder {
                     reservation_id: reservation.reservation_id,
                     reason: "payment expired".to_string(),
                 });
-                match ctx.run_step(release_call).await {
-                    Ok(()) => {
-                        return WorkflowResult::Failed(OrderError::PaymentExpired {
-                            order_id: input.order_id,
-                        })
-                    }
-                    Err(error) => {
-                        return WorkflowResult::Failed(step_unavailable_infallible(
-                            "release_stock",
-                            error,
-                        ))
-                    }
-                }
+                // `?` compiles because release_stock declares no error.
+                ctx.run_step(release_call).await?;
+                return Err(OrderError::PaymentExpired { order_id: input.order_id }.into());
             }
         };
 
         // Step 3: durable 1-hour cool-off sleep.
         ctx.sleep(Duration::from_secs(HOUR)).await;
 
-        // Step 4: ship the order, with compensation on carrier rejection.
+        // Step 4: ship the order, with compensation when the carrier rejects it.
         let ship_call = ShipOrder::call(ShipOrderInput {
             order_id: input.order_id.clone(),
             reservation_id: reservation.reservation_id.clone(),
             destination: input.destination,
         });
         match ctx.run_step(ship_call).await {
-            Ok(shipment) => WorkflowResult::Completed(shipment),
+            Ok(shipment) => Ok(shipment),
             Err(StepError::Failed(ShipOrderError::CarrierRejected { reason })) => {
                 let release_call = ReleaseStock::call(ReleaseStockInput {
                     reservation_id: reservation.reservation_id,
                     reason: format!("carrier rejected: {reason}"),
                 });
-                match ctx.run_step(release_call).await {
-                    Ok(()) => {}
-                    Err(error) => {
-                        return WorkflowResult::Failed(step_unavailable_infallible(
-                            "release_stock",
-                            error,
-                        ))
-                    }
-                }
+                ctx.run_step(release_call).await?;
                 let refund_call = RefundPayment::call(RefundPaymentInput {
                     payment_id,
                     order_id: input.order_id,
                     reason: format!("carrier rejected: {reason}"),
                 });
-                match ctx.run_step(refund_call).await {
-                    Ok(_confirmation) => {
-                        WorkflowResult::Failed(OrderError::ShippingFailed { reason })
-                    }
-                    Err(error) => {
-                        WorkflowResult::Failed(step_unavailable_infallible("refund_payment", error))
-                    }
-                }
+                let _confirmation = ctx.run_step(refund_call).await?;
+                Err(OrderError::ShippingFailed { reason }.into())
             }
-            Err(StepError::SystemFailure(failure)) => {
-                WorkflowResult::Failed(OrderError::StepUnavailable {
-                    step: "ship_order".to_string(),
-                    detail: format!("{:?}: {}", failure.code, failure.detail),
-                })
-            }
-            Err(StepError::Cancelled(cancelled)) => {
-                WorkflowResult::Failed(OrderError::StepUnavailable {
-                    step: "ship_order".to_string(),
-                    detail: format!("cancelled: {:?}", cancelled.cause),
-                })
-            }
-            Err(StepError::DeadlinePassed(deadline)) => {
-                WorkflowResult::Failed(OrderError::StepUnavailable {
-                    step: "ship_order".to_string(),
-                    detail: format!("deadline passed: {:?}", deadline.cause),
-                })
-            }
+            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
         }
     }
 }

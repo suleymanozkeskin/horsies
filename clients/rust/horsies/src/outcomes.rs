@@ -1,0 +1,1673 @@
+//! Outcomes: the flat outcome enums of the writes that can end in a Maybe, the answers and the failed facts of the
+//! calls with a certain answer.
+//!
+//! - A write that can end in a Maybe gives ONE flat `#[must_use]` outcome enum per verb ([`SendOutcome`],
+//!   [`KeyedSendOutcome`], [`BatchSendOutcome`], [`StartOutcome`], ..., [`CommandOutcome`], [`FeedReadOutcome`]). Its
+//!   variants are the facts of the model, side by side: it happened (`Sent`), it did not happen (`NotSent(reason)`),
+//!   it may have happened (`MaybeSent(maybe)`), and the other answers of the verb (`KeyConflict`). A call gives no
+//!   `Result`, so `?` cannot pass a Maybe on, `is_ok()` cannot say "worked" after a lost reply, and a `match` must
+//!   name `MaybeSent`. v10 decision (owner 2026-12-17, the Maybe decision, point 1).
+//! - A flat enum is generic over the reason set `N` of its `Not…` fact and the reason `M` of its Maybe, so a call fixes
+//!   its exact set (`SendOutcome<R>` for `send`, `SendOutcome<R, RepeatSendReason, MaybeReason>` for a repeat,
+//!   `SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>` for the apply of a held send).
+//! - No outcome enum is `#[non_exhaustive]`: a `_ =>` arm would join `NotSent` and `MaybeSent` again.
+//! - A call with a certain answer keeps `Result<Answer, Reason>`: reads, waits, caller transactions, durable steps,
+//!   `create`, `check`. An answer enum of such a call (`WaitAnswer`, `PublishedAnswer`, `ReplayAnswer`, ...) is
+//!   `#[must_use]` and is on `Ok`. The recorded calls of a durable body are certain: they keep [`KeyedSent`],
+//!   [`SignaledOrStarted`], [`CommandApplied`], ... on `Ok`.
+//! - `std::error::Error` is only on types of a certain failure (a reason set, a reason, [`StepError`], [`WaitError`]).
+//!   A Maybe type ([`MaybeSent`], [`LostReply`], [`OutcomeUnknowable`], ...) and an outcome enum are not errors.
+//! - An outcome enum is not a [`Reason`]: no shared base joins an answer and a failure.
+//! - Every outcome is `#[must_use]` (a `Result` or an outcome enum): with `unused_must_use = "deny"` an outcome that
+//!   the code never looks at fails the build.
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use crate::code_sets::*;
+use crate::definitions::HorsiesError;
+use crate::reasons::*;
+use crate::runs::{
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
+    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+};
+use crate::sealed::Sealed;
+
+/// `Display` and `Error` of a failure enum: the variant name, then the text of its reason (`NotSent: SEND_...: detail`).
+/// `$reason` is an expression over the payload that gives a value with `Display`.
+macro_rules! failure_display {
+    ($name:ident < $($param:ident),* > { $($variant:ident($payload:ident) => $reason:expr),+ $(,)? } where $($bound:tt)*) => {
+        impl<$($param),*> fmt::Display for $name<$($param),*> where $($bound)* {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    $(Self::$variant($payload) => write!(f, "{}: {}", stringify!($variant), $reason),)+
+                }
+            }
+        }
+        impl<$($param),*> std::error::Error for $name<$($param),*> where $($bound)* {}
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// send, send_keyed, start, start_keyed
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A send committed. `already_sent`: the key named a run of an earlier, equal send; this call wrote nothing.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Sent<R> {
+    pub run: R,
+    pub already_sent: bool,
+}
+
+/// A start committed. `already_started`: the key named a run of an earlier, equal start; this call wrote nothing.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Started<R> {
+    pub run: R,
+    pub already_started: bool,
+}
+
+/// (keyed calls only) The key names a run made from another request; `run` is that run. An answer, not a reason.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyConflict<R> {
+    pub run: R,
+}
+
+/// The answer of `send_keyed`: the send happened, or the key names a run of another request.
+#[derive(Debug, Clone)]
+#[must_use = "a keyed send answers Sent or KeyConflict"]
+pub enum KeyedSent<R> {
+    Sent(Sent<R>),
+    KeyConflict(KeyConflict<R>),
+}
+
+/// The answer of `start_keyed`: the start happened, or the key names a run of another request.
+#[derive(Debug, Clone)]
+#[must_use = "a keyed start answers Started or KeyConflict"]
+pub enum KeyedStarted<R> {
+    Started(Started<R>),
+    KeyConflict(KeyConflict<R>),
+}
+
+/// A send may have committed: its reply was lost and `give_up_after` ran out. `run`: the run that it has if it
+/// exists. `reason` is [`LostReply`] (its `retry()`: `SameCallAgain` with a key, `OnlyAsRepeat` without); a
+/// `repeat` gives [`MaybeReason`]; the apply of a held call gives [`OutcomeUnknowable`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeSent<R, M = LostReply> {
+    pub run: R,
+    pub reason: M,
+}
+
+/// A start may have committed. The same as [`MaybeSent`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeStarted<R, M = LostReply> {
+    pub run: R,
+    pub reason: M,
+}
+
+/// The outcome of `send` (and, with another `N` and `M`, of a repeat and of the apply of a held send): the send
+/// happened, nothing was sent (`N` is the call's reason set), or the send may have happened.
+#[derive(Debug, Clone)]
+#[must_use = "a send answers Sent, NotSent or MaybeSent"]
+pub enum SendOutcome<R, N = SendReason, M = LostReply> {
+    Sent(Sent<R>),
+    NotSent(N),
+    MaybeSent(MaybeSent<R, M>),
+}
+
+/// The outcome of `send_keyed`: the send happened, the key names a run of another request, nothing was sent, or the
+/// send may have happened (the key makes the same call again safe).
+#[derive(Debug, Clone)]
+#[must_use = "a keyed send answers Sent, KeyConflict, NotSent or MaybeSent"]
+pub enum KeyedSendOutcome<R, N = KeyedSendReason, M = LostReply<RepairBySameCall>> {
+    Sent(Sent<R>),
+    KeyConflict(KeyConflict<R>),
+    NotSent(N),
+    MaybeSent(MaybeSent<R, M>),
+}
+
+/// The outcome of `start`: the start happened, nothing was started, or the start may have happened.
+#[derive(Debug, Clone)]
+#[must_use = "a start answers Started, NotStarted or MaybeStarted"]
+pub enum StartOutcome<R, N = StartReason, M = LostReply> {
+    Started(Started<R>),
+    NotStarted(N),
+    MaybeStarted(MaybeStarted<R, M>),
+}
+
+/// The outcome of `start_keyed`: the start happened, the key names a run of another request, nothing was started, or
+/// the start may have happened (the key makes the same call again safe).
+#[derive(Debug, Clone)]
+#[must_use = "a keyed start answers Started, KeyConflict, NotStarted or MaybeStarted"]
+pub enum KeyedStartOutcome<R, N = KeyedStartReason, M = LostReply<RepairBySameCall>> {
+    Started(Started<R>),
+    KeyConflict(KeyConflict<R>),
+    NotStarted(N),
+    MaybeStarted(MaybeStarted<R, M>),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Batches: an unkeyed batch and a keyed batch are two calls, so a keyed item never reaches `send_batch`.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Every item of a send batch committed in one transaction: one answer per item, in input order.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BatchSent<R> {
+    pub answers: Vec<Sent<R>>,
+}
+
+/// Every item of a start batch committed in one transaction: one answer per item, in input order.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BatchStarted<R> {
+    pub answers: Vec<Started<R>>,
+}
+
+/// A send batch may have committed. `runs`: the runs that it has if it committed, in input order. A batch has its
+/// own maybe, so `repeat` tells it from a single send by type.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeBatchSent<R, M = LostReply> {
+    pub runs: Vec<R>,
+    pub reason: M,
+}
+
+/// A start batch may have committed. The same as [`MaybeBatchSent`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeBatchStarted<R, M = LostReply> {
+    pub runs: Vec<R>,
+    pub reason: M,
+}
+
+/// The outcome of `send_batch` and `send_batch_keyed` (`N` and `M` follow the call): every item committed, nothing
+/// was sent, or the batch may have committed. A key conflict of one item is the reason `BatchItemKeyConflict`: the
+/// batch wrote nothing.
+#[derive(Debug, Clone)]
+#[must_use = "a batch send answers BatchSent, NotSent or MaybeBatchSent"]
+pub enum BatchSendOutcome<R, N = BatchSendReason, M = LostReply> {
+    BatchSent(BatchSent<R>),
+    NotSent(N),
+    MaybeBatchSent(MaybeBatchSent<R, M>),
+}
+
+/// The outcome of `start_batch` and `start_batch_keyed`.
+#[derive(Debug, Clone)]
+#[must_use = "a batch start answers BatchStarted, NotStarted or MaybeBatchStarted"]
+pub enum BatchStartOutcome<R, N = BatchStartReason, M = LostReply> {
+    BatchStarted(BatchStarted<R>),
+    NotStarted(N),
+    MaybeBatchStarted(MaybeBatchStarted<R, M>),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// signal, signal_or_start
+// ---------------------------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignalDelivery {
+    /// A waiting step of the run took the signal.
+    Delivered,
+    /// The run keeps the signal in its buffer until a wait takes it.
+    Buffered,
+    /// The run holds a signal with this dedup key and payload; this call wrote nothing.
+    Duplicate,
+}
+
+/// A signal committed. `R` is the reply type (`Infallible`: no reply; `wait_reply` takes only a reply type that
+/// crosses the wire). `buffered`: the count of buffered signals of this name when `delivery` is `Buffered`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Signaled<R> {
+    pub run: WorkflowRunId,
+    pub delivery: SignalDelivery,
+    pub buffered: Option<u32>,
+    pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
+    pub(crate) receiver_retention:
+        horsies_core::operations::wire::families::sends::values::RetentionWire,
+    pub(crate) reply: PhantomData<fn() -> R>,
+}
+
+impl<R> Signaled<R> {
+    pub(crate) fn of_core(
+        sent: horsies_core::operations::reads::SentSignalRef,
+        delivery: SignalDelivery,
+        buffered: Option<u32>,
+        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    ) -> Signaled<R> {
+        Signaled {
+            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+                sent.receiver.workflow_run_id,
+            )),
+            delivery,
+            buffered,
+            sent,
+            receiver_retention,
+            reply: PhantomData,
+        }
+    }
+}
+
+/// A signal may have committed. `reason.retry()`: `SameCallAgain` with a dedup key, `OnlyAsRepeat` without.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeSignaled<R, M = LostReply> {
+    pub run: WorkflowRunId,
+    pub reason: M,
+    pub(crate) reply: PhantomData<fn() -> R>,
+}
+
+/// The outcome of `signal`: the signal committed, it was not written (an ended run gives `RunAlreadyEnded`), or it may
+/// have committed.
+#[derive(Debug, Clone)]
+#[must_use = "a signal answers Signaled, NotSignaled or MaybeSignaled"]
+pub enum SignalOutcome<R, N = SignalReason, M = LostReply> {
+    Signaled(Signaled<R>),
+    NotSignaled(N),
+    MaybeSignaled(MaybeSignaled<R, M>),
+}
+
+/// The key named an open run; the signal went to it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SignaledOpenRun<W, R> {
+    pub run: W,
+    pub sent: Signaled<R>,
+}
+
+/// No open run had the key; a new run started with the key and the signal.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StartedWithSignal<W, R> {
+    pub run: W,
+    pub sent: Signaled<R>,
+}
+
+/// The answer of `signal_or_start` (always keyed): two facts of the write, and the key conflict.
+#[derive(Debug, Clone)]
+#[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal or KeyConflict"]
+pub enum SignaledOrStarted<W, R> {
+    SignaledOpenRun(SignaledOpenRun<W, R>),
+    StartedWithSignal(StartedWithSignal<W, R>),
+    KeyConflict(KeyConflict<W>),
+}
+
+/// `signal_or_start` may have committed. `run`: the run that a start would make. The key makes the same call again
+/// safe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
+    pub run: W,
+    pub reason: M,
+    pub(crate) reply: PhantomData<fn() -> R>,
+}
+
+/// The outcome of `signal_or_start` (always keyed): two facts of the write, the key conflict, nothing done, or the
+/// call may have committed.
+#[derive(Debug, Clone)]
+#[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
+pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
+    SignaledOpenRun(SignaledOpenRun<W, R>),
+    StartedWithSignal(StartedWithSignal<W, R>),
+    KeyConflict(KeyConflict<W>),
+    NotSignaledOrStarted(N),
+    MaybeSignaledOrStarted(MaybeSignaledOrStarted<W, R, M>),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// rerun, rerun_keyed
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A rerun committed: `run` is the new run. `already_rerun`: the key named an earlier, equal rerun.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Rerun<R> {
+    pub run: R,
+    pub already_rerun: bool,
+}
+
+/// A rerun may have committed.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeRerun<R, M = LostReply> {
+    pub run: R,
+    pub reason: M,
+}
+
+/// The outcome of `rerun`: the rerun happened, no rerun was made (`N`: `TaskRerunReason` or `WorkflowRerunReason`, the
+/// run kind of the source), or the rerun may have committed.
+#[derive(Debug, Clone)]
+#[must_use = "a rerun answers Rerun, NotRerun or MaybeRerun"]
+pub enum RerunOutcome<R, N, M = LostReply> {
+    Rerun(Rerun<R>),
+    NotRerun(N),
+    MaybeRerun(MaybeRerun<R, M>),
+}
+
+/// The outcome of `rerun_keyed`: the rerun happened, the key names a run of another request, no rerun was made, or the
+/// rerun may have committed (the key makes the same call again safe).
+#[derive(Debug, Clone)]
+#[must_use = "a keyed rerun answers Rerun, KeyConflict, NotRerun or MaybeRerun"]
+pub enum KeyedRerunOutcome<R, N, M = LostReply<RepairBySameCall>> {
+    Rerun(Rerun<R>),
+    KeyConflict(KeyConflict<R>),
+    NotRerun(N),
+    MaybeRerun(MaybeRerun<R, M>),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// repeat and the stored text of a lost call
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A `Maybe…` that `app.repeat(maybe)` takes: the maybe of a write whose reply was lost ([`LostReply`]). The repair
+/// answers with the flat outcome of its call: a repeat of a `MaybeSent` answers `SendOutcome::{Sent, NotSent,
+/// MaybeSent}`.
+///
+/// `repeat` is the repair of a write with no key (`OnlyAsRepeat`). A write with a key (`SameCallAgain`: a key, a
+/// dedup key, a schedule name, a command) is repaired by the same call again.
+pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::Outcome> {
+    type Outcome;
+}
+
+impl<R, M> Sealed for MaybeSent<R, M> {}
+impl<R: RunRef> Repeatable for MaybeSent<R, LostReply> {
+    type Outcome = SendOutcome<R, RepeatSendReason, MaybeReason>;
+}
+impl<R, M> Sealed for MaybeBatchSent<R, M> {}
+impl<R: RunRef> Repeatable for MaybeBatchSent<R, LostReply> {
+    type Outcome = BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason>;
+}
+impl<R, M> Sealed for MaybeStarted<R, M> {}
+impl<R: RunRef> Repeatable for MaybeStarted<R, LostReply> {
+    type Outcome = StartOutcome<R, RepeatStartReason, MaybeReason>;
+}
+impl<R, M> Sealed for MaybeBatchStarted<R, M> {}
+impl<R: RunRef> Repeatable for MaybeBatchStarted<R, LostReply> {
+    type Outcome = BatchStartOutcome<R, RepeatBatchStartReason, MaybeReason>;
+}
+impl<R, M> Sealed for MaybeSignaled<R, M> {}
+impl<R: Send + 'static> Repeatable for MaybeSignaled<R, LostReply> {
+    type Outcome = SignalOutcome<R, RepeatSignalReason, MaybeReason>;
+}
+impl<R, M> Sealed for MaybeRerun<R, M> {}
+impl<R: RunRef> Repeatable for MaybeRerun<R, LostReply> {
+    type Outcome = RerunOutcome<R, R::RepeatRerunReason, MaybeReason>;
+}
+
+macro_rules! lost_text {
+    ($($name:ident < $($param:ident),* >),* $(,)?) => {$(
+        impl<$($param),*> $name<$($param),*, LostReply> {
+            /// The text to store for a later `repeat`. It holds the request's input: store it as private data.
+            pub fn to_text(&self) -> String {
+                match self.reason.lost_text() {
+                    Some(text) => text.to_owned(),
+                    None => crate::link::defect(
+                        "to_text".to_owned(),
+                        "a lost call that repeat can repair always carries the text of the core".to_owned(),
+                    ),
+                }
+            }
+        }
+    )*};
+}
+
+lost_text!(
+    MaybeSent<R>,
+    MaybeBatchSent<R>,
+    MaybeStarted<R>,
+    MaybeBatchStarted<R>,
+    MaybeSignaled<R>,
+    MaybeRerun<R>
+);
+
+impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
+    /// The text of the lost call, for a log line. The key makes the same call again the repair.
+    pub fn to_text(&self) -> String {
+        self.reason.to_string()
+    }
+}
+
+/// A task run ref whose values stay encoded.
+pub type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
+/// A durable-function run ref whose values stay encoded.
+pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, EncodedError>;
+/// A graph run ref whose values stay encoded.
+pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
+
+/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+#[derive(Debug, Clone)]
+pub enum LostCall {
+    Send(MaybeSent<EncodedTaskRunRef>),
+    SendBatch(MaybeBatchSent<EncodedTaskRunRef>),
+    StartDurable(MaybeStarted<EncodedDurableRunRef>),
+    StartGraph(MaybeStarted<EncodedGraphRunRef>),
+    StartBatchDurable(MaybeBatchStarted<EncodedDurableRunRef>),
+    StartBatchGraph(MaybeBatchStarted<EncodedGraphRunRef>),
+    Signal(MaybeSignaled<EncodedValue>),
+    RerunTask(MaybeRerun<EncodedTaskRunRef>),
+    RerunDurable(MaybeRerun<EncodedDurableRunRef>),
+    RerunGraph(MaybeRerun<EncodedGraphRunRef>),
+}
+
+/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+    crate::lost_parse::parse_lost_encoded(text)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// In a caller transaction: the commit of the caller decides, so there is no `Maybe…`
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A send written in the caller's transaction. The run exists if and only if that transaction commits.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SentOnCommit<R> {
+    pub run: R,
+}
+
+/// A send batch written in the caller's transaction: the runs of every item, in input order.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BatchSentOnCommit<R> {
+    pub runs: Vec<R>,
+}
+
+/// A rerun written in the caller's transaction. The run exists if and only if that transaction commits.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RerunOnCommit<R> {
+    pub run: R,
+}
+
+/// A held call: a call that horsies applies after the caller's commit. Each held verb has its own deferred-call
+/// type, and `app.call_answer(&call)` gives that verb's flat outcome of the apply (`ApplyOutcome`): the apply
+/// happened, nothing was written (its `Not…` reasons), or no call can tell (`Maybe…` with [`OutcomeUnknowable`]).
+/// `to_string()` gives the text to store; [`DeferredCall::parse`] reads it back. Sealed: only horsies makes a held
+/// call.
+// v10 decision (lead 2026-12-16, step 1 (2)): one deferred-call type per held verb; `parse` gives their closed union.
+// v10 decision (owner 2026-12-17, the Maybe decision): one associated type, the flat outcome of the apply, replaces
+// `Answer` and `Failure`.
+pub trait HeldCall: held_call_seal::Sealed<Applied = Self::ApplyOutcome> + fmt::Display {
+    /// The flat outcome of the apply.
+    type ApplyOutcome;
+}
+
+mod held_call_seal {
+    use std::future::Future;
+    use std::pin::Pin;
+
+    pub trait Sealed {
+        /// The flat outcome of the apply of this verb.
+        type Applied;
+        /// Reads what the core stored for the apply as the outcome of this verb.
+        fn decode_apply<'a>(
+            &'a self,
+            runner: &'a crate::link::CallRunner,
+            applied: crate::held_apply::AppliedOrRefused,
+        ) -> Pin<Box<dyn Future<Output = Self::Applied> + Send + 'a>>;
+    }
+}
+
+/// A deferred-call type of a verb that makes runs: the stored text, the first run of the call as the template of the
+/// runs of its answer (none for a call read back by [`DeferredCall::parse`]), `Display` (the text to store) and the
+/// seal. Its `HeldCall` impl is written below it.
+macro_rules! deferred_call {
+    ($name:ident<$($param:ident),+>, $run:ident) => {
+        #[derive(Debug, Clone)]
+        pub struct $name<$($param),+> {
+            id: String,
+            template: Option<$run>,
+            types: PhantomData<fn() -> ($($param,)+)>,
+        }
+
+        impl<$($param),+> fmt::Display for $name<$($param),+> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.id)
+            }
+        }
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The held call of the text that the core gave for it. `template`: the first run of the call.
+            pub(crate) fn of_text(id: String, template: Option<$run>) -> Self {
+                Self { id, template, types: PhantomData }
+            }
+        }
+    };
+}
+
+/// A deferred-call type of a held signal: it makes no run, so it holds no template.
+macro_rules! deferred_signal {
+    ($name:ident<$($param:ident),+>) => {
+        #[derive(Debug, Clone)]
+        pub struct $name<$($param),+> {
+            id: String,
+            types: PhantomData<fn() -> ($($param,)+)>,
+        }
+
+        impl<$($param),+> fmt::Display for $name<$($param),+> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.id)
+            }
+        }
+
+        impl<$($param),+> $name<$($param),+> {
+            /// The held call of the text that the core gave for it.
+            pub(crate) fn of_text(id: String) -> Self {
+                Self { id, types: PhantomData }
+            }
+        }
+    };
+}
+
+deferred_call!(DeferredSend<R>, R);
+deferred_call!(DeferredSendKeyed<R>, R);
+deferred_call!(DeferredSendBatch<R>, R);
+deferred_call!(DeferredSendBatchKeyed<R>, R);
+deferred_call!(DeferredStart<R>, R);
+deferred_call!(DeferredStartKeyed<R>, R);
+deferred_call!(DeferredStartBatch<R>, R);
+deferred_call!(DeferredStartBatchKeyed<R>, R);
+deferred_signal!(DeferredSignal<R>);
+deferred_call!(DeferredSignalOrStart<W, R>, W);
+deferred_call!(DeferredRerun<R>, R);
+deferred_call!(DeferredRerunKeyed<R>, R);
+
+/// The parts of one decode of a held call: its pre-assigned runs, from its stored text.
+fn held_record_of_text(text: &str) -> crate::held_apply::HeldRecord {
+    match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
+        Ok(record) => crate::held_apply::held_record_of(&record),
+        Err(error) => crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the text of a held call that the core gave does not read: {error}"),
+        ),
+    }
+}
+
+/// Implements `Sealed` of a deferred-call type that makes runs: `$decode` is the method of `Decode` that reads the apply
+/// of the verb. The `HeldCall` impl of each type is written out below its invocation.
+macro_rules! held_run_call {
+    ($name:ident<$run:ident>, $outcome:ty, $decode:ident) => {
+        impl<$run: crate::held_apply::HeldRun> held_call_seal::Sealed for $name<$run> {
+            type Applied = $outcome;
+            fn decode_apply<'a>(
+                &'a self,
+                runner: &'a crate::link::CallRunner,
+                applied: crate::held_apply::AppliedOrRefused,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = $outcome> + Send + 'a>> {
+                Box::pin(async move {
+                    let record = held_record_of_text(&self.id);
+                    crate::held_apply::Decode {
+                        template: self.template.as_ref(),
+                        runner,
+                        pre_assigned: &record.pre_assigned,
+                    }
+                    .$decode(applied)
+                    .await
+                })
+            }
+        }
+    };
+}
+
+held_run_call!(DeferredSend<R>, SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>, send);
+/// A held send with no key (a send in an outbox transaction).
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSend<R> {
+    type ApplyOutcome = SendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredSendKeyed<R>, KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>, send_keyed);
+/// A held keyed send.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSendKeyed<R> {
+    type ApplyOutcome = KeyedSendOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredSendBatch<R>, BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>, send_batch);
+/// A held send batch with no keys (in an outbox transaction).
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSendBatch<R> {
+    type ApplyOutcome = BatchSendOutcome<R, HeldBatchReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredSendBatchKeyed<R>, BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, send_batch);
+/// A held keyed send batch.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredSendBatchKeyed<R> {
+    type ApplyOutcome = BatchSendOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredStart<R>, StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>, start);
+/// A held start with no key.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStart<R> {
+    type ApplyOutcome = StartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredStartKeyed<R>, KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>, start_keyed);
+/// A held keyed start.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStartKeyed<R> {
+    type ApplyOutcome = KeyedStartOutcome<R, HeldNewRunReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredStartBatch<R>, BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>, start_batch);
+/// A held start batch with no keys.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStartBatch<R> {
+    type ApplyOutcome = BatchStartOutcome<R, HeldBatchReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredStartBatchKeyed<R>, BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>, start_batch);
+/// A held keyed start batch.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredStartBatchKeyed<R> {
+    type ApplyOutcome = BatchStartOutcome<R, HeldKeyedBatchReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredRerun<R>, RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun);
+/// A held rerun with no key (in an outbox transaction).
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerun<R> {
+    type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+}
+
+held_run_call!(DeferredRerunKeyed<R>, KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun_keyed);
+/// A held keyed rerun.
+impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerunKeyed<R> {
+    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+}
+
+/// A held signal. `R`: the reply type of the signal.
+impl<R: Send + 'static> held_call_seal::Sealed for DeferredSignal<R> {
+    type Applied = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
+    fn decode_apply<'a>(
+        &'a self,
+        _runner: &'a crate::link::CallRunner,
+        applied: crate::held_apply::AppliedOrRefused,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
+        Box::pin(async move {
+            let record = held_record_of_text(&self.id);
+            crate::held_apply::signal(applied, &record.pre_assigned)
+        })
+    }
+}
+impl<R: Send + 'static> HeldCall for DeferredSignal<R> {
+    type ApplyOutcome = SignalOutcome<R, HeldSignalReason, OutcomeUnknowable>;
+}
+
+/// A held `signal_or_start`. `W`: the run ref of the workflow; `R`: the reply type of the signal.
+impl<W: crate::held_apply::HeldRun, R: Send + 'static> held_call_seal::Sealed
+    for DeferredSignalOrStart<W, R>
+{
+    type Applied = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
+    fn decode_apply<'a>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+        applied: crate::held_apply::AppliedOrRefused,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
+        Box::pin(async move {
+            let record = held_record_of_text(&self.id);
+            crate::held_apply::Decode {
+                template: self.template.as_ref(),
+                runner,
+                pre_assigned: &record.pre_assigned,
+            }
+            .signal_or_start::<R>(applied)
+            .await
+        })
+    }
+}
+impl<W: crate::held_apply::HeldRun, R: Send + 'static> HeldCall for DeferredSignalOrStart<W, R> {
+    type ApplyOutcome = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
+}
+
+/// A workflow run ref of either form, with its values left encoded: the answer of `app.workflow_run(&id)`, and the
+/// run of a parsed held start.
+#[derive(Debug, Clone)]
+pub enum EncodedWorkflowRunRef {
+    DurableFunction(EncodedDurableRunRef),
+    Graph(EncodedGraphRunRef),
+}
+
+impl EncodedWorkflowRunRef {
+    /// The id of the run, whatever its form.
+    pub fn id(&self) -> &WorkflowRunId {
+        match self {
+            EncodedWorkflowRunRef::DurableFunction(run) => run.id(),
+            EncodedWorkflowRunRef::Graph(run) => run.id(),
+        }
+    }
+}
+
+/// A stored held call read back by [`DeferredCall::parse`], with its values encoded: one variant per held verb (a
+/// rerun by the kind of its source run). `app.call_answer(&call)` on the inner value gives that verb's answers.
+#[derive(Debug, Clone)]
+pub enum DeferredCall {
+    Send(DeferredSend<EncodedTaskRunRef>),
+    SendKeyed(DeferredSendKeyed<EncodedTaskRunRef>),
+    SendBatch(DeferredSendBatch<EncodedTaskRunRef>),
+    SendBatchKeyed(DeferredSendBatchKeyed<EncodedTaskRunRef>),
+    Start(DeferredStart<EncodedWorkflowRunRef>),
+    StartKeyed(DeferredStartKeyed<EncodedWorkflowRunRef>),
+    StartBatch(DeferredStartBatch<EncodedWorkflowRunRef>),
+    StartBatchKeyed(DeferredStartBatchKeyed<EncodedWorkflowRunRef>),
+    Signal(DeferredSignal<EncodedValue>),
+    SignalOrStart(DeferredSignalOrStart<EncodedWorkflowRunRef, EncodedValue>),
+    RerunTask(DeferredRerun<EncodedTaskRunRef>),
+    RerunWorkflow(DeferredRerun<EncodedWorkflowRunRef>),
+    RerunKeyedTask(DeferredRerunKeyed<EncodedTaskRunRef>),
+    RerunKeyedWorkflow(DeferredRerunKeyed<EncodedWorkflowRunRef>),
+}
+
+impl DeferredCall {
+    /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
+    /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
+    pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
+        use crate::held_apply::HeldVerb;
+        let record = match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
+            Ok(record) => record,
+            Err(error) => {
+                return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
+                    Ok(narrow) => Err(narrow),
+                    Err(other) => crate::link::defect(
+                        "parse".to_owned(),
+                        format!(
+                            "the core refused a held call text with the code {:?}, which parse does not list",
+                            other.code
+                        ),
+                    ),
+                };
+            }
+        };
+        let held = text.to_owned();
+        Ok(match crate::held_apply::held_record_of(&record).verb {
+            HeldVerb::TaskSend => DeferredCall::Send(DeferredSend::of_text(held, None)),
+            HeldVerb::TaskSendKeyed => {
+                DeferredCall::SendKeyed(DeferredSendKeyed::of_text(held, None))
+            }
+            HeldVerb::TaskSendBatch => {
+                DeferredCall::SendBatch(DeferredSendBatch::of_text(held, None))
+            }
+            HeldVerb::TaskSendBatchKeyed => {
+                DeferredCall::SendBatchKeyed(DeferredSendBatchKeyed::of_text(held, None))
+            }
+            HeldVerb::TaskRerun => DeferredCall::RerunTask(DeferredRerun::of_text(held, None)),
+            HeldVerb::TaskRerunKeyed => {
+                DeferredCall::RerunKeyedTask(DeferredRerunKeyed::of_text(held, None))
+            }
+            HeldVerb::WorkflowStart => DeferredCall::Start(DeferredStart::of_text(held, None)),
+            HeldVerb::WorkflowStartKeyed => {
+                DeferredCall::StartKeyed(DeferredStartKeyed::of_text(held, None))
+            }
+            HeldVerb::WorkflowStartBatch => {
+                DeferredCall::StartBatch(DeferredStartBatch::of_text(held, None))
+            }
+            HeldVerb::WorkflowStartBatchKeyed => {
+                DeferredCall::StartBatchKeyed(DeferredStartBatchKeyed::of_text(held, None))
+            }
+            HeldVerb::WorkflowRerun => {
+                DeferredCall::RerunWorkflow(DeferredRerun::of_text(held, None))
+            }
+            HeldVerb::WorkflowRerunKeyed => {
+                DeferredCall::RerunKeyedWorkflow(DeferredRerunKeyed::of_text(held, None))
+            }
+            HeldVerb::Signal => DeferredCall::Signal(DeferredSignal::of_text(held)),
+            HeldVerb::SignalOrStart => {
+                DeferredCall::SignalOrStart(DeferredSignalOrStart::of_text(held, None))
+            }
+        })
+    }
+}
+
+/// A held send: horsies applies it after the commit. `run` is its pre-assigned run; `call` reads the apply.
+/// `D`: `DeferredSend<R>`, or `DeferredSendKeyed<R>` for a keyed send.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SendHeld<R, D = DeferredSend<R>> {
+    pub run: R,
+    pub call: D,
+}
+
+/// A held start: horsies applies it after the commit. `D`: `DeferredStart<R>`, or `DeferredStartKeyed<R>` for a
+/// keyed start.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StartHeld<R, D = DeferredStart<R>> {
+    pub run: R,
+    pub call: D,
+}
+
+/// A held send batch: the pre-assigned runs of every item, in input order. `D`: `DeferredSendBatch<R>`, or
+/// `DeferredSendBatchKeyed<R>` for a keyed batch.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SendBatchHeld<R, D = DeferredSendBatch<R>> {
+    pub runs: Vec<R>,
+    pub call: D,
+}
+
+/// A held start batch. `D`: `DeferredStartBatch<R>`, or `DeferredStartBatchKeyed<R>` for a keyed batch.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StartBatchHeld<R, D = DeferredStartBatch<R>> {
+    pub runs: Vec<R>,
+    pub call: D,
+}
+
+/// A held signal: horsies applies it after the commit and finds its run then (a signal to a run that the same
+/// transaction starts is delivered after the commit).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SignalHeld<R> {
+    pub call: DeferredSignal<R>,
+}
+
+/// A held `signal_or_start`. `run`: the pre-assigned run of a start.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SignalOrStartHeld<W, R> {
+    pub run: W,
+    pub call: DeferredSignalOrStart<W, R>,
+}
+
+/// A held rerun. `D`: `DeferredRerun<R>`, or `DeferredRerunKeyed<R>` for a keyed rerun.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RerunHeld<R, D = DeferredRerun<R>> {
+    pub run: R,
+    pub call: D,
+}
+
+/// The answer of `call_answer`: the outcome of the apply of the held call (`Resolved`: horsies applied the call, and `O`
+/// is the flat outcome of its verb, with `Not…` facts and the `Maybe…` of [`OutcomeUnknowable`]), or where the call is.
+// v10 decision: the variant is `Resolved`: the apply reached an outcome, which can be a `Not…` or a `Maybe…` fact, so
+// it is not named after a success (it was `Answered` while a failure sat in `CallAnswerError`).
+#[derive(Debug, Clone)]
+#[must_use = "a call answer says whether the held call was applied"]
+pub enum CallAnswer<O> {
+    Resolved(O),
+    /// No record of the call yet, and its id window is open: the caller's transaction may still be open.
+    CallNotCommittedYet,
+    /// The caller's transaction committed, and horsies has not applied the call yet.
+    CallNotYetApplied,
+    /// The caller's transaction rolled back. The call never applies.
+    CallNotCommitted,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A command changed the state of its target at `applied_at`, or the target was already in the state that the
+/// command asks for (nothing was written). The answer of a recorded command in a durable body (certain);
+/// `app.cancel` and the other commands give [`CommandOutcome`].
+#[derive(Debug, Clone)]
+#[must_use = "a command answers Applied or AlreadyInTargetState"]
+pub enum CommandApplied {
+    Applied { applied_at: Timestamp },
+    AlreadyInTargetState,
+}
+
+/// The answer of `request_end`: the end request is recorded, or an earlier one stays with its window. A run still
+/// open at `window_ends_at` ends cancelled.
+#[derive(Debug, Clone)]
+#[must_use = "request_end answers EndRequestRecorded or EarlierEndRequestKept"]
+pub enum EndRequestAnswer {
+    EndRequestRecorded { window_ends_at: Timestamp },
+    EarlierEndRequestKept { window_ends_at: Timestamp },
+}
+
+/// `move_to_version` recorded the move; the run's next wake-up replays on `version`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct VersionMoveRecorded {
+    pub version: u16,
+}
+
+/// `set_max_open` committed. `holders_above`: holders over the new bound (they keep their places until they end).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaxOpenChanged {
+    pub max_open: u32,
+    pub holders_above: u32,
+}
+
+/// A command may have been applied. A command is safe to make again: `reason.retry()` is `SameCallAgain`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeApplied {
+    pub reason: LostReply<RepairBySameCall>,
+}
+
+/// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
+/// `N` is the reason set of that command. The command is safe to make again after `MaybeApplied`.
+#[derive(Debug, Clone)]
+#[must_use = "a command answers Applied, AlreadyInTargetState, NotApplied or MaybeApplied"]
+pub enum CommandOutcome<N> {
+    Applied { applied_at: Timestamp },
+    AlreadyInTargetState,
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+/// The outcome of `request_end`: the end request is recorded, an earlier one stays with its window, the command was
+/// refused, or it may have been applied.
+#[derive(Debug, Clone)]
+#[must_use = "request_end answers EndRequestRecorded, EarlierEndRequestKept, NotApplied or MaybeApplied"]
+pub enum EndRequestOutcome<N> {
+    EndRequestRecorded { window_ends_at: Timestamp },
+    EarlierEndRequestKept { window_ends_at: Timestamp },
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+/// The outcome of `move_to_version`.
+#[derive(Debug, Clone)]
+#[must_use = "move_to_version answers VersionMoveRecorded, NotApplied or MaybeApplied"]
+pub enum VersionMoveOutcome<N> {
+    VersionMoveRecorded(VersionMoveRecorded),
+    NotApplied(N),
+    MaybeApplied(MaybeApplied),
+}
+
+/// The outcome of `limits().set_max_open`.
+#[derive(Debug, Clone)]
+#[must_use = "set_max_open answers MaxOpenChanged, NotApplied or MaybeApplied"]
+pub enum SetMaxOpenOutcome {
+    MaxOpenChanged(MaxOpenChanged),
+    NotApplied(LimitCommandReason),
+    MaybeApplied(MaybeApplied),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Steps, waits, node outcomes
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The step or the run ended with no output and with no declared error. `N` is the reason set of its kind.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct NotCompleted<N> {
+    pub reason: N,
+}
+
+/// How a step did not give its value: a declared error of the task, or `NotCompleted`. `N` is the reason set of
+/// `NotCompleted`: [`StepEndReason`] for a task step, [`NodeEndReason`] for a graph node, [`DurableChildEndReason`] or
+/// [`GraphChildEndReason`] for a child, the run end reasons of a waited run ([`TaskRunEndReason`], ...).
+#[derive(Debug, Clone)]
+pub enum StepError<E, N = StepEndReason> {
+    Failed(E),
+    NotCompleted(NotCompleted<N>),
+}
+
+/// The outcome of a step (`ctx.run_step`). "Completed" is `Ok(value)`.
+pub type StepOutcome<T, E> = Result<T, StepError<E>>;
+
+/// The outcome of a graph node as a later node gets it: the names of a step outcome, and the reasons of a node
+/// (`NodeSkipped`). A node that runs a child graph has `N` = `GraphNodeEndReason`.
+pub type NodeOutcome<T, E, N = NodeEndReason> = Result<T, StepError<E, N>>;
+
+/// A `NotCompleted` writes and reads as the end object of the core's outcome JSON (`kind`, `code`, ...). A code that
+/// the reason set `N` does not list is refused when it is read.
+impl<N: crate::error_codec::EndReasonWire> serde::Serialize for NotCompleted<N> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::error_codec::serialize_end(&self.reason, serializer)
+    }
+}
+impl<'de, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de> for NotCompleted<N> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::error_codec::deserialize_end::<N, D>(deserializer)
+            .map(|reason| NotCompleted { reason })
+    }
+}
+/// A `StepError` writes and reads as the failed half of the core's outcome JSON: a declared error (`kind: "err"` with
+/// the code of `E`), or an end object. An outcome that completed is refused when it is read.
+impl<E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Serialize
+    for StepError<E, N>
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::error_codec::serialize_step_error(self, serializer)
+    }
+}
+impl<'de, E: Send + Sync + 'static, N: crate::error_codec::EndReasonWire> serde::Deserialize<'de>
+    for StepError<E, N>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        match crate::error_codec::deserialize_step_outcome::<serde::de::IgnoredAny, E, N, D>(
+            deserializer,
+        )? {
+            Ok(_) => Err(D::Error::custom(
+                "an outcome that completed is no step error",
+            )),
+            Err(error) => Ok(error),
+        }
+    }
+}
+
+failure_display!(StepError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason } where E: HorsiesError + fmt::Debug, N: Reason);
+
+/// `max_wait` passed and the run is still open. `state` is its state then.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StillOpen<S> {
+    pub state: S,
+}
+
+/// The answer of `wait`: the run completed with its value, or it is still open.
+#[derive(Debug, Clone)]
+#[must_use = "a wait answers Completed or StillOpen"]
+pub enum WaitAnswer<T, S> {
+    Completed(T),
+    StillOpen(StillOpen<S>),
+}
+
+/// The other facts of `wait`: the run failed with a declared error (`E`), it ended with no output (`N`: the reasons
+/// of its kind), or the run could not be read.
+#[derive(Debug, Clone)]
+pub enum WaitError<E, N> {
+    Failed(E),
+    NotCompleted(NotCompleted<N>),
+    NotRead(WaitReadReason),
+}
+
+failure_display!(WaitError<E, N> { Failed(error) => error.code(), NotCompleted(not_completed) => &not_completed.reason, NotRead(reason) => reason } where E: HorsiesError + fmt::Debug, N: Reason);
+
+/// The answer of `wait_change` and `wait_change_after`: the state that the reader saw, or no newer state within
+/// `max_wait` (`state`: the run's state then).
+#[derive(Debug, Clone)]
+#[must_use = "a state wait answers Seen or NoChangeYet"]
+pub enum StateWaitAnswer<V> {
+    Seen(Seen<V>),
+    NoChangeYet { state: WorkflowRunStateCode },
+}
+
+/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or no newer value
+/// within `max_wait` or a run that ended with none (`state` says which; one answer, as the owner kept on
+/// 2026-12-11).
+#[derive(Debug, Clone)]
+#[must_use = "a published wait answers Seen or NoNewValueYet"]
+pub enum PublishedWaitAnswer<V, S> {
+    Seen(Seen<V>),
+    NoNewValueYet { state: S },
+}
+
+/// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
+/// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
+/// ended and every chunk after the position was read, or no new chunk within `max_wait`.
+#[derive(Debug, Clone)]
+#[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
+pub enum OutputWaitAnswer {
+    OutputRead {
+        attempt: u32,
+        chunks: Vec<OutputChunk>,
+        end_marker: Option<u32>,
+    },
+    OutputDone {
+        end: RunEndKind,
+    },
+    NoOutputYet {
+        state: TaskRunStateCode,
+    },
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// wait_reply
+// ---------------------------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplyNotComingCause {
+    /// The run ended and never took the signal.
+    SignalNotConsumed,
+    /// The run took the signal and ended with no reply.
+    ConsumedWithNoReply,
+}
+
+impl fmt::Display for ReplyNotComingCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// No reply can come: the run ended. An answer, not a failure.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReplyNotComing {
+    pub cause: ReplyNotComingCause,
+    pub receiver_end: RunEndKind,
+}
+
+/// The answer of `wait_reply`: the reply, no reply can come, or the run is still open and has not replied.
+#[derive(Debug, Clone)]
+#[must_use = "a reply wait answers Replied, ReplyNotComing or StillOpen"]
+pub enum ReplyWaitAnswer<R> {
+    Replied(R),
+    ReplyNotComing(ReplyNotComing),
+    StillOpen(StillOpen<WorkflowRunStateCode>),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The answer of a published-value read: the latest value, or none yet. "Not published yet" is a fact, not a failure.
+#[derive(Debug, Clone)]
+#[must_use = "a published read answers Published or NotPublishedYet"]
+pub enum PublishedAnswer<V> {
+    Published(V),
+    NotPublishedYet,
+}
+
+/// The run that an idempotency key names now: open, or ended.
+#[derive(Debug, Clone)]
+pub enum KeyedRun<R> {
+    Open(KeyedRunOpen<R>),
+    Ended(KeyedRunEnded<R>),
+}
+
+impl<R> fmt::Display for KeyedRun<R> {
+    /// The text form: `OPEN` or `ENDED <end>` (`ENDED COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeyedRun::Open(_) => f.write_str("OPEN"),
+            KeyedRun::Ended(ended) => write!(
+                f,
+                "ENDED {}",
+                crate::runs::screaming(&format!("{:?}", ended.end))
+            ),
+        }
+    }
+}
+
+impl<R> KeyedRun<R> {
+    /// The run that the key names, open or ended.
+    pub fn run(&self) -> &R {
+        match self {
+            Self::Open(keyed) => &keyed.run,
+            Self::Ended(keyed) => &keyed.run,
+        }
+    }
+}
+
+/// The run that an idempotency key names, not ended.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyedRunOpen<R> {
+    pub run: R,
+}
+
+/// The run that an idempotency key names, ended with `end`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct KeyedRunEnded<R> {
+    pub run: R,
+    pub end: RunEndKind,
+}
+
+/// The answer of `run_for_key`: the run that the key names, or no run holds the key (never used, or past its keep
+/// window).
+#[derive(Debug, Clone)]
+#[must_use = "a key read answers Found or NoRunForKey"]
+pub enum RunForKeyAnswer<R> {
+    Found(KeyedRun<R>),
+    NoRunForKey,
+}
+
+/// The answer of `end_hooks` and `step_end_hooks`: the runs that the end hooks started, or none yet because the
+/// subject has not ended.
+#[derive(Debug, Clone)]
+#[must_use = "an end hooks read answers Found or SubjectNotEnded"]
+pub enum EndHooksAnswer {
+    Found(Vec<RunId>),
+    SubjectNotEnded,
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Schedules
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The schedule that a create made: its name and its first fire time.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ScheduleCreated {
+    pub name: String,
+    pub first_fire_at: Timestamp,
+}
+
+/// A create may have committed. The name acts as a key: `reason.retry()` is `SameCallAgain`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeCreated {
+    pub reason: LostReply<RepairBySameCall>,
+}
+
+/// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (the name acts
+/// as the key of the call), nothing was created, or the create may have committed.
+#[derive(Debug, Clone)]
+#[must_use = "a schedule create answers Created, ScheduleNameTaken, NotCreated or MaybeCreated"]
+pub enum ScheduleCreateOutcome {
+    Created { schedule: ScheduleCreated },
+    ScheduleNameTaken,
+    NotCreated(ScheduleCreateReason),
+    MaybeCreated(MaybeCreated),
+}
+
+/// A fire may have committed. The schedule name and the fire time make the same call again safe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeFired {
+    pub reason: LostReply<RepairBySameCall>,
+}
+
+/// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was
+/// fired, or the fire may have committed.
+#[derive(Debug, Clone)]
+#[must_use = "a fire answers Fired, AlreadyFired, NotFired or MaybeFired"]
+pub enum FireOutcome {
+    Fired {
+        fire_time: Timestamp,
+        run: RunId,
+        skipped_before: u32,
+    },
+    AlreadyFired {
+        fire_time: Timestamp,
+        run: RunId,
+    },
+    NotFired(ScheduleFireReason),
+    MaybeFired(MaybeFired),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The feed
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A register may have committed. The same call again is safe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeRegistered {
+    pub reason: LostReply<RepairBySameCall>,
+}
+
+/// The outcome of `feed().register`: the reader is registered at `position`, a reader had this name already (its
+/// position stays), nothing was registered, or the register may have committed.
+#[derive(Debug, Clone)]
+#[must_use = "a register answers ReaderRegistered, ReaderAlreadyRegistered, NotRegistered or MaybeRegistered"]
+pub enum RegisterOutcome {
+    ReaderRegistered { position: crate::runs::FeedPosition },
+    ReaderAlreadyRegistered { position: crate::runs::FeedPosition },
+    NotRegistered(FeedRegisterReason),
+    MaybeRegistered(MaybeRegistered),
+}
+
+/// A remove may have committed. The same call again is safe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeRemoved {
+    pub reason: LostReply<RepairBySameCall>,
+}
+
+/// The outcome of `feed().unregister`: the reader was removed, no reader had this name, nothing was removed, or the
+/// remove may have committed.
+#[derive(Debug, Clone)]
+#[must_use = "an unregister answers ReaderRemoved, ReaderAlreadyAbsent, NotRemoved or MaybeRemoved"]
+pub enum UnregisterOutcome {
+    ReaderRemoved,
+    ReaderAlreadyAbsent,
+    NotRemoved(FeedUnregisterReason),
+    MaybeRemoved(MaybeRemoved),
+}
+
+/// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+/// came back. The same call again is safe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct MaybeRead {
+    pub reason: LostReply<RepairBySameCall>,
+}
+
+/// The outcome of `feed().read`: events after the reader's position, in feed order (at most 1,000), no event within
+/// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
+/// passes it as `after` and goes on at the next event.
+#[derive(Debug, Clone)]
+#[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeRead"]
+pub enum FeedReadOutcome {
+    FeedWindow {
+        events: Vec<crate::runs::EventAtPosition<crate::runs::FeedEvent>>,
+        last_position: crate::runs::FeedPosition,
+    },
+    FeedEmpty {
+        position: crate::runs::FeedPosition,
+    },
+    NotRead(FeedReadReason),
+    MaybeRead(MaybeRead),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The replay test, the live check and the worker
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Open runs of one version that this build would quarantine at the same first difference.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReplayQuarantineGroup {
+    pub workflow_name: String,
+    pub workflow_version: u16,
+    pub first_difference: String,
+    /// A sample of the run ids (at most 100); `total` counts all of them.
+    pub runs: Vec<WorkflowRunId>,
+    pub total: u32,
+}
+
+/// Why an open run could not be replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplayCouldNotTestReason {
+    /// This build has no code for the run's workflow version.
+    NoBodyInThisBuild,
+    /// Reading the run's recorded steps failed.
+    ReadFailed,
+    /// The run ended while the replay ran.
+    RunEndedDuringTest,
+    /// A call of the body was refused during the replay.
+    BodyCallRefused,
+    /// A recorded step of the run could not be decoded.
+    RecordUnreadable,
+}
+
+/// The step at which a replay stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReplayStopStep {
+    /// The replay stopped before it reached any step.
+    NoStepReached,
+    /// The replay stopped at this 1-based step.
+    Step(u32),
+}
+
+/// Open runs of one version that stopped at the same step for the same reason.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReplayCouldNotTestGroup {
+    pub workflow_name: String,
+    pub workflow_version: u16,
+    pub step: ReplayStopStep,
+    pub reason: ReplayCouldNotTestReason,
+    /// A sample of the run ids (at most 100); `total` counts all of them.
+    pub runs: Vec<WorkflowRunId>,
+    pub total: u32,
+}
+
+/// What a replay test did: `tested` open runs replayed; `not_tested` were above `max_runs`; `could_not_test` lists
+/// runs that could not be replayed.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReplayReport {
+    pub tested: u32,
+    pub not_tested: u32,
+    pub could_not_test: Vec<ReplayCouldNotTestGroup>,
+}
+
+/// The answer of `ops().replay_test`. If this build would quarantine a run, the answer is `ReplayFoundProblems`,
+/// also when other runs could not be tested.
+#[derive(Debug, Clone)]
+#[must_use = "a replay test answers ReplayClean, ReplayFoundProblems or ReplayIncomplete"]
+pub enum ReplayAnswer {
+    /// Every open run replays on this build with no problem.
+    ReplayClean { report: ReplayReport },
+    /// This build would quarantine open runs (`groups` is not empty).
+    ReplayFoundProblems { groups: Vec<ReplayQuarantineGroup> },
+    /// No problem found, but some runs were not tested (`report.could_not_test` or `report.not_tested`).
+    ReplayIncomplete { report: ReplayReport },
+}
+
+/// The answer of `ops().check_live`: no problem, or the problems and findings of this build against the live
+/// database (`problems` is not empty).
+#[derive(Debug, Clone)]
+#[must_use = "a live check answers LiveCheckPassed or LiveCheckFoundProblems"]
+pub enum LiveCheckAnswer {
+    LiveCheckPassed,
+    LiveCheckFoundProblems {
+        problems: Vec<crate::client::ConfigProblem>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkerStopCause {
+    StopSignal,
+    DrainRequest,
+}
+
+impl fmt::Display for WorkerStopCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// The worker stopped on a stop signal or a drain request.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkerStopped {
+    pub cause: WorkerStopCause,
+    pub stopped_at: Timestamp,
+}
+
+/// The name of every outcome of the model, for a log line or a metric label. `text()` gives the stable text
+/// (`"NOT_SENT"`).
+// v10 decision (lead 2026-12-16 (11)): `OutcomeKind` is exported in all three clients. The Rust outcome types do not
+// carry it: a `match` on the outcome enums names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutcomeKind {
+    Ok,
+    Err,
+    Sent,
+    NotSent,
+    MaybeSent,
+    KeyConflict,
+    BatchSent,
+    MaybeBatchSent,
+    Started,
+    NotStarted,
+    MaybeStarted,
+    BatchStarted,
+    MaybeBatchStarted,
+    Signaled,
+    NotSignaled,
+    MaybeSignaled,
+    SignaledOpenRun,
+    StartedWithSignal,
+    NotSignaledOrStarted,
+    MaybeSignaledOrStarted,
+    Rerun,
+    NotRerun,
+    MaybeRerun,
+    SentOnCommit,
+    BatchSentOnCommit,
+    RerunOnCommit,
+    SendHeld,
+    StartHeld,
+    SendBatchHeld,
+    StartBatchHeld,
+    SignalHeld,
+    SignalOrStartHeld,
+    RerunHeld,
+    CallNotCommittedYet,
+    CallNotYetApplied,
+    CallNotCommitted,
+    Applied,
+    AlreadyInTargetState,
+    NotApplied,
+    MaybeApplied,
+    EndRequestRecorded,
+    EarlierEndRequestKept,
+    VersionMoveRecorded,
+    MaxOpenChanged,
+    Created,
+    ScheduleNameTaken,
+    NotCreated,
+    MaybeCreated,
+    Fired,
+    AlreadyFired,
+    NotFired,
+    MaybeFired,
+    ReaderRegistered,
+    ReaderAlreadyRegistered,
+    NotRegistered,
+    MaybeRegistered,
+    ReaderRemoved,
+    ReaderAlreadyAbsent,
+    NotRemoved,
+    MaybeRemoved,
+    FeedWindow,
+    FeedEmpty,
+    MaybeRead,
+    Completed,
+    NotCompleted,
+    StillOpen,
+    NotRead,
+    Replied,
+    ReplyNotComing,
+    Found,
+    Published,
+    NotPublishedYet,
+    NoRunForKey,
+    SubjectNotEnded,
+    Seen,
+    NoChangeYet,
+    NoNewValueYet,
+    OutputRead,
+    OutputDone,
+    NoOutputYet,
+    RunEndedValueTooLarge,
+    ReplayClean,
+    ReplayFoundProblems,
+    ReplayIncomplete,
+    NotTested,
+    LiveCheckPassed,
+    LiveCheckFoundProblems,
+    NotChecked,
+    TimeReached,
+    SignalReceived,
+    EndRequested,
+    StopRequested,
+    NoStopRequest,
+    First,
+    Second,
+    Third,
+    Fourth,
+    Fifth,
+    Sixth,
+    Seventh,
+    Eighth,
+    Committed,
+    RolledBack,
+    NotCommitted,
+    MaybeCommitted,
+}
+
+impl OutcomeKind {
+    /// The stable text of the outcome (`NotSent` gives `"NOT_SENT"`).
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::Err => "ERR",
+            Self::Sent => "SENT",
+            Self::NotSent => "NOT_SENT",
+            Self::MaybeSent => "MAYBE_SENT",
+            Self::KeyConflict => "KEY_CONFLICT",
+            Self::BatchSent => "BATCH_SENT",
+            Self::MaybeBatchSent => "MAYBE_BATCH_SENT",
+            Self::Started => "STARTED",
+            Self::NotStarted => "NOT_STARTED",
+            Self::MaybeStarted => "MAYBE_STARTED",
+            Self::BatchStarted => "BATCH_STARTED",
+            Self::MaybeBatchStarted => "MAYBE_BATCH_STARTED",
+            Self::Signaled => "SIGNALED",
+            Self::NotSignaled => "NOT_SIGNALED",
+            Self::MaybeSignaled => "MAYBE_SIGNALED",
+            Self::SignaledOpenRun => "SIGNALED_OPEN_RUN",
+            Self::StartedWithSignal => "STARTED_WITH_SIGNAL",
+            Self::NotSignaledOrStarted => "NOT_SIGNALED_OR_STARTED",
+            Self::MaybeSignaledOrStarted => "MAYBE_SIGNALED_OR_STARTED",
+            Self::Rerun => "RERUN",
+            Self::NotRerun => "NOT_RERUN",
+            Self::MaybeRerun => "MAYBE_RERUN",
+            Self::SentOnCommit => "SENT_ON_COMMIT",
+            Self::BatchSentOnCommit => "BATCH_SENT_ON_COMMIT",
+            Self::RerunOnCommit => "RERUN_ON_COMMIT",
+            Self::SendHeld => "SEND_HELD",
+            Self::StartHeld => "START_HELD",
+            Self::SendBatchHeld => "SEND_BATCH_HELD",
+            Self::StartBatchHeld => "START_BATCH_HELD",
+            Self::SignalHeld => "SIGNAL_HELD",
+            Self::SignalOrStartHeld => "SIGNAL_OR_START_HELD",
+            Self::RerunHeld => "RERUN_HELD",
+            Self::CallNotCommittedYet => "CALL_NOT_COMMITTED_YET",
+            Self::CallNotYetApplied => "CALL_NOT_YET_APPLIED",
+            Self::CallNotCommitted => "CALL_NOT_COMMITTED",
+            Self::Applied => "APPLIED",
+            Self::AlreadyInTargetState => "ALREADY_IN_TARGET_STATE",
+            Self::NotApplied => "NOT_APPLIED",
+            Self::MaybeApplied => "MAYBE_APPLIED",
+            Self::EndRequestRecorded => "END_REQUEST_RECORDED",
+            Self::EarlierEndRequestKept => "EARLIER_END_REQUEST_KEPT",
+            Self::VersionMoveRecorded => "VERSION_MOVE_RECORDED",
+            Self::MaxOpenChanged => "MAX_OPEN_CHANGED",
+            Self::Created => "CREATED",
+            Self::ScheduleNameTaken => "SCHEDULE_NAME_TAKEN",
+            Self::NotCreated => "NOT_CREATED",
+            Self::MaybeCreated => "MAYBE_CREATED",
+            Self::Fired => "FIRED",
+            Self::AlreadyFired => "ALREADY_FIRED",
+            Self::NotFired => "NOT_FIRED",
+            Self::MaybeFired => "MAYBE_FIRED",
+            Self::ReaderRegistered => "READER_REGISTERED",
+            Self::ReaderAlreadyRegistered => "READER_ALREADY_REGISTERED",
+            Self::NotRegistered => "NOT_REGISTERED",
+            Self::MaybeRegistered => "MAYBE_REGISTERED",
+            Self::ReaderRemoved => "READER_REMOVED",
+            Self::ReaderAlreadyAbsent => "READER_ALREADY_ABSENT",
+            Self::NotRemoved => "NOT_REMOVED",
+            Self::MaybeRemoved => "MAYBE_REMOVED",
+            Self::FeedWindow => "FEED_WINDOW",
+            Self::FeedEmpty => "FEED_EMPTY",
+            Self::MaybeRead => "MAYBE_READ",
+            Self::Completed => "COMPLETED",
+            Self::NotCompleted => "NOT_COMPLETED",
+            Self::StillOpen => "STILL_OPEN",
+            Self::NotRead => "NOT_READ",
+            Self::Replied => "REPLIED",
+            Self::ReplyNotComing => "REPLY_NOT_COMING",
+            Self::Found => "FOUND",
+            Self::Published => "PUBLISHED",
+            Self::NotPublishedYet => "NOT_PUBLISHED_YET",
+            Self::NoRunForKey => "NO_RUN_FOR_KEY",
+            Self::SubjectNotEnded => "SUBJECT_NOT_ENDED",
+            Self::Seen => "SEEN",
+            Self::NoChangeYet => "NO_CHANGE_YET",
+            Self::NoNewValueYet => "NO_NEW_VALUE_YET",
+            Self::OutputRead => "OUTPUT_READ",
+            Self::OutputDone => "OUTPUT_DONE",
+            Self::NoOutputYet => "NO_OUTPUT_YET",
+            Self::RunEndedValueTooLarge => "RUN_ENDED_VALUE_TOO_LARGE",
+            Self::ReplayClean => "REPLAY_CLEAN",
+            Self::ReplayFoundProblems => "REPLAY_FOUND_PROBLEMS",
+            Self::ReplayIncomplete => "REPLAY_INCOMPLETE",
+            Self::NotTested => "NOT_TESTED",
+            Self::LiveCheckPassed => "LIVE_CHECK_PASSED",
+            Self::LiveCheckFoundProblems => "LIVE_CHECK_FOUND_PROBLEMS",
+            Self::NotChecked => "NOT_CHECKED",
+            Self::TimeReached => "TIME_REACHED",
+            Self::SignalReceived => "SIGNAL_RECEIVED",
+            Self::EndRequested => "END_REQUESTED",
+            Self::StopRequested => "STOP_REQUESTED",
+            Self::NoStopRequest => "NO_STOP_REQUEST",
+            Self::First => "FIRST",
+            Self::Second => "SECOND",
+            Self::Third => "THIRD",
+            Self::Fourth => "FOURTH",
+            Self::Fifth => "FIFTH",
+            Self::Sixth => "SIXTH",
+            Self::Seventh => "SEVENTH",
+            Self::Eighth => "EIGHTH",
+            Self::Committed => "COMMITTED",
+            Self::RolledBack => "ROLLED_BACK",
+            Self::NotCommitted => "NOT_COMMITTED",
+            Self::MaybeCommitted => "MAYBE_COMMITTED",
+        }
+    }
+}

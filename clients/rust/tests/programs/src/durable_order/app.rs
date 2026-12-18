@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Client, Config, Database, Definitions, SharedAsyncProcesses, SharedProcessSpec, Worker,
-    WorkflowPolicy,
-};
+use horsies::{Client, Config, Database, Definitions, SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy};
 
 use crate::durable_order::tasks::{RefundPayment, ReleaseStock, ReserveStock, ShipOrder};
 use crate::durable_order::workflow::ProcessOrder;
@@ -31,9 +28,7 @@ pub fn worker() -> Worker {
         max_drain_time: Duration::from_secs(30),
     });
     let policy = WorkflowPolicy::new(3);
-    Worker::new("orders-worker")
-        .shared_async(processes)
-        .workflows(policy)
+    Worker::new("orders-worker").shared_async(processes).workflows(policy)
 }
 
 pub fn build_app() -> Client {
