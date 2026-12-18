@@ -332,6 +332,27 @@ impl CoreTestRuntime {
         })
     }
 
+    fn lose_reply_until_give_up(&self, py: Python<'_>, call: &str) -> PyResult<()> {
+        let Some(parsed) = CallName::ALL
+            .iter()
+            .copied()
+            .find(|c| c.wire_value() == call)
+        else {
+            return Err(PyValueError::new_err(format!("unknown CallName {call:?}")));
+        };
+        catch_defect(py, CoreComponent::TestRuntime, || {
+            let guard = self
+                .slot
+                .try_read()
+                .unwrap_or_else(|_| runtime_closed_defect());
+            let Some(rt) = guard.as_ref() else {
+                runtime_closed_defect()
+            };
+            rt.lose_reply_until_give_up(parsed);
+            Ok(())
+        })
+    }
+
     fn with_body(&self, py: Python<'_>, task_name: &str, body: Py<PyAny>) -> PyResult<()> {
         self.loop_slot.capture_running(py);
         catch_defect(py, CoreComponent::TestRuntime, || {

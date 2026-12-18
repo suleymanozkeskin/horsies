@@ -728,7 +728,9 @@ def _decode_task_run_ref(value: object) -> TaskRunRef[object, object, object]:
     if not isinstance(parsed, Ok):
         raise CodecError(f'invalid TaskRunRef id {raw_id!r}')
     name = d.get('task_name')
-    return TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)
+    if not isinstance(name, str):
+        raise CodecError('TaskRunRef missing task_name')
+    return TaskRunRef(parsed.value, name, None)
 
 
 def _decode_workflow_run_ref(
@@ -745,12 +747,11 @@ def _decode_workflow_run_ref(
         raise CodecError(f'invalid {ref_type.__name__} id {raw_id!r}')
     name = d.get('workflow_name')
     version = d.get('workflow_version')
-    return ref_type(
-        parsed.value,
-        name if isinstance(name, str) else '',
-        version if isinstance(version, int) and not isinstance(version, bool) else 0,
-        None,
-    )
+    if not isinstance(name, str):
+        raise CodecError(f'{ref_type.__name__} missing workflow_name')
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise CodecError(f'{ref_type.__name__} missing workflow_version')
+    return ref_type(parsed.value, name, version, None)
 
 
 def _safe_type_hints(cls: type[object]) -> dict[str, object]:

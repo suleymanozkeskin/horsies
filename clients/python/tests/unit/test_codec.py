@@ -297,6 +297,18 @@ def test_codec_task_and_workflow_run_refs_round_trip() -> None:
     assert decode_bytes(encode_value(wref), DurableRunRef[int, str, Never]) == wref
 
 
+def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empty_name() -> None:
+    """A stored ref that names no task name, workflow name or workflow version is a `CodecError`: no empty fallback."""
+    task_id = _SAMPLE_TID.to_text()
+    workflow_id = _SAMPLE_WID.to_text()
+    with pytest.raises(CodecError):
+        decode_bytes(b'{"id": "%s"}' % task_id.encode(), TaskRunRef[int, str, Never])
+    with pytest.raises(CodecError):
+        decode_bytes(b'{"id": "%s", "workflow_version": 2}' % workflow_id.encode(), DurableRunRef[int, str, Never])
+    with pytest.raises(CodecError):
+        decode_bytes(b'{"id": "%s", "workflow_name": "order"}' % workflow_id.encode(), DurableRunRef[int, str, Never])
+
+
 @pytest.mark.parametrize(
     'bad_value',
     [
