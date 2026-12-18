@@ -39,7 +39,7 @@ describe("the texts that h.date() reads", () => {
     assert.throws(() => readDate('"10000-01-01T00:00:00Z"'), { name: "SchemaValidationError" });
   });
 
-  test.failing("a stored number is refused as a date (it reads as that many milliseconds after 1970)", () => {
+  test("a stored number is refused as a date (it reads as that many milliseconds after 1970)", () => {
     assert.throws(() => readDate("5"), { name: "SchemaValidationError" });
   });
 });

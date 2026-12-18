@@ -167,7 +167,8 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         throw new SchemaValidationError(`${path}: expected array`);
       }
 
-      return value.map((item, idx) => toWireJsonValue(kind.item, item, `${path}[${idx}]`));
+      // `map` skips a hole and keeps it, which `JSON.stringify` writes as null: a hole is read as an item that is undefined.
+      return Array.from(value, (item: unknown, idx) => toWireJsonValue(kind.item, item, `${path}[${idx}]`));
     }
 
     case "object": {
@@ -245,11 +246,6 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
           // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return new Date(ms) as T;
         }
-      }
-
-      if (typeof raw === "number" && Number.isFinite(raw)) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return new Date(raw) as T;
       }
 
       throw new SchemaValidationError(`${path}: expected ISO date string`);

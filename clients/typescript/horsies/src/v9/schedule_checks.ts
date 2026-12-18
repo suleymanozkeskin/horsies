@@ -62,7 +62,8 @@ function timeAndPatternProblems(schedule: ScheduleInternal): ConfigProblem[] {
     return [problem("VALUE_OUT_OF_BOUND", schedule, `the pattern is refused (${ofPattern.code}): ${ofPattern.detail}`)];
   }
 
-  const ofZone = patternProblem(schedule, schedule._timeZone);
+  // An empty time zone is a name problem that the core reports itself (`NAME_INVALID`).
+  const ofZone = schedule._timeZone === "" ? undefined : patternProblem(schedule, schedule._timeZone);
 
   return ofZone === undefined
     ? []

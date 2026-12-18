@@ -19,7 +19,6 @@ import {
   EndHook,
   EndRequest,
   h,
-  HorsiesDefect,
   implement,
   ok,
   Once,
@@ -697,10 +696,10 @@ describe("check(definitions) static verification", () => {
       catchUp: 1,
     });
 
-    assert.throws(
-      () => check(Definitions({ tasks: [impl], schedules: [badCron] })),
-      HorsiesDefect,
-    );
+    const resCron = check(Definitions({ tasks: [impl], schedules: [badCron] }));
+
+    assert.equal(resCron.kind, "ERR");
+    assert.ok(resCron.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "schedule bad_cron_sched"));
 
     const emptyTz = Schedule({
       name: "empty_tz_sched",
