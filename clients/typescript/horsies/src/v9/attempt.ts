@@ -98,6 +98,15 @@ function retentionCandidates(resolved: number): readonly number[] {
   return resolved >= 1 ? [resolved] : RETENTION_CLASS_CANDIDATES;
 }
 
+/** The fencing token of a claimed attempt. The bridge sets it for every attempt (`bridge/src/attempt.rs`); a missing one is a defect. */
+export function requiredFencingToken(token: bigint | number | null | undefined): number {
+  if (token === null || token === undefined) {
+    throw new HorsiesDefect("attempt.metadata", "core fact missing: the metadata of an attempt has no fencing token");
+  }
+
+  return Number(token);
+}
+
 class AttemptOutputWriter implements OutputWriter {
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
@@ -201,8 +210,7 @@ class TaskAttemptRuntime implements Attempt {
     this.run = makeTaskRunIdFromWire(meta.taskRunId);
     this.#taskRunUuid = taskRunIdToUuid(this.run);
     this.operationKey = meta.operationKey;
-    this.fencingToken =
-      meta.fencingToken !== null && meta.fencingToken !== undefined ? Number(meta.fencingToken) : 0;
+    this.fencingToken = requiredFencingToken(meta.fencingToken);
     this.number = meta.attempt;
     this.worker = makeWorkerId(meta.workerId ?? 0);
     this.origin = parseOriginJson(meta.originJson);

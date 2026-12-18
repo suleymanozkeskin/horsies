@@ -49,3 +49,13 @@ describe("a fact that the core always gives is a defect when the wire lacks it",
     assert.match(defectMessage(() => parseOriginJson(`{"kind":"END_HOOK_OF","run_id":"${RUN_UUID}"}`)), /names no step field/);
   });
 });
+
+describe("the fencing token of an attempt", () => {
+  it("a missing token is a defect", async () => {
+    const { requiredFencingToken } = await import("../../horsies/src/v9/attempt.ts");
+
+    assert.match(defectMessage(() => requiredFencingToken(null)), /no fencing token/);
+    assert.match(defectMessage(() => requiredFencingToken(undefined)), /no fencing token/);
+    assert.equal(requiredFencingToken(7n), 7);
+  });
+});
