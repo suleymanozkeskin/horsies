@@ -7,43 +7,41 @@
 //! `check_inputs` validation.
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    signal_match_key_digest, ChildAtParentEnd, GraphBlueprint, GraphBuildContext,
+    ChildAtParentEnd, GRAPH_JOIN_TREE_MAX_DEPTH, GraphBlueprint, GraphBuildContext,
     GraphBuildFailure, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
     GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind, GraphNodeSpec,
     GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-    NodeInputBinding, GRAPH_JOIN_TREE_MAX_DEPTH,
+    NodeInputBinding, signal_match_key_digest,
 };
 use horsies_core::operations::wire::families::sends::values::{
     TaskSendDeadline, WorkflowStartDeadline,
 };
 use horsies_core::values::{
-    encode_stored_bytes, CodecContext as CoreCodecContext, CodecRole as CoreCodecRole,
-    CodecRoot as CoreCodecRoot,
+    CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
+    encode_stored_bytes,
 };
 use uuid::Uuid;
 
-use crate::context::{
-    ChildError, GraphBuilder, GraphEnd, Join, JoinNode, SignalReceived, SignalWaitNode, SleepNode,
-    StepEndHookInput, WaitMember, WaitMemberKind, WorkNode,
-};
-use crate::definitions::{
-    EndHook, Graph, HorsiesError, PublishedValue, TaskCall, TimeBound, Value, WorkflowCall,
-};
-use crate::error_codec::{OutcomePlaceholderMarker, OUTCOME_PLACEHOLDER_KEY};
+use crate::context::{SignalReceived, WaitMember, WaitMemberKind};
+use crate::definitions::{EndHook, Graph, HorsiesError, StartCall, TaskCall, TimeBound, Value};
+use crate::error_codec::{OUTCOME_PLACEHOLDER_KEY, OutcomePlaceholderMarker, PlaceholderOf};
+use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, SleepNode, WorkNode};
+use crate::reasons::CallName;
+use crate::refusal_map::run_id_of;
 use crate::registry::{Bound, CallSpecs, EndHookTargetData, KeyFn, RunLimitData, ScopeData};
-use crate::runs::Origin;
+use crate::runs::{Origin, RunRef, WorkflowRunId};
 
 static NEXT_BUILDER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(
     clippy::enum_variant_names,
-    reason = "names mirror v9 AllOf/AnyOf/QuorumOf joins"
+    reason = "names mirror AllOf/AnyOf/QuorumOf joins"
 )]
 pub(crate) enum JoinRuleData {
     AllOf,
@@ -218,35 +216,53 @@ impl GraphBuilderInner {
                                 "field `{field}` references a node from another GraphBuilder"
                             ));
                         } else {
-                            bindings.push(NodeInputBinding::NodeOutcome {
-                                field,
-                                source_step_seq: marker.step_seq,
+                            bindings.push(match marker.of {
+                                PlaceholderOf::Value => NodeInputBinding::NodeValue {
+                                    field,
+                                    source_step_seq: marker.step_seq,
+                                },
+                                PlaceholderOf::Outcome => NodeInputBinding::NodeOutcome {
+                                    field,
+                                    source_step_seq: marker.step_seq,
+                                },
                             });
                         }
                         continue;
                     }
                     if let serde_json::Value::Array(ref items) = val {
-                        if !items.is_empty()
-                            && items
+                        let markers: Vec<OutcomePlaceholderMarker> =
+                            items.iter().filter_map(parse_placeholder_marker).collect();
+                        if !items.is_empty() && markers.len() == items.len() {
+                            if markers
                                 .iter()
-                                .all(|item| parse_placeholder_marker(item).is_some())
-                        {
-                            let mut seqs = Vec::with_capacity(items.len());
-                            for item in items {
-                                if let Some(marker) = parse_placeholder_marker(item) {
-                                    if marker.builder_id != self.builder_id {
-                                        self.record_error(format!(
-                                            "field `{field}` references a node from another GraphBuilder"
-                                        ));
-                                    } else {
-                                        seqs.push(marker.step_seq);
-                                    }
-                                }
+                                .any(|marker| marker.builder_id != self.builder_id)
+                            {
+                                self.record_error(format!(
+                                    "field `{field}` references a node from another GraphBuilder"
+                                ));
+                                continue;
                             }
-                            bindings.push(NodeInputBinding::OutcomesOf {
-                                field,
-                                source_step_seqs: seqs,
-                            });
+                            let seqs: Vec<i32> =
+                                markers.iter().map(|marker| marker.step_seq).collect();
+                            let of_values = markers
+                                .iter()
+                                .all(|marker| marker.of == PlaceholderOf::Value);
+                            let of_outcomes = markers
+                                .iter()
+                                .all(|marker| marker.of == PlaceholderOf::Outcome);
+                            match (of_values, of_outcomes) {
+                                (true, _) => bindings.push(NodeInputBinding::ValuesOf {
+                                    field,
+                                    source_step_seqs: seqs,
+                                }),
+                                (_, true) => bindings.push(NodeInputBinding::OutcomesOf {
+                                    field,
+                                    source_step_seqs: seqs,
+                                }),
+                                (false, false) => self.record_error(format!(
+                                    "field `{field}` mixes node values and node outcomes in one list"
+                                )),
+                            }
                             continue;
                         }
                     }
@@ -346,12 +362,12 @@ impl GraphBuilderInner {
         (Some(field_name), key_text)
     }
 
-    pub(crate) fn add_task<In: Value, T: Value, E: HorsiesError>(
+    pub(crate) fn add_task<In: Value, T: Value, E: HorsiesError, I>(
         &mut self,
         node_id: String,
         call: &TaskCall<In, T, E>,
         waits_for: Option<Join>,
-        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
+        hooks: impl IntoIterator<Item = EndHook<I>>,
     ) -> WorkNode<T, E> {
         crate::error_codec::register_error::<E>();
         let step_seq = self.next_step_seq();
@@ -374,10 +390,16 @@ impl GraphBuilderInner {
         if opts.retention.is_some() {
             self.record_error("graph task nodes inherit the workflow's retention");
         }
-        let deadline: Option<TaskSendDeadline> = opts
-            .deadline
-            .as_ref()
-            .map(crate::calls_durable::task_deadline_of);
+        let deadline: Option<TaskSendDeadline> = match opts.deadline.as_ref() {
+            None => None,
+            Some(deadline) => match crate::wire::task_send_deadline_of(CallName::Check, deadline) {
+                Ok(wire) => Some(wire),
+                Err(refused) => {
+                    self.record_error(format!("graph task node deadline: {}", refused.detail));
+                    None
+                }
+            },
+        };
 
         let spec = GraphTaskNodeSpec {
             task_name: call.task_name().to_owned(),
@@ -401,50 +423,56 @@ impl GraphBuilderInner {
         WorkNode::new(self.builder_id, step_seq, node_id)
     }
 
-    pub(crate) fn add_child<In: Value, T: Value, E: HorsiesError>(
+    pub(crate) fn add_child<S: StartCall, I>(
         &mut self,
         node_id: String,
-        call: &WorkflowCall<In, T, E>,
+        call: &S,
         waits_for: Option<Join>,
-        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
-    ) -> WorkNode<T, ChildError<E>> {
-        crate::error_codec::register_error::<E>();
+        hooks: impl IntoIterator<Item = EndHook<I>>,
+    ) -> WorkNode<
+        <S::Run as RunRef>::Output,
+        <S::Run as RunRef>::Error,
+        <S::Run as RunRef>::NodeEndReason,
+    > {
+        let parts = call.start_parts();
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
-        let (static_input, input_bindings) = self.extract_inputs(call.encoded_input());
+        let (static_input, input_bindings) = self.extract_inputs(parts.encoded_input);
         let end_hooks = self.hook_targets_of(hooks);
 
-        let version_i16 = match i16::try_from(call.workflow_version()) {
+        let version_i16 = match i16::try_from(parts.version) {
             Ok(v) if v >= 1 => Some(v),
             _ => {
                 self.record_error(format!(
                     "child workflow version {} is outside 1..=32,767",
-                    call.workflow_version()
+                    parts.version
                 ));
                 None
             }
         };
-        let wf_spec = self
-            .specs
-            .workflow(call.workflow_name(), call.workflow_version());
+        let wf_spec = self.specs.workflow(parts.name, parts.version);
         let run_limit = wf_spec.and_then(|spec| spec.run_limit.clone());
         let (run_limit_key_field, static_limit_key_text) =
-            self.limit_fields_of(run_limit.as_ref(), call.input(), &input_bindings);
+            self.limit_fields_of(run_limit.as_ref(), parts.input, &input_bindings);
 
-        let opts = call.options();
+        let opts = parts.options;
         if opts.delay.is_some() {
             self.record_error("graph child nodes do not accept a delay option (use a sleep node)");
         }
         if opts.retention.is_some() {
             self.record_error("graph child nodes inherit the workflow's retention");
         }
-        let deadline = match opts.deadline {
-            Some(duration) => WorkflowStartDeadline::AfterDue(duration),
-            None => WorkflowStartDeadline::OfVersion,
+        let deadline = match crate::wire::workflow_start_deadline_of(CallName::Check, opts.deadline)
+        {
+            Ok(deadline) => deadline,
+            Err(refused) => {
+                self.record_error(format!("graph child node deadline: {}", refused.detail));
+                WorkflowStartDeadline::OfVersion
+            }
         };
 
         let spec = GraphChildNodeSpec {
-            workflow_name: call.workflow_name().to_owned(),
+            workflow_name: parts.name.to_owned(),
             version: version_i16,
             priority_override: opts.priority.map(i16::from),
             static_input,
@@ -479,17 +507,22 @@ impl GraphBuilderInner {
                 name.to_owned(),
                 match_key.as_deref().map(signal_match_key_digest),
             ),
-            other => {
-                self.record_error(format!(
-                    "graph signal_wait requires a signal arrival, got {other:?}"
-                ));
+            WaitMemberKind::EndRequest => {
+                self.record_error("graph signal_wait cannot wait for the end request of a run");
+                (String::new(), None)
+            }
+            WaitMemberKind::ChangeEnd { .. }
+            | WaitMemberKind::ChangeState { .. }
+            | WaitMemberKind::ChangePublished { .. }
+            | WaitMemberKind::ChangeReply { .. } => {
+                self.record_error("graph signal_wait cannot wait for the change of another run");
                 (String::new(), None)
             }
         };
         let spec = GraphSignalWaitNodeSpec {
             signal_name,
             match_key_digest,
-            until: timer_target_of(crate::definitions::bound_of(until)),
+            until: timer_target_of(crate::sealed::BoundSource::to_bound(until)),
             publish_as: None,
         };
         self.nodes.push(GraphNodeSpec {
@@ -509,7 +542,7 @@ impl GraphBuilderInner {
     ) -> SleepNode {
         let step_seq = self.next_step_seq();
         let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
-        let target = timer_target_of(crate::definitions::bound_of(until));
+        let target = timer_target_of(crate::sealed::BoundSource::to_bound(until));
         self.nodes.push(GraphNodeSpec {
             step_seq,
             node_id: node_id.clone(),
@@ -531,23 +564,22 @@ impl GraphBuilderInner {
         JoinNode::new(self.builder_id, step_seq, node_id)
     }
 
-    pub(crate) fn set_publish_as<T, E>(&mut self, node: &WorkNode<T, E>, value: PublishedValue<T>) {
-        if node.builder_id() != self.builder_id {
+    pub(crate) fn set_publish_as(
+        &mut self,
+        node_builder_id: u64,
+        node_step_seq: i32,
+        node_id: &str,
+        value_name: &'static str,
+    ) {
+        if node_builder_id != self.builder_id {
             self.record_error("publish_as references a node from another GraphBuilder");
             return;
         }
-        let Some(spec) = self
-            .nodes
-            .iter_mut()
-            .find(|n| n.step_seq == node.step_seq())
-        else {
-            self.record_error(format!(
-                "publish_as could not find node `{}`",
-                node.node_id()
-            ));
+        let Some(spec) = self.nodes.iter_mut().find(|n| n.step_seq == node_step_seq) else {
+            self.record_error(format!("publish_as could not find node `{node_id}`"));
             return;
         };
-        let name = Some(value.name().to_owned());
+        let name = Some(value_name.to_owned());
         match &mut spec.kind {
             GraphNodeKind::Task(task) => task.publish_as = name,
             GraphNodeKind::ChildWorkflow(child) => child.publish_as = name,
@@ -558,17 +590,18 @@ impl GraphBuilderInner {
         }
     }
 
-    pub(crate) fn set_end<T, E>(
+    pub(crate) fn set_end<T>(
         &mut self,
-        output: &WorkNode<T, E>,
+        output_builder_id: u64,
+        output_step_seq: i32,
         completes_when: Join,
     ) -> GraphEnd<T> {
-        if output.builder_id() != self.builder_id {
+        if output_builder_id != self.builder_id {
             self.record_error("end references an output node from another GraphBuilder");
         }
         let completes_when = self.lower_join(completes_when.into_data());
-        self.end_rule = Some(GraphEndRule::new(Some(output.step_seq()), completes_when));
-        GraphEnd::new(self.builder_id, output.step_seq())
+        self.end_rule = Some(GraphEndRule::new(Some(output_step_seq), completes_when));
+        GraphEnd::new(self.builder_id, output_step_seq)
     }
 
     pub(crate) fn finish<T>(
@@ -651,8 +684,8 @@ pub(crate) fn run_graph_build<D: Graph>(
             "graph input did not decode: {cause}"
         )))
     })?;
-    let origin = crate::convert::workflow_run_origin_of(&ctx.origin);
-    let root_origin = crate::convert::workflow_run_origin_of(&ctx.root_origin);
+    let origin = workflow_run_origin_of(&ctx.origin);
+    let root_origin = workflow_run_origin_of(&ctx.root_origin);
     let mut builder = GraphBuilder::new(Arc::clone(specs), origin, root_origin);
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let end = D::build(&mut builder, input);
@@ -671,5 +704,542 @@ pub(crate) fn run_graph_build<D: Graph>(
             };
             Err(GraphBuildFailure::Raised(GraphBuildUserError::new(msg)))
         }
+    }
+}
+
+/// The origin of a workflow run as the client names it.
+pub(crate) fn workflow_run_origin_of(origin: &horsies_core::host::WorkflowRunOrigin) -> Origin {
+    use horsies_core::host::{HookSubject, WorkflowRunOrigin as Core};
+    match origin {
+        Core::SentByCaller => Origin::SentByCaller,
+        Core::ScheduledFire {
+            schedule,
+            fire_time,
+        } => Origin::ScheduledFire {
+            schedule: schedule.clone(),
+            fire_time: *fire_time,
+        },
+        Core::SentByRun { run, step } => Origin::SentByRun {
+            run: run_id_of(*run),
+            step: *step,
+        },
+        Core::RerunOf { source } => Origin::RerunOf {
+            source: crate::reasons::RunId::Workflow(WorkflowRunId::of_core(
+                horsies_core::refusal::WorkflowRunId::new(*source),
+            )),
+        },
+        Core::EndHookOf { run, subject } => Origin::EndHookOf {
+            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(*run)),
+            step: match subject {
+                HookSubject::RunEnd => None,
+                HookSubject::StepEnd { step } => u32::try_from(*step).ok(),
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use horsies_core::host::GraphBuildFailure;
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+    use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError, Retention};
+    use crate::graph::{AllOf, AnyOf, NodeValue, QuorumOf, outcomes_of, values_of};
+    use crate::registry::CallSpecs;
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Fetch {
+        url: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Parse {
+        page: NodeValue<String>,
+        label: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Merge {
+        pages: Vec<NodeValue<String>>,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Report {
+        outcomes: Vec<crate::graph::NodeOutcomeValue<String, NoError>>,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    struct Judge {
+        verdict: crate::graph::NodeOutcomeValue<String, NoError>,
+    }
+
+    fn specs() -> CallSpecs {
+        CallSpecs {
+            stored_value_limit: 1 << 20,
+            ..CallSpecs::default()
+        }
+    }
+
+    fn builder() -> GraphBuilder {
+        GraphBuilder::new(
+            Arc::new(specs()),
+            Origin::SentByCaller,
+            Origin::SentByCaller,
+        )
+    }
+
+    fn fetch_call(url: &str) -> TaskCall<Fetch, String, NoError> {
+        TaskCall::new(
+            "fetch",
+            Fetch {
+                url: url.to_owned(),
+            },
+        )
+    }
+
+    fn task_spec(blueprint: &GraphBlueprint, index: usize) -> &GraphTaskNodeSpec {
+        match &blueprint.nodes[index].kind {
+            GraphNodeKind::Task(spec) => spec,
+            other => panic!("node {index} is not a task node: {other:?}"),
+        }
+    }
+
+    fn finish_message(g: &mut GraphBuilder, end: &GraphEnd<String>) -> String {
+        g.finish(end).expect_err("the build is refused").message
+    }
+
+    #[test]
+    fn a_node_value_in_an_input_field_is_a_value_binding_and_the_rest_is_static() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let parse = g.task_after(
+            "parse",
+            TaskCall::<Parse, String, NoError>::new(
+                "parse",
+                Parse {
+                    page: fetch.value(),
+                    label: "x".to_owned(),
+                },
+            ),
+            AllOf::new().completed(&fetch),
+        );
+        let end = g.end(&parse, AllOf::new().completed(&parse));
+        let blueprint = g.finish(&end).expect("the build is accepted");
+        assert_eq!(blueprint.nodes.len(), 2);
+        let spec = task_spec(&blueprint, 1);
+        assert!(matches!(
+            spec.input_bindings.as_slice(),
+            [NodeInputBinding::NodeValue { field, source_step_seq: 1 }] if field == "page"
+        ));
+        assert!(
+            spec.static_input.is_some(),
+            "the label stays a static input"
+        );
+    }
+
+    #[test]
+    fn a_node_outcome_in_an_input_field_is_an_outcome_binding() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let judge = g.task_after(
+            "judge",
+            TaskCall::<Judge, String, NoError>::new(
+                "judge",
+                Judge {
+                    verdict: fetch.outcome(),
+                },
+            ),
+            AllOf::new().ended(&fetch),
+        );
+        let end = g.end(&judge, AllOf::new().completed(&judge));
+        let blueprint = g.finish(&end).expect("accepted");
+        let spec = task_spec(&blueprint, 1);
+        assert!(matches!(
+            spec.input_bindings.as_slice(),
+            [NodeInputBinding::NodeOutcome { field, source_step_seq: 1 }] if field == "verdict"
+        ));
+        assert!(
+            spec.static_input.is_none(),
+            "an input of bindings only has no static part"
+        );
+    }
+
+    #[test]
+    fn a_list_of_node_values_is_values_of_and_a_list_of_outcomes_is_outcomes_of() {
+        let mut g = builder();
+        let first = g.task("first", fetch_call("a"));
+        let second = g.task("second", fetch_call("b"));
+        let nodes = [first, second];
+        let merge = g.task_after(
+            "merge",
+            TaskCall::<Merge, String, NoError>::new(
+                "merge",
+                Merge {
+                    pages: values_of(&nodes),
+                },
+            ),
+            AllOf::new().all_completed(&nodes),
+        );
+        let report = g.task_after(
+            "report",
+            TaskCall::<Report, String, NoError>::new(
+                "report",
+                Report {
+                    outcomes: outcomes_of(&nodes),
+                },
+            ),
+            AllOf::new().all_ended(&nodes),
+        );
+        let end = g.end(&merge, AllOf::new().completed(&merge).completed(&report));
+        let blueprint = g.finish(&end).expect("accepted");
+        assert!(matches!(
+            task_spec(&blueprint, 2).input_bindings.as_slice(),
+            [NodeInputBinding::ValuesOf { source_step_seqs, .. }] if source_step_seqs == &[1, 2]
+        ));
+        assert!(matches!(
+            task_spec(&blueprint, 3).input_bindings.as_slice(),
+            [NodeInputBinding::OutcomesOf { source_step_seqs, .. }] if source_step_seqs == &[1, 2]
+        ));
+    }
+
+    #[test]
+    fn a_list_that_mixes_values_and_outcomes_is_refused() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let input = serde_json::json!({
+            "pages": [
+                serde_json::to_value(fetch.value()).expect("writes"),
+                serde_json::to_value(fetch.outcome()).expect("writes"),
+            ]
+        });
+        let (_, bindings) = g
+            .inner
+            .extract_inputs(&Ok(serde_json::to_vec(&input).expect("json")));
+        assert!(bindings.is_empty(), "a mixed list binds nothing");
+        let end = g.end(&fetch, AllOf::new().completed(&fetch));
+        assert!(finish_message(&mut g, &end).contains("mixes node values and node outcomes"));
+    }
+
+    #[test]
+    fn a_stand_in_inside_another_value_is_refused() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let nested = serde_json::json!({ "inner": { "page": serde_json::to_value(fetch.value()).expect("writes") } });
+        let _ = g
+            .inner
+            .extract_inputs(&Ok(serde_json::to_vec(&nested).expect("json")));
+        let end = g.end(&fetch, AllOf::new().completed(&fetch));
+        assert!(finish_message(&mut g, &end).contains("nests a node outcome stand-in"));
+    }
+
+    #[test]
+    fn a_stand_in_of_another_builder_is_refused() {
+        let mut other = builder();
+        let foreign = other.task("fetch", fetch_call("a"));
+        let mut g = builder();
+        let local = g.task("local", fetch_call("b"));
+        let _ = g.task(
+            "parse",
+            TaskCall::<Parse, String, NoError>::new(
+                "parse",
+                Parse {
+                    page: foreign.value(),
+                    label: "x".to_owned(),
+                },
+            ),
+        );
+        let end = g.end(&local, AllOf::new().completed(&local));
+        assert!(finish_message(&mut g, &end).contains("another GraphBuilder"));
+    }
+
+    #[test]
+    fn a_join_lowers_to_its_rule_and_marks_an_ended_member_as_allowed_to_fail() {
+        let mut g = builder();
+        let first = g.task("first", fetch_call("a"));
+        let second = g.task("second", fetch_call("b"));
+        let join = g.join("both", AnyOf::new().completed(&first).ended(&second));
+        let end = g.end(&first, AllOf::new().completed(&first).completed(&join));
+        let blueprint = g.finish(&end).expect("accepted");
+        let tree = blueprint.nodes[2]
+            .waits_for
+            .as_ref()
+            .expect("a join node waits for its join");
+        assert!(matches!(tree.rule, GraphJoinRule::AnyOf));
+        assert!(matches!(
+            tree.members.as_slice(),
+            [
+                GraphJoinMember::Step(GraphEdge {
+                    from_step_seq: 1,
+                    allow_failure: false
+                }),
+                GraphJoinMember::Step(GraphEdge {
+                    from_step_seq: 2,
+                    allow_failure: true
+                }),
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_quorum_above_the_wire_range_is_refused() {
+        let mut g = builder();
+        let first = g.task("first", fetch_call("a"));
+        let _ = g.join("q", QuorumOf::new(70_000).completed(&first));
+        let end = g.end(&first, AllOf::new().completed(&first));
+        assert!(finish_message(&mut g, &end).contains("exceeds maximum"));
+    }
+
+    #[test]
+    fn a_join_nested_deeper_than_the_core_allows_is_refused() {
+        let mut g = builder();
+        let first = g.task("first", fetch_call("a"));
+        let mut join: crate::graph::Join = AllOf::new().completed(&first).into();
+        for _ in 0..=GRAPH_JOIN_TREE_MAX_DEPTH {
+            join = AllOf::new().join(join).into();
+        }
+        let _ = g.join("deep", join);
+        let end = g.end(&first, AllOf::new().completed(&first));
+        assert!(finish_message(&mut g, &end).contains("nested deeper than"));
+    }
+
+    #[test]
+    fn a_build_that_never_ends_is_refused_with_its_reason() {
+        let mut g = builder();
+        let first = g.task("first", fetch_call("a"));
+        let other = {
+            let mut other = builder();
+            let node = other.task("n", fetch_call("a"));
+            other.end(&node, AllOf::new().completed(&node))
+        };
+        let refused = g.finish(&other).expect_err("the end is of another builder");
+        assert!(refused.message.contains("different GraphBuilder"));
+        let _ = first;
+        let mut empty = builder();
+        let node = empty.task("n", fetch_call("a"));
+        let end = GraphEnd::<String>::new(empty.inner.builder_id, 1);
+        let _ = node;
+        assert!(
+            empty
+                .finish(&end)
+                .expect_err("no end rule")
+                .message
+                .contains("did not call g.end")
+        );
+    }
+
+    #[test]
+    fn publish_as_names_a_work_node_and_refuses_a_sleep_node() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        g.publish_as(&fetch, crate::definitions::PublishedValue::new("page"));
+        let end = g.end(&fetch, AllOf::new().completed(&fetch));
+        let blueprint = g.finish(&end).expect("accepted");
+        assert_eq!(task_spec(&blueprint, 0).publish_as.as_deref(), Some("page"));
+
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let sleep = g.sleep("pause", Duration::from_secs(5));
+        g.inner
+            .set_publish_as(sleep_builder(&g), 2, "pause", "page");
+        let end = g.end(&fetch, AllOf::new().completed(&fetch));
+        assert!(finish_message(&mut g, &end).contains("only valid on a work node"));
+        let _ = sleep;
+    }
+
+    fn sleep_builder(g: &GraphBuilder) -> u64 {
+        g.inner.builder_id
+    }
+
+    #[test]
+    fn a_signal_wait_takes_a_signal_arrival_and_refuses_the_end_request() {
+        let signal =
+            crate::definitions::Signal::<String, std::convert::Infallible>::new("approved", 4);
+        let mut g = builder();
+        let output = wait_as_work(&mut g);
+        let wait = g.signal_wait(
+            "wait",
+            signal.arrival_matching("order-1"),
+            Duration::from_secs(60),
+        );
+        let end = g.end(&output, AllOf::new().completed(&wait));
+        let blueprint = g.finish(&end).expect("accepted");
+        match &blueprint.nodes[1].kind {
+            GraphNodeKind::SignalWait(spec) => {
+                assert_eq!(spec.signal_name, "approved");
+                assert!(spec.match_key_digest.is_some());
+            }
+            other => panic!("expected a signal wait node: {other:?}"),
+        }
+
+        let mut g = builder();
+        let mut arrival = signal.arrival();
+        arrival.kind = crate::context::WaitMemberKind::EndRequest;
+        let wait = g.inner.add_signal_wait::<String>(
+            "wait".to_owned(),
+            arrival,
+            &Duration::from_secs(1),
+            None,
+        );
+        let _ = wait;
+        let work = wait_as_work(&mut g);
+        let end = g.end(&work, AllOf::new().completed(&work));
+        assert!(finish_message(&mut g, &end).contains("cannot wait for the end request"));
+    }
+
+    fn wait_as_work(g: &mut GraphBuilder) -> crate::graph::WorkNode<String, NoError> {
+        g.task("output", fetch_call("a"))
+    }
+
+    #[test]
+    fn a_task_node_refuses_a_delay_and_a_retention() {
+        let mut g = builder();
+        let fetch = g.task(
+            "fetch",
+            fetch_call("a")
+                .delay(Duration::from_secs(5))
+                .retention(Retention::days(1)),
+        );
+        let end = g.end(&fetch, AllOf::new().completed(&fetch));
+        let message = finish_message(&mut g, &end);
+        assert!(message.contains("delay option"), "{message}");
+    }
+
+    #[test]
+    fn a_node_value_writes_its_marker_and_reads_back_a_real_value() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let written = serde_json::to_value(fetch.value()).expect("a stand-in writes");
+        let marker = written
+            .get(OUTCOME_PLACEHOLDER_KEY)
+            .expect("the marker key");
+        assert_eq!(marker["step_seq"], 1);
+        assert_eq!(marker["of"], "value");
+        assert_eq!(marker["builder_id"], g.inner.builder_id);
+        let outcome = serde_json::to_value(fetch.outcome()).expect("writes");
+        assert_eq!(outcome[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
+
+        let real: NodeValue<String> = serde_json::from_str("\"page body\"").expect("reads");
+        assert_eq!(real.into_inner(), "page body");
+        assert_eq!(
+            serde_json::to_string(
+                &serde_json::from_str::<NodeValue<String>>("\"x\"").expect("reads")
+            )
+            .expect("writes"),
+            "\"x\""
+        );
+    }
+
+    #[test]
+    fn a_stand_in_is_a_defect_outside_a_node_input() {
+        let mut g = builder();
+        let fetch = g.task("fetch", fetch_call("a"));
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch.value().into_inner()));
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert!(defect.cause.contains("NODE_VALUE_USED_OUTSIDE_INPUT"));
+    }
+
+    struct Pipeline;
+
+    impl Graph for Pipeline {
+        const NAME: &'static str = "pipeline";
+        const VERSION: u16 = 1;
+        type Input = Fetch;
+        type Output = String;
+        const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+        fn spec() -> GraphSpec<Self> {
+            GraphSpec::new(
+                Execution::Shared,
+                Duration::from_secs(60),
+                Fetch {
+                    url: "check".to_owned(),
+                },
+            )
+        }
+        fn build(g: &mut GraphBuilder, input: Fetch) -> GraphEnd<String> {
+            if input.url == "panic" {
+                panic!("the builder panicked on this input");
+            }
+            let node = g.task(
+                "fetch",
+                TaskCall::<Fetch, String, NoError>::new("fetch", input),
+            );
+            g.end(&node, AllOf::new().completed(&node))
+        }
+    }
+
+    fn context_with(plain_input: Option<&str>) -> GraphBuildContext {
+        GraphBuildContext {
+            workflow_run_id: Uuid::nil(),
+            root_workflow_run_id: Uuid::nil(),
+            parent_workflow_run_id: None,
+            workflow_name: "pipeline".to_owned(),
+            version: 1,
+            origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
+            root_origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
+            depth: 0,
+            plain_input: plain_input.map(|text| text.as_bytes().to_vec()),
+            stored_input: Vec::new(),
+        }
+    }
+
+    fn failure_message(failure: GraphBuildFailure) -> String {
+        match failure {
+            GraphBuildFailure::Raised(raised) => raised.message,
+            other => panic!("expected a raised failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_graph_build_builds_from_a_decoded_input() {
+        let specs = Arc::new(specs());
+        let blueprint = run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":\"a\"}")))
+            .expect("built");
+        assert_eq!(blueprint.nodes.len(), 1);
+    }
+
+    #[test]
+    fn run_graph_build_refuses_an_opaque_input_an_unreadable_input_and_a_panic() {
+        let specs = Arc::new(specs());
+        let opaque = run_graph_build::<Pipeline>(&specs, &context_with(None)).expect_err("opaque");
+        assert!(failure_message(opaque).contains("opaque"));
+        let unreadable = run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":1}")))
+            .expect_err("unreadable");
+        assert!(failure_message(unreadable).contains("did not decode"));
+        let panicked =
+            run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":\"panic\"}")))
+                .expect_err("panic");
+        assert!(failure_message(panicked).contains("the builder panicked"));
+    }
+
+    #[test]
+    fn the_origin_of_a_core_run_is_the_origin_of_the_client() {
+        use horsies_core::host::{HookSubject, WorkflowRunOrigin as Core};
+        assert!(matches!(
+            workflow_run_origin_of(&Core::SentByCaller),
+            Origin::SentByCaller
+        ));
+        let hook = Core::EndHookOf {
+            run: Uuid::from_u128(5),
+            subject: HookSubject::StepEnd { step: 3 },
+        };
+        assert!(matches!(
+            workflow_run_origin_of(&hook),
+            Origin::EndHookOf { step: Some(3), .. }
+        ));
+        let hook = Core::EndHookOf {
+            run: Uuid::from_u128(5),
+            subject: HookSubject::RunEnd,
+        };
+        assert!(matches!(
+            workflow_run_origin_of(&hook),
+            Origin::EndHookOf { step: None, .. }
+        ));
     }
 }

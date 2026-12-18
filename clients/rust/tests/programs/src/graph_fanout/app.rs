@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Client, Config, Database, Definitions, SharedAsyncProcesses, SharedProcessSpec, Worker,
-    WorkflowPolicy,
-};
+use horsies::{Client, Config, Database, Definitions, SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy};
 
 use crate::graph_fanout::tasks::{ProcessFile, Summarize};
 use crate::graph_fanout::workflow::ProcessBatch;
@@ -16,10 +13,7 @@ pub fn exit_with(message: String) -> ! {
 }
 
 pub fn definitions() -> Definitions {
-    Definitions::new()
-        .task::<ProcessFile>()
-        .task::<Summarize>()
-        .graph::<ProcessBatch>()
+    Definitions::new().task::<ProcessFile>().task::<Summarize>().graph::<ProcessBatch>()
 }
 
 pub fn worker() -> Worker {
@@ -29,9 +23,7 @@ pub fn worker() -> Worker {
         max_drain_time: Duration::from_secs(30),
     });
     let policy = WorkflowPolicy::new(3);
-    Worker::new("batch-worker")
-        .shared_async(processes)
-        .workflows(policy)
+    Worker::new("batch-worker").shared_async(processes).workflows(policy)
 }
 
 pub fn build_app() -> Client {

@@ -1,0 +1,621 @@
+//! Exhaustive conversions from `horsies_core::events` (`FeedNotice`, `FeedEventNotice`,
+//! `WorkflowRunNotice`, `TaskRunNotice`) to v9 `FeedEvent` and `WorkflowRunEvent`.
+
+use horsies_core::catalog::{
+    WakeUpEndCode as CoreWakeUpEndCode, WorkflowStateChangeCause as CoreStateChangeCause,
+};
+use horsies_core::events::{
+    CommandIssuerNotice, CommandNotice, FailureNotice, FeedEventNotice, FeedNotice,
+    FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
+    IncidentSuspectsNotice, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
+    OriginNotice, RunRefNotice, SignalDeliveryNotice, StepKindNotice, StepStateNotice,
+    SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, WorkflowEndCauseNotice,
+    WorkflowRunNotice,
+};
+use horsies_core::text_forms::WorkerIdText;
+
+use crate::definitions::ExecutionKind;
+use crate::results::RunId;
+use crate::runs::{
+    AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, FeedEvent, FireRefusalCode,
+    FireRefused, InboxItemKind, IncidentSuspects, Origin, QuarantineId, SignalDelivery,
+    StateChangeCause, StepKind, StepStateCode, SuspectGroup, TaskRunEndCause, TaskRunEvent,
+    TaskRunId, WakeUpEndCode, WorkerId, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
+};
+
+pub(crate) fn feed_event_of_notice(notice: &FeedNotice) -> FeedEvent {
+    feed_event_of(&notice.event)
+}
+
+pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
+    match event {
+        FeedEventNotice::TaskRun { event } => FeedEvent::TaskRun(task_run_event_of(event)),
+        FeedEventNotice::WorkflowRun { event } => {
+            FeedEvent::WorkflowRun(workflow_run_event_of(event))
+        }
+        FeedEventNotice::ChildProcessIncident {
+            incident_id,
+            at: _,
+            execution_mode,
+            exit_kind,
+            worker_id,
+            exit_value,
+            suspect_count,
+            suspects,
+        } => FeedEvent::ChildProcessIncident {
+            incident_id: *incident_id,
+            worker: WorkerId::of_core(WorkerIdText(*worker_id)),
+            execution_mode: match execution_mode {
+                IncidentModeNotice::SharedAsync => ExecutionKind::SharedAsync,
+                IncidentModeNotice::SharedThread => ExecutionKind::SharedThread,
+            },
+            exit_kind: crate::mirror::child_process_exit_kind_of_core(*exit_kind),
+            exit_value: optional_count_of(exit_value),
+            suspect_count: crate::link::narrowed::<_, u16>("events_map.rs", suspect_count.get()),
+            suspects: incident_suspects_of(suspects),
+        },
+        FeedEventNotice::ScheduleFireRefused {
+            schedule,
+            fire_time,
+            code,
+            refused_at: _,
+            skipped_before,
+        } => FeedEvent::ScheduleFireRefused {
+            schedule: schedule.as_str().to_owned(),
+            fire: FireRefused {
+                fire_time: *fire_time,
+                code: fire_refusal_notice_of(*code),
+                skipped_before: skipped_before.get(),
+            },
+        },
+    }
+}
+
+pub(crate) fn workflow_run_event_of_notice(notice: &FeedNotice) -> WorkflowRunEvent {
+    match &notice.event {
+        FeedEventNotice::WorkflowRun { event } => workflow_run_event_of(event),
+        other => crate::link::defect(
+            "history".to_owned(),
+            format!("workflow history returned non-workflow event: {other:?}"),
+        ),
+    }
+}
+
+fn task_run_id_of(id: uuid::Uuid) -> TaskRunId {
+    TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id))
+}
+
+fn workflow_run_id_of(id: uuid::Uuid) -> WorkflowRunId {
+    WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
+}
+
+fn run_id_of_notice(run: RunRefNotice) -> RunId {
+    match run {
+        RunRefNotice::Task { id } => RunId::Task(task_run_id_of(id)),
+        RunRefNotice::Workflow { id } => RunId::Workflow(workflow_run_id_of(id)),
+    }
+}
+
+fn optional_step_of(step: &OptionalStep) -> Option<u32> {
+    match step {
+        OptionalStep::Absent => None,
+        OptionalStep::Present { value } => Some(value.get()),
+    }
+}
+
+fn optional_exit_kind_of(kind: &OptionalExitKind) -> Option<crate::runs::ChildProcessExitKind> {
+    match kind {
+        OptionalExitKind::Absent => None,
+        OptionalExitKind::Present { value } => {
+            Some(crate::mirror::child_process_exit_kind_of_core(*value))
+        }
+    }
+}
+
+fn optional_count_of(count: &OptionalCount) -> Option<i32> {
+    match count {
+        OptionalCount::Absent => None,
+        OptionalCount::Present { value } => Some(*value),
+    }
+}
+
+fn optional_reason_of(reason: &OptionalReason) -> String {
+    match reason {
+        OptionalReason::Absent => String::new(),
+        OptionalReason::Present { value } => value.as_str().to_owned(),
+    }
+}
+
+fn origin_of_notice(origin: &OriginNotice) -> Origin {
+    match origin {
+        OriginNotice::SentByCaller => Origin::SentByCaller,
+        OriginNotice::ScheduledFire {
+            schedule,
+            fire_time,
+        } => Origin::ScheduledFire {
+            schedule: schedule.as_str().to_owned(),
+            fire_time: *fire_time,
+        },
+        OriginNotice::SentByRun { run, step } => Origin::SentByRun {
+            run: run_id_of_notice(*run),
+            step: optional_step_of(step),
+        },
+        OriginNotice::RerunOf { source } => Origin::RerunOf {
+            source: run_id_of_notice(*source),
+        },
+        OriginNotice::EndHookOf { run, step } => Origin::EndHookOf {
+            run: workflow_run_id_of(*run),
+            step: optional_step_of(step),
+        },
+    }
+}
+
+fn task_run_event_of(event: &TaskRunNotice) -> TaskRunEvent {
+    match event {
+        TaskRunNotice::Sent {
+            run,
+            task_name,
+            origin,
+        } => TaskRunEvent::Sent {
+            run: task_run_id_of(*run),
+            task_name: task_name.as_str().to_owned(),
+            origin: origin_of_notice(origin),
+        },
+        TaskRunNotice::Ended { run, end, cause } => TaskRunEvent::Ended {
+            run: task_run_id_of(*run),
+            end: crate::mirror::run_end_kind_of_core(*end),
+            cause: match cause {
+                TaskEndCauseNotice::NoCause => None,
+                TaskEndCauseNotice::BuiltIn { code } => Some(TaskRunEndCause::BuiltIn(
+                    crate::mirror::built_in_code_of_core(*code),
+                )),
+                TaskEndCauseNotice::Cancel { cause } => Some(TaskRunEndCause::Cancel(
+                    crate::mirror::cancel_cause_of_core(*cause),
+                )),
+                TaskEndCauseNotice::StoppedAtStopRequest => {
+                    Some(TaskRunEndCause::StoppedAtStopRequest)
+                }
+                TaskEndCauseNotice::Deadline { cause } => Some(TaskRunEndCause::Deadline(
+                    crate::mirror::deadline_cause_of_core(*cause),
+                )),
+                TaskEndCauseNotice::DeclaredError { code } => {
+                    Some(TaskRunEndCause::DeclaredError(DeclaredErrorCode {
+                        code: code.as_str().to_owned(),
+                    }))
+                }
+            },
+        },
+        TaskRunNotice::AttemptSuperseded {
+            run,
+            attempt,
+            ended_how: _,
+            code,
+        } => TaskRunEvent::AttemptSuperseded {
+            run: task_run_id_of(*run),
+            attempt: attempt.get(),
+            code: match code {
+                FailureNotice::BuiltIn { code } => {
+                    AttemptFailureCode::BuiltIn(crate::mirror::built_in_code_of_core(*code))
+                }
+                FailureNotice::DeclaredError { code } => {
+                    AttemptFailureCode::DeclaredError(DeclaredErrorCode {
+                        code: code.as_str().to_owned(),
+                    })
+                }
+            },
+        },
+    }
+}
+
+pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEvent {
+    match event {
+        WorkflowRunNotice::Started {
+            run,
+            workflow_name,
+            workflow_version,
+            origin,
+        } => WorkflowRunEvent::Started {
+            run: workflow_run_id_of(*run),
+            workflow_name: workflow_name.as_str().to_owned(),
+            workflow_version: crate::link::narrowed::<_, u16>(
+                "events_map.rs",
+                workflow_version.get(),
+            ),
+            origin: origin_of_notice(origin),
+        },
+        WorkflowRunNotice::Ended {
+            run,
+            event_seq: _,
+            end,
+            cause,
+            command: _,
+            reason: _,
+        } => WorkflowRunEvent::Ended {
+            run: workflow_run_id_of(*run),
+            end: crate::mirror::run_end_kind_of_core(*end),
+            cause: match cause {
+                WorkflowEndCauseNotice::NoCause => None,
+                WorkflowEndCauseNotice::BuiltIn { code } => Some(WorkflowRunEndCause::BuiltIn(
+                    crate::mirror::built_in_code_of_core(*code),
+                )),
+                WorkflowEndCauseNotice::DeclaredError { code } => {
+                    Some(WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {
+                        code: code.as_str().to_owned(),
+                    }))
+                }
+                WorkflowEndCauseNotice::WorkflowFailure { cause } => {
+                    Some(WorkflowRunEndCause::Failure(
+                        crate::mirror::workflow_failure_cause_of_core(*cause),
+                    ))
+                }
+                WorkflowEndCauseNotice::Cancel { cause } => Some(WorkflowRunEndCause::Cancel(
+                    crate::mirror::cancel_cause_of_core(*cause),
+                )),
+                WorkflowEndCauseNotice::Deadline { cause } => Some(WorkflowRunEndCause::Deadline(
+                    crate::mirror::deadline_cause_of_core(*cause),
+                )),
+            },
+        },
+        WorkflowRunNotice::SignalAccepted {
+            run,
+            signal,
+            delivery,
+        } => WorkflowRunEvent::SignalAccepted {
+            run: workflow_run_id_of(*run),
+            signal: signal.as_str().to_owned(),
+            delivery: match delivery {
+                SignalDeliveryNotice::Delivered => SignalDelivery::Delivered,
+                SignalDeliveryNotice::Buffered => SignalDelivery::Buffered,
+            },
+        },
+        WorkflowRunNotice::SignalConsumed {
+            run,
+            signal,
+            signal_seq: _,
+            step,
+        } => WorkflowRunEvent::SignalConsumed {
+            run: workflow_run_id_of(*run),
+            signal: signal.as_str().to_owned(),
+            step: step.get(),
+        },
+        WorkflowRunNotice::SignalNotConsumedAtEnd {
+            run,
+            event_seq: _,
+            signal,
+        } => WorkflowRunEvent::SignalNotConsumedAtEnd {
+            run: workflow_run_id_of(*run),
+            signal: signal.as_str().to_owned(),
+        },
+        WorkflowRunNotice::WakeUpEnded {
+            run,
+            generation,
+            began_at,
+            ended_at,
+            worker_id,
+            steps_recorded,
+            ended_how,
+            exit_kind,
+            exit_value,
+        } => WorkflowRunEvent::WakeUpEnded {
+            run: workflow_run_id_of(*run),
+            began_at: *began_at,
+            ended_at: *ended_at,
+            steps_recorded: crate::link::narrowed::<_, u32>("events_map.rs", *steps_recorded),
+            ended_how: wake_up_end_code_of(*ended_how),
+            exit_kind: optional_exit_kind_of(exit_kind),
+            exit_value: optional_count_of(exit_value),
+            generation: crate::link::narrowed::<_, u64>("events_map.rs", *generation),
+            worker: WorkerId::of_core(WorkerIdText(*worker_id)),
+        },
+        WorkflowRunNotice::StateChanged {
+            run,
+            event_seq: _,
+            cause,
+            state,
+            command: _,
+            reason: _,
+        } => WorkflowRunEvent::StateChanged {
+            run: workflow_run_id_of(*run),
+            state: crate::mirror::workflow_run_state_code_of_core(*state),
+            cause: state_change_cause_of(*cause),
+        },
+        WorkflowRunNotice::Quarantined {
+            run,
+            quarantine_seq,
+            reason,
+            since,
+        } => {
+            let wf_id = workflow_run_id_of(*run);
+            WorkflowRunEvent::Quarantined {
+                quarantine_id: QuarantineId::of_core_in(
+                    &wf_id,
+                    horsies_core::operations::reads::QuarantineId::from_event_seq(*quarantine_seq),
+                ),
+                run: wf_id,
+                reason: crate::mirror::quarantine_reason_of_core(*reason),
+                since: *since,
+            }
+        }
+        WorkflowRunNotice::CommandApplied {
+            run,
+            event_seq: _,
+            action,
+            command,
+            reason,
+        } => WorkflowRunEvent::CommandApplied {
+            run: workflow_run_id_of(*run),
+            command: crate::mirror::workflow_command_of_core(*action),
+            reason: optional_reason_of(reason),
+            issued_by: command_issuer_of(command),
+        },
+        WorkflowRunNotice::EndRequested {
+            run,
+            window_ends_at,
+            reason,
+        } => WorkflowRunEvent::EndRequested {
+            run: workflow_run_id_of(*run),
+            window_ends_at: *window_ends_at,
+            reason: reason.as_str().to_owned(),
+        },
+        WorkflowRunNotice::EndHookNotStarted {
+            run,
+            step,
+            hook,
+            cause,
+        } => WorkflowRunEvent::EndHookNotStarted {
+            run: workflow_run_id_of(*run),
+            step: optional_step_of(step),
+            hook: hook.get(),
+            code: match cause {
+                HookNotStartedNotice::DepthLimitReached => {
+                    EndHookNotStartedCause::DepthLimitReached
+                }
+                HookNotStartedNotice::RunLimitFull => EndHookNotStartedCause::RunLimitFull,
+                HookNotStartedNotice::TargetIsNotAQueuedTask => {
+                    EndHookNotStartedCause::TargetIsNotAQueuedTask
+                }
+            },
+        },
+        WorkflowRunNotice::ChildStepReleased {
+            run,
+            event_seq: _,
+            step,
+            child,
+        } => WorkflowRunEvent::ChildStepReleased {
+            run: workflow_run_id_of(*run),
+            step: step.get(),
+            child: workflow_run_id_of(*child),
+        },
+        WorkflowRunNotice::StepRecorded {
+            run,
+            event_seq: _,
+            step,
+            kind,
+            state,
+        } => WorkflowRunEvent::StepRecorded {
+            run: workflow_run_id_of(*run),
+            step: step.get(),
+            kind: step_kind_notice_of(*kind),
+            state: step_state_notice_of(*state),
+        },
+        WorkflowRunNotice::DuplicateInboxItemDropped { run, item_kind } => {
+            WorkflowRunEvent::DuplicateInboxItemDropped {
+                run: workflow_run_id_of(*run),
+                item_kind: match item_kind {
+                    InboxItemNotice::StepEnded => InboxItemKind::StepEnded,
+                    InboxItemNotice::SignalArrived => InboxItemKind::SignalArrived,
+                    InboxItemNotice::ChildEnded => InboxItemKind::ChildEnded,
+                    InboxItemNotice::Command => InboxItemKind::Command,
+                    InboxItemNotice::OtherRunChanged => InboxItemKind::OtherRunChanged,
+                    InboxItemNotice::ReplyArrived => InboxItemKind::ReplyArrived,
+                },
+            }
+        }
+        WorkflowRunNotice::VersionMoved {
+            run,
+            event_seq: _,
+            version,
+        } => WorkflowRunEvent::VersionMoved {
+            run: workflow_run_id_of(*run),
+            version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
+        },
+        WorkflowRunNotice::VersionMoveRefused {
+            run,
+            event_seq: _,
+            version,
+            detail,
+        } => WorkflowRunEvent::VersionMoveRefused {
+            run: workflow_run_id_of(*run),
+            version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
+            detail: detail.as_str().to_owned(),
+        },
+    }
+}
+
+fn command_issuer_of(command: &CommandNotice) -> Option<RunId> {
+    match command {
+        CommandNotice::NoCommand => None,
+        CommandNotice::Command { issued_by, .. } => match issued_by {
+            CommandIssuerNotice::Operator => None,
+            CommandIssuerNotice::TaskRun { task_run } => {
+                Some(RunId::Task(task_run_id_of(*task_run)))
+            }
+            CommandIssuerNotice::DurableRun { workflow_run, .. } => {
+                Some(RunId::Workflow(workflow_run_id_of(*workflow_run)))
+            }
+        },
+    }
+}
+
+fn incident_suspects_of(suspects: &IncidentSuspectsNotice) -> IncidentSuspects {
+    match suspects {
+        IncidentSuspectsNotice::DroppedByRetention => IncidentSuspects::DroppedByRetention,
+        IncidentSuspectsNotice::Groups { groups } => IncidentSuspects::Groups(
+            groups
+                .items()
+                .iter()
+                .map(|group| match group {
+                    SuspectGroupNotice::TaskRuns {
+                        name,
+                        count,
+                        already_suspects,
+                        runs,
+                    } => SuspectGroup {
+                        name: name.as_str().to_owned(),
+                        workflow_version: None,
+                        count: count.get(),
+                        already_suspects: already_suspects.get(),
+                        runs: runs
+                            .items()
+                            .iter()
+                            .map(|id| RunId::Task(task_run_id_of(*id)))
+                            .collect(),
+                    },
+                    SuspectGroupNotice::WorkflowRuns {
+                        name,
+                        version,
+                        count,
+                        already_suspects,
+                        runs,
+                    } => SuspectGroup {
+                        name: name.as_str().to_owned(),
+                        workflow_version: Some(crate::link::narrowed::<_, u16>(
+                            "events_map.rs",
+                            version.get(),
+                        )),
+                        count: count.get(),
+                        already_suspects: already_suspects.get(),
+                        runs: runs
+                            .items()
+                            .iter()
+                            .map(|id| RunId::Workflow(workflow_run_id_of(*id)))
+                            .collect(),
+                    },
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn fire_refusal_notice_of(code: FireRefusalNotice) -> FireRefusalCode {
+    match code {
+        FireRefusalNotice::IdRangeClosed => FireRefusalCode::IdRangeClosed,
+        FireRefusalNotice::RunLimitFull => FireRefusalCode::RunLimitFull,
+        FireRefusalNotice::QueueNotServedForTaskMode => FireRefusalCode::QueueNotServedForTaskMode,
+        FireRefusalNotice::ValueOverRegisteredLimit => FireRefusalCode::ValueOverRegisteredLimit,
+        FireRefusalNotice::FireTimeTakenByAnotherRun => FireRefusalCode::FireTimeTakenByAnotherRun,
+    }
+}
+
+fn step_kind_notice_of(kind: StepKindNotice) -> StepKind {
+    match kind {
+        StepKindNotice::QueuedTask => StepKind::Task,
+        StepKindNotice::InlineTask => StepKind::InlineTask,
+        StepKindNotice::DatabaseTask => StepKind::DatabaseStep,
+        StepKindNotice::ChildWorkflow => StepKind::Child,
+        StepKindNotice::Sleep => StepKind::Sleep,
+        StepKindNotice::SignalWait => StepKind::SignalWait,
+        StepKindNotice::RecordedCommand => StepKind::RecordedCommand,
+        StepKindNotice::PublishedValue => StepKind::PublishedValue,
+        StepKindNotice::RecordedValue => StepKind::RecordedValue,
+        StepKindNotice::SignalReply => StepKind::Reply,
+        StepKindNotice::RecordedRead => StepKind::RecordedRead,
+        StepKindNotice::SignalOrStart => StepKind::SignalOrStart,
+        StepKindNotice::WaitForFirst => StepKind::WaitForFirst,
+        StepKindNotice::WaitForAll => StepKind::WaitForAll,
+        StepKindNotice::StopSteps => StepKind::StopSteps,
+        StepKindNotice::Signal => StepKind::Signal,
+        StepKindNotice::Join => StepKind::Join,
+        StepKindNotice::Send => StepKind::Send,
+        StepKindNotice::Start => StepKind::Start,
+    }
+}
+
+fn step_state_notice_of(state: StepStateNotice) -> StepStateCode {
+    match state {
+        StepStateNotice::Pending => StepStateCode::Pending,
+        StepStateNotice::Ready => StepStateCode::Ready,
+        StepStateNotice::Started => StepStateCode::Started,
+        StepStateNotice::Succeeded => StepStateCode::Succeeded,
+        StepStateNotice::Failed => StepStateCode::Failed,
+        StepStateNotice::Skipped => StepStateCode::Skipped,
+        StepStateNotice::Cancelled => StepStateCode::Cancelled,
+        StepStateNotice::Released => StepStateCode::Released,
+    }
+}
+
+fn wake_up_end_code_of(code: CoreWakeUpEndCode) -> WakeUpEndCode {
+    match code {
+        CoreWakeUpEndCode::Suspended => WakeUpEndCode::Suspended,
+        CoreWakeUpEndCode::ReArmed => WakeUpEndCode::ReArmed,
+        CoreWakeUpEndCode::Yielded => WakeUpEndCode::Yielded,
+        CoreWakeUpEndCode::WorkflowRunEnded => WakeUpEndCode::WorkflowRunEnded,
+        CoreWakeUpEndCode::QuarantinedWorkflowRun => WakeUpEndCode::QuarantinedWorkflowRun,
+        CoreWakeUpEndCode::NewSegment => WakeUpEndCode::NewSegment,
+        CoreWakeUpEndCode::WorkerShutdownDrainBound => WakeUpEndCode::WorkerShutdownDrainBound,
+        CoreWakeUpEndCode::CrashedAloneInFreshChildProcess => {
+            WakeUpEndCode::CrashedAloneInFreshChildProcess
+        }
+        CoreWakeUpEndCode::TimeLimitAloneInOwnCode => WakeUpEndCode::TimeLimitAloneInOwnCode,
+        CoreWakeUpEndCode::WorkerLost => WakeUpEndCode::WorkerLost,
+        CoreWakeUpEndCode::LostWithSharedChildProcess => WakeUpEndCode::LostWithSharedChildProcess,
+        CoreWakeUpEndCode::KilledAsNeighbourOfBlockedLoop => {
+            WakeUpEndCode::KilledAsNeighbourOfBlockedLoop
+        }
+        CoreWakeUpEndCode::BlockedSharedEventLoop => WakeUpEndCode::BlockedSharedEventLoop,
+        CoreWakeUpEndCode::StuckChildKilled => WakeUpEndCode::StuckChildKilled,
+        CoreWakeUpEndCode::EndNotRecorded => WakeUpEndCode::EndNotRecorded,
+        CoreWakeUpEndCode::LostInReusedChildProcess => WakeUpEndCode::LostInReusedChildProcess,
+        CoreWakeUpEndCode::TimeLimitOnSharedSeat => WakeUpEndCode::TimeLimitOnSharedSeat,
+        CoreWakeUpEndCode::TimeLimitInDatabaseCall => WakeUpEndCode::TimeLimitInDatabaseCall,
+        CoreWakeUpEndCode::KilledAsNeighbourOfStuckOccupant => {
+            WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
+        }
+        CoreWakeUpEndCode::SeatOccupantLeaseExpired => WakeUpEndCode::SeatOccupantLeaseExpired,
+        CoreWakeUpEndCode::SeatDefect => WakeUpEndCode::SeatDefect,
+    }
+}
+
+fn state_change_cause_of(cause: CoreStateChangeCause) -> StateChangeCause {
+    match cause {
+        CoreStateChangeCause::PausedByOperator => StateChangeCause::PausedByOperator,
+        CoreStateChangeCause::PausedByRun => StateChangeCause::PausedByRun,
+        CoreStateChangeCause::PausedByParent => StateChangeCause::PausedByParent,
+        CoreStateChangeCause::ResumedByOperator => StateChangeCause::ResumedByOperator,
+        CoreStateChangeCause::ResumedByRun => StateChangeCause::ResumedByRun,
+        CoreStateChangeCause::ResumedByParent => StateChangeCause::ResumedByParent,
+        CoreStateChangeCause::UnblockedByOperator => StateChangeCause::UnblockedByOperator,
+        CoreStateChangeCause::UnblockedByRun => StateChangeCause::UnblockedByRun,
+        CoreStateChangeCause::EndingByReturn => StateChangeCause::EndingByReturn,
+        CoreStateChangeCause::EndingByCodeAfterEndRequest => {
+            StateChangeCause::EndingByCodeAfterEndRequest
+        }
+        CoreStateChangeCause::EndingByOperatorFail => StateChangeCause::EndingByOperatorFail,
+        CoreStateChangeCause::EndingByOperatorCancel => StateChangeCause::EndingByOperatorCancel,
+        CoreStateChangeCause::EndingByRunFail => StateChangeCause::EndingByRunFail,
+        CoreStateChangeCause::EndingByRunCancel => StateChangeCause::EndingByRunCancel,
+        CoreStateChangeCause::EndingByParentCancel => StateChangeCause::EndingByParentCancel,
+        CoreStateChangeCause::EndingByEndWindow => StateChangeCause::EndingByEndWindow,
+        CoreStateChangeCause::EndingByEndWindowWaitingForLimitPlace => {
+            StateChangeCause::EndingByEndWindowWaitingForLimitPlace
+        }
+        CoreStateChangeCause::EndingByEndWindowWhileQueuePaused => {
+            StateChangeCause::EndingByEndWindowWhileQueuePaused
+        }
+        CoreStateChangeCause::EndingByDeadline => StateChangeCause::EndingByDeadline,
+        CoreStateChangeCause::EndingByDeadlineWaitingForLimitPlace => {
+            StateChangeCause::EndingByDeadlineWaitingForLimitPlace
+        }
+        CoreStateChangeCause::EndingByDeadlineWhileQueuePaused => {
+            StateChangeCause::EndingByDeadlineWhileQueuePaused
+        }
+        CoreStateChangeCause::RefusedByRunLimit => StateChangeCause::RefusedByRunLimit,
+        CoreStateChangeCause::Ended => StateChangeCause::Ended,
+        CoreStateChangeCause::QuarantineLiftedByOperatorCancel => {
+            StateChangeCause::QuarantineLiftedByOperatorCancel
+        }
+        CoreStateChangeCause::QuarantineLiftedByRunCancel => {
+            StateChangeCause::QuarantineLiftedByRunCancel
+        }
+    }
+}

@@ -750,6 +750,104 @@ rule_case!(
     }
 );
 
+/// The problems of a fixture whose workflow versions (`wf.g` graph at 0, `wf.d` durable function at 1) wait as
+/// `graph_waits` and `durable_waits` say, with the limits `limits` and the holders `holders`.
+fn wait_cycle_problems(
+    limits: Vec<RunLimitDeclaration>,
+    task_a_limit: Option<(&str, RunLimitScope)>,
+    holders: [Option<(&str, RunLimitScope)>; 2],
+    graph_waits: Vec<WaitTarget>,
+    durable_waits: Vec<WaitTarget>,
+    durable_observes: Vec<WaitTarget>,
+) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    fixture.defs.run_limits = limits;
+    fixture.defs.tasks[0].set_run_limit(task_a_limit.and_then(|(name, scope)| bind(name, scope)));
+    for (index, holder) in holders.into_iter().enumerate() {
+        fixture.defs.workflow_versions[index].run_limit =
+            holder.and_then(|(name, scope)| bind(name, scope));
+    }
+    fixture.defs.workflow_versions[0].step_definitions = graph_waits;
+    fixture.defs.workflow_versions[1].step_definitions = durable_waits;
+    fixture.defs.workflow_versions[1]
+        .observed_definitions_mut()
+        .extend(durable_observes);
+    fixture.problems()
+}
+
+fn wait_cycle_found(problems: &[CheckProblemCode]) -> bool {
+    problems.contains(&CheckProblemCode::RunLimitWaitCycle)
+}
+
+fn waits_for_workflow(name: &str) -> WaitTarget {
+    WaitTarget::Workflow(name.to_owned())
+}
+
+#[test]
+fn an_unlimited_workflow_that_waits_for_a_limited_one_is_not_a_wait_cycle() {
+    let problems = wait_cycle_problems(
+        vec![limit("lim", RunLimitScope::WholeLimit)],
+        None,
+        [Some(("lim", RunLimitScope::WholeLimit)), None],
+        vec![WaitTarget::Task("t.a".to_owned())],
+        vec![waits_for_workflow("wf.g")],
+        vec![],
+    );
+    assert!(!wait_cycle_found(&problems), "{problems:?}");
+}
+
+#[test]
+fn a_limited_workflow_that_waits_for_the_unlimited_workflow_that_waits_for_it_is_a_wait_cycle() {
+    let problems = wait_cycle_problems(
+        vec![limit("lim", RunLimitScope::WholeLimit)],
+        None,
+        [Some(("lim", RunLimitScope::WholeLimit)), None],
+        vec![waits_for_workflow("wf.d")],
+        vec![waits_for_workflow("wf.g")],
+        vec![],
+    );
+    assert!(wait_cycle_found(&problems), "{problems:?}");
+}
+
+#[test]
+fn a_limit_that_leads_back_to_itself_through_an_unlimited_workflow_is_a_wait_cycle() {
+    let problems = wait_cycle_problems(
+        vec![limit("lim", RunLimitScope::WholeLimit)],
+        Some(("lim", RunLimitScope::WholeLimit)),
+        [Some(("lim", RunLimitScope::WholeLimit)), None],
+        vec![waits_for_workflow("wf.d")],
+        vec![WaitTarget::Task("t.a".to_owned())],
+        vec![],
+    );
+    assert!(wait_cycle_found(&problems), "{problems:?}");
+}
+
+#[test]
+fn a_creating_run_limit_on_a_workflow_that_starts_itself_is_not_a_wait_cycle() {
+    let problems = wait_cycle_problems(
+        vec![limit("lim", RunLimitScope::CreatingRun)],
+        None,
+        [None, Some(("lim", RunLimitScope::CreatingRun))],
+        vec![WaitTarget::Task("t.a".to_owned())],
+        vec![waits_for_workflow("wf.d")],
+        vec![],
+    );
+    assert!(!wait_cycle_found(&problems), "{problems:?}");
+}
+
+#[test]
+fn a_creating_run_limit_on_a_workflow_that_observes_itself_is_a_wait_cycle() {
+    let problems = wait_cycle_problems(
+        vec![limit("lim", RunLimitScope::CreatingRun)],
+        None,
+        [None, Some(("lim", RunLimitScope::CreatingRun))],
+        vec![WaitTarget::Task("t.a".to_owned())],
+        vec![],
+        vec![waits_for_workflow("wf.d")],
+    );
+    assert!(wait_cycle_found(&problems), "{problems:?}");
+}
+
 rule_case!(
     a_limited_workflow_with_no_deadline_is_limited_workflow_without_deadline,
     LimitedWorkflowWithoutDeadline,

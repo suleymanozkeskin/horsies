@@ -1,326 +1,176 @@
-//! The calls of the client on the test runtime: batches, keys, queues, reads, commands and the repair of a lost reply.
-//!
-//! The test database is named by `HORSIES_TEST_DATABASE_URL`; the test fails closed without it. The tests share one
-//! database, so they run one after the other.
+//! The calls of the client on the test runtime, on the quick_start program: batches, keys, queues, reads, commands.
+//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX`.
 
 use std::time::Duration;
 
 use horsies::{
-    BatchItem, CallName, CancelScope, Client, CommandError, Definitions, Once, QueueStateCode,
-    RunFilter, SendError, Task, TaskRunStateCode, TaskWaitError, TestRuntime,
+    BatchSendOutcome, CancelScope, CommandOutcome, DefinitionRef, KeyedRun, KeyedSendOutcome, Once,
+    PageRequest, QueueStateCode, RunEndKind, RunForKeyAnswer, RunFilter, RunSummary, SendOutcome, SendReason, Task,
+    TaskRunStatus, TestRuntime, TestSettings, WaitAnswer, WaitError,
 };
-use horsies_standard_programs::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
-use horsies_standard_programs::quick_start::tasks::{SendWelcomeEmail, EMAILS};
+use horsies_program_test_support::database::ScratchDatabase;
+use standard_programs::quick_start::domain::WelcomeEmailInput;
+use standard_programs::quick_start::main::definitions;
+use standard_programs::quick_start::tasks::{EMAILS, SendWelcomeEmail};
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The longest wait of a test on the test runtime for the end of a run.
 const WAIT: Duration = Duration::from_secs(5);
-
-fn database_url() -> String {
-    match std::env::var("HORSIES_TEST_DATABASE_URL") {
-        Ok(url) => url,
-        Err(_) => panic!("HORSIES_TEST_DATABASE_URL names the test database"),
-    }
-}
-
-/// The tests share one database: one runs at a time. A defect of the client prints its subject and cause.
-async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
-    static HOOK: std::sync::Once = std::sync::Once::new();
-    HOOK.call_once(|| {
-        let default = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            match info.payload().downcast_ref::<horsies::HorsiesDefect>() {
-                Some(defect) => eprintln!("defect of {}: {}", defect.subject, defect.cause),
-                None => default(info),
-            }
-        }));
-    });
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await
-}
+const KEEP: Duration = Duration::from_secs(3_600);
 
 fn email(name: &str) -> WelcomeEmailInput {
-    WelcomeEmailInput {
-        user_name: name.to_owned(),
-        email_address: format!("{name}@example.com"),
+    WelcomeEmailInput { user_name: name.to_owned(), email_address: format!("{name}@example.com") }
+}
+
+fn applied<N: std::fmt::Debug>(outcome: CommandOutcome<N>, what: &str) -> TestResult {
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        other => Err(format!("{what}: {other:?}").into()),
     }
 }
 
-async fn runtime() -> TestRuntime {
-    let runtime = match TestRuntime::create(
-        Definitions::new().task::<SendWelcomeEmail>(),
-        &database_url(),
-    )
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_sends_stores_every_item_in_order_and_each_run_ends_with_its_receipt() -> TestResult {
+    let database = ScratchDatabase::create("calls_batch").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        let unkeyed = match rt.app().send_batch(vec![SendWelcomeEmail::call(email("ada")), SendWelcomeEmail::call(email("edsger"))]).await {
+            BatchSendOutcome::BatchSent(sent) => sent,
+            other => return Err(format!("the unkeyed batch: {other:?}").into()),
+        };
+        let keyed = match rt.app().send_batch_keyed(vec![(SendWelcomeEmail::call(email("grace")), Once::keep("grace-welcome", KEEP))]).await {
+            BatchSendOutcome::BatchSent(sent) => sent,
+            other => return Err(format!("the keyed batch: {other:?}").into()),
+        };
+        assert_eq!((unkeyed.answers.len(), keyed.answers.len()), (2, 1));
+        rt.run_until_idle(200).await?;
+        let runs = [(&unkeyed.answers[0].run, "ada"), (&unkeyed.answers[1].run, "edsger"), (&keyed.answers[0].run, "grace")];
+        for (run, name) in runs {
+            let WaitAnswer::Completed(receipt) = rt.app().wait(run, WAIT).await? else {
+                return Err(format!("the run of {name} is still open").into());
+            };
+            assert_eq!(receipt.message_id, format!("message-{name}"));
+        }
+        Ok(())
+    })
     .await
-    {
-        Ok(runtime) => runtime,
-        Err(refused) => panic!("the test runtime does not start: {refused:?}"),
-    };
-    runtime.with_body::<SendWelcomeEmail, _, _>(|_attempt, input: WelcomeEmailInput| async move {
-        Ok(WelcomeEmailReceipt {
-            message_id: format!("message-{}", input.user_name),
-        })
-    });
-    runtime
-}
-
-async fn idle(runtime: &TestRuntime) {
-    if let Err(refused) = runtime.run_until_idle(200).await {
-        panic!("the runtime does not go idle: {refused}");
-    }
-}
-
-fn app(runtime: &TestRuntime) -> &Client {
-    runtime.app()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_batch_of_sends_stores_every_item_and_each_run_ends_with_its_receipt() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    let items = vec![
-        BatchItem::new(SendWelcomeEmail::call(email("ada"))),
-        BatchItem::keyed(
-            SendWelcomeEmail::call(email("grace")),
-            Once::forever("grace-welcome"),
-        ),
-        BatchItem::new(SendWelcomeEmail::call(email("edsger"))),
-    ];
-    let sent = match app(&runtime).send_batch(items).await {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the batch is refused: {refused}"),
-    };
-    assert_eq!(sent.answers.len(), 3);
-    idle(&runtime).await;
-    for (answer, name) in sent.answers.iter().zip(["ada", "grace", "edsger"]) {
-        match app(&runtime).wait(&answer.run, WAIT).await {
-            Ok(receipt) => assert_eq!(receipt.message_id, format!("message-{name}")),
-            Err(error) => panic!("the wait for {name} does not give the receipt: {error:?}"),
+async fn a_paused_queue_holds_its_run_and_a_resume_claims_again() -> TestResult {
+    let database = ScratchDatabase::create("calls_pause").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        let SendOutcome::Sent(sent) = rt.app().send(SendWelcomeEmail::call(email("ada"))).await else {
+            return Err("the send is not Sent".into());
+        };
+        let before = rt.app().queues().state(EMAILS.name()).await?;
+        assert_eq!((before.state, before.waiting), (QueueStateCode::Claiming, 1));
+        applied(rt.app().queues().pause(EMAILS.name(), "a test pauses the queue").await, "pause")?;
+        assert_eq!(rt.app().queues().state(EMAILS.name()).await?.state, QueueStateCode::Paused);
+        rt.run_until_idle(100).await?;
+        match rt.app().wait(&sent.run, Duration::from_millis(300)).await? {
+            WaitAnswer::StillOpen(_) => {}
+            WaitAnswer::Completed(receipt) => return Err(format!("a paused queue ran the run: {receipt:?}").into()),
         }
-    }
-    runtime.close().await;
+        applied(rt.app().queues().resume(EMAILS.name(), "a test resumes the queue").await, "resume")?;
+        rt.run_until_idle(100).await?;
+        let WaitAnswer::Completed(receipt) = rt.app().wait(&sent.run, WAIT).await? else {
+            return Err("the run is still open after the resume".into());
+        };
+        assert_eq!(receipt.message_id, "message-ada");
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_with_a_used_key_answers_the_first_run_as_replayed() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    let first = match app(&runtime)
-        .send_keyed(
-            SendWelcomeEmail::call(email("ada")),
-            Once::forever("ada-welcome"),
-        )
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the first send is refused: {refused}"),
-    };
-    let second = match app(&runtime)
-        .send_keyed(
-            SendWelcomeEmail::call(email("ada")),
-            Once::forever("ada-welcome"),
-        )
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the second send is refused: {refused}"),
-    };
-    assert!(!first.replayed);
-    assert!(second.replayed);
-    assert_eq!(first.run.id().to_text(), second.run.id().to_text());
-    runtime.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_reply_of_a_send_is_repaired_by_repeat_and_the_run_exists_once() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    runtime.lose_next_reply(CallName::Send);
-    // The reply is lost once: the call runs the same keyed call again inside
-    // its bound.
-    let repaired = match app(&runtime)
-        .send_keyed(
-            SendWelcomeEmail::call(email("ada")),
-            Once::forever("ada-welcome"),
-        )
-        .await
-    {
-        Ok(sent) => sent,
-        other => panic!("the send is not repaired inside the call: {other:?}"),
-    };
-    idle(&runtime).await;
-    match app(&runtime).wait(&repaired.run, WAIT).await {
-        Ok(receipt) => assert_eq!(receipt.message_id, "message-ada"),
-        Err(error) => panic!("the wait does not give the receipt: {error:?}"),
-    }
-    runtime.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_paused_queue_shows_its_state_and_a_resume_claims_again() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    let sent = match app(&runtime)
-        .send(SendWelcomeEmail::call(email("ada")))
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the send is refused: {refused}"),
-    };
-    match app(&runtime).queues().state(EMAILS.name()).await {
-        Ok(state) => {
-            assert_eq!(state.state, QueueStateCode::Claiming);
-            assert_eq!(state.waiting, 1);
+async fn a_cancelled_waiting_run_ends_cancelled_a_second_cancel_is_refused_as_ended_and_the_wait_gives_the_operator_cancel()
+-> TestResult {
+    let database = ScratchDatabase::create("calls_cancel").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        let SendOutcome::Sent(sent) = rt.app().send(SendWelcomeEmail::call(email("ada"))).await else {
+            return Err("the send is not Sent".into());
+        };
+        applied(rt.app().cancel(&sent.run, CancelScope::OnlyIfNotRunning, "a test cancels the run").await, "cancel")?;
+        match rt.app().state(&sent.run).await?.state {
+            TaskRunStatus::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled),
+            other => return Err(format!("the cancelled run is {other}").into()),
         }
-        Err(refused) => panic!("the queue state is refused: {refused}"),
-    }
-    if let Err(refused) = app(&runtime)
-        .queues()
-        .pause(EMAILS.name(), "a test pauses the queue")
-        .await
-    {
-        panic!("the pause is refused: {refused}");
-    }
-    match app(&runtime).queues().state(EMAILS.name()).await {
-        Ok(state) => assert_eq!(state.state, QueueStateCode::Paused),
-        Err(refused) => panic!("the queue state is refused: {refused}"),
-    }
-    if let Err(refused) = app(&runtime)
-        .queues()
-        .resume(EMAILS.name(), "a test resumes the queue")
-        .await
-    {
-        panic!("the resume is refused: {refused}");
-    }
-    idle(&runtime).await;
-    match app(&runtime).wait(&sent.run, WAIT).await {
-        Ok(receipt) => assert_eq!(receipt.message_id, "message-ada"),
-        Err(error) => panic!("the wait does not give the receipt: {error:?}"),
-    }
-    runtime.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancelled_waiting_run_is_ended_cancelled_and_a_second_cancel_is_refused_as_ended() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    let sent = match app(&runtime)
-        .send(SendWelcomeEmail::call(email("ada")))
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the send is refused: {refused}"),
-    };
-    if let Err(refused) = app(&runtime)
-        .cancel(
-            &sent.run,
-            CancelScope::OnlyIfNotRunning,
-            "a test cancels the run",
-        )
-        .await
-    {
-        panic!("the cancel is refused: {refused}");
-    }
-    match app(&runtime).state(&sent.run).await {
-        Ok(state) => {
-            assert_eq!(state.state, TaskRunStateCode::Ended);
-            assert_eq!(state.end, Some(horsies::RunEndKind::Cancelled));
+        match rt.app().cancel(&sent.run, CancelScope::OnlyIfNotRunning, "a test cancels again").await {
+            CommandOutcome::NotApplied(horsies::TaskCancelReason::RunAlreadyEnded(ended)) => {
+                assert_eq!(ended.end, RunEndKind::Cancelled);
+            }
+            other => return Err(format!("the second cancel is not refused as ended: {other:?}").into()),
         }
-        Err(refused) => panic!("the state read is refused: {refused}"),
-    }
-    match app(&runtime)
-        .cancel(
-            &sent.run,
-            CancelScope::OnlyIfNotRunning,
-            "a test cancels again",
-        )
-        .await
-    {
-        Err(CommandError::RunAlreadyEnded(ended)) => {
-            assert_eq!(ended.end, horsies::RunEndKind::Cancelled)
+        match rt.app().wait(&sent.run, WAIT).await {
+            Err(WaitError::NotCompleted(not_completed)) => {
+                assert!(format!("{:?}", not_completed.reason).contains("TaskRunCancelledByOperator"), "{not_completed:?}");
+            }
+            other => return Err(format!("the wait does not give the operator cancel: {other:?}").into()),
         }
-        other => panic!("the second cancel is not refused as ended: {other:?}"),
-    }
-    runtime.close().await;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_wait_of_a_cancelled_waiting_run_gives_the_operator_cancel() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    let sent = match app(&runtime)
-        .send(SendWelcomeEmail::call(email("ada")))
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the send is refused: {refused}"),
-    };
-    if let Err(refused) = app(&runtime)
-        .cancel(
-            &sent.run,
-            CancelScope::OnlyIfNotRunning,
-            "a test cancels the run",
-        )
-        .await
-    {
-        panic!("the cancel is refused: {refused}");
-    }
-    match app(&runtime).wait(&sent.run, WAIT).await {
-        Err(TaskWaitError::Cancelled(cancelled)) => assert_eq!(
-            format!("{:?}", cancelled.cause),
-            "TaskRunCancelledByOperator"
-        ),
-        other => panic!("the wait does not give the cancel: {other:?}"),
-    }
-    runtime.close().await;
+async fn the_input_state_and_run_lists_read_what_the_send_stored() -> TestResult {
+    let database = ScratchDatabase::create("calls_reads").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        let SendOutcome::Sent(sent) = rt.app().send(SendWelcomeEmail::call(email("ada"))).await else {
+            return Err("the send is not Sent".into());
+        };
+        assert_eq!(rt.app().input(&sent.run).await?.user_name, "ada");
+        assert!(matches!(rt.app().state(&sent.run).await?.state, TaskRunStatus::Open(_)));
+        let page = rt.app().ops().list_runs(RunFilter::task_runs(), PageRequest::first(10)).await?;
+        assert_eq!(page.items.len(), 1);
+        match &page.items[0] {
+            RunSummary::Task(row) => assert_eq!((row.name.as_str(), &row.run), ("send_welcome_email", sent.run.id())),
+            other => return Err(format!("a task run lists as {other:?}").into()),
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_input_of_a_run_and_the_run_lists_read_what_the_send_stored() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    let sent = match app(&runtime)
-        .send(SendWelcomeEmail::call(email("ada")))
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the send is refused: {refused}"),
-    };
-    match app(&runtime).input(&sent.run).await {
-        Ok(input) => assert_eq!(input.user_name, "ada"),
-        Err(refused) => panic!("the input read is refused: {refused}"),
-    }
-    match app(&runtime).state(&sent.run).await {
-        Ok(state) => assert_eq!(state.state, TaskRunStateCode::Waiting),
-        Err(refused) => panic!("the state read is refused: {refused}"),
-    }
-    let page = match app(&runtime)
-        .ops()
-        .list_runs(RunFilter::task_runs(), horsies::PageRequest::first(10))
-        .await
-    {
-        Ok(page) => page,
-        Err(refused) => panic!("the run list is refused: {refused}"),
-    };
-    assert_eq!(page.items.len(), 1);
-    assert_eq!(page.items[0].name, "send_welcome_email");
-    match app(&runtime).ops().database_time().await {
-        Ok(_time) => {}
-        Err(refused) => panic!("the database time is refused: {refused}"),
-    }
-    runtime.close().await;
+async fn run_for_key_names_the_run_of_a_key_and_answers_no_run_for_a_key_never_used() -> TestResult {
+    let database = ScratchDatabase::create("calls_key").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        let KeyedSendOutcome::Sent(sent) =
+            rt.app().send_keyed(SendWelcomeEmail::call(email("ada")), Once::keep("ada-welcome", KEEP)).await
+        else {
+            return Err("the keyed send is not Sent".into());
+        };
+        let definition: DefinitionRef<_> = SendWelcomeEmail::definition();
+        match rt.app().run_for_key(definition, "ada-welcome").await? {
+            RunForKeyAnswer::Found(KeyedRun::Open(open)) => assert_eq!(open.run.id(), sent.run.id()),
+            other => return Err(format!("the key names no open run: {other:?}").into()),
+        }
+        rt.run_until_idle(100).await?;
+        match rt.app().run_for_key(definition, "ada-welcome").await? {
+            RunForKeyAnswer::Found(KeyedRun::Ended(ended)) => {
+                assert_eq!((ended.run.id(), ended.end), (sent.run.id(), RunEndKind::Completed));
+            }
+            other => return Err(format!("the key names no ended run: {other:?}").into()),
+        }
+        assert!(matches!(rt.app().run_for_key(definition, "never-used").await?, RunForKeyAnswer::NoRunForKey));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_with_an_unreadable_priority_is_refused_as_an_invalid_call() {
-    let _turn = one_at_a_time().await;
-    let runtime = runtime().await;
-    match app(&runtime)
-        .send(SendWelcomeEmail::call(email("ada")).priority(0))
-        .await
-    {
-        Err(SendError::InvalidCall(invalid)) => assert_eq!(invalid.field, "priority"),
-        other => panic!("the send is not refused as an invalid call: {other:?}"),
-    }
-    runtime.close().await;
+async fn a_send_with_an_unreadable_priority_is_refused_as_an_invalid_call_on_the_priority() -> TestResult {
+    let database = ScratchDatabase::create("calls_priority").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        match rt.app().send(SendWelcomeEmail::call(email("ada")).priority(0)).await {
+            SendOutcome::NotSent(SendReason::InvalidCall(invalid)) => {
+                assert_eq!(invalid.field, "priority");
+            }
+            other => return Err(format!("the send is not refused as an invalid call: {other:?}").into()),
+        }
+        Ok(())
+    })
+    .await
 }

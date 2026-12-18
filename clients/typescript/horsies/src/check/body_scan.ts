@@ -70,6 +70,12 @@ export interface ContextTargetCall {
 export interface BodyCallFacts {
   readonly stepCalls: readonly ContextTargetCall[];
   readonly inlineStepCalls: readonly ContextTargetCall[];
+  /**
+   * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`), so the context
+   * calls above are every call of the body. `PASSED_ON`: it appears in another place (an argument, an assignment, a
+   * computed member, a destructured parameter), so a call that the scan cannot see may exist.
+   */
+  readonly contextUse: "METHOD_CALLS_ONLY" | "PASSED_ON";
 }
 
 export type BodyScanOutcome =
@@ -379,6 +385,9 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const findings: BodyFinding[] = [];
   const stepCalls: ContextTargetCall[] = [];
   const inlineStepCalls: ContextTargetCall[] = [];
+  // The parameter that names the context is the declaration, not a use of it.
+  const memberObjects = new WeakSet<AstNode>(nodesOf(field(parsed.fn, "params")).slice(0, 1));
+  let contextUse: BodyCallFacts["contextUse"] = contextName === undefined ? "PASSED_ON" : "METHOD_CALLS_ONLY";
 
   const report = (code: BodyFindingCode, node: AstNode, construct: string): void => {
     findings.push({ code, position: positionOf(node, parsed.shift), construct });
@@ -452,6 +461,20 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     return frames;
   };
 
+  const visitContextName = (node: AstNode): void => {
+    if (node.type === "MemberExpression" && field(node, "computed") !== true) {
+      const object = field(node, "object");
+
+      if (isNode(object)) {
+        memberObjects.add(object);
+      }
+    }
+
+    if (node.type === "Identifier" && contextName !== undefined && stringField(node, "name") === contextName && !memberObjects.has(node)) {
+      contextUse = "PASSED_ON";
+    }
+  };
+
   const visitMember = (frame: Frame): void => {
     const path = pathOf(frame.node);
     const node = frame.node;
@@ -466,6 +489,8 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   };
 
   const complete = walk(parsed.fn, "BODY", (frame) => {
+    visitContextName(frame.node);
+
     switch (frame.node.type) {
       case "CallExpression":
       case "NewExpression":
@@ -485,7 +510,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
   findings.sort(comparePositions);
 
-  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls } };
+  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, contextUse } };
 }
 
 function comparePositions(left: BodyFinding, right: BodyFinding): number {

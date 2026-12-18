@@ -461,56 +461,6 @@ pub(crate) fn end_hook_cycle_problems(defs: &AppDefinitions, found: &mut Found) 
     }
 }
 
-/// `RUN_LIMIT_WAIT_CYCLE`: a run limit that a run holds while it waits for a
-/// run that holds the same limit or a limit that leads back to it.
-pub(crate) fn run_limit_wait_cycle_problems(defs: &AppDefinitions, found: &mut Found) {
-    let nodes: BTreeSet<String> = defs
-        .run_limits
-        .iter()
-        .map(|limit| limit.name.clone())
-        .collect();
-    let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for version in &defs.workflow_versions {
-        let Some(holder) = &version.run_limit else {
-            continue;
-        };
-        for edge in version.wait_edges() {
-            for waited in limits_of_target(defs, &edge.target) {
-                edges
-                    .entry(holder.limit_name.clone())
-                    .or_default()
-                    .insert(waited);
-            }
-        }
-    }
-    for limit in cyclic_nodes(&nodes, &edges) {
-        found.add(
-            CheckProblemCode::RunLimitWaitCycle,
-            &format!("run limit {limit}"),
-            "a run that holds it waits for a run that leads back to it",
-        );
-    }
-}
-
-/// The run limit names that the runs of `target` hold: of a task, its limit; of
-/// a workflow, the limit of each of its versions.
-fn limits_of_target(defs: &AppDefinitions, target: &WaitTarget) -> Vec<String> {
-    match target {
-        WaitTarget::Task(name) => defs
-            .tasks
-            .iter()
-            .filter(|task| &task.name == name)
-            .filter_map(|task| task.run_limit().map(|b| b.limit_name.clone()))
-            .collect(),
-        WaitTarget::Workflow(name) => defs
-            .workflow_versions
-            .iter()
-            .filter(|version| &version.workflow_name == name)
-            .filter_map(|version| version.run_limit.as_ref().map(|b| b.limit_name.clone()))
-            .collect(),
-    }
-}
-
 /// Whether `family` runs a task or a workflow wake-up of `mode`.
 fn mode_supported(family: ClientFamily, mode: ExecutionMode, wake_up: bool) -> bool {
     match (family, mode, wake_up) {

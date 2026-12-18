@@ -117,6 +117,26 @@ describe("body scan: the context calls", () => {
   });
 });
 
+describe("body scan: how the body uses its context", () => {
+  function contextUseOf(source: string): string | undefined {
+    const outcome = durable(source);
+
+    return outcome.kind === "SCANNED" ? outcome.facts.contextUse : undefined;
+  }
+
+  it("is METHOD_CALLS_ONLY when the context is only the object of member calls", () => {
+    assert.equal(contextUseOf("async (ctx, input) => { await ctx.runStep(task, input); await ctx.sleep(d); }"), "METHOD_CALLS_ONLY");
+    assert.equal(contextUseOf("async (ctx) => { await ctx.record(schema, () => Math.random()); }"), "METHOD_CALLS_ONLY");
+  });
+
+  it("is PASSED_ON when the context is an argument, is assigned, is a computed member, or is destructured", () => {
+    assert.equal(contextUseOf("async (ctx, input) => { await helper(ctx, input); }"), "PASSED_ON");
+    assert.equal(contextUseOf("async (ctx) => { const c = ctx; await c.runStep(task, 1); }"), "PASSED_ON");
+    assert.equal(contextUseOf("async (ctx) => { await ctx['runStep'](task, 1); }"), "PASSED_ON");
+    assert.equal(contextUseOf("async ({ runStep }) => { await runStep(task, 1); }"), "PASSED_ON");
+  });
+});
+
 describe("body scan: the record compute", () => {
   it("allows randomness and the clock in the compute, and refuses a call of the context (RECORD_FUNCTION_CALLS_HORSIES)", () => {
     assert.deepEqual(codesOf(durable("async (ctx) => { await ctx.record(schema, () => Math.random()); }")), []);

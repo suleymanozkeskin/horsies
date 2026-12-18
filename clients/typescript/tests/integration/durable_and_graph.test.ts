@@ -453,6 +453,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
+        // The observer reads the run that it starts by a ref: an observed target is declared, as in Python.
+        waitsOn: [raceFlow],
       });
 
       const observerBody = implement(observerFlow, async (ctx, _input) => {
