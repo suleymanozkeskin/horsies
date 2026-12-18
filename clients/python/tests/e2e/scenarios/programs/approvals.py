@@ -1,0 +1,146 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario SIG-03: expense approval, a graph with signal-wait nodes.
+
+Graph `expense_approval(Expense)`: the task `submit` (it stands at the gate `submit:<expense>`); the signal-wait node
+`manager` (`ManagerApproval` with the expense id as match key, until `MANAGER_WINDOW`); the sleep node `cool_off`
+(`COOL_OFF`); the task `pay` (it reads the value of `manager`); the signal-wait node `finance` (`FinanceApproval`, until
+`FINANCE_WINDOW`: no one sends it, so it fails with `SIGNAL_WAIT_TIMED_OUT`); the task `book` (it waits for `finance`,
+so it is skipped); the task `audit` (it runs once `manager` and `finance` have ended, whatever their outcomes). The end rule completes when
+`pay`, `audit` and the end of `book` hold.
+
+`program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (isolated or shared async).
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
+from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
+
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+MANAGER_WINDOW: Final = timedelta(seconds=60)
+"""The until bound of the manager wait: far above the scenario; the buffered approval ends it at once."""
+FINANCE_WINDOW: Final = timedelta(seconds=3)
+COOL_OFF: Final = timedelta(seconds=2)
+
+
+@horsies.signal('sig03_manager_approval', buffer_limit=2)
+@dataclass(frozen=True)
+class ManagerApproval(horsies.Signal):
+    approver: str
+
+
+@horsies.signal('sig03_finance_approval', buffer_limit=1)
+@dataclass(frozen=True)
+class FinanceApproval(horsies.Signal):
+    approver: str
+
+
+@dataclass(frozen=True)
+class Expense:
+    expense_id: str
+
+
+@dataclass(frozen=True)
+class Payment:
+    expense_id: str
+    approver: str
+
+
+@dataclass(frozen=True)
+class AuditIn:
+    expense_id: str
+
+
+@dataclass(frozen=True)
+class Audited:
+    expense_id: str
+
+
+@dataclass(frozen=True)
+class PayIn:
+    expense_id: str
+    approval: ManagerApproval
+
+
+@dataclass(frozen=True)
+class Program:
+    mode: Mode
+    definitions: horsies.Definitions
+    expense_approval: horsies.Graph[Expense, Payment]
+    submit: horsies.Task[Label, Done, Any]
+    pay: horsies.Task[PayIn, Payment, Any]
+    book: horsies.Task[Expense, Done, Any]
+    audit: horsies.Task[AuditIn, Audited, Any]
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    execution = mode.execution
+    submit = gated_task('sig03_submit', 'submit', mode)
+
+    @horsies.task('sig03_pay', execution=execution, timeout=BODY_TIMEOUT)
+    async def pay(attempt: horsies.AsyncAttempt, value: PayIn) -> horsies.TaskResult[Payment]:
+        await ledger.record_start_async('pay', value.expense_id, facts_of(attempt))
+        await ledger.apply_effect_async('pay', value.expense_id, facts_of(attempt))
+        return horsies.Ok(Payment(expense_id=value.expense_id, approver=value.approval.approver))
+
+    @horsies.task('sig03_book', execution=execution, timeout=BODY_TIMEOUT)
+    async def book(attempt: horsies.AsyncAttempt, value: Expense) -> horsies.TaskResult[Done]:
+        await ledger.record_start_async('book', value.expense_id, facts_of(attempt))
+        await ledger.apply_effect_async('book', value.expense_id, facts_of(attempt))
+        return horsies.Ok(Done(stage='book', label=value.expense_id))
+
+    @horsies.task('sig03_audit', execution=execution, timeout=BODY_TIMEOUT)
+    async def audit(attempt: horsies.AsyncAttempt, value: AuditIn) -> horsies.TaskResult[Audited]:
+        await ledger.record_start_async('audit', value.expense_id, facts_of(attempt))
+        await ledger.apply_effect_async('audit', value.expense_id, facts_of(attempt))
+        return horsies.Ok(Audited(expense_id=value.expense_id))
+
+    @horsies.graph(
+        'sig03_expense_approval', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(Expense(expense_id='check'),), signals=(ManagerApproval, FinanceApproval),
+    )
+    def expense_approval(g: horsies.GraphBuilder, value: Expense) -> horsies.GraphEnd[Payment]:
+        submitted = g.task('submit', submit, Label(label=value.expense_id))
+        manager = g.signal_wait(
+            'manager', ManagerApproval, until=MANAGER_WINDOW, match_key=value.expense_id,
+            waits_for=horsies.AllOf(submitted),
+        )
+        cool_off = g.sleep('cool_off', COOL_OFF, waits_for=horsies.AllOf(manager))
+        paid = g.task(
+            'pay', pay, PayIn(expense_id=value.expense_id, approval=manager.value()),
+            waits_for=horsies.AllOf(manager, cool_off),
+        )
+        finance = g.signal_wait('finance', FinanceApproval, until=FINANCE_WINDOW, waits_for=horsies.AllOf(submitted))
+        booked = g.task('book', book, value, waits_for=horsies.AllOf(finance))
+        audited = g.task(
+            'audit', audit,
+            AuditIn(expense_id=value.expense_id),
+            waits_for=horsies.AllOf(manager.ended(), finance.ended()),
+        )
+        return g.end(output=paid, completes_when=horsies.AllOf(paid, audited, booked.ended()))
+
+    definitions = horsies.Definitions(tasks=(submit, pay, book, audit), workflows=(expense_approval,))
+    return Program(
+        mode=mode, definitions=definitions, expense_approval=expense_approval, submit=submit, pay=pay, book=book,
+        audit=audit,
+    )
+
+
+def _app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'sig03-{mode.value}', isolated=6, shared_seats=8)
+    return worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
+        if name == f'app_{mode.value}':
+            return _app(mode)
+    raise AttributeError(name)
