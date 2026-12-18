@@ -1,0 +1,922 @@
+// Live-worker e2e tests of the calls in a caller transaction (node-postgres, postgres.js; the outbox form).
+//
+// One live worker serves the file. A commit makes the call happen exactly once (one run, one execution marker); a
+// rollback makes it never happen (no run, no marker, no outbox row). A held call is read by `app.callAnswer`, and the
+// stored text of a held call reads back (`DeferredCall.parse`) and gives the same answer with refs that carry the
+// definition of their runs.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+
+import { Client } from "pg";
+
+import {
+  DeferredCall,
+  Duration,
+  Horsies,
+  Once,
+  type CallerTransaction,
+  type TaskRunRef,
+} from "../../horsies/src/index.ts";
+import {
+  APP_DATABASE_NAME,
+  DEFINITIONS,
+  GO,
+  TX_EFFECT,
+  TX_FAIL,
+  TX_FLOW,
+  TX_FLOW_FAIL,
+  TX_GRAPH,
+  TX_WAIT,
+  type EffectInput,
+} from "../support/caller_tx_defs.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/v9/ids.ts";
+import { adminDatabaseUrl, testDatabasePrefix } from "../support/pg.ts";
+
+const ANSWER_WAIT_MS = 30_000;
+const RUN_WAIT = Duration.seconds(20);
+const POLL_PAUSE_MS = 200;
+const WORKER_LIVE_WAIT_MS = 30_000;
+const WORKER_STOP_WAIT_MS = 20_000;
+
+const WORKER_SCRIPT = path.resolve(import.meta.dirname, "caller_tx_worker.ts");
+
+interface LiveEnv {
+  readonly dbUrl: string;
+  readonly appDbUrl: string;
+  readonly markerDir: string;
+}
+
+let env: LiveEnv | undefined;
+
+function liveEnv(): LiveEnv {
+  assert.ok(env !== undefined, "the live environment is not open");
+
+  return env;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function newApp(live: LiveEnv): Horsies {
+  const created = Horsies.create(DEFINITIONS, {
+    database: { url: live.dbUrl },
+    appDatabases: [
+      { name: APP_DATABASE_NAME, url: live.appDbUrl, relayWake: { kind: "POLL", every: Duration.milliseconds(100) } },
+    ],
+  });
+
+  assert.equal(created.kind, "OK", JSON.stringify(created));
+
+  // SAFETY: the kind is "OK", asserted above.
+  return (created as { readonly value: Horsies }).value;
+}
+
+/** Repeats a write that the core answered with a `LATER` reason (a worker that has just become live may not have opened the id ranges of today). */
+async function untilWritten<O extends { readonly kind: string }>(call: () => Promise<O>): Promise<O> {
+  const deadline = Date.now() + ANSWER_WAIT_MS;
+  let outcome = await call();
+
+  // SAFETY: the test reads the reason of a failed write by the field that the kind names.
+  while ((outcome as { readonly reason?: { readonly retry?: string } }).reason?.retry === "LATER" && Date.now() < deadline) {
+    await sleep(POLL_PAUSE_MS);
+    outcome = await call();
+  }
+
+  return outcome;
+}
+
+/** Waits for the worker, then runs one task and one workflow: a new worker opens the id ranges of today with the first
+ * runs, and a call in a caller transaction needs an open range. */
+async function waitForLiveWorker(app: Horsies, exited: () => boolean, markerDir: string): Promise<void> {
+  const deadline = Date.now() + WORKER_LIVE_WAIT_MS;
+  let live = false;
+
+  while (!live && Date.now() < deadline) {
+    assert.ok(!exited(), "the worker exited before it was live");
+
+    const health = await app.ops.health();
+
+    live = health.kind === "FOUND" && health.value.workers.some((worker) => worker.state === "LIVE");
+
+    if (!live) {
+      await sleep(POLL_PAUSE_MS);
+    }
+  }
+
+  assert.ok(live, `the worker was not live within ${String(WORKER_LIVE_WAIT_MS)} ms`);
+
+  const warm = { label: "warm-up", markerDir };
+  const sent = await untilWritten(() => app.send(TX_EFFECT, warm));
+  const started = await untilWritten(() => app.start(TX_FLOW, warm));
+
+  assert.equal(sent.kind, "SENT");
+  assert.equal(started.kind, "STARTED");
+
+  if (sent.kind === "SENT") {
+    await app.wait(sent.run, { maxWait: RUN_WAIT });
+  }
+}
+
+/** A database of this run; `drop` ends its sessions and drops it. */
+async function createDatabase(label: string): Promise<{ readonly url: string; readonly drop: () => Promise<void> }> {
+  const name = `${testDatabasePrefix()}${label}_${String(Date.now())}_${String(Math.floor(Math.random() * 1_000_000))}`;
+  const admin = new Client({ connectionString: adminDatabaseUrl() });
+
+  await admin.connect();
+
+  try {
+    await admin.query(`CREATE DATABASE "${name}"`);
+  } finally {
+    await admin.end();
+  }
+
+  const parsed = new URL(adminDatabaseUrl());
+
+  parsed.pathname = `/${name}`;
+
+  return {
+    url: parsed.toString(),
+    drop: async (): Promise<void> => {
+      const dropper = new Client({ connectionString: adminDatabaseUrl() });
+
+      await dropper.connect();
+
+      try {
+        await dropper.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()", [name]);
+        await dropper.query(`DROP DATABASE IF EXISTS "${name}"`);
+      } finally {
+        await dropper.end();
+      }
+    },
+  };
+}
+
+/** The outbox table of an app database, as the core defines it (`ensure_app_outbox_schema`): no horsies command installs it. */
+const OUTBOX_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS public.horsies_app_outbox (
+    command_id uuid NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT now(),
+    kind smallint NOT NULL,
+    payload bytea NOT NULL,
+    CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),
+    CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),
+    CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032))`,
+  "CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON public.horsies_app_outbox (queued_at, command_id)",
+];
+
+let stopWorker: (() => Promise<void>) | undefined;
+let dropDatabases: (() => Promise<void>) | undefined;
+
+before(async () => {
+  const main = await createDatabase("ctx_main");
+  const appDatabase = await createDatabase("ctx_app");
+
+  dropDatabases = async (): Promise<void> => {
+    await main.drop();
+    await appDatabase.drop();
+  };
+
+  const installer = new Client({ connectionString: appDatabase.url });
+
+  await installer.connect();
+
+  try {
+    for (const statement of OUTBOX_DDL) {
+      await installer.query(statement);
+    }
+  } finally {
+    await installer.end();
+  }
+
+  const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-"));
+  const logFd = openSync(path.join(markerDir, "worker.log"), "w");
+
+  const child = spawn(process.execPath, [WORKER_SCRIPT], {
+    env: { ...process.env, HORSIES_E2E_DB_URL: main.url, HORSIES_E2E_APP_DB_URL: appDatabase.url },
+    stdio: ["ignore", logFd, logFd],
+  });
+
+  let exited = false;
+
+  const gone = new Promise<void>((resolve) => {
+    child.once("exit", () => {
+      exited = true;
+      resolve();
+    });
+  });
+
+  stopWorker = async (): Promise<void> => {
+    if (!exited) {
+      child.kill("SIGTERM");
+      await Promise.race([gone, sleep(WORKER_STOP_WAIT_MS)]);
+    }
+
+    if (!exited) {
+      child.kill("SIGKILL");
+      await gone;
+    }
+
+    closeSync(logFd);
+    rmSync(markerDir, { recursive: true, force: true });
+  };
+
+  const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
+  const probe = newApp(live);
+
+  try {
+    await waitForLiveWorker(probe, () => exited, markerDir);
+  } finally {
+    await probe.close();
+  }
+
+  env = live;
+});
+
+after(async () => {
+  await stopWorker?.();
+  await dropDatabases?.();
+});
+
+// --- Reading the world: markers, runs, outbox rows
+
+function markers(label: string): string[] {
+  return readdirSync(liveEnv().markerDir)
+    .filter((name) => name.startsWith(`${label}.`))
+    .sort();
+}
+
+async function countRows(url: string, sql: string, params: readonly unknown[]): Promise<number> {
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const result = await client.query(sql, [...params]);
+
+    return Number((result.rows[0] as { readonly n: string | number }).n);
+  } finally {
+    await client.end();
+  }
+}
+
+function taskRunRows(runId: string): Promise<number> {
+  return countRows(liveEnv().dbUrl, "SELECT count(*)::int AS n FROM horsies.horsies_task_runs WHERE id = $1", [runId]);
+}
+
+function workflowRunRows(runId: string): Promise<number> {
+  return countRows(liveEnv().dbUrl, "SELECT count(*)::int AS n FROM horsies.horsies_workflow_runs WHERE id = $1", [runId]);
+}
+
+function outboxRows(): Promise<number> {
+  return countRows(liveEnv().appDbUrl, "SELECT count(*)::int AS n FROM public.horsies_app_outbox", []);
+}
+
+interface Pending {
+  readonly kind: "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "CALL_NOT_COMMITTED";
+}
+
+function isPending(answer: { readonly kind: string }): answer is Pending {
+  return (
+    answer.kind === "CALL_NOT_COMMITTED_YET" || answer.kind === "CALL_NOT_YET_APPLIED" || answer.kind === "CALL_NOT_COMMITTED"
+  );
+}
+
+/** The answer of a held call, once horsies applied it. */
+async function answerOf<A extends { readonly kind: string }>(read: () => Promise<A>, what: string): Promise<A> {
+  const deadline = Date.now() + ANSWER_WAIT_MS;
+  let answer = await read();
+
+  while (isPending(answer)) {
+    assert.ok(Date.now() < deadline, `${what}: still ${answer.kind} after ${String(ANSWER_WAIT_MS)} ms`);
+    await sleep(POLL_PAUSE_MS);
+    answer = await read();
+  }
+
+  return answer;
+}
+
+async function until(read: () => number, wanted: number, what: string): Promise<void> {
+  const deadline = Date.now() + ANSWER_WAIT_MS;
+
+  while (read() !== wanted) {
+    assert.ok(Date.now() < deadline, `${what}: ${String(read())} markers, wanted ${String(wanted)}`);
+    await sleep(POLL_PAUSE_MS);
+  }
+}
+
+function effect(label: string): EffectInput {
+  return { label, markerDir: liveEnv().markerDir };
+}
+
+function onceOf(label: string): ReturnType<typeof Once> {
+  return Once(`key-${label}`, { keep: Duration.days(1) });
+}
+
+class RollBack extends Error {}
+
+type Form = "horsies" | "outbox";
+
+const FORMS: readonly Form[] = ["horsies", "outbox"];
+
+/** Runs `call` in a caller transaction of `form`, then commits (the body returns) or rolls back (the body throws). */
+async function inTransaction<T>(
+  app: Horsies,
+  form: Form,
+  commit: boolean,
+  call: (tx: CallerTransaction<Client>) => Promise<T>,
+): Promise<T> {
+  const live = liveEnv();
+  const client = new Client({ connectionString: form === "horsies" ? live.dbUrl : live.appDbUrl });
+  const results: T[] = [];
+
+  await client.connect();
+
+  try {
+    const body = async (tx: CallerTransaction<Client>): Promise<string> => {
+      results.push(await call(tx));
+
+      if (!commit) {
+        throw new RollBack("roll back");
+      }
+
+      return "done";
+    };
+
+    try {
+      const outcome =
+        form === "horsies"
+          ? await app.inTransaction(client, (tx) => body(tx))
+          : // SAFETY: the outbox transaction has the calls of the caller transaction that these tests make; each gives a held outcome.
+            await app.inTransaction(client, { database: APP_DATABASE_NAME }, (tx) =>
+              body(tx as unknown as CallerTransaction<Client>),
+            );
+
+      assert.equal(outcome.kind, commit ? "COMMITTED" : "ROLLED_BACK", JSON.stringify(outcome));
+    } catch (error) {
+      assert.ok(!commit && error instanceof RollBack, `unexpected failure of the transaction: ${String(error)}`);
+    }
+  } finally {
+    await client.end();
+  }
+
+  assert.equal(results.length, 1);
+
+  // SAFETY: the body pushed its result before it returned or threw.
+  return results[0] as T;
+}
+
+function asOutcome(value: unknown): { readonly kind: string; readonly [key: string]: any } {
+  // SAFETY: the tests read the outcome fields that the kind names.
+  return value as { readonly kind: string; readonly [key: string]: any };
+}
+
+describe("caller transactions on a live worker", () => {
+  for (const form of FORMS) {
+    for (const keyed of [false, true]) {
+      test(`send, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists`, async () => {
+        const app = newApp(liveEnv());
+
+        try {
+          for (const commit of [true, false]) {
+            const label = `send-${form}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
+
+            const outcome = asOutcome(
+              await inTransaction(
+                app,
+                form,
+                commit,
+                (tx): Promise<unknown> =>
+                  keyed ? tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : tx.send(TX_EFFECT, effect(label)),
+              ),
+            );
+
+            if (commit) {
+              let run: TaskRunRef<EffectInput, { readonly done: string }, never> = outcome["run"];
+
+              if (outcome.kind === "SENT_ON_COMMIT") {
+                assert.ok(form === "horsies" && !keyed);
+              } else {
+                assert.equal(outcome.kind, "SEND_HELD");
+                assert.equal(outcome["call"].kind, keyed ? "SEND_KEYED" : "SEND");
+
+                const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+
+                assert.equal(answer.kind, "SENT");
+                assert.equal(answer["alreadySent"], false);
+                assert.equal(answer["run"].id.toText(), run.id.toText());
+                assert.equal(answer["run"].taskName, TX_EFFECT.name);
+                run = answer["run"];
+              }
+
+              const done = await app.wait(run, { maxWait: RUN_WAIT });
+
+              assert.deepEqual(done.kind === "COMPLETED" ? done.value : done, { done: label });
+              assert.equal(await taskRunRows(taskRunIdToUuid(run.id)), 1);
+              assert.equal(markers(label).length, 1);
+            } else {
+              const run = outcome["run"];
+
+              assert.equal(await taskRunRows(taskRunIdToUuid(run.id)), 0);
+              assert.equal(markers(label).length, 0);
+
+              if (form === "outbox") {
+                assert.equal(await outboxRows(), 0);
+              }
+
+              if (outcome.kind === "SEND_HELD") {
+                const answer = asOutcome(await app.callAnswer(outcome["call"]));
+
+                assert.ok(
+                  answer.kind === "CALL_NOT_COMMITTED" || answer.kind === "CALL_NOT_COMMITTED_YET",
+                  JSON.stringify(answer),
+                );
+              }
+            }
+          }
+        } finally {
+          await app.close();
+        }
+      });
+    }
+  }
+
+  test("a keyed send in two committed transactions runs once, and the second answer says already sent", async () => {
+    const app = newApp(liveEnv());
+    const label = "send-keyed-twice";
+
+    try {
+      const call = (tx: CallerTransaction<Client>): Promise<unknown> =>
+        tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
+
+      const first = asOutcome(await inTransaction(app, "horsies", true, call));
+      const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
+
+      assert.equal(firstAnswer.kind, "SENT");
+      assert.equal(firstAnswer["alreadySent"], false);
+
+      const second = asOutcome(await inTransaction(app, "horsies", true, call));
+      const secondAnswer = asOutcome(await answerOf(() => app.callAnswer(second["call"]), "second call"));
+
+      assert.equal(secondAnswer.kind, "SENT");
+      assert.equal(secondAnswer["alreadySent"], true);
+      assert.equal(secondAnswer["run"].id.toText(), firstAnswer["run"].id.toText());
+      await app.wait(firstAnswer["run"], { maxWait: RUN_WAIT });
+      assert.equal(markers(label).length, 1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("a keyed send with another input answers a key conflict that names the run of the key", async () => {
+    const app = newApp(liveEnv());
+    const label = "send-key-conflict";
+
+    try {
+      const first = asOutcome(
+        await inTransaction(app, "horsies", true, (tx) => tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
+      );
+
+      const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
+
+      assert.equal(firstAnswer.kind, "SENT");
+
+      const other = `${label}-other`;
+
+      const second = asOutcome(
+        await inTransaction(app, "horsies", true, (tx) => tx.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
+      );
+
+      const answer = asOutcome(await answerOf(() => app.callAnswer(second["call"]), "second call"));
+
+      assert.equal(answer.kind, "KEY_CONFLICT");
+      assert.equal(answer["run"].id.toText(), firstAnswer["run"].id.toText());
+      assert.equal(markers(other).length, 0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  for (const form of FORMS) {
+    for (const keyed of [false, true]) {
+      test(`sendBatch, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs each item once, a rollback none`, async () => {
+        const app = newApp(liveEnv());
+
+        try {
+          for (const commit of [true, false]) {
+            const base = `batch-${form}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
+            const labels = [0, 1, 2].map((index) => `${base}-${String(index)}`);
+
+            const outcome = asOutcome(
+              await inTransaction(
+                app,
+                form,
+                commit,
+                (tx): Promise<unknown> =>
+                  keyed
+                    ? tx.sendBatchKeyed(
+                        TX_EFFECT,
+                        labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
+                      )
+                    : tx.sendBatch(
+                        TX_EFFECT,
+                        labels.map((label) => ({ input: effect(label) })),
+                      ),
+              ),
+            );
+
+            let runs: TaskRunRef<EffectInput, { readonly done: string }, never>[] = outcome["runs"];
+
+            if (commit && outcome.kind === "SEND_BATCH_HELD") {
+              assert.equal(outcome["call"].kind, keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH");
+
+              const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${base}`));
+
+              assert.equal(answer.kind, "BATCH_SENT");
+              assert.deepEqual(
+                answer["answers"].map((sent: { readonly run: { readonly id: { readonly toText: () => string } } }) =>
+                  sent.run.id.toText(),
+                ),
+                runs.map((run) => run.id.toText()),
+              );
+              runs = answer["answers"].map((sent: { readonly run: TaskRunRef<EffectInput, { readonly done: string }, never> }) => sent.run);
+            } else if (commit) {
+              assert.equal(outcome.kind, "BATCH_SENT_ON_COMMIT");
+              assert.ok(form === "horsies" && !keyed);
+            }
+
+            for (const [index, run] of runs.entries()) {
+              const label = labels[index] ?? "";
+
+              if (commit) {
+                await app.wait(run, { maxWait: RUN_WAIT });
+                assert.equal(await taskRunRows(taskRunIdToUuid(run.id)), 1);
+                assert.equal(markers(label).length, 1);
+              } else {
+                assert.equal(await taskRunRows(taskRunIdToUuid(run.id)), 0);
+                assert.equal(markers(label).length, 0);
+              }
+            }
+
+            if (!commit && form === "outbox") {
+              assert.equal(await outboxRows(), 0);
+            }
+          }
+        } finally {
+          await app.close();
+        }
+      });
+    }
+  }
+
+  for (const form of FORMS) {
+    for (const graph of [false, true]) {
+      for (const keyed of [false, true]) {
+        test(`start, ${graph ? "graph" : "durable"}, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs once, a rollback never exists`, async () => {
+          const app = newApp(liveEnv());
+
+          try {
+            for (const commit of [true, false]) {
+              const label = `start-${form}-${graph ? "graph" : "durable"}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
+
+              const held = asOutcome(
+                await inTransaction(app, form, commit, (tx): Promise<unknown> => {
+                  if (graph) {
+                    return keyed
+                      ? tx.startKeyed(TX_GRAPH, effect(label), { key: onceOf(label) })
+                      : tx.start(TX_GRAPH, effect(label));
+                  }
+
+                  return keyed
+                    ? tx.startKeyed(TX_FLOW, effect(label), { key: onceOf(label) })
+                    : tx.start(TX_FLOW, effect(label));
+                }),
+              );
+
+              assert.equal(held.kind, "START_HELD");
+              assert.equal(held["call"].kind, keyed ? "START_KEYED" : "START");
+
+              if (commit) {
+                const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `callAnswer of ${label}`));
+
+                assert.equal(answer.kind, "STARTED");
+                assert.equal(answer["alreadyStarted"], false);
+                assert.equal(answer["run"].id.toText(), held["run"].id.toText());
+                assert.equal(answer["run"].form, graph ? "GRAPH" : "DURABLE_FUNCTION");
+                assert.equal(answer["run"].workflowName, graph ? TX_GRAPH.name : TX_FLOW.name);
+                await app.wait(answer["run"], { maxWait: RUN_WAIT });
+                assert.equal(await workflowRunRows(workflowRunIdToUuid(answer["run"].id)), 1);
+                assert.equal(markers(label).length, 1);
+              } else {
+                assert.equal(await workflowRunRows(workflowRunIdToUuid(held["run"].id)), 0);
+                assert.equal(markers(label).length, 0);
+
+                if (form === "outbox") {
+                  assert.equal(await outboxRows(), 0);
+                }
+              }
+            }
+          } finally {
+            await app.close();
+          }
+        });
+      }
+    }
+  }
+
+  for (const form of FORMS) {
+    for (const keyed of [false, true]) {
+      test(`startBatch, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit runs each workflow once, a rollback none`, async () => {
+        const app = newApp(liveEnv());
+
+        try {
+          for (const commit of [true, false]) {
+            const base = `startbatch-${form}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
+            const labels = [0, 1].map((index) => `${base}-${String(index)}`);
+
+            const held = asOutcome(
+              await inTransaction(
+                app,
+                form,
+                commit,
+                (tx): Promise<unknown> =>
+                  keyed
+                    ? tx.startBatchKeyed(
+                        TX_FLOW,
+                        labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
+                      )
+                    : tx.startBatch(
+                        TX_FLOW,
+                        labels.map((label) => ({ input: effect(label) })),
+                      ),
+              ),
+            );
+
+            assert.equal(held.kind, "START_BATCH_HELD");
+            assert.equal(held["call"].kind, keyed ? "START_BATCH_KEYED" : "START_BATCH");
+
+            if (commit) {
+              const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `callAnswer of ${base}`));
+
+              assert.equal(answer.kind, "BATCH_STARTED");
+
+              for (const [index, started] of answer["answers"].entries()) {
+                await app.wait(started.run, { maxWait: RUN_WAIT });
+                assert.equal(markers(labels[index] ?? "").length, 1);
+              }
+            } else {
+              for (const [index, run] of held["runs"].entries()) {
+                assert.equal(await workflowRunRows(workflowRunIdToUuid(run.id)), 0);
+                assert.equal(markers(labels[index] ?? "").length, 0);
+              }
+            }
+          }
+        } finally {
+          await app.close();
+        }
+      });
+    }
+  }
+
+  for (const form of FORMS) {
+    test(`signal on the ${form} form: a commit reaches the waiting run once, a rollback never arrives`, async () => {
+      const app = newApp(liveEnv());
+
+      try {
+        for (const commit of [true, false]) {
+          const label = `signal-${form}-${commit ? "commit" : "rollback"}`;
+          const started = asOutcome(await app.start(TX_WAIT, effect(label)));
+
+          assert.equal(started.kind, "STARTED");
+          await until(() => markers(label).length, 1, `the waiting flow ${label}`);
+
+          const note = `note-${label}`;
+
+          const held = asOutcome(
+            await inTransaction(app, form, commit, (tx) => tx.signal(started["run"], GO, { note }, { matchKey: label })),
+          );
+
+          assert.equal(held.kind, "SIGNAL_HELD");
+          assert.equal(held["call"].kind, "SIGNAL");
+
+          if (commit) {
+            const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `callAnswer of ${label}`));
+
+            assert.equal(answer.kind, "SIGNALED");
+          } else {
+            const answer = asOutcome(await app.callAnswer(held["call"]));
+
+            assert.ok(answer.kind === "CALL_NOT_COMMITTED" || answer.kind === "CALL_NOT_COMMITTED_YET", JSON.stringify(answer));
+
+            const state = asOutcome(await app.state(started["run"]));
+
+            assert.equal(state.kind, "FOUND");
+            assert.notEqual(state["value"].state.kind, "RUN_ENDED");
+
+            if (form === "outbox") {
+              assert.equal(await outboxRows(), 0);
+            }
+
+            assert.equal(asOutcome(await app.signal(started["run"], GO, { note }, { matchKey: label })).kind, "SIGNALED");
+          }
+
+          const done = asOutcome(await app.wait(started["run"], { maxWait: RUN_WAIT }));
+
+          assert.equal(done.kind, "COMPLETED");
+          assert.deepEqual(done["value"], { out: note });
+        }
+      } finally {
+        await app.close();
+      }
+    });
+
+    test(`signalOrStart on the ${form} form: the first commit starts with the signal, a rollback does neither`, async () => {
+      const app = newApp(liveEnv());
+
+      try {
+        const rolled = `sos-${form}-rollback`;
+
+        const held = asOutcome(
+          await inTransaction(app, form, false, (tx) =>
+            tx.signalOrStart(TX_WAIT, effect(rolled), GO, { note: "never" }, { key: onceOf(rolled), matchKey: rolled }),
+          ),
+        );
+
+        assert.equal(held.kind, "SIGNAL_OR_START_HELD");
+        assert.equal(await workflowRunRows(workflowRunIdToUuid(held["run"].id)), 0);
+        assert.equal(markers(rolled).length, 0);
+
+        const label = `sos-${form}-commit`;
+        const note = `note-${label}`;
+
+        const first = asOutcome(
+          await inTransaction(app, form, true, (tx) =>
+            tx.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
+          ),
+        );
+
+        assert.equal(first.kind, "SIGNAL_OR_START_HELD");
+
+        const answer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), `callAnswer of ${label}`));
+
+        assert.equal(answer.kind, "STARTED_WITH_SIGNAL");
+        assert.equal(answer["run"].id.toText(), first["run"].id.toText());
+
+        const done = asOutcome(await app.wait(answer["run"], { maxWait: RUN_WAIT }));
+
+        assert.equal(done.kind, "COMPLETED");
+        assert.deepEqual(done["value"], { out: note });
+        assert.equal(markers(label).length, 1);
+      } finally {
+        await app.close();
+      }
+    });
+  }
+
+  for (const form of FORMS) {
+    for (const keyed of [false, true]) {
+      for (const workflow of [false, true]) {
+        test(`rerun of a failed ${workflow ? "workflow" : "task"} run, ${keyed ? "keyed" : "unkeyed"}, on the ${form} form: a commit makes one new run, a rollback none`, async () => {
+          const app = newApp(liveEnv());
+
+          try {
+            for (const commit of [true, false]) {
+              const label = `rerun-${form}-${workflow ? "workflow" : "task"}-${keyed ? "keyed" : "unkeyed"}-${commit ? "commit" : "rollback"}`;
+              const source = asOutcome(workflow ? await app.start(TX_FLOW_FAIL, effect(label)) : await app.send(TX_FAIL, effect(label)));
+
+              assert.ok(source.kind === "STARTED" || source.kind === "SENT", JSON.stringify(source));
+              assert.equal(asOutcome(await app.wait(source["run"], { maxWait: RUN_WAIT })).kind, "TX_FAILURE");
+
+              const before = markers(label).length;
+
+              assert.equal(before, 1);
+
+              const outcome = asOutcome(
+                await inTransaction(app, form, commit, (tx): Promise<unknown> => {
+                  const options = { reason: "again" };
+
+                  return keyed
+                    ? tx.rerunKeyed(source["run"], { ...options, key: onceOf(label) })
+                    : tx.rerun(source["run"], options);
+                }),
+              );
+
+              let newRun = outcome["run"];
+
+              if (outcome.kind === "RERUN_HELD") {
+                assert.equal(outcome["call"].kind, keyed ? "RERUN_KEYED" : "RERUN");
+
+                if (commit) {
+                  const answer = asOutcome(await answerOf(() => app.callAnswer(outcome["call"]), `callAnswer of ${label}`));
+
+                  assert.equal(answer.kind, "RERUN");
+                  assert.equal(answer["alreadyRerun"], false);
+                  assert.equal(answer["run"].id.toText(), newRun.id.toText());
+                  newRun = answer["run"];
+                }
+              } else {
+                assert.equal(outcome.kind, "RERUN_ON_COMMIT");
+                assert.ok(form === "horsies" && !keyed);
+              }
+
+              const rows = workflow
+                ? await workflowRunRows(workflowRunIdToUuid(newRun.id))
+                : await taskRunRows(taskRunIdToUuid(newRun.id));
+
+              if (commit) {
+                assert.equal(rows, 1);
+                await app.wait(newRun, { maxWait: RUN_WAIT });
+                await until(() => markers(label).length, before + 1, `markers of ${label}`);
+              } else {
+                assert.equal(rows, 0);
+                assert.equal(markers(label).length, before);
+              }
+            }
+          } finally {
+            await app.close();
+          }
+        });
+      }
+    }
+  }
+
+  for (const form of FORMS) {
+    test(`the stored text of a held call gives the same answer in another app, on the ${form} form`, async () => {
+      const app = newApp(liveEnv());
+      const other = newApp(liveEnv());
+
+      try {
+        const taskLabel = `text-${form}-task`;
+        const flowLabel = `text-${form}-flow`;
+        const graphLabel = `text-${form}-graph`;
+
+        const sent = asOutcome(
+          await inTransaction(app, form, true, (tx) => tx.sendKeyed(TX_EFFECT, effect(taskLabel), { key: onceOf(taskLabel) })),
+        );
+
+        const flow = asOutcome(
+          await inTransaction(app, form, true, (tx) => tx.startKeyed(TX_FLOW, effect(flowLabel), { key: onceOf(flowLabel) })),
+        );
+
+        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.start(TX_GRAPH, effect(graphLabel))));
+
+        const parsedSend = DeferredCall.parse(sent["call"].toText());
+        const parsedFlow = DeferredCall.parse(flow["call"].toText());
+        const parsedGraph = DeferredCall.parse(graph["call"].toText());
+
+        assert.equal(parsedSend.kind, "OK");
+        assert.equal(parsedFlow.kind, "OK");
+        assert.equal(parsedGraph.kind, "OK");
+        assert.equal(asOutcome(parsedSend)["value"].kind, "SEND_KEYED");
+        assert.equal(asOutcome(parsedFlow)["value"].kind, "START_KEYED");
+        assert.equal(asOutcome(parsedGraph)["value"].kind, "START");
+
+        const sendAnswer = asOutcome(
+          // SAFETY: the test narrowed the parsed union by its kind, asserted above.
+          await answerOf(() => other.callAnswer(asOutcome(parsedSend)["value"] as never) as Promise<{ readonly kind: string }>, "send text"),
+        );
+
+        assert.equal(sendAnswer.kind, "SENT");
+        assert.equal(sendAnswer["run"].id.toText(), sent["run"].id.toText());
+        assert.equal(sendAnswer["run"].taskName, TX_EFFECT.name);
+
+        const flowAnswer = asOutcome(
+          // SAFETY: the test narrowed the parsed union by its kind, asserted above.
+          await answerOf(() => other.callAnswer(asOutcome(parsedFlow)["value"] as never) as Promise<{ readonly kind: string }>, "flow text"),
+        );
+
+        assert.equal(flowAnswer.kind, "STARTED");
+        assert.equal(flowAnswer["run"].form, "DURABLE_FUNCTION");
+        assert.equal(flowAnswer["run"].workflowName, TX_FLOW.name);
+        assert.equal(flowAnswer["run"].workflowVersion, TX_FLOW.version);
+
+        const graphAnswer = asOutcome(
+          // SAFETY: the test narrowed the parsed union by its kind, asserted above.
+          await answerOf(() => other.callAnswer(asOutcome(parsedGraph)["value"] as never) as Promise<{ readonly kind: string }>, "graph text"),
+        );
+
+        assert.equal(graphAnswer.kind, "STARTED");
+        assert.equal(graphAnswer["run"].form, "GRAPH");
+        assert.equal(graphAnswer["run"].workflowName, TX_GRAPH.name);
+
+        for (const label of [taskLabel, flowLabel, graphLabel]) {
+          await until(() => markers(label).length, 1, `markers of ${label}`);
+        }
+      } finally {
+        await app.close();
+        await other.close();
+      }
+    });
+  }
+
+  test("a text of no held call is refused as an invalid call", () => {
+    const parsed = DeferredCall.parse("not-a-held-call");
+
+    assert.equal(parsed.kind, "ERR");
+  });
+});
