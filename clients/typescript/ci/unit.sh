@@ -120,14 +120,14 @@ bun check
 print_step_title "Lint with Oxlint"
 bun run lint
 
-print_step_title "Run the unit, typing, and lint tests with bun test"
-bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint
+print_step_title "Run the unit, typing, lint, and package tool tests with bun test"
+bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint tests/packages
 
 # The unit and typing suites run on Node (`node:test`) as well as Bun, exercising
 # the N-API addon, codec/schema, IDs, definitions, graph builder, config validation,
 # CLI binary, and TypeScript compiler checks under Node's runtime.
-print_step_title "Run the unit and typing tests on Node"
-node --test tests/unit/*.test.ts tests/typing/*.test.ts
+print_step_title "Run the unit, typing, and package tool tests on Node"
+node --test tests/unit/*.test.ts tests/typing/*.test.ts tests/packages/*.test.ts
 
 # The lint rule package (eslint-plugin/) runs in ESLint, on Node: its
 # RuleTester cases, and ESLint and tsc of TypeScript 7 on its fixture project.

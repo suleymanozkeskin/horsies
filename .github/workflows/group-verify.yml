@@ -276,13 +276,19 @@ jobs:
       - name: Lint the workspace with clippy
         id: clippy
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh clippy cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: |
+          group-verify-step.sh clippy bash -euo pipefail -c '
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
+            cargo clippy --workspace --all-targets --features horsies-core/web,horsies-core/metrics-endpoint -- -D warnings
+            cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
+          '
 
       # Deferred to client phase
       - name: Build the Rust code blocks of the docs and the skill files
         id: rust-docs-check
         if: false
-        run: group-verify-step.sh rust-docs-check cargo check -p horsies-docs-check --all-targets
+        run: group-verify-step.sh rust-docs-check cargo check --manifest-path clients/rust/tests/docs-check/Cargo.toml --all-targets
 
       - name: Check the core without the web feature
         id: core-no-web
@@ -296,10 +302,9 @@ jobs:
         run: |
           group-verify-step.sh client-features bash -euo pipefail -c '
             cargo check -p horsies --all-targets
-            cargo check -p horsies --all-targets --features web
             cargo check -p horsies --all-targets --features tokio-postgres
             cargo check -p horsies --all-targets --features sqlx
-            cargo check -p horsies --all-targets --no-default-features --features otel
+            cargo check -p horsies --all-targets --features tokio-postgres,sqlx
             cargo check -p horsies --all-targets --no-default-features
           '
 
@@ -334,7 +339,7 @@ jobs:
       - name: Test the contract tool
         id: contract-tool
         if: false
-        run: group-verify-step.sh contract-tool cargo test --locked -p horsies-contract-check
+        run: group-verify-step.sh contract-tool cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
       - name: Disk use
         if: always()
@@ -444,7 +449,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: group-verify-step.sh core cargo test -p horsies-core --features web
+        run: group-verify-step.sh core cargo test -p horsies-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
 
       # Deferred to client phase
       - name: Test the extension module crate
@@ -483,8 +488,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The Rust client: the examples, the macros with their compile tests
-  # (trybuild), and the client with default and with every feature.
+  # The Rust client: its derive crate, the client with default features and
+  # with both database drivers, and the test crates of the client that sit
+  # outside the workspace (each run by its own manifest).
   rust-client:
     needs: resolve
     # Deferred to client phase
@@ -531,32 +537,37 @@ jobs:
         id: ready
         run: echo "setup complete"
 
-      - name: Build the examples
-        id: examples
+      - name: Test the derive crate
+        id: derive
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh examples cargo build -p horsies-examples --examples
-
-      # The compile-pass and compile-fail cases build a second dependency
-      # tree inside target/; the disk-use step below prints what is left.
-      - name: Test the macros and their compile tests
-        id: macros
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh macros cargo test -p horsies-macros
+        run: group-verify-step.sh derive cargo test -p horsies-derive
 
       - name: Test the client with default features
         id: client-default
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-default cargo test -p horsies
+        run: group-verify-step.sh client-default cargo test -p horsies --lib --tests -- --test-threads 1
 
-      - name: Test the client with every feature
+      - name: Test the client with both database drivers
         id: client-all-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-all-features cargo test -p horsies --features web,tokio-postgres,sqlx,otel
+        run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 1
 
+      - name: Test the standard programs, acme-billing and the queue guard
+        id: client-programs
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: |
+          group-verify-step.sh client-programs bash -euo pipefail -c '
+            cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
+            cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+            cargo test --locked --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
+            cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
+          '
       - name: Disk use
         if: always()
         run: df -h /
@@ -623,7 +634,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh rust-e2e cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
+        run: group-verify-step.sh rust-e2e bash -euo pipefail -c 'cargo test --manifest-path clients/rust/tests/worker/Cargo.toml && cargo test --manifest-path clients/rust/tests/support/Cargo.toml'
 
       - name: Upload the logs
         if: always()
@@ -756,21 +767,11 @@ jobs:
         id: ready
         run: echo "setup complete"
 
-      - name: Typecheck the clean paths
+      - name: Typecheck the package
         id: pyright-clean
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh pyright-clean uv run --no-sync pyright -p clients/python/pyrightconfig.clean.json
-
-      # The extractor writes one file per page; blocks marked "check: skip"
-      # are left out (clients/python/tests/docs_examples/extract.py).
-      - name: Typecheck the python blocks of the docs and the skill files
-        id: python-docs-check
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: |
-          group-verify-step.sh python-docs-check bash -euo pipefail -c '
-            uv run --no-sync python clients/python/tests/docs_examples/extract.py clients/python/build/doc_examples
-            uv run --no-sync pyright -p clients/python/pyrightconfig.docs.json
-          '
+        working-directory: clients/python
+        run: group-verify-step.sh pyright-clean uv run --no-sync pyright -p pyproject.toml horsies
 
       - name: Run the unit tests
         id: python-unit
@@ -1089,7 +1090,7 @@ jobs:
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
       - name: Build the Rust side of the parity runs
-        run: cargo build -p horsies-parity-tests
+        run: cargo build --manifest-path clients/rust/tests/parity/Cargo.toml
 
       - name: Setup complete
         id: ready

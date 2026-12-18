@@ -117,9 +117,9 @@ the checks in scope. The `summary` gate checks only those checks.
 
 | Job | What it runs |
 |---|---|
-| `static-checks` | `cargo fmt --all --check`, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, the Rust docs code blocks (`horsies-docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
+| `static-checks` | `cargo fmt --all --check`, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets` with the core features none, `web` and `web,metrics-endpoint` and `-D warnings`, the Rust docs code blocks (`clients/rust/tests/docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
 | `rust-core` | the core (`--features web`), its derives, `horsies-python`, both generators; PostgreSQL 16 |
-| `rust-client` | the examples, `horsies-macros` with its compile tests, the client with default and with every feature; PostgreSQL 16 |
+| `rust-client` | `horsies-derive`, the client with default features and with both database drivers, the test crates of the client outside the workspace (standard programs, acme-billing, queue guard, held-out programs); PostgreSQL 16 |
 | `rust-e2e` | `horsies-test-worker`, `horsies-test-support`, `horsies-queue-mismatch-tests`; PostgreSQL 16 |
 | `python-wheel` | the dev wheel with `horsies._core` |
 | `python` | pyright (clean paths and the docs blocks), unit, integration and extension tests; PostgreSQL 16 |
