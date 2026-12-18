@@ -10,6 +10,7 @@ tags: [configuration, app, create, check, telemetry, codec]
 
 An app is one value of `AsyncHorsies`. `AsyncHorsies.create` builds it from plain configuration values. The blocking form `Horsies.create` takes the same arguments.
 
+<!-- check: skip elided -- the call with every argument, not a program -->
 ```python
 AsyncHorsies.create(
     definitions,

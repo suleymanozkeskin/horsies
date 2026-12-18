@@ -24,6 +24,7 @@ The route is a read route. A guard in front of the UI guards the route too. `all
 
 `fleet_metrics.py` reads the route of an app with no worker, through an in-process ASGI transport. It uses `tasks.py` of the [Overview](/horsies/observability/overview/):
 
+<!-- check: skip partial -- uses tasks.py of the Overview -->
 ```python title="fleet_metrics.py"
 import asyncio
 import os

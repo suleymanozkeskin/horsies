@@ -171,6 +171,7 @@ error[HRS-213]: worker_pool_size was removed in 0.7.0
 
 A 0.6.x config with `worker_pool_size=8` and `worker_max_overflow=2`, and the 0.7.0 profile:
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 from horsies import ParentPool
 

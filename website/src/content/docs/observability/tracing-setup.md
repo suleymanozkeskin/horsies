@@ -16,6 +16,7 @@ Give the full URL of the OTLP/HTTP traces route of your Collector or backend. `a
 
 `app.py`:
 
+<!-- check: skip partial -- uses tasks.py of the Overview -->
 ```python title="app.py"
 import os
 from datetime import timedelta

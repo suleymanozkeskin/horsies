@@ -14,6 +14,7 @@ An ASGI application runs route code on an event loop. horsies has an async app, 
 
 Build the app in the lifespan and close it at the end. `AsyncHorsies.create` opens no connection, so a configuration error stops the start of the server. `async with app:` closes the connections at shutdown.
 
+<!-- check: skip partial -- imports and DEFINITIONS are in the service of Send from an HTTP Route -->
 ```python
 @asynccontextmanager
 async def lifespan(api: FastAPI) -> AsyncIterator[None]:
@@ -37,6 +38,7 @@ In an `async def` route, `await app.send(...)`, `await app.start(...)` and `awai
 
 FastAPI runs a plain `def` route in a thread pool. A thread of the pool has no event loop, so the blocking `Horsies` app works there. A blocking call on a thread that runs an event loop is a defect. It raises `HorsiesDefect` with the text `a blocking client call was made on a thread that runs an event loop`. The program below uses the `tasks.py` of [Send from an HTTP Route](/horsies/guides/send-from-http-route/).
 
+<!-- check: skip partial -- uses tasks.py of Send from an HTTP Route -->
 ```python title="blocking_probe.py"
 import asyncio
 import os

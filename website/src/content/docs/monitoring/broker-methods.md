@@ -14,6 +14,7 @@ A command takes a `reason` of up to 1,024 bytes. The name of the target is the k
 
 ## Queues
 
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
 Queue(name, *, priority, cap=Cap.UNLIMITED)
 ```
@@ -30,6 +31,7 @@ A paused queue still accepts sends. The runs wait.
 
 ## Run Limits
 
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
 RunLimit(name, *, initial_max_open, when_full, place_reuse_delay=None)
 ```
@@ -48,6 +50,7 @@ After `set_max_open`, the live bound differs from the declared one. `horsies che
 
 `operate.py`:
 
+<!-- check: skip partial -- imports DEFINITIONS from an app.py that another page holds -->
 ```python title="operate.py"
 import asyncio
 import os
@@ -146,6 +149,7 @@ A reader is a name that the feed keeps a place for.
 
 `feed_reader.py`:
 
+<!-- check: skip partial -- imports DEFINITIONS and tasks from files that another page holds -->
 ```python title="feed_reader.py"
 import asyncio
 import os

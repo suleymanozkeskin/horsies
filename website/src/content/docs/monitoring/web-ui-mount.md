@@ -23,6 +23,7 @@ The ops site below has no worker. It connects to the same database as the worker
 
 `ops_site.py`:
 
+<!-- check: skip partial -- uses tasks.py of Health Reads -->
 ```python title="ops_site.py"
 import hmac
 import os
@@ -94,6 +95,7 @@ Run the site with an ASGI server, for example `uvicorn ops_site:site`.
 
 `check_site.py`:
 
+<!-- check: skip partial -- imports ops_site, the file of the block above that is not checked -->
 ```python title="check_site.py"
 import asyncio
 

@@ -12,6 +12,7 @@ A queue is a named place where runs wait to be claimed. Every task run is on one
 
 ## Declare a Queue
 
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
 Queue(name, *, priority, cap=Cap.UNLIMITED)
 ```

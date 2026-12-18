@@ -16,6 +16,7 @@ Each worker writes a snapshot of itself at each beat. `report.workers` lists the
 
 `workers.py`:
 
+<!-- check: skip partial -- imports DEFINITIONS from an app.py that another page holds -->
 ```python title="workers.py"
 import asyncio
 import os
@@ -82,6 +83,7 @@ A `DECLARED_DEAD` worker lost its liveness. A reaper declared it dead after the 
 
 ## Drain a Worker
 
+<!-- check: skip partial -- uses the worker value of the program above -->
 ```python
 await app.ops.drain_worker(worker.id, reason="roll the fleet")
 ```

@@ -119,6 +119,7 @@ Each task id of the public API is a `uuid.UUID`, not a `str`. Workflow ids stay 
 | The `task_id` of `Horsies.get_result`, `get_raw_result`, `get_task_info` and their async forms, of the broker reads and of `PostgresBroker.enqueue`; `RerunTask.source_task_id`; `horsies.monitoring.get_task_detail` and `cancel_task` | Give a `uuid.UUID`. Parse a stored text with `uuid.UUID(text)` |
 | The `id` of each row of `get_stale_tasks` and `get_expired_tasks` | Read a `uuid.UUID` |
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 from uuid import UUID
 
@@ -195,6 +196,7 @@ To fix it, do one of these:
 - Start the child processes that call horsies with the `spawn` or `forkserver` start method.
 - Fork before the first call of the parent that runs on the core.
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 import multiprocessing
 from typing import assert_never

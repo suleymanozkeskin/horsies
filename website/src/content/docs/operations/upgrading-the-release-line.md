@@ -29,6 +29,7 @@ A worker stops when it receives `SIGTERM` or `SIGINT`, or when an operator drain
 
 `drain.py` drains each worker that the health read lists:
 
+<!-- check: skip partial -- imports DEFINITIONS from a tasks.py that another page holds -->
 ```python title="drain.py"
 import asyncio
 import os

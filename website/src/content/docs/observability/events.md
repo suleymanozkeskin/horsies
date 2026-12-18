@@ -29,6 +29,7 @@ Use `on_notice` to send what a worker does to another system. Delivery is best e
 
 `app.py`:
 
+<!-- check: skip partial -- uses tasks.py of the Overview -->
 ```python title="app.py"
 import os
 from datetime import timedelta

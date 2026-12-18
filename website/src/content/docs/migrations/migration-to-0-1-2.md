@@ -50,6 +50,7 @@ These are rejected by the signature validator:
 
 `JsonValue` (re-exported as `horsies.JsonValue`) is the only untyped fence. Use it only at task boundary positions or inside `BaseModel` / `@dataclass` fields:
 
+<!-- check: skip elided -- the API of an earlier release, shown on purpose -->
 ```python
 from horsies import JsonValue
 

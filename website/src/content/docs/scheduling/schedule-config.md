@@ -147,6 +147,7 @@ The worker installs the schedules in the database, then fires `digest_every_2s` 
 
 ## `Schedule`
 
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
 Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, deadline_after=None)
 ```
@@ -169,6 +170,7 @@ A schedule has no timeout, retry or execution of its own. The run takes them fro
 
 ## `Scheduler`
 
+<!-- check: skip elided -- the signature of a declaration, not a program -->
 ```python
 Scheduler(*, check_interval=timedelta(seconds=1))
 ```

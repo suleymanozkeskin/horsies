@@ -200,6 +200,7 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 
 Declare the app database in the app, with a name, a URL and a relay wake:
 
+<!-- check: skip partial -- uses os, app, conn and sale of the examples above -->
 ```python
 AppDatabase("sales", url=os.environ["SALES_DATABASE_URL"], relay_wake=RelayWake.listen_on_database_url())
 ```
@@ -215,6 +216,7 @@ A worker refuses to start when `listen_on_database_url()` meets a transaction po
 
 On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. Every call in it writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.call_answer(call)` reads the answer as for any held call.
 
+<!-- check: skip partial -- uses os, app, conn and sale of the examples above -->
 ```python
 tx = app.transaction(conn, database="sales")
 match await tx.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale.sale_id}", keep=timedelta(days=1))):
