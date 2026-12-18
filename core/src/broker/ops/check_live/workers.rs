@@ -28,7 +28,7 @@ static TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
     "check_live_task_registrations",
     "SELECT t.name, t.execution_mode, q.name AS queue, o.options_digest, t.registered_by \
      FROM horsies.horsies_task_names t \
-     JOIN horsies.horsies_workers w ON w.worker_id = t.registered_by AND w.dead_at IS NULL \
+     JOIN horsies.horsies_workers w ON w.worker_id = t.registered_by AND w.dead_at IS NULL AND w.stopped_at IS NULL \
      JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
      LEFT JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
      WHERE t.name = ANY ($1::text[]) \
@@ -41,7 +41,7 @@ static CLUSTER_REGISTRATION: TypedStatement = TypedStatement::new(
     "SELECT c.stored_value_limit, c.cluster_cap, c.worker_snapshot_days, c.incident_record_days, \
             c.request_record_days, c.batches_at_once, c.registered_by \
      FROM horsies.horsies_cluster_settings c \
-     JOIN horsies.horsies_workers w ON w.worker_id = c.registered_by AND w.dead_at IS NULL",
+     JOIN horsies.horsies_workers w ON w.worker_id = c.registered_by AND w.dead_at IS NULL AND w.stopped_at IS NULL",
     &[],
 );
 
@@ -51,7 +51,7 @@ static WAITING_RUNS_OF_DEAD_REGISTRANTS: TypedStatement = TypedStatement::new(
      FROM horsies.horsies_attempt_queue q \
      JOIN horsies.horsies_task_names t ON t.task_name_id = q.task_name_id \
      JOIN horsies.horsies_workers w ON w.worker_id = t.registered_by \
-     WHERE q.state = 1 AND w.dead_at IS NOT NULL \
+     WHERE q.state = 1 AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
      GROUP BY t.name ORDER BY t.name LIMIT $1::bigint",
     &[ParameterType::Int8],
 );
@@ -231,7 +231,7 @@ pub(super) async fn child_exit_findings(
     for worker in facts.reported() {
         let serving = match worker.state {
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
-            WorkerStateOfRow::DeclaredDead { .. } => false,
+            WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. } => false,
         };
         if !serving {
             continue;

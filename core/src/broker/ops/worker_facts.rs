@@ -34,12 +34,29 @@ use crate::worker::worker_state::{
 /// connections); a read that meets more fails closed instead of growing.
 pub const WORKER_FACTS_MAXIMUM: usize = 10_000;
 
+/// How long after its stop a worker that stopped cleanly stays in the read:
+/// the live window of the worker state snapshots. Past it, the row is no
+/// longer listed (the rows of dead workers leave the read when the reaper
+/// marks them reaped; a stopped worker is never reaped).
+pub const STOPPED_WORKER_LISTED_SECONDS: f64 =
+    crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS as f64;
+
 /// The state of a worker row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerStateOfRow {
     Live,
-    DrainRequested { requested_at: DateTime<Utc> },
-    DeclaredDead { dead_at: DateTime<Utc> },
+    DrainRequested {
+        requested_at: DateTime<Utc>,
+    },
+    /// The worker finished its drain, held no claimed or begun entry, and
+    /// wrote its own stop at `stopped_at`.
+    Stopped {
+        stopped_at: DateTime<Utc>,
+    },
+    /// The reaper declared the worker dead at `dead_at`.
+    DeclaredDead {
+        dead_at: DateTime<Utc>,
+    },
 }
 
 /// One child process of a worker snapshot.
@@ -190,7 +207,7 @@ pub enum WorkerFactsError {
 static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
     "ops_read_worker_facts",
     "SELECT \
-         w.worker_id, w.booted_at, w.alive_at, w.dead_at, w.drain_requested_at, \
+         w.worker_id, w.booted_at, w.alive_at, w.dead_at, w.stopped_at, w.drain_requested_at, \
          s.snapshot_at, s.worker_started_at, s.memory_bytes, s.children_memory_bytes, s.pid, \
          s.cpu_millicores, s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
          s.seats_isolated, s.seats_shared_async, s.seats_shared_thread, s.seats_down, \
@@ -209,9 +226,11 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          ORDER BY ws.snapshot_at DESC LIMIT 1 \
      ) s ON true \
      WHERE w.reaped_at IS NULL \
+       AND (w.stopped_at IS NULL \
+            OR w.stopped_at >= horsies.horsies_now() - make_interval(secs => $2::double precision)) \
      ORDER BY w.worker_id \
      LIMIT $1",
-    &[ParameterType::Int8],
+    &[ParameterType::Int8, ParameterType::Float8],
 );
 
 /// Reads the facts of every unreaped worker.
@@ -225,7 +244,11 @@ pub async fn read_worker_facts(
     let mut conn = checkout_batch(pool, &READ_WORKER_FACTS, deadline).await?;
     let limit = i64::try_from(WORKER_FACTS_MAXIMUM + 1)
         .unwrap_or_else(|_| panic!("the worker bound {WORKER_FACTS_MAXIMUM} passes i64"));
-    let bound = READ_WORKER_FACTS.bind().value(&limit).finish();
+    let bound = READ_WORKER_FACTS
+        .bind()
+        .value(&limit)
+        .value(&STOPPED_WORKER_LISTED_SECONDS)
+        .finish();
     let rows = query_on(&mut conn, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
@@ -249,10 +272,13 @@ fn decode_worker(row: &Row) -> Result<WorkerEntry, WorkerFactsError> {
         column(row, statement, "dead_at").map_err(BrokerError::from)?;
     let drain_at: Option<DateTime<Utc>> =
         column(row, statement, "drain_requested_at").map_err(BrokerError::from)?;
-    let state = match (dead_at, drain_at) {
-        (Some(dead_at), _) => WorkerStateOfRow::DeclaredDead { dead_at },
-        (None, Some(requested_at)) => WorkerStateOfRow::DrainRequested { requested_at },
-        (None, None) => WorkerStateOfRow::Live,
+    let stopped_at: Option<DateTime<Utc>> =
+        column(row, statement, "stopped_at").map_err(BrokerError::from)?;
+    let state = match (dead_at, stopped_at, drain_at) {
+        (Some(dead_at), _, _) => WorkerStateOfRow::DeclaredDead { dead_at },
+        (None, Some(stopped_at), _) => WorkerStateOfRow::Stopped { stopped_at },
+        (None, None, Some(requested_at)) => WorkerStateOfRow::DrainRequested { requested_at },
+        (None, None, None) => WorkerStateOfRow::Live,
     };
     let started_at: DateTime<Utc> =
         column(row, statement, "booted_at").map_err(BrokerError::from)?;

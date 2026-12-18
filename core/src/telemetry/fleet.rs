@@ -871,7 +871,7 @@ fn record_tasks(handles: &FleetHandles, registry: &Registry, reading: &FleetRead
 /// draining, a slot that is down makes it degraded.
 fn worker_state_of(state: WorkerStateOfRow, seats_down: u32) -> Option<FleetWorkerState> {
     match (state, seats_down) {
-        (WorkerStateOfRow::DeclaredDead { .. }, _) => None,
+        (WorkerStateOfRow::DeclaredDead { .. } | WorkerStateOfRow::Stopped { .. }, _) => None,
         (WorkerStateOfRow::DrainRequested { .. }, _) => Some(FleetWorkerState::Draining),
         (WorkerStateOfRow::Live, 0) => Some(FleetWorkerState::Serving),
         (WorkerStateOfRow::Live, _) => Some(FleetWorkerState::Degraded),
@@ -1294,6 +1294,18 @@ mod tests {
         let bad_mode =
             execution_of("test_stmt", 99).expect_err("an execution mode outside 1..=3 is refused");
         assert!(bad_mode.to_string().contains("99"), "{bad_mode}");
+    }
+
+    #[test]
+    fn a_stopped_and_a_dead_worker_are_in_no_fleet_state() {
+        let stopped = WorkerStateOfRow::Stopped {
+            stopped_at: Utc::now(),
+        };
+        let dead = WorkerStateOfRow::DeclaredDead {
+            dead_at: Utc::now(),
+        };
+        assert!(worker_state_of(stopped, 0).is_none());
+        assert!(worker_state_of(dead, 0).is_none());
     }
 
     #[test]

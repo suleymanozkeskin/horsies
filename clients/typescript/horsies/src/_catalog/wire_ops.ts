@@ -9916,6 +9916,11 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequeste
   readonly requestedAt: number;
 }
 
+export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped {
+  readonly kind: "stopped";
+  readonly stoppedAt: number;
+}
+
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead {
   readonly kind: "declared_dead";
   readonly deadAt: number;
@@ -9924,6 +9929,7 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead 
 export type ReadHealthAnsWorkersWorkersItemReportedWorkerState =
   | ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive
   | ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested
+  | ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped
   | ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead;
 
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats {
@@ -9985,6 +9991,11 @@ export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRe
   readonly requestedAt: number;
 }
 
+export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped {
+  readonly kind: "stopped";
+  readonly stoppedAt: number;
+}
+
 export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead {
   readonly kind: "declared_dead";
   readonly deadAt: number;
@@ -9993,6 +10004,7 @@ export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclare
 export type ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState =
   | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive
   | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested
+  | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped
   | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead;
 
 export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorker {
@@ -38060,6 +38072,22 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(raw
   };
 }
 
+function decReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped {
+  const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped");
+
+  if (!Object.hasOwn(obj, "stopped_at")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at");
+  }
+
+  const rawStoppedAt = obj["stopped_at"];
+  const fStoppedAt = dec.expectEpochMicros(rawStoppedAt, "ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at");
+
+  return {
+    kind: "stopped",
+    stoppedAt: fStoppedAt,
+  };
+}
+
 function decReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead {
   const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead");
 
@@ -38085,6 +38113,8 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerState(raw: WireJson | u
       return decReadHealthAnsWorkersWorkersItemReportedWorkerStateLive(obj, dec);
     case "drain_requested":
       return decReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(obj, dec);
+    case "stopped":
+      return decReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(obj, dec);
     case "declared_dead":
       return decReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(obj, dec);
     default:
@@ -38402,6 +38432,22 @@ function decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequest
   };
 }
 
+function decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped {
+  const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped");
+
+  if (!Object.hasOwn(obj, "stopped_at")) {
+    throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped.stopped_at");
+  }
+
+  const rawStoppedAt = obj["stopped_at"];
+  const fStoppedAt = dec.expectEpochMicros(rawStoppedAt, "ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped.stopped_at");
+
+  return {
+    kind: "stopped",
+    stoppedAt: fStoppedAt,
+  };
+}
+
 function decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead(raw: WireJson | undefined, dec: WireDecoder): ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead {
   const obj = dec.expectObject(raw, "ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead");
 
@@ -38427,6 +38473,8 @@ function decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState(raw: WireJs
       return decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive(obj, dec);
     case "drain_requested":
       return decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested(obj, dec);
+    case "stopped":
+      return decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped(obj, dec);
     case "declared_dead":
       return decReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead(obj, dec);
     default:

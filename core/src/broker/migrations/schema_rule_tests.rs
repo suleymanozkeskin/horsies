@@ -166,6 +166,28 @@ async fn a_later_migration_applies_when_no_live_worker_is_below_its_minimum() {
 }
 
 #[tokio::test]
+async fn a_later_migration_applies_beside_a_stopped_worker_of_an_older_schema_version() {
+    let (database, pool) = installed_database().await;
+    insert_worker(&database, 7, 1, false).await;
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = 7",
+            &[],
+        )
+        .await
+        .expect("stop the worker");
+
+    let ran = install_with(&pool, &[later(2, 2)])
+        .await
+        .expect("a stopped worker does not block the migration");
+
+    assert_eq!(ran, InstallRan::Migrations);
+    pool.close();
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_version() {
     let (database, pool) = installed_database().await;
     insert_worker(&database, 7, 1, false).await;

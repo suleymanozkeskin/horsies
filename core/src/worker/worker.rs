@@ -50,14 +50,15 @@ use crate::worker::finalize_batch::{
 use crate::worker::held_claims::HeldClaims;
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
+use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
     ChildOccupantFacts, ChildProcessIncidentDraft, ProbationError, ProbationVerdict,
     WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
-    run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperPassReport,
-    ReaperRelayInputs, TaskEndDeadWorkerReleaser,
+    run_death_watch_pass, run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
+    ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
@@ -968,6 +969,13 @@ impl WorkerCoordinator {
             .map_err(WorkerCoordinatorError::from)
     }
 
+    /// Writes the stop of this worker about itself ([`write_own_stop`]): the
+    /// last write of a clean stop, after its beats ended. Writes
+    /// `stopped_at` only when the worker holds no claimed or begun entry.
+    pub async fn write_own_stop(&self) -> OwnStopWrite {
+        write_own_stop(&self.main_pool, self.log, self.worker_id).await
+    }
+
     /// The id of this worker in `horsies_workers`.
     pub fn worker_id(&self) -> i32 {
         self.worker_id
@@ -993,13 +1001,7 @@ impl WorkerCoordinator {
         now: StdInstant,
         stop: &CancellationToken,
     ) -> ReaperPassReport {
-        let mut memory_snapshot = {
-            let guard = self
-                .pass_memory
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
+        let mut memory_snapshot = self.pass_memory_snapshot();
 
         let report = run_reaper_pass(
             ReaperPassContext {
@@ -1019,16 +1021,56 @@ impl WorkerCoordinator {
         )
         .await;
         self.held_ends.telemetry().reaper_pass(&report);
-
-        {
-            let mut guard = self
-                .pass_memory
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *guard = memory_snapshot;
-        }
+        self.keep_pass_memory(memory_snapshot);
 
         report
+    }
+
+    /// Executes the death declaration and the reap of the dead workers'
+    /// entries only ([`run_death_watch_pass`]), with the pass memory of this
+    /// worker. The turn between two full turns that makes a worker death
+    /// visible within its death span, not within a multiple of the full
+    /// turn interval. Runs no further step once `stop` is cancelled.
+    pub async fn run_death_watch_turn(
+        &self,
+        now: StdInstant,
+        stop: &CancellationToken,
+    ) -> ReaperPassReport {
+        let mut memory_snapshot = self.pass_memory_snapshot();
+        let report = run_death_watch_pass(
+            ReaperPassContext {
+                main_pool: &self.main_pool,
+                session_pool: &self.session_pool,
+                log: self.log,
+                self_worker_id: Some(self.worker_id),
+                release_hook: &self.releaser,
+                relay_inputs: ReaperRelayInputs {
+                    codec: self.codec.as_deref(),
+                },
+                stop,
+            },
+            &mut memory_snapshot,
+            now,
+            &self.reaper_options,
+        )
+        .await;
+        self.held_ends.telemetry().reaper_pass(&report);
+        self.keep_pass_memory(memory_snapshot);
+        report
+    }
+
+    fn pass_memory_snapshot(&self) -> ReaperPassMemory {
+        self.pass_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn keep_pass_memory(&self, memory: ReaperPassMemory) {
+        *self
+            .pass_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = memory;
     }
 
     /// One bounded relay pass of the held commands of the horsies database

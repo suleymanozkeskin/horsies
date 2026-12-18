@@ -282,7 +282,7 @@ async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: 
 }
 
 /// Pauses (`true`) or resumes (`false`) the claims of the default queue.
-async fn pause_the_default_queue(database: &TestDatabase, paused: bool) {
+pub(super) async fn pause_the_default_queue(database: &TestDatabase, paused: bool) {
     let sql = match paused {
         true => {
             "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
@@ -1773,7 +1773,7 @@ const RETRIES_A_REUSED_CHILD_OR_A_WORKER_LOSS: &str = r#"{"retry_policy":{"max_r
 const WALK_TEST_ATTEMPTS: i16 = FRESH_RULE_PROBE_DEPTH + 4;
 
 /// The claim lease of the worker that is lost in the walk tests.
-const LOST_WORKER_CLAIM_LEASE: Duration = Duration::from_secs(60);
+pub(super) const LOST_WORKER_CLAIM_LEASE: Duration = Duration::from_secs(60);
 
 /// The definitions of the scripted task with the stored options `options`.
 fn definitions_with_options(options: &str) -> crate::worker::from_manifest::AppDefinitions {
@@ -1786,7 +1786,7 @@ fn definitions_with_options(options: &str) -> crate::worker::from_manifest::AppD
 
 /// Registers a worker of no queue and no task: the worker that claims and
 /// begins a confirmation and is lost before it sends the run frame.
-async fn register_lost_worker(database: &TestDatabase) -> i32 {
+pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
     let mut client = database.connect().await;
     let request = RegistrationRequest {
         worker: WorkerIdentity {
@@ -1862,7 +1862,7 @@ async fn make_the_retry_due(database: &TestDatabase, run: Uuid) {
 }
 
 /// The claim route of the attempt entry of `run`.
-async fn attempt_route_of(database: &TestDatabase, run: Uuid) -> ClaimRouteInput {
+pub(super) async fn attempt_route_of(database: &TestDatabase, run: Uuid) -> ClaimRouteInput {
     let row = database
         .client()
         .query_one(

@@ -8,7 +8,7 @@
 //! ```sql
 //! UPDATE horsies_workers
 //! SET beat_count = $2, alive_at = horsies_now()
-//! WHERE worker_id = $1 AND dead_at IS NULL
+//! WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL
 //! RETURNING drain_requested_at
 //! ```
 //!
@@ -69,7 +69,7 @@ pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 pub const CHILD_KILL_WAIT: Duration = Duration::from_micros(CHILD_KILL_WAIT_MICROS);
 
 /// HOT beat update on `horsies_workers`. Updates only non-indexed columns
-/// (`beat_count`, `alive_at`) while `dead_at IS NULL` and returns any pending
+/// (`beat_count`, `alive_at`) while `dead_at IS NULL AND stopped_at IS NULL` and returns any pending
 /// `drain_requested_at`, and the newest version and the highest
 /// `min_compatible_version` of `horsies_migrations` (two scalar reads of a
 /// table of a few rows, in the same round trip).
@@ -77,7 +77,7 @@ static WRITE_WORKER_BEAT: TypedStatement = TypedStatement::new(
     "write_worker_beat",
     "UPDATE horsies.horsies_workers \
      SET beat_count = $2, alive_at = horsies.horsies_now() \
-     WHERE worker_id = $1 AND dead_at IS NULL \
+     WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL \
      RETURNING drain_requested_at, \
          (SELECT max(version) FROM horsies.horsies_migrations) AS newest_version, \
          (SELECT max(min_compatible_version) FROM horsies.horsies_migrations) AS newest_minimum",

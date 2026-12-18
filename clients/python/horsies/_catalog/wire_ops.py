@@ -1907,6 +1907,7 @@ __all__ = [
     'ReadHealthReq',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested',
+    'ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerState',
     'ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotSeats',
@@ -1916,6 +1917,7 @@ __all__ = [
     'ReadHealthAnsWorkersWorkersItemReported',
     'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive',
     'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested',
+    'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped',
     'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead',
     'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState',
     'ReadHealthAnsWorkersWorkersItemNotYetReportedWorker',
@@ -12068,11 +12070,16 @@ class ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped:
+    stopped_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead:
     dead_at: datetime
 
 
-type ReadHealthAnsWorkersWorkersItemReportedWorkerState = ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive | ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested | ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead
+type ReadHealthAnsWorkersWorkersItemReportedWorkerState = ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive | ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested | ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped | ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -12140,11 +12147,16 @@ class ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped:
+    stopped_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead:
     dead_at: datetime
 
 
-type ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState = ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead
+type ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState = ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped | ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -33672,6 +33684,17 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(raw: o
     )
 
 
+def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped:
+    obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped')
+    if 'stopped_at' not in obj:
+        raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at')
+    raw_v = obj['stopped_at']
+    f_stopped_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped.stopped_at')
+    return ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(
+        stopped_at=f_stopped_at,
+    )
+
+
 def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead')
     if 'dead_at' not in obj:
@@ -33690,6 +33713,8 @@ def _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerState(raw: object, dec: Wi
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive(obj, dec)
     elif tag_val == 'drain_requested':
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested(obj, dec)
+    elif tag_val == 'stopped':
+        return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateStopped(obj, dec)
     elif tag_val == 'declared_dead':
         return _dec_ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemReportedWorkerState')
@@ -33903,6 +33928,17 @@ def _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested(
     )
 
 
+def _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped:
+    obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped')
+    if 'stopped_at' not in obj:
+        raise WireDecodeError(f'missing member ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped.stopped_at')
+    raw_v = obj['stopped_at']
+    f_stopped_at = dec.expect_epoch_micros(raw_v, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped.stopped_at')
+    return ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped(
+        stopped_at=f_stopped_at,
+    )
+
+
 def _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead(raw: object, dec: WireDecoder) -> ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead:
     obj = dec.expect_dict(raw, 'ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead')
     if 'dead_at' not in obj:
@@ -33921,6 +33957,8 @@ def _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState(raw: object, d
         return _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive(obj, dec)
     elif tag_val == 'drain_requested':
         return _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested(obj, dec)
+    elif tag_val == 'stopped':
+        return _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateStopped(obj, dec)
     elif tag_val == 'declared_dead':
         return _dec_ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState')

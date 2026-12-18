@@ -69,6 +69,8 @@ mod claimed_ahead;
 mod claimed_ahead_tests;
 mod confirmations;
 #[cfg(test)]
+mod death_span_tests;
+#[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
 mod exit_tests;
@@ -90,6 +92,8 @@ mod notice_tests;
 mod notices;
 #[cfg(test)]
 mod ops_drain_tests;
+#[cfg(test)]
+mod own_stop_served_tests;
 mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;
@@ -163,6 +167,7 @@ use crate::worker::executor::slots::ChildrenStartFailed;
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::linger_wakes::LingerWakeEnd;
 use crate::worker::liveness::{LivenessTimingError, SchemaStop};
+use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
 use crate::worker::worker::CoordinatorStopped;
@@ -395,6 +400,9 @@ pub struct WorkerStopped {
     pub spawner: SpawnerStopReport,
     /// The close of the core pools.
     pub pools: CloseOutcome,
+    /// The write of the own stop of the worker, after its beats ended and
+    /// before its pools closed.
+    pub own_stop: OwnStopWrite,
 }
 
 /// How a worker run ended.

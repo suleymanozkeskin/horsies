@@ -23,7 +23,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_simple",
     "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
-         WHERE worker_id = $6 AND dead_at IS NULL \
+         WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -236,7 +236,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_capped",
     "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
-         WHERE worker_id = $7 AND dead_at IS NULL \
+         WHERE worker_id = $7 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -467,7 +467,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_simple",
     "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
-         WHERE worker_id = $5 AND dead_at IS NULL \
+         WHERE worker_id = $5 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
@@ -661,7 +661,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_capped",
     "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
-         WHERE worker_id = $6 AND dead_at IS NULL \
+         WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \

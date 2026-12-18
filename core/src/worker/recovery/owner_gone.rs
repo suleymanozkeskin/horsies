@@ -7,7 +7,8 @@
 //!   reads spanning at least `death_span` (`T_dead`) is declared dead via a
 //!   compare-and-swap on `horsies_workers`:
 //!   `UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at)
-//!    WHERE worker_id = $1 AND dead_at IS NULL AND beat_count = $2 RETURNING dead_at`.
+//!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
+//!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
 //! - [`reap_unreaped_workers`] reads `horsies_workers_unreaped`
 //!   (`dead_at IS NOT NULL AND reaped_at IS NULL`), releases claimed
 //!   `horsies_attempt_queue` and `horsies_wake_up_queue` entries (atomically
@@ -50,7 +51,7 @@ static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     "read_live_workers",
     "SELECT worker_id, beat_count \
      FROM horsies.horsies_workers \
-     WHERE dead_at IS NULL \
+     WHERE dead_at IS NULL AND stopped_at IS NULL \
      ORDER BY worker_id",
     &[],
 );
@@ -59,7 +60,7 @@ static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
     "declare_worker_dead_cas",
     "UPDATE horsies.horsies_workers \
      SET dead_at = greatest(horsies.horsies_now(), alive_at) \
-     WHERE worker_id = $1 AND dead_at IS NULL AND beat_count = $2 \
+     WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2 \
      RETURNING dead_at",
     &[ParameterType::Int4, ParameterType::Int8],
 );
@@ -351,7 +352,7 @@ pub struct DeadWorkerDeclared {
     pub dead_at: DateTime<Utc>,
 }
 
-/// Reads all live workers (`dead_at IS NULL`), feeds `tracker` at local
+/// Reads all live workers (`dead_at IS NULL AND stopped_at IS NULL`), feeds `tracker` at local
 /// monotonic instant `now`, and runs the compare-and-swap death declaration
 /// for every peer stalled past `tracker.death_span()`.
 pub async fn declare_stalled_workers_dead(

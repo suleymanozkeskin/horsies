@@ -137,6 +137,35 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
         .all(|s| s.coverage == StreamCoverageState::Unserved));
 }
 
+#[tokio::test]
+async fn a_stopped_worker_serves_nothing_although_its_snapshot_is_fresh() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
+    let before = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage");
+    assert_eq!(before.live_workers, 1);
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .unwrap();
+    let after = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage after the stop");
+    assert_eq!(after.live_workers, 0);
+    assert!(after
+        .streams
+        .iter()
+        .all(|s| s.coverage == StreamCoverageState::Unserved));
+}
+
 async fn send_on_default(fx: &TaskSendFixture, task_name: &str, due: TaskSendDue) -> uuid::Uuid {
     let item = TaskSendItem {
         due,

@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use horsies::{SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer};
+use horsies::{SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer, WorkerEntry, WorkerStateCode};
 use horsies_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
 use standard_programs::quick_start::main::definitions;
@@ -54,5 +54,23 @@ async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for_on_a_live_worker(
     };
     assert_eq!(receipt.message_id, "message-ada");
     live.stop().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_stops_cleanly_reads_stopped_in_the_health_report_at_once() -> TestResult {
+    let live = start_program("quick_start", "quick_stopped", definitions()).await?;
+    let stopped = live.stop_worker()?;
+    let report = stopped.app.ops().health().await?;
+    let states: Vec<WorkerStateCode> = report
+        .workers
+        .iter()
+        .map(|entry| match entry {
+            WorkerEntry::Reported(facts) => facts.state,
+            WorkerEntry::WithoutSnapshot { state, .. } => *state,
+        })
+        .collect();
+    assert_eq!(states, [WorkerStateCode::Stopped], "{report:?}");
+    stopped.close().await;
     Ok(())
 }

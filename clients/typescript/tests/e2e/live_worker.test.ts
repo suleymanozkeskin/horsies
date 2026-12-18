@@ -526,6 +526,18 @@ process.exit(0);
           "expected valid ISO stoppedAt",
         );
 
+        // A worker that finished its drain reads STOPPED in the health report at once, not LIVE.
+        const afterStop = await client.ops.health();
+
+        if (afterStop.kind !== "FOUND") {
+          throw new Error(`expected a health report after the stop, got ${afterStop.kind}`);
+        }
+
+        assert.deepEqual(
+          afterStop.value.workers.map((worker) => worker.state),
+          ["STOPPED"],
+        );
+
         // Verify live notices arrived via app.ops.onNotice
         assert.ok(
           handle.notices.length > 0,

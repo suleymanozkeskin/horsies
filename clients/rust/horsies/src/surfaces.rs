@@ -1086,6 +1086,7 @@ fn worker_state_of(state: horsies_core::operations::ops::WorkerStateOfRow) -> Wo
     match state {
         WorkerStateOfRow::Live => WorkerStateCode::Live,
         WorkerStateOfRow::DrainRequested { .. } => WorkerStateCode::DrainRequested,
+        WorkerStateOfRow::Stopped { .. } => WorkerStateCode::Stopped,
         WorkerStateOfRow::DeclaredDead { .. } => WorkerStateCode::DeclaredDead,
     }
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import signal
 import time
 from datetime import timedelta
 
@@ -104,3 +105,19 @@ async def test_live_worker_database_step_task_in_durable_workflow(db_url: str) -
             assert isinstance(sent_id, horsies.Ok), wf_out.value
             child_out = await app.wait(e2e_db_target_task.ref(sent_id.value), max_wait=timedelta(seconds=15))
             assert child_out == horsies.Completed(200)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_live_worker_that_stops_cleanly_reads_stopped_in_health_at_once(db_url: str) -> None:
+    """A worker that gets SIGTERM and ends its drain reads `STOPPED` in `app.ops.health()`, not `LIVE`."""
+    async with _running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url) as proc:
+        async with _producer(EXTRA_RUNTIME_DEFS, db_url) as app:
+            await _wait_for_live_worker(app)
+            proc.send_signal(signal.SIGTERM)
+            exit_code = await asyncio.to_thread(proc.wait, 30)
+            assert exit_code == 0, exit_code
+            health = await app.ops.health()
+            assert isinstance(health, horsies.Found), health
+            states = [worker.state for worker in health.value.workers]
+            assert states == [horsies.WorkerStateCode.STOPPED], states
