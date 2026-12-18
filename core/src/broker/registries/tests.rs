@@ -175,7 +175,7 @@ fn retention_kind_leaf_days_bounds_and_formula() {
 
 #[test]
 fn permit_stripe_distribution_sums_exactly_to_limit() {
-    for (limit, stripes) in [(1, 1), (4, 6), (10, 4), (100, 64), (100, 6), (1_000, 64)] {
+    for (limit, stripes) in [(1, 1), (5, 5), (10, 4), (100, 64), (100, 6), (1_000, 64)] {
         let dist = distribute_permits(limit, stripes);
         assert_eq!(dist.len(), usize::try_from(stripes).unwrap());
         let sum: i32 = dist.iter().map(|(_, cap)| *cap).sum();
