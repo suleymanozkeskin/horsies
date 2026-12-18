@@ -147,7 +147,11 @@ async def wait_body_keys(url: str, body: str, keys: set[str], *, count: int = 1)
             started[start.key] = started.get(start.key, 0) + 1
         return True if all(started.get(key, 0) >= count for key in keys) else None
 
-    await wait_until(read, bound=STEP_BOUND, what=f'{count} start(s) of {body} for {sorted(keys)}')
+    try:
+        await wait_until(read, bound=STEP_BOUND, what=f'{count} start(s) of {body} for {sorted(keys)}')
+    except AssertionError as error:
+        seen = [(s.body, s.key) for s in ledger.body_starts(url)]
+        raise AssertionError(f'{error}; the ledger holds the starts {seen}') from error
 
 
 async def wait_effect_keys(url: str, effect: str, keys: set[str]) -> None:
