@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
@@ -14,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
-from tests.e2e.scenarios.programs import pipeline
+from tests.e2e.scenarios.programs import claims, pipeline
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
 
@@ -276,4 +277,236 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         for tree in (p1, p2, p3, p4, p5):
             await check_steps_match_effects(app, prog, url, tree)
             await check_lineage(app, prog, tree)
+        await inv.check_no_stuck_run(app)
+
+
+# --- CTL-05: the claims desk, a paused durable run that keeps taking facts
+
+
+C2_DEADLINE: Final = timedelta(seconds=25)
+"""The deadline of claim C2: above the time that two gated bodies and a one second sleep need to show their state
+(a few seconds, longer on a loaded machine), far below the bound of any wait."""
+
+C1_SLEEP_SECONDS: Final = 10
+"""The sleep of claim C1: C1 is paused while the sleep is open (the pause follows the start by a few seconds)."""
+
+SHORT_SLEEP_SECONDS: Final = 1
+
+CTL_05_MODES: Final = [
+    pytest.param(Mode.ISOLATED, id='isolated'),
+    pytest.param(Mode.SHARED_ASYNC, id='shared_async'),
+    pytest.param(Mode.SHARED_THREAD, id='shared_thread'),
+]
+
+
+async def step_facts(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> list[Any]:
+    return [s for s in await inv.steps(app, run) if s.kind is kind]
+
+
+async def wait_step(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind, ended: bool, what: str) -> None:
+    """Wait until a step of `kind` is ended (`ended`) or open (not `ended`)."""
+
+    async def read() -> bool | None:
+        wanted = horsies.StepEnded if ended else horsies.StepOpen
+        return True if any(isinstance(s, wanted) for s in await step_facts(app, run, kind)) else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+async def start_claim(
+    app: horsies.AsyncHorsies, prog: claims.Program, url: str, label: str, sleep_seconds: int,
+    *, deadline: timedelta | None = None,
+) -> Any:
+    """Start one claim, open the gate of its settle step (settle is held back by the pause, not by its gate), and wait
+    until its two bodies (assess and verify) stand."""
+    ledger.open_gate(url, gate_name('settle', label))
+    started = await when_range_open(
+        lambda: app.start(prog.claim, claims.ClaimIn(label=label, sleep_seconds=sleep_seconds), deadline=deadline)
+    )
+    assert isinstance(started, horsies.Started), started
+    run = started.run
+
+    async def standing() -> bool | None:
+        bodies = {s.body for s in ledger.body_starts(url) if s.key == label}
+        return True if {'assess', 'verify'} <= bodies else None
+
+    await wait_until(standing, bound=STEP_BOUND, what=f'{label}: the assess body and the verify body standing')
+    return run
+
+
+async def pause_run(app: horsies.AsyncHorsies, run: Any, label: str) -> None:
+    paused = await app.pause(run, reason=f'{label}: pause')
+    assert isinstance(paused, horsies.Applied), f'{label}: pause {paused}'
+    await wait_state(app, run, horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), f'{label}: paused')
+
+
+async def send_evidence(app: horsies.AsyncHorsies, run: Any, label: str, match_key: str, note: str) -> None:
+    sent = await app.signal(run, claims.Evidence(note=note), match_key=match_key)
+    assert isinstance(sent, horsies.Signaled), f'{label}: signal {sent}'
+
+
+async def drive_claim_one(app: horsies.AsyncHorsies, prog: claims.Program, url: str) -> Any:
+    """C1: paused while its sleep is open; the sleep and the pending step end while paused, the child (paused with its
+    parent) stays open, settle does not start; Evidence sent while paused; then resumed."""
+    run = await start_claim(app, prog, url, 'C1', C1_SLEEP_SECONDS)
+    await wait_step(app, run, horsies.StepKind.SLEEP, False, 'C1: the sleep open')
+    await pause_run(app, run, 'C1')
+    await send_evidence(app, run, 'C1', 'C1', 'c1-evidence')
+    ledger.open_gate(url, gate_name('assess', 'C1'))
+    ledger.open_gate(url, gate_name('verify', 'C1'))
+    await wait_step(app, run, horsies.StepKind.SLEEP, True, 'C1: the sleep ended while paused')
+    await wait_step(app, run, horsies.StepKind.TASK, True, 'C1: the pending step ended while paused')
+    child_id = await inv.step_run_id(app, run, 2, prog.verify)
+    assert child_id is not None, 'C1: no verify child'
+    child_state = await app.state(prog.verify.ref(child_id))
+    assert isinstance(child_state, horsies.Found) and child_state.value.state == horsies.WorkflowRunPaused(
+        pause_reason=horsies.PauseReason.PARENT
+    ), f'C1: the child of a paused run: {child_state}'
+    child_steps = await step_facts(app, run, horsies.StepKind.CHILD)
+    assert len(child_steps) == 1 and isinstance(child_steps[0], horsies.StepOpen), f'C1: child step while paused: {child_steps}'
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found) and state.value.state == horsies.WorkflowRunPaused(
+        pause_reason=horsies.PauseReason.OPERATOR
+    ), state
+    assert not any(s.body == 'settle' for s in ledger.body_starts(url)), 'C1: settle started while paused'
+    resumed = await app.resume(run, reason='C1: resume')
+    assert isinstance(resumed, horsies.Applied), f'C1: resume {resumed}'
+    return run
+
+
+async def drive_claim_two(app: horsies.AsyncHorsies, prog: claims.Program, url: str) -> Any:
+    """C2: paused while it waits for Evidence; Evidence is taken while paused; the deadline passes while paused."""
+    run = await start_claim(app, prog, url, 'C2', SHORT_SLEEP_SECONDS, deadline=C2_DEADLINE)
+    ledger.open_gate(url, gate_name('assess', 'C2'))
+    await wait_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, False, 'C2: the Evidence wait open')
+    await pause_run(app, run, 'C2')
+    await send_evidence(app, run, 'C2', 'C2', 'c2-evidence')
+    await wait_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, True, 'C2: the Evidence wait ended while paused')
+    return run
+
+
+async def drive_claim_three(
+    app: horsies.AsyncHorsies, prog: claims.Program, url: str, *, unmatched_evidence: bool = False
+) -> Any:
+    """C3: paused while it waits for Evidence; cancelled while paused. With `unmatched_evidence`, an Evidence that no
+    wait matches is buffered first (the signal that the run never consumes)."""
+    run = await start_claim(app, prog, url, 'C3', SHORT_SLEEP_SECONDS)
+    ledger.open_gate(url, gate_name('assess', 'C3'))
+    await wait_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, False, 'C3: the Evidence wait open')
+    await pause_run(app, run, 'C3')
+    if unmatched_evidence:
+        await send_evidence(app, run, 'C3', 'C3-unmatched', 'c3-evidence')
+    cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='C3: cancel')
+    assert isinstance(cancelled, horsies.Applied), f'C3: cancel {cancelled}'
+    return run
+
+
+def position_of(events: list[tuple[Any, Any]], kind: type, **fields: object) -> int:
+    """The index of the one event of type `kind` whose fields equal `fields`."""
+    found = [
+        i for i, (_, e) in enumerate(events)
+        if isinstance(e, kind) and all(getattr(e, name) == value for name, value in fields.items())
+    ]
+    assert len(found) == 1, f'{kind.__name__} {fields}: {len(found)} events'
+    return found[0]
+
+
+def cause_position(events: list[tuple[Any, Any]], cause: horsies.StateChangeCause) -> int:
+    return position_of(events, horsies.WorkflowRunStateChangedEvent, cause=cause)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', CTL_05_MODES)
+async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_starts_no_work(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = claims.program(mode)
+    entry = 'blocking_app' if mode.blocking else 'app'
+    scenario.workers.start(f'tests.e2e.scenarios.programs.claims:{entry}_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        url = scenario.url
+        c1, c2, c3 = await asyncio.gather(
+            drive_claim_one(app, prog, url), drive_claim_two(app, prog, url), drive_claim_three(app, prog, url)
+        )
+        end_c1 = await wait_end(app, c1)
+        await wait_end(app, c2)
+        await wait_end(app, c3)
+        # The verify bodies of C2 and C3 were stopped with their parents: opening their gates now applies nothing.
+        ledger.open_gate(url, gate_name('verify', 'C2'))
+        ledger.open_gate(url, gate_name('verify', 'C3'))
+
+        # outcome_everywhere.
+        assert end_c1 == horsies.Completed(claims.Settled(label='C1', evidence='c1-evidence')), end_c1
+        await inv.check_workflow_end(app, c1, horsies.RunEndKind.COMPLETED, end_c1)
+        await inv.check_workflow_not_completed(
+            app, c2, horsies.RunEndKind.DEADLINE_PASSED, horsies.DeadlinePassed,
+            horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED,
+        )
+        await inv.check_workflow_not_completed(
+            app, c3, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_OPERATOR
+        )
+
+        # C1 history: the facts are recorded between the pause and the resume; settle starts after the resume.
+        events = await inv.history(app, c1)
+        paused_at = cause_position(events, horsies.StateChangeCause.PAUSED_BY_OPERATOR)
+        resumed_at = cause_position(events, horsies.StateChangeCause.RESUMED_BY_OPERATOR)
+        for kind in (horsies.StepKind.SLEEP,):
+            ended = [
+                i for i, (_, e) in enumerate(events)
+                if isinstance(e, horsies.StepRecordedEvent) and e.kind is kind and e.state is horsies.StepStateCode.SUCCEEDED
+            ]
+            assert ended and paused_at < ended[0] < resumed_at, f'C1: {kind.value} succeeded at {ended}, paused {paused_at}..{resumed_at}'
+        settle_number = max(s.number for s in await step_facts(app, c1, horsies.StepKind.TASK))
+        for index, (_, event) in enumerate(events):
+            if isinstance(event, horsies.StepRecordedEvent) and event.step == settle_number and event.state is horsies.StepStateCode.STARTED:
+                assert index > resumed_at, f'C1: settle started at event {index}, before the resume at {resumed_at}'
+
+        # C2 history: the signal is taken while paused; the deadline ends the paused run (no resume).
+        events = await inv.history(app, c2)
+        paused_at = cause_position(events, horsies.StateChangeCause.PAUSED_BY_OPERATOR)
+        deadline_at = cause_position(events, horsies.StateChangeCause.ENDING_BY_DEADLINE)
+        consumed_at = position_of(events, horsies.SignalConsumedEvent)
+        assert paused_at < consumed_at < deadline_at, f'C2: paused {paused_at}, Evidence consumed {consumed_at}, deadline {deadline_at}'
+        assert horsies.StateChangeCause.RESUMED_BY_OPERATOR not in await inv.state_causes(app, c2)
+
+        # C3 history: cancelled while paused, with its wait cancelled; no signal was taken.
+        events = await inv.history(app, c3)
+        paused_at = cause_position(events, horsies.StateChangeCause.PAUSED_BY_OPERATOR)
+        cancel_at = cause_position(events, horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL)
+        assert paused_at < cancel_at, f'C3: paused {paused_at}, cancel {cancel_at}'
+        assert not inv.events_of(events, horsies.SignalConsumedEvent)
+        waits = [
+            e for _, e in events
+            if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.WAIT_FOR_FIRST
+            and e.state is horsies.StepStateCode.CANCELLED
+        ]
+        assert len(waits) == 1, f'C3: the cancelled Evidence wait: {waits}'
+
+        # The children of C2 and C3 end cancelled with their parent; C1's child completes.
+        for run in (c2, c3):
+            verify = await inv.step_run_id(app, run, 2, prog.verify)
+            assert verify is not None, f'{run.id}: no verify child'
+            await inv.check_workflow_not_completed(
+                app, prog.verify.ref(verify), horsies.RunEndKind.CANCELLED, horsies.Cancelled,
+                horsies.CancelCause.CANCELLED_BY_PARENT,
+            )
+
+        # signals_once, effects_once, bodies_bounded, history_matches_effects, lineage, no_stuck_run.
+        await inv.check_signals_once(app, c1, [horsies.SignalDelivery.BUFFERED])
+        await inv.check_signals_once(app, c2, [horsies.SignalDelivery.DELIVERED])
+        await inv.check_signals_once(app, c3, [])
+        inv.check_effects_once(url, {'assess': {'C1', 'C2', 'C3'}, 'verify': {'C1'}, 'settle': {'C1'}})
+        starts = {(stage, label): 1 for stage in ('assess', 'verify') for label in ('C1', 'C2', 'C3')}
+        starts[('settle', 'C1')] = 1
+        inv.check_body_starts(url, starts)
+        for label, run in (('C1', c1), ('C2', c2), ('C3', c3)):
+            assess_step = (await step_facts(app, run, horsies.StepKind.TASK))[0]
+            await inv.check_completed_iff_effect(app, url, run, assess_step.number, prog.assess, effect='assess', key=label)
+            child = await app.step(run, 2, prog.verify)
+            assert isinstance(child, horsies.Found), child
+            child_run = prog.verify.ref(await inv.step_run_id(app, run, 2, prog.verify))
+            await inv.check_origin(app, child_run, horsies.SentByRun(run=run.id, step=2))
+            await inv.check_completed_iff_effect(app, url, child_run, 1, prog.verify_step, effect='verify', key=label)
         await inv.check_no_stuck_run(app)

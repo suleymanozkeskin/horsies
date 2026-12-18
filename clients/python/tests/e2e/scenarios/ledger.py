@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
@@ -227,19 +228,36 @@ async def wait_gate_async(gate: str) -> GateTimedOut | None:
     return GateTimedOut(gate)
 
 
-async def gate_is_open_async(gate: str) -> bool:
-    """One read of a gate on its own short connection."""
-    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
-        cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
-        return await cursor.fetchone() is not None
+@dataclass(frozen=True)
+class GateStopped:
+    """The body was asked to stop (a stop request of its attempt) while it waited at `gate`."""
+
+    gate: str
 
 
-async def wait_gate_async_by_polls(gate: str) -> GateTimedOut | None:
-    """Like `wait_gate_async`, but the body spends its wait in `asyncio.sleep` and holds a connection only for one read,
-    so a cancel of the task lands in the sleep: a body of a stop-and-cancel scenario that must end at the first cancel."""
+def wait_gate_or_stop(gate: str, stop_requested: Callable[[], bool]) -> GateTimedOut | GateStopped | None:
+    """Like `wait_gate`, and gives `GateStopped` as soon as `stop_requested()` is true: a body that ends at the first
+    stop request, as a thread body must (a thread seat cannot be cancelled)."""
     deadline = time.monotonic() + GATE_BOUND.total_seconds()
-    while time.monotonic() < deadline:
-        if await gate_is_open_async(gate):
-            return None
-        await asyncio.sleep(GATE_POLL.total_seconds())
+    with psycopg.connect(_url(), autocommit=True) as connection:
+        while time.monotonic() < deadline:
+            if connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,)).fetchone() is not None:
+                return None
+            if stop_requested():
+                return GateStopped(gate)
+            time.sleep(GATE_POLL.total_seconds())
+    return GateTimedOut(gate)
+
+
+async def wait_gate_or_stop_async(gate: str, stop_requested: Callable[[], bool]) -> GateTimedOut | GateStopped | None:
+    """Like `wait_gate_async`, and gives `GateStopped` as soon as `stop_requested()` is true."""
+    deadline = time.monotonic() + GATE_BOUND.total_seconds()
+    async with await psycopg.AsyncConnection.connect(_url(), autocommit=True) as connection:
+        while time.monotonic() < deadline:
+            cursor = await connection.execute('SELECT 1 FROM e2e_gates WHERE gate = %s', (gate,))
+            if await cursor.fetchone() is not None:
+                return None
+            if stop_requested():
+                return GateStopped(gate)
+            await asyncio.sleep(GATE_POLL.total_seconds())
     return GateTimedOut(gate)
