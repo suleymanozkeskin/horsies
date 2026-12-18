@@ -334,9 +334,9 @@ tests:
   - name: HorsiesSeriesDropped fires for the metric that dropped series and stays quiet for a metric that did not
     interval: 1m
     input_series:
-      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_runs_total"}'
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_attempts_total"}'
         values: '0 0 5 5 5 5'
-      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_duration_seconds"}'
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_run_duration_seconds"}'
         values: '0x5'
     alert_rule_test:
       - eval_time: 3m
@@ -344,7 +344,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              metric: horsies_task_runs_total
+              metric: horsies_task_attempts_total
             exp_annotations:
-              summary: "The metric horsies_task_runs_total holds its greatest number of series."
+              summary: "The metric horsies_task_attempts_total holds its greatest number of series."
               description: "A worker drops the samples of new series. Aggregate over the task label or declare fewer names."
