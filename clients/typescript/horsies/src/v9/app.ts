@@ -1,6 +1,7 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { withChildStartHook } from "./child_start_hook.ts";
 import { childLaunchArguments } from "./child_flag.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { whileRunning } from "./detached_failures.ts";
@@ -2424,6 +2425,8 @@ export function createHorsiesApp(
     /** The ledger of the body that owns this app (`attempt.app`, the workflow context); absent: an app outside a body. */
     readonly ledger?: LedgerSlot | undefined;
     readonly valueCodec?: ValueCodec | undefined;
+    /** The `worker.childProcessStart.run` of the config: a task child of the worker runs it once, at its start. */
+    readonly childProcessStart?: (() => Promise<void>) | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
@@ -4291,6 +4294,7 @@ export function createHorsiesApp(
   Object.defineProperty(app, "_noticeHandlers", { value: noticeHandlers, enumerable: false });
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
+  Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
 
   return app;
 }
@@ -4346,11 +4350,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     let codeManifestJson = serialized.codeManifestJson;
 
     if (config.worker?.childProcessStart !== undefined) {
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      const parsed = JSON.parse(codeManifestJson) as Record<string, unknown>;
-
-      parsed["child_start_hooks"] = ["child_process_start"];
-      codeManifestJson = JSON.stringify(parsed);
+      codeManifestJson = withChildStartHook(codeManifestJson);
     }
 
     const configJson = encodingDurations(() => serializeAppConfigForBridge(config, definitions, giveUpAfterMicros));
@@ -4376,6 +4376,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     return makeOk(
       createHorsiesApp(outcome.client, definitions, {
         valueCodec: config.valueCodec,
+        childProcessStart: config.worker?.childProcessStart?.run,
       }),
     );
   },

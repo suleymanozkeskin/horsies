@@ -7,7 +7,9 @@ import { pathToFileURL } from "node:url";
 import { check } from "../v9/app.ts";
 import { childFlagIndex } from "../v9/child_flag.ts";
 import { checkChildMode, serveChildProcess } from "../v9/child_host.ts";
-import type { Definitions, Horsies } from "../v9/types.ts";
+import type { Definitions, FeedEvent, Horsies, ValueCodec } from "../v9/types.ts";
+
+type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart">;
 
 function printUsage(): void {
   process.stderr.write(
@@ -39,6 +41,27 @@ function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): 
   return undefined;
 }
 
+const NO_CHILD_PARTS: ChildPartsOfApp = {};
+
+/**
+ * What a child process takes from the app that its module exports: the notice handlers that the module registered
+ * (the child delivers the notices to them), the value codec, and the child start hook of the worker config.
+ */
+function childPartsOfApp(app: Horsies): ChildPartsOfApp {
+  // SAFETY: `Horsies.create` defines these three members, not enumerable, on every app it returns.
+  const hidden = app as unknown as {
+    readonly _noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void>;
+    readonly _valueCodec: ValueCodec | undefined;
+    readonly _childProcessStart: (() => Promise<void>) | undefined;
+  };
+
+  return {
+    noticeHandlers: hidden._noticeHandlers,
+    valueCodec: hidden._valueCodec,
+    childProcessStart: hidden._childProcessStart,
+  };
+}
+
 async function run(): Promise<number> {
   const args = process.argv.slice(2);
   const childMode = checkChildMode(process.argv);
@@ -56,6 +79,8 @@ async function run(): Promise<number> {
 
     const mod = await importUserModule(modulePath);
     const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
+    const app = findExport<Horsies>(mod, ["app", "default"]);
+    const childParts = app === undefined ? NO_CHILD_PARTS : childPartsOfApp(app);
 
     if (definitions === undefined) {
       process.stderr.write(`horsies child process: no 'definitions' export found in ${modulePath}\n`);
@@ -67,6 +92,7 @@ async function run(): Promise<number> {
       socketFd: childMode.socketFd,
       workerPid: childMode.workerPid,
       definitions,
+      ...childParts,
     });
   }
 

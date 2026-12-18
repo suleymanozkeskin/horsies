@@ -4,6 +4,7 @@
 import { childFlagIndex } from "./child_flag.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
+import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
 import { serializeDefinitions } from "./serialize.ts";
@@ -85,6 +86,8 @@ export async function serveChildProcess(options: {
   readonly definitions: Definitions;
   readonly valueCodec?: ValueCodec | undefined;
   readonly noticeHandlers?: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
+  /** The `worker.childProcessStart.run` of the worker config: the child runs it once, before it serves a task. */
+  readonly childProcessStart?: (() => Promise<void>) | undefined;
   readonly flushBoundMs?: number | undefined;
 }): Promise<number> {
   const addon = getAddon();
@@ -93,7 +96,14 @@ export async function serveChildProcess(options: {
     valueCodec: options.valueCodec,
   });
 
-  const callbacks = createHostCallbacks(options.definitions, options.valueCodec);
+  // The manifest of the child names the start hook exactly as the manifest of the worker does: the core refuses a child
+  // whose init frame and app disagree about it.
+  const codeManifestJson =
+    options.childProcessStart === undefined
+      ? serialized.codeManifestJson
+      : withChildStartHook(serialized.codeManifestJson);
+
+  const callbacks = createHostCallbacks(options.definitions, options.valueCodec, options.childProcessStart);
 
   const noticeHandlerNames: string[] =
     options.noticeHandlers !== undefined ? [...options.noticeHandlers.keys()] : [];
@@ -140,7 +150,7 @@ export async function serveChildProcess(options: {
       addon.serveChild(
         options.socketFd,
         options.workerPid,
-        serialized.codeManifestJson,
+        codeManifestJson,
         callbacks,
         noticeHandlerNames,
         noticeHandlerCallback,
