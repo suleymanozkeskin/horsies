@@ -1,0 +1,331 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CTL-06: a fleet supervisor, a durable function that commands other runs through recorded calls.
+
+Durable `fleet_supervisor(Label)` starts three durable members and commands them. In order (each call is one step):
+1 to 3 start the members; 4 pause the sweeper; 5 signal the listener `Wake`; 6 the inline step `checkpoint` (it stands at
+the gate `checkpoint:<label>`); 7 resume the sweeper; 8 request the end of the idler (window `END_WINDOW`); 9 read the
+state of the sweeper; 10 read the value that the listener published; 11 cancel the listener (STOP_RUNNING_STEPS).
+- `fleet_sweeper` sleeps, then runs the step `tidy`.
+- `fleet_listener` publishes `STATUS` `waiting`, waits for `Wake`, publishes `woken`, then runs the step `hold` (it
+  stands at the gate `hold:<label>`; a loss of its attempt is retried).
+- `fleet_idler` sleeps for far longer than the scenario.
+
+`program(mode, ...)` builds the definitions on one seat mode (isolated or shared async); `locator_name` names the worker
+app of a variant: the signal is sent by the supervisor or by the caller, the checkpoint is an inline or a queued step.
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import (
+    BODY_TIMEOUT,
+    LOSS_CODES,
+    RETRY_DELAY,
+    Mode,
+    facts_of,
+    mixed_worker,
+    worker_app,
+)
+from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
+
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+SWEEPER_SLEEP: Final = timedelta(seconds=1)
+END_WINDOW: Final = timedelta(seconds=2)
+IDLER_SLEEP: Final = timedelta(minutes=10)
+WAKE_WINDOW: Final = timedelta(minutes=10)
+"""The until bound of the wait of the listener: far above the scenario, so only a signal ends it."""
+INLINE_GATED_TIMEOUT: Final = timedelta(seconds=45)
+"""The timeout of the inline step: below the 60 s wake-up time limit (a configuration rule), far above its work."""
+ISOLATED_PROCESSES: Final = 6
+SEATS_PER_SHARED_PROCESS: Final = 8
+STATUS: Final = horsies.PublishedValue('ctl06_status', str)
+
+MEMBER_STEP_NUMBERS: Final = {'sweeper': 1, 'listener': 2, 'idler': 3}
+"""The step of the supervisor that started each member."""
+CHECKPOINT_STEP: Final = 6
+STATE_STEP: Final = 9
+PUBLISHED_STEP: Final = 10
+
+
+@horsies.signal('ctl06_wake', buffer_limit=2)
+@dataclass(frozen=True)
+class Wake(horsies.Signal):
+    note: str
+
+
+@dataclass(frozen=True)
+class Supervised:
+    label: str
+    listener_status: str
+
+
+class StatusMissing(horsies.Error, code='LISTENER_STATUS_MISSING'):
+    label: str
+
+
+@dataclass(frozen=True)
+class Program:
+    mode: Mode
+    definitions: horsies.Definitions
+    supervisor: horsies.DurableFunction[Label, Supervised, StatusMissing]
+    sweeper: horsies.DurableFunction[Label, Done, Any]
+    listener: horsies.DurableFunction[Label, Done, Any]
+    idler: horsies.DurableFunction[Label, Done, Any]
+    tidy: horsies.Task[Label, Done, Any]
+    hold: horsies.Task[Label, Done, Any]
+    checkpoint: horsies.Task[Label, Done, Any]
+
+
+@functools.cache
+def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) -> Program:
+    """`supervisor_signals`: the supervisor signals the listener itself (as the scenario states). When it is False it
+    makes no such call (the steps after it come one earlier), and the caller sends `Wake`. `inline_checkpoint`: the
+    checkpoint is an inline step (as the scenario states); when it is False it is a queued step."""
+    assert mode in (Mode.ISOLATED, Mode.SHARED_ASYNC), mode
+    execution = mode.execution
+    hold = gated_task(
+        'ctl06_hold', 'hold', mode, retry=horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    )
+
+    @horsies.task('ctl06_tidy', execution=execution, timeout=BODY_TIMEOUT)
+    async def tidy(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        await ledger.record_start_async('tidy', value.label, facts_of(attempt))
+        await ledger.apply_effect_async('tidy', value.label, facts_of(attempt))
+        return horsies.Ok(Done(stage='tidy', label=value.label))
+
+    loss_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    if inline_checkpoint:
+
+        @horsies.task(
+            'ctl06_checkpoint', execution=horsies.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=loss_retry
+        )
+        async def checkpoint(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+            await ledger.record_start_async('checkpoint', value.label, facts_of(attempt))
+            closed = await ledger.wait_gate_async(f'checkpoint:{value.label}')
+            if closed is not None:
+                raise RuntimeError(f'checkpoint {value.label}: the gate {closed.gate} was never opened')
+            await ledger.apply_effect_async('checkpoint', value.label, facts_of(attempt))
+            return horsies.Ok(Done(stage='checkpoint', label=value.label))
+
+    else:
+        checkpoint = gated_task('ctl06_checkpoint', 'checkpoint', mode, retry=loss_retry)
+
+    @horsies.durable_function('ctl06_sweeper', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def sweeper(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        await ctx.sleep(SWEEPER_SLEEP)
+        match await ctx.run_step(tidy, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.durable_function(
+        'ctl06_listener', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Wake,),
+        published=(STATUS,),
+    )
+    async def listener(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        await ctx.publish(STATUS, 'waiting')
+        match await ctx.wait_first(Wake.arrival(), until=WAKE_WINDOW):
+            case horsies.First(horsies.SignalReceived()):
+                pass
+            case horsies.TimeReached():
+                raise RuntimeError(f'{value.label}: no Wake within the bound')
+        await ctx.publish(STATUS, 'woken')
+        match await ctx.run_step(hold, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.durable_function('ctl06_idler', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def idler(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        await ctx.sleep(IDLER_SLEEP)
+        return horsies.Ok(Done(stage='idler', label=value.label))
+
+    # The check scans the text of a durable body: the inline call and the queued call of the checkpoint are two
+    # definitions of the supervisor, as the check of a task that one body runs inline and queued would refuse.
+    if inline_checkpoint:
+
+        @horsies.durable_function(
+            'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            waits_on=(sweeper, listener, idler),
+        )
+        async def supervisor(
+            ctx: horsies.AsyncWorkflowContext, value: Label
+        ) -> horsies.WorkflowResult[Supervised, StatusMissing]:
+            sweeping = await ctx.start(sweeper, Label(label=f'{value.label}:sweeper'))
+            listening = await ctx.start(listener, Label(label=f'{value.label}:listener'))
+            idling = await ctx.start(idler, Label(label=f'{value.label}:idler'))
+            match sweeping:
+                case horsies.Started(run=sweeper_run):
+                    pass
+                case horsies.NotStarted() as failure:
+                    return failure
+            match listening:
+                case horsies.Started(run=listener_run):
+                    pass
+                case horsies.NotStarted() as failure:
+                    return failure
+            match idling:
+                case horsies.Started(run=idler_run):
+                    pass
+                case horsies.NotStarted() as failure:
+                    return failure
+            match await ctx.pause(sweeper_run, reason='fleet: pause the sweeper'):
+                case horsies.Applied() | horsies.AlreadyInTargetState():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            if supervisor_signals:
+                match await ctx.signal(listener_run, Wake(note='fleet')):
+                    case horsies.Signaled():
+                        pass
+                    case horsies.NotSignaled() as failure:
+                        return failure
+            match await ctx.run_inline_step(checkpoint, value):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match await ctx.resume(sweeper_run, reason='fleet: resume the sweeper'):
+                case horsies.Applied() | horsies.AlreadyInTargetState():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            match await ctx.request_end(idler_run, window=END_WINDOW, reason='fleet: end the idler'):
+                case horsies.EndRequestRecorded() | horsies.EarlierEndRequestKept():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            match await ctx.state(sweeper_run):
+                case horsies.Found():
+                    pass
+                case horsies.NotRead() as failure:
+                    return failure
+            match await ctx.published(listener_run, STATUS):
+                case horsies.Published(value=status):
+                    pass
+                case horsies.NotPublishedYet():
+                    return horsies.Err(StatusMissing(label=value.label))
+                case horsies.NotRead() as failure:
+                    return failure
+            match await ctx.cancel(
+                listener_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
+            ):
+                case horsies.Applied() | horsies.AlreadyInTargetState():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            return horsies.Ok(Supervised(label=value.label, listener_status=status))
+
+
+    else:
+
+        @horsies.durable_function(
+            'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            waits_on=(sweeper, listener, idler),
+        )
+        async def supervisor(
+            ctx: horsies.AsyncWorkflowContext, value: Label
+        ) -> horsies.WorkflowResult[Supervised, StatusMissing]:
+            sweeping = await ctx.start(sweeper, Label(label=f'{value.label}:sweeper'))
+            listening = await ctx.start(listener, Label(label=f'{value.label}:listener'))
+            idling = await ctx.start(idler, Label(label=f'{value.label}:idler'))
+            match sweeping:
+                case horsies.Started(run=sweeper_run):
+                    pass
+                case horsies.NotStarted() as failure:
+                    return failure
+            match listening:
+                case horsies.Started(run=listener_run):
+                    pass
+                case horsies.NotStarted() as failure:
+                    return failure
+            match idling:
+                case horsies.Started(run=idler_run):
+                    pass
+                case horsies.NotStarted() as failure:
+                    return failure
+            match await ctx.pause(sweeper_run, reason='fleet: pause the sweeper'):
+                case horsies.Applied() | horsies.AlreadyInTargetState():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            if supervisor_signals:
+                match await ctx.signal(listener_run, Wake(note='fleet')):
+                    case horsies.Signaled():
+                        pass
+                    case horsies.NotSignaled() as failure:
+                        return failure
+            match await ctx.run_step(checkpoint, value):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match await ctx.resume(sweeper_run, reason='fleet: resume the sweeper'):
+                case horsies.Applied() | horsies.AlreadyInTargetState():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            match await ctx.request_end(idler_run, window=END_WINDOW, reason='fleet: end the idler'):
+                case horsies.EndRequestRecorded() | horsies.EarlierEndRequestKept():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            match await ctx.state(sweeper_run):
+                case horsies.Found():
+                    pass
+                case horsies.NotRead() as failure:
+                    return failure
+            match await ctx.published(listener_run, STATUS):
+                case horsies.Published(value=status):
+                    pass
+                case horsies.NotPublishedYet():
+                    return horsies.Err(StatusMissing(label=value.label))
+                case horsies.NotRead() as failure:
+                    return failure
+            match await ctx.cancel(
+                listener_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
+            ):
+                case horsies.Applied() | horsies.AlreadyInTargetState():
+                    pass
+                case horsies.NotApplied() as failure:
+                    return failure
+            return horsies.Ok(Supervised(label=value.label, listener_status=status))
+
+
+    definitions = horsies.Definitions(
+        tasks=(tidy, hold, checkpoint), workflows=(supervisor, sweeper, listener, idler)
+    )
+    return Program(
+        mode=mode, definitions=definitions, supervisor=supervisor, sweeper=sweeper, listener=listener, idler=idler,
+        tidy=tidy, hold=hold, checkpoint=checkpoint,
+    )
+
+
+def _app(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'ctl06-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    prog = program(mode, supervisor_signals=supervisor_signals, inline_checkpoint=inline_checkpoint)
+    return worker_app(prog.definitions, worker)
+
+
+def locator_name(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) -> str:
+    """The attribute of this module that serves one variant of the program."""
+    who = 'supervisor' if supervisor_signals else 'caller'
+    kind = 'inline' if inline_checkpoint else 'queued'
+    return f'app_{mode.value}__{who}__{kind}'
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
+        for supervisor_signals in (True, False):
+            for inline_checkpoint in (True, False):
+                if name == locator_name(mode, supervisor_signals=supervisor_signals, inline_checkpoint=inline_checkpoint):
+                    return _app(mode, supervisor_signals=supervisor_signals, inline_checkpoint=inline_checkpoint)
+    raise AttributeError(name)
