@@ -42,7 +42,7 @@ REGION: Final = 'region-1'
 SHORT_OUTAGE: Final = timedelta(seconds=1.5)
 """The short outage (the catalog): below `self_stop_after` (3 s), so the liveness of a worker survives it."""
 LONG_OUTAGE: Final = timedelta(seconds=8)
-"""The long outage (the catalog): above the death span of the profile (4 s)."""
+"""The long outage (the catalog): above `self_stop_after` + `liveness_margin` (4 s), so the worker stops itself."""
 SELF_STOPPED_BY_LIVENESS_EXIT: Final = 5
 """The exit code `SELF_STOPPED_BY_LIVENESS` of `horsies worker` (core/src/worker/run_end.rs; `WorkerExitCode`)."""
 

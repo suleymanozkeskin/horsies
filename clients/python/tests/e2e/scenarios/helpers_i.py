@@ -19,11 +19,21 @@ import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
-from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, DEATH_SPAN
+from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, LIVENESS_MARGIN, SELF_STOP_AFTER
 
-DEATH_WATCH_BOUND: Final = DEATH_SPAN + 3 * BEAT_INTERVAL
-"""From the SIGKILL of a worker to the end of its attempts: the death span (self_stop_after + liveness_margin, counted
-from the last beat) and a few beat intervals (the death watch of the surviving worker runs at the beat interval)."""
+CHILD_KILL_WAIT: Final = timedelta(seconds=5)
+"""The bound that a worker waits for killed child processes to exit: `CHILD_KILL_WAIT_MICROS` of
+core/src/core/defaults.rs. It is a term of the death span."""
+
+DEATH_SPAN_OF_PROFILE: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN
+"""The silent span after which a peer declares a worker of the scenario profile dead (core/src/worker/liveness.rs
+`death_span`: self_stop_after + beat_interval + child_kill_wait + liveness_margin = 10 s). The `DEATH_SPAN` of
+`programs.common` (4 s) leaves out the beat interval and the child kill wait: it is the time after which a silent worker
+stops itself, not the span of its declaration."""
+
+DEATH_WATCH_BOUND: Final = DEATH_SPAN_OF_PROFILE + 3 * BEAT_INTERVAL
+"""From the SIGKILL of a worker to the end of its attempts: the death span and a few beat intervals (the death watch of
+the surviving worker ticks at the beat interval)."""
 
 RECOVERED_WORK_BOUND: Final = DEATH_WATCH_BOUND + STEP_BOUND
 """From a worker kill to the end of a run whose lost work the recovery ended: the death watch bound, and the time that
