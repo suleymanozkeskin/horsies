@@ -1,7 +1,10 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { fileURLToPath, pathToFileURL } from "node:url";
+
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
+import { readChildProcessState } from "./child_process_state.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { whileRunning } from "./detached_failures.ts";
@@ -446,7 +449,12 @@ function textProblemsOfConfig(
 
 /** The facts of this process that decide the command of its children. */
 function currentProcessCommand(): ProcessCommand {
+  const isBun = process.versions["bun"] !== undefined;
+  const launcherExtension = fileURLToPath(import.meta.url).endsWith(".ts") ? ".ts" : ".js";
+  const launcherPath = fileURLToPath(new URL(`./child_launcher${launcherExtension}`, import.meta.url));
+
   return {
+    launcher: isBun ? { flag: "--preload", file: launcherPath } : { flag: "--import", file: pathToFileURL(launcherPath).href },
     execPath: process.execPath,
     execArgv: process.execArgv,
     argv: process.argv,
@@ -4325,6 +4333,16 @@ export function createHorsiesApp(
     },
 
     async serve() {
+      const childState = readChildProcessState();
+
+      if (childState !== undefined) {
+        // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
+        const { serveChildProcess } = await import("./child_host.ts");
+        const code = await serveChildProcess({ ...childState, definitions, valueCodec: options.valueCodec, noticeHandlers });
+
+        process.exit(code);
+      }
+
       const entry = workerEntryOf(currentProcessCommand());
 
       if (entry.kind === "NOT_RERUNNABLE") {

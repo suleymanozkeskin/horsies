@@ -139,14 +139,12 @@ async function run(): Promise<number> {
     return runTool(args, processToolDeps());
   }
 
-  const { childFlagIndex } = await import("../v9/child_flag.ts");
   const { checkChildMode, serveChildProcess } = await import("../v9/child_host.ts");
-  const childMode = checkChildMode(process.argv);
+  const childMode = checkChildMode();
 
   if (childMode.mode === "CHILD") {
-    const flagIndex = childFlagIndex(process.argv) ?? process.argv.length;
-    // The arguments before the flag are the ones of the worker command: `worker <module>`.
-    const modulePath = process.argv.slice(2, flagIndex).filter((a) => !a.startsWith("-"))[1];
+    // The launcher took the marker out of `process.argv`: its arguments are the ones of the worker command, `worker <module>`.
+    const modulePath = process.argv.slice(2).filter((a) => !a.startsWith("-"))[1];
 
     if (modulePath === undefined || childMode.socketFd === undefined || childMode.workerPid === undefined) {
       process.stderr.write("horsies child process: missing module path, socket fd, or worker pid\n");

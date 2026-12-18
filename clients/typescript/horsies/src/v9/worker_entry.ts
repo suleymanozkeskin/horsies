@@ -16,6 +16,8 @@ const BUN_COMPILED_PREFIXES: readonly string[] = ["/$bunfs/", "B:\\~BUN\\", "B:/
 
 /** The facts of the running process that decide whether its command can be run again. */
 export interface ProcessCommand {
+  /** The runtime flag that preloads the launcher, and the launcher file. */
+  readonly launcher: { readonly flag: "--preload" | "--import"; readonly file: string };
   readonly execPath: string;
   readonly execArgv: readonly string[];
   readonly argv: readonly string[];
@@ -32,6 +34,26 @@ export type NotRerunnableCause =
 export type WorkerEntry =
   | { readonly kind: "RERUNNABLE"; readonly program: string; readonly args: readonly string[] }
   | { readonly kind: "NOT_RERUNNABLE"; readonly cause: NotRerunnableCause; readonly detail: string };
+
+/** The runtime flags without the launcher pair that an earlier worker put in (a child runs with its launcher). Pure. */
+function withoutLauncher(execArgv: readonly string[], launcher: ProcessCommand["launcher"]): readonly string[] {
+  const kept: string[] = [];
+
+  for (let index = 0; index < execArgv.length; index += 1) {
+    const flag = execArgv[index] ?? "";
+    const next = execArgv[index + 1];
+
+    if (flag === launcher.flag && next === launcher.file) {
+      index += 1;
+
+      continue;
+    }
+
+    kept.push(flag);
+  }
+
+  return kept;
+}
 
 function entryFileExists(entry: string, workingDirectory: string): boolean {
   const resolved = path.resolve(workingDirectory, entry);
@@ -76,6 +98,6 @@ export function workerEntryOf(command: ProcessCommand): WorkerEntry {
   return {
     kind: "RERUNNABLE",
     program: command.execPath,
-    args: [...command.execArgv, ...command.argv.slice(1), CHILD_MODE_FLAG],
+    args: [...withoutLauncher(command.execArgv, command.launcher), command.launcher.flag, command.launcher.file, ...command.argv.slice(1), CHILD_MODE_FLAG],
   };
 }

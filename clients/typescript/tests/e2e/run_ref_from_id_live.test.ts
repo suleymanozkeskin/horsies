@@ -23,7 +23,7 @@ function workerScript(): string {
     `import { Duration, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
     `import { checkChildMode, serveChildProcess } from ${JSON.stringify(childHostUrl)};`,
     `import { SIGNAL_WAIT_DEFINITIONS as definitions } from ${JSON.stringify(definitionsUrl)};`,
-    `const childMode = checkChildMode(process.argv);`,
+    `const childMode = checkChildMode();`,
     `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
     `  process.exit(await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions }));`,
     `}`,

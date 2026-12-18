@@ -104,7 +104,7 @@ export function workerScriptSource(tasksSource: string): string {
     `import { checkChildMode, serveChildProcess } from ${JSON.stringify(childHostUrl)};`,
     tasksSource,
     `const definitions = Definitions({ tasks: implementations });`,
-    `const childMode = checkChildMode(process.argv);`,
+    `const childMode = checkChildMode();`,
     `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
     `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
     `  process.exit(code);`,

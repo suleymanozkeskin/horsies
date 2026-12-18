@@ -10,17 +10,17 @@ const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_FOLDER = THIS_FILE.slice(0, THIS_FILE.lastIndexOf("/"));
 
 function command(overrides: Partial<ProcessCommand>): ProcessCommand {
-  return { execPath: "/usr/bin/node", execArgv: [], argv: ["/usr/bin/node", THIS_FILE, "worker", "m.ts"], workingDirectory: THIS_FOLDER, ...overrides };
+  return { launcher: { flag: "--import", file: "file:///launcher.ts" }, execPath: "/usr/bin/node", execArgv: [], argv: ["/usr/bin/node", THIS_FILE, "worker", "m.ts"], workingDirectory: THIS_FOLDER, ...overrides };
 }
 
 describe("workerEntryOf", () => {
-  test("a child runs the runtime flags, the script and its arguments, then the child marker", () => {
+  test("a child runs the runtime flags, the launcher, the script and its arguments, then the child marker", () => {
     const entry = workerEntryOf(command({ execArgv: ["--max-old-space-size=321", "--import", "tsx"] }));
 
     assert.deepEqual(entry, {
       kind: "RERUNNABLE",
       program: "/usr/bin/node",
-      args: ["--max-old-space-size=321", "--import", "tsx", THIS_FILE, "worker", "m.ts", "--horsies-child"],
+      args: ["--max-old-space-size=321", "--import", "tsx", "--import", "file:///launcher.ts", THIS_FILE, "worker", "m.ts", "--horsies-child"],
     });
   });
 
@@ -47,4 +47,14 @@ describe("workerEntryOf", () => {
       assert.equal(entry.kind === "NOT_RERUNNABLE" ? entry.cause : "", cause);
     });
   }
+
+  test("the launcher of a worker that is itself a child is not put in twice", () => {
+    const entry = workerEntryOf(command({ execArgv: ["--import", "file:///launcher.ts", "--max-old-space-size=321"] }));
+
+    assert.deepEqual(entry, {
+      kind: "RERUNNABLE",
+      program: "/usr/bin/node",
+      args: ["--max-old-space-size=321", "--import", "file:///launcher.ts", THIS_FILE, "worker", "m.ts", "--horsies-child"],
+    });
+  });
 });
