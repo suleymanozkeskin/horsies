@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use horsies::{Attempt, Execution, NoError, Queue, Retention, Retry, Task, TaskDefinitionSpec};
+use horsies::{
+    Attempt, AttemptStop, Execution, NoError, Queue, Retention, Task, TaskSpec,
+};
 
 use crate::quick_start::clients::MAILER;
 use crate::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
@@ -17,19 +19,16 @@ impl Task for SendWelcomeEmail {
     type Output = WelcomeEmailReceipt;
     type Error = NoError;
 
-    fn spec() -> TaskDefinitionSpec<Self> {
-        let execution = Execution::shared_async(EMAILS, Duration::from_secs(1));
-        let retention = Retention::days(7);
-        TaskDefinitionSpec::new(execution, Duration::from_secs(30), Retry::none(), retention)
+    // The execution word and the timeout are the decisions; no retry is the default (at most one
+    // attempt).
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(EMAILS)
+            .retention(Retention::days(7))
     }
 
-    async fn run(
-        _attempt: Attempt,
-        input: WelcomeEmailInput,
-    ) -> Result<WelcomeEmailReceipt, NoError> {
-        let message_id = MAILER
-            .send_welcome(&input.user_name, &input.email_address)
-            .await;
+    async fn run(_attempt: Attempt, input: WelcomeEmailInput) -> Result<WelcomeEmailReceipt, AttemptStop<NoError>> {
+        let message_id = MAILER.send_welcome(&input.user_name, &input.email_address).await;
         Ok(WelcomeEmailReceipt { message_id })
     }
 }

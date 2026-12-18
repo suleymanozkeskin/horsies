@@ -3,17 +3,6 @@
 version = 4
 
 [[package]]
-name = "acme-billing"
-version = "0.9.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "horsies",
- "serde",
- "tokio",
-]
-
-[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -914,16 +903,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "horsies-arbitrary-precision-tests"
-version = "0.1.0-alpha.1"
-dependencies = [
- "horsies",
- "horsies-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "horsies-check-rules"
 version = "0.9.0"
 
@@ -1022,18 +1001,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "horsies-parity-tests"
-version = "0.9.0"
-dependencies = [
- "chrono-tz",
- "horsies",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "horsies-python"
 version = "0.1.0"
 dependencies = [
@@ -1048,63 +1015,6 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
- "uuid",
-]
-
-[[package]]
-name = "horsies-queue-mismatch-tests"
-version = "0.1.0-alpha.1"
-dependencies = [
- "horsies",
- "horsies-test-support",
- "serde",
- "tokio",
-]
-
-[[package]]
-name = "horsies-standard-programs"
-version = "0.9.0"
-dependencies = [
- "chrono",
- "horsies",
- "serde",
- "tokio",
-]
-
-[[package]]
-name = "horsies-surface-tests"
-version = "0.9.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "horsies",
- "serde",
-]
-
-[[package]]
-name = "horsies-test-support"
-version = "0.1.0-alpha.1"
-dependencies = [
- "chrono",
- "libc",
- "tokio",
- "tokio-postgres",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "horsies-test-worker"
-version = "0.9.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "horsies",
- "horsies-test-support",
- "serde",
- "serde_json",
- "serial_test",
- "tokio",
  "uuid",
 ]
 

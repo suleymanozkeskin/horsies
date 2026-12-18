@@ -1,4 +1,5 @@
-//! Outside inventory, shipping and payment clients. Declared, not implemented. No horsies name.
+//! Outside inventory, shipping and payment clients. The test doubles answer from their arguments alone: the sku `sku-out` is out of stock, the destination
+//! `nowhere` is rejected by the carrier. No horsies name.
 
 #[derive(Debug, Clone)]
 pub struct InventoryReserveOutcome {
@@ -25,13 +26,15 @@ impl InventoryClient {
         quantity: u32,
         idempotency_key: &str,
     ) -> InventoryReserveOutcome {
-        let _ = (order_id, sku, quantity, idempotency_key);
-        todo!("outside client")
+        let _ = idempotency_key;
+        if sku == "sku-out" {
+            return InventoryReserveOutcome { reservation_id: String::new(), out_of_stock: true, available: 0 };
+        }
+        InventoryReserveOutcome { reservation_id: format!("res-{order_id}"), out_of_stock: false, available: quantity + 10 }
     }
 
     pub async fn release(&self, reservation_id: &str, reason: &str, idempotency_key: &str) {
         let _ = (reservation_id, reason, idempotency_key);
-        todo!("outside client")
     }
 }
 
@@ -45,23 +48,30 @@ impl ShippingClient {
         destination: &str,
         idempotency_key: &str,
     ) -> ShippingOutcome {
-        let _ = (order_id, reservation_id, destination, idempotency_key);
-        todo!("outside client")
+        let _ = (order_id, idempotency_key);
+        if destination == "nowhere" {
+            return ShippingOutcome {
+                carrier: String::new(),
+                tracking_number: String::new(),
+                rejected: true,
+                reason: "no route".to_string(),
+            };
+        }
+        ShippingOutcome {
+            carrier: "acme-post".to_string(),
+            tracking_number: format!("trk-{reservation_id}"),
+            rejected: false,
+            reason: String::new(),
+        }
     }
 }
 
 pub struct PaymentsClient;
 
 impl PaymentsClient {
-    pub async fn refund(
-        &self,
-        payment_id: &str,
-        order_id: &str,
-        reason: &str,
-        idempotency_key: &str,
-    ) -> String {
-        let _ = (payment_id, order_id, reason, idempotency_key);
-        todo!("outside client")
+    pub async fn refund(&self, payment_id: &str, order_id: &str, reason: &str, idempotency_key: &str) -> String {
+        let _ = (order_id, reason, idempotency_key);
+        format!("re-{payment_id}")
     }
 }
 

@@ -1,0 +1,545 @@
+//! The calls of a caller transaction and of an outbox transaction: each runs the caller operation of the core on the
+//! route of its transaction and gives the parts of the v10 answer (the run, or the text of the held call).
+//! The wrappers of the two transaction types in `client.rs` build the answers from these parts.
+
+use horsies_core::operations::caller::signals::{
+    SignalInCallerAnswer, SignalOrStartWorkflowInCaller, SignalWorkflowInCaller,
+};
+use horsies_core::operations::caller::task_send::{
+    CallerBatchAnswer, CallerRerunAnswer, CallerSendAnswer, RerunTaskRunInCaller,
+    SendTaskBatchInCaller, SendTaskInCaller,
+};
+use horsies_core::operations::caller::workflow_start::{
+    HeldCallAnswer, RerunWorkflowRunInCaller, StartWorkflowBatchInCaller, StartWorkflowInCaller,
+};
+use horsies_core::operations::caller::{
+    CallerBatchOutcome, CallerRerunOutcome, CallerSendOutcome, CallerWorkflowRerunOutcome,
+    DeferredCallRecord,
+};
+use horsies_core::operations::wire::families::caller::InCaller;
+use horsies_core::operations::wire::families::caller::database::CallerDatabaseWire;
+
+use crate::calls::reason_of_invalid;
+use crate::client::CallerConnection;
+use crate::definitions::{HorsiesError, Once, SignalCall, StartCall, TaskCall, Value};
+use crate::reasons::CallName;
+use crate::reasons::RunId;
+use crate::refusal_map::{FromAnyRefusal, refusal_of};
+use crate::runs::{RunRef, TaskRunId, TaskRunRef, WorkflowRef, WorkflowRunId};
+use crate::wire;
+
+fn task_run_of(id: uuid::Uuid) -> TaskRunId {
+    TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id))
+}
+
+fn workflow_run_of(id: uuid::Uuid) -> WorkflowRunId {
+    WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The route of a call: the caller's connection through the client, or the transaction of a database step
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Where the caller operations of a transaction run: on the caller's own connection (through the client), or on the
+/// transaction of a database step (through its service loop).
+pub(crate) enum Route<'a, C: CallerConnection> {
+    Client {
+        shared: &'a crate::client::ClientShared,
+        connection: &'a mut C,
+    },
+    Step {
+        specs: &'a crate::registry::CallSpecs,
+        requests: &'a crate::step_connection::StepRequests,
+    },
+}
+
+impl<C: CallerConnection> Route<'_, C> {
+    pub(crate) fn specs(&self) -> &crate::registry::CallSpecs {
+        match self {
+            Route::Client { shared, .. } => &shared.specs,
+            Route::Step { specs, .. } => specs,
+        }
+    }
+
+    pub(crate) async fn run<O>(
+        &mut self,
+        request: O::Request,
+    ) -> Result<O::Answer, horsies_core::refusal::Refusal>
+    where
+        O: horsies_core::operations::wire::operation::WireCallerOperation + 'static,
+        O::Request: 'static,
+        O::Answer: Send + Sync + 'static,
+    {
+        match self {
+            Route::Client { shared, connection } => {
+                let mut adapter = crate::caller_adapter::ConnectionAdapter(&mut **connection);
+                shared.link.run_caller::<O, _>(request, &mut adapter).await
+            }
+            Route::Step { requests, .. } => requests.run_caller::<O>(request).await,
+        }
+    }
+}
+
+fn deferred_text(record: &DeferredCallRecord) -> String {
+    crate::link::text_of(record.to_text())
+}
+
+/// The ids of the runs that a held call names, in order. A send or a start pre-assigns each run, so each entry holds
+/// the id of its run.
+fn record_run_ids(record: &DeferredCallRecord) -> Vec<uuid::Uuid> {
+    record.run_entries.iter().map(|entry| entry.id()).collect()
+}
+
+fn one_run(call: &str, record: &DeferredCallRecord) -> uuid::Uuid {
+    match record_run_ids(record).first() {
+        Some(id) => *id,
+        None => crate::link::defect(
+            call.to_owned(),
+            "the held call names no pre-assigned run".to_owned(),
+        ),
+    }
+}
+
+fn task_ref_of_id<In, T, E>(name: &str, id: uuid::Uuid) -> TaskRunRef<In, T, E> {
+    TaskRunRef::of_parts(task_run_of(id), name.to_owned())
+}
+
+fn sent_id(outcome: &horsies_core::operations::sends::task_send::SendItemOutcome) -> uuid::Uuid {
+    use horsies_core::operations::sends::task_send::SendItemOutcome;
+    match outcome {
+        SendItemOutcome::Sent { task_run_id, .. }
+        | SendItemOutcome::Replayed { task_run_id, .. } => *task_run_id,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sends
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// An unkeyed send of the horsies database, written in the caller's transaction.
+pub(crate) async fn send_written<
+    C: CallerConnection,
+    In: Value,
+    T: Value,
+    E: HorsiesError,
+    N: FromAnyRefusal,
+>(
+    route: &mut Route<'_, C>,
+    call: &TaskCall<In, T, E>,
+) -> Result<TaskRunRef<In, T, E>, N> {
+    let request = wire::send_task_request(route.specs(), call, None, CallName::Send)
+        .map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<SendTaskInCaller>(InCaller {
+            database: CallerDatabaseWire::Horsies,
+            call: request,
+        })
+        .await
+    {
+        Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Written { outcome, .. })) => {
+            Ok(task_ref_of_id(call.task_name(), sent_id(&outcome)))
+        }
+        Ok(other) => crate::link::defect(
+            "transaction.send".to_owned(),
+            format!("an unkeyed horsies-database send returned a held answer: {other:?}"),
+        ),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+/// A send held for the relay: the run that it pre-assigns and the text of the held call.
+pub(crate) async fn send_held<
+    C: CallerConnection,
+    In: Value,
+    T: Value,
+    E: HorsiesError,
+    N: FromAnyRefusal,
+>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    call: &TaskCall<In, T, E>,
+    key: Option<&Once>,
+) -> Result<(TaskRunRef<In, T, E>, String), N> {
+    let request = wire::send_task_request(route.specs(), call, key, CallName::Send)
+        .map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<SendTaskInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+    {
+        Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Deferred { call: record, .. }))
+        | Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Written { call: record, .. }))
+        | Ok(CallerSendAnswer::Queued { call: record }) => Ok((
+            task_ref_of_id(call.task_name(), one_run("transaction.send", &record)),
+            deferred_text(&record),
+        )),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+/// An unkeyed send batch of the horsies database, written in the caller's transaction.
+pub(crate) async fn send_batch_written<
+    C: CallerConnection,
+    In: Value,
+    T: Value,
+    E: HorsiesError,
+    N: FromAnyRefusal,
+>(
+    route: &mut Route<'_, C>,
+    calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
+) -> Result<Vec<TaskRunRef<In, T, E>>, N> {
+    let name = calls.first().map_or("", |(call, _)| call.task_name());
+    let request =
+        wire::send_task_batch_request(route.specs(), calls).map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<SendTaskBatchInCaller>(InCaller {
+            database: CallerDatabaseWire::Horsies,
+            call: request,
+        })
+        .await
+    {
+        Ok(CallerBatchAnswer::Horsies(CallerBatchOutcome::Written { answer, .. })) => Ok(answer
+            .items
+            .iter()
+            .map(|item| task_ref_of_id(name, sent_id(item)))
+            .collect()),
+        Ok(other) => crate::link::defect(
+            "transaction.send_batch".to_owned(),
+            format!("an unkeyed horsies-database batch returned a held answer: {other:?}"),
+        ),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+/// A send batch held for the relay: the pre-assigned runs and the text of the held call.
+pub(crate) async fn send_batch_held<
+    C: CallerConnection,
+    In: Value,
+    T: Value,
+    E: HorsiesError,
+    N: FromAnyRefusal,
+>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
+) -> Result<(Vec<TaskRunRef<In, T, E>>, String), N> {
+    let name = calls.first().map_or("", |(call, _)| call.task_name());
+    let request =
+        wire::send_task_batch_request(route.specs(), calls).map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<SendTaskBatchInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+    {
+        Ok(CallerBatchAnswer::Queued { call: record })
+        | Ok(CallerBatchAnswer::Horsies(CallerBatchOutcome::Deferred { call: record, .. }))
+        | Ok(CallerBatchAnswer::Horsies(CallerBatchOutcome::Written { call: record, .. })) => {
+            let runs = record_run_ids(&record)
+                .into_iter()
+                .map(|id| task_ref_of_id(name, id))
+                .collect();
+            Ok((runs, deferred_text(&record)))
+        }
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Starts and signals
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A start held for the relay: the run that it pre-assigns and the text of the held call.
+pub(crate) async fn start_held<C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    call: &S,
+    key: Option<&Once>,
+) -> Result<(S::Run, String), N> {
+    let request = wire::start_workflow_request(route.specs(), call, key, CallName::Start)
+        .map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<StartWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+    {
+        Ok(HeldCallAnswer::SameDatabase { call: record, .. })
+        | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
+            let run = call.run_of(workflow_run_of(one_run("transaction.start", &record)));
+            Ok((run, deferred_text(&record)))
+        }
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+/// A start batch held for the relay: the pre-assigned runs and the text of the held call.
+pub(crate) async fn start_batch_held<C: CallerConnection, S: StartCall, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    calls: &[(&S, Option<&Once>)],
+) -> Result<(Vec<S::Run>, String), N> {
+    let first = match calls.first() {
+        Some((first, _)) => *first,
+        None => crate::link::defect(
+            "transaction.start_batch".to_owned(),
+            "a batch request was built from no item".to_owned(),
+        ),
+    };
+    let request =
+        wire::start_workflow_batch_request(route.specs(), calls).map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<StartWorkflowBatchInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+    {
+        Ok(HeldCallAnswer::SameDatabase { call: record, .. })
+        | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
+            let runs = record_run_ids(&record)
+                .into_iter()
+                .map(|id| first.run_of(workflow_run_of(id)))
+                .collect();
+            Ok((runs, deferred_text(&record)))
+        }
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+/// A signal held for the relay: the text of the held call.
+pub(crate) async fn signal_held<
+    C: CallerConnection,
+    W: WorkflowRef,
+    P: Value,
+    R,
+    K,
+    N: FromAnyRefusal,
+>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    run: &W,
+    signal: SignalCall<P, R, K>,
+) -> Result<String, N> {
+    let request = wire::signal_workflow_request(run.id(), run.definition_name(), signal)
+        .map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<SignalWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+    {
+        Ok(SignalInCallerAnswer::Held(held)) => Ok(deferred_text(&held.call)),
+        Ok(SignalInCallerAnswer::Outboxed { call }) => Ok(deferred_text(&call)),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+/// A `signal_or_start` held for the relay: the run that it pre-assigns and the text of the held call.
+pub(crate) async fn signal_or_start_held<
+    C: CallerConnection,
+    S: StartCall,
+    P: Value,
+    R,
+    K,
+    N: FromAnyRefusal,
+>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    call: &S,
+    key: &Once,
+    signal: SignalCall<P, R, K>,
+) -> Result<(S::Run, String), N> {
+    let request = wire::signal_or_start_request(route.specs(), call, key, signal)
+        .map_err(reason_of_invalid::<N>)?;
+    match route
+        .run::<SignalOrStartWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
+        .await
+    {
+        Ok(HeldCallAnswer::SameDatabase { call: record, .. })
+        | Ok(HeldCallAnswer::AppOutbox { call: record }) => {
+            let run = call.run_of(workflow_run_of(one_run(
+                "transaction.signal_or_start",
+                &record,
+            )));
+            Ok((run, deferred_text(&record)))
+        }
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reruns
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// An unkeyed rerun of the horsies database, written in the caller's transaction.
+pub(crate) async fn rerun_written<C: CallerConnection, R: RunRef, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    source: &R,
+    reason: &str,
+) -> Result<R, N> {
+    match source.to_run_id() {
+        RunId::Task(id) => {
+            let request =
+                wire::rerun_task_request(&id, None, reason).map_err(reason_of_invalid::<N>)?;
+            match route
+                .run::<RerunTaskRunInCaller>(InCaller {
+                    database: CallerDatabaseWire::Horsies,
+                    call: request,
+                })
+                .await
+            {
+                Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { outcome, .. })) => {
+                    Ok(source.with_run(&RunId::Task(task_run_of(sent_id(&outcome)))))
+                }
+                Ok(other) => crate::link::defect(
+                    "transaction.rerun".to_owned(),
+                    format!(
+                        "an unkeyed horsies-database task rerun returned a non-inline answer: {other:?}"
+                    ),
+                ),
+                Err(refusal) => Err(refusal_of(refusal)),
+            }
+        }
+        RunId::Workflow(id) => {
+            let request =
+                wire::rerun_workflow_request(&id, None, reason).map_err(reason_of_invalid::<N>)?;
+            match route
+                .run::<RerunWorkflowRunInCaller>(InCaller {
+                    database: CallerDatabaseWire::Horsies,
+                    call: request,
+                })
+                .await
+            {
+                Ok(CallerWorkflowRerunOutcome::Written {
+                    workflow_run_id, ..
+                }) => Ok(source.with_run(&RunId::Workflow(workflow_run_of(workflow_run_id)))),
+                Ok(other) => crate::link::defect(
+                    "transaction.rerun".to_owned(),
+                    format!(
+                        "an unkeyed horsies-database workflow rerun returned a non-inline answer: {other:?}"
+                    ),
+                ),
+                Err(refusal) => Err(refusal_of(refusal)),
+            }
+        }
+    }
+}
+
+/// A rerun held for the relay: the run that it pre-assigns and the text of the held call.
+pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal>(
+    route: &mut Route<'_, C>,
+    database: CallerDatabaseWire,
+    source: &R,
+    key: Option<&Once>,
+    reason: &str,
+) -> Result<(R, String), N> {
+    match source.to_run_id() {
+        RunId::Task(id) => {
+            let request =
+                wire::rerun_task_request(&id, key, reason).map_err(reason_of_invalid::<N>)?;
+            match route
+                .run::<RerunTaskRunInCaller>(InCaller {
+                    database,
+                    call: request,
+                })
+                .await
+            {
+                Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Deferred { call, .. }))
+                | Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { call, .. }))
+                | Ok(CallerRerunAnswer::Queued { call, .. }) => {
+                    let run = source.with_run(&RunId::Task(task_run_of(one_run(
+                        "transaction.rerun",
+                        &call,
+                    ))));
+                    Ok((run, deferred_text(&call)))
+                }
+                Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Refused(refused))) => {
+                    crate::link::defect(
+                        "transaction.rerun".to_owned(),
+                        format!(
+                            "a task rerun in a caller transaction returned Refused inside an Ok answer: {refused:?}"
+                        ),
+                    )
+                }
+                Err(refusal) => Err(refusal_of(refusal)),
+            }
+        }
+        RunId::Workflow(id) => {
+            let request =
+                wire::rerun_workflow_request(&id, key, reason).map_err(reason_of_invalid::<N>)?;
+            match route
+                .run::<RerunWorkflowRunInCaller>(InCaller {
+                    database,
+                    call: request,
+                })
+                .await
+            {
+                Ok(CallerWorkflowRerunOutcome::Held { call, .. })
+                | Ok(CallerWorkflowRerunOutcome::Deferred { call })
+                | Ok(CallerWorkflowRerunOutcome::Written { call, .. }) => {
+                    let run = source.with_run(&RunId::Workflow(workflow_run_of(one_run(
+                        "transaction.rerun",
+                        &call,
+                    ))));
+                    Ok((run, deferred_text(&call)))
+                }
+                Err(refusal) => Err(refusal_of(refusal)),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// call_answer
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Reads the apply of the held call `call`: the flat outcome of its own verb. The core gives the applied outcome of
+/// the verb, or the refusal that the apply stored; `call_answer` itself answers the state of the call while it is not
+/// applied.
+pub(crate) async fn call_answer<D: crate::outcomes::HeldCall>(
+    link: &crate::link::Link,
+    call: &D,
+) -> Result<crate::outcomes::CallAnswer<D::ApplyOutcome>, crate::code_sets::CallAnswerReadReason> {
+    use crate::held_apply::AppliedOrRefused;
+    use crate::outcomes::CallAnswer;
+    use horsies_core::operations::sends::keyed::{CallAnswer as CoreCallAnswer, CallAnswerState};
+    use horsies_core::operations::wire::families::sends::requests::CallAnswerRequest;
+    let text = call.to_string();
+    let call_text = match wire::text(CallName::CallAnswer, "call", &text) {
+        Ok(text) => text,
+        Err(invalid) => return Err(reason_of_invalid(invalid)),
+    };
+    let runner = crate::link::CallRunner::client(link.clone());
+    match link
+        .run::<CoreCallAnswer>(CallAnswerRequest { call: call_text })
+        .await
+    {
+        Ok(CallAnswerState::Applied(outcome)) => Ok(CallAnswer::Resolved(
+            call.decode_apply(&runner, AppliedOrRefused::Applied(outcome))
+                .await,
+        )),
+        Ok(CallAnswerState::NotYetApplied) => Ok(CallAnswer::CallNotYetApplied),
+        Ok(CallAnswerState::NotCommittedYet) => Ok(CallAnswer::CallNotCommittedYet),
+        Ok(CallAnswerState::NotCommitted) => Ok(CallAnswer::CallNotCommitted),
+        // A refusal of the call itself (transient, deployment, an invalid text) is the reason of `call_answer`; every
+        // other refusal is the refusal that the apply stored, and the outcome of the verb reads it.
+        Err(refusal) => match crate::code_sets::CallAnswerReadReason::from_any(
+            crate::refusal_map::any_refusal(refusal),
+        ) {
+            Ok(reason) => Err(reason),
+            Err(stored) => Ok(CallAnswer::Resolved(
+                call.decode_apply(&runner, AppliedOrRefused::Refused(stored))
+                    .await,
+            )),
+        },
+    }
+}

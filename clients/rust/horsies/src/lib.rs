@@ -1,68 +1,313 @@
-//! horsies Rust client.
+//! The Rust client of horsies. The language-neutral model (`api/v10/model/`) is the master; this crate is its Rust
+//! projection, and the other clients (Python, TypeScript) have the same names and the same facts.
 //!
-//! The shape of the Rust client:
-//! - A definition is a type that implements [`Task`], [`BlockingTask`], [`DatabaseStepTask`],
-//!   [`BlockingDatabaseStepTask`], [`DurableFunction`], [`BlockingDurableFunction`] or [`Graph`]. Its declared errors are an enum with `#[derive(HorsiesError)]`.
-//! - A call is a value (`SendEmail::call(input)`) with its options as builder methods (`.deadline(..)`, `.delay(..)`);
-//!   a keyed call is its own method (`send_keyed(call, Once::new(key, keep))`). Its result is `Result<T, E>` with a
-//!   closed enum `E`. A refusal enum lists only the refusals that its call can give, flat; a wait puts the run ends
-//!   first and groups its read refusals in one `Refused(..)` variant (a run end is not a refusal).
-//! - Every refusal struct states its retry condition as the constant `RETRY`; the [`Refusal`] trait gives `code()`,
-//!   `retry()`, `subject()` and `detail()` on every refusal and on every all-refusal enum.
-//! - The async client is [`Client`]. The blocking client is [`blocking::Client`]: the same calls and results without
-//!   `.await`. A blocking body takes [`blocking::Attempt`] or [`blocking::WorkflowContext`].
-//! - Units: `std::time::Duration`; instants `chrono::DateTime<chrono::Utc>`; time zones `chrono_tz::Tz`.
-//! - A programmer defect is a panic whose payload is [`HorsiesDefect`]; it is never a refusal.
+//! The shape:
+//! - No call panics. A call gives its outcome as a value.
+//! - A write that can end with a lost reply gives one flat `#[must_use]` outcome enum with three facts: it happened
+//!   (`Sent`, `Started`, ...), it did not happen (`NotSent(reason)`), it may have happened (`MaybeSent(maybe)`).
+//!   `?` never turns a lost reply into a failure, because the write has no `Result`.
+//! - A read, a wait, a caller transaction, a durable step, `create` and `check` give `Result`: its `Err` is one
+//!   reason or one reason set, and `?` passes a failure on and never an answer.
+//! - Every reason implements [`Reason`]: `code()`, `retry()`, `subject()`, `detail()`. An outcome enum does not, so
+//!   no general arm joins an answer and a failure.
+//! - `publish` and `output.write` give no outcome: horsies records a failure there, and the run goes on.
+//! - A durable body returns `Result<T, RunStop<E>>`, so `?` works on a step with no declared error.
+//! - Every failure enum implements `Display` and `std::error::Error`. No outcome or reason enum is
+//!   `#[non_exhaustive]`: a new variant fails every `match` that has no wildcard.
+//! - A programmer defect panics with [`HorsiesDefect`]; it is never an outcome.
+//! - Units: `std::time::Duration`; instants `chrono::DateTime<chrono::Utc>` ([`Timestamp`]); time zones
+//!   `chrono_tz::Tz`.
+//!
+//! The Rust rule that every outcome is looked at is checked at compile time only: `#[must_use]` on the answer types
+//! and the denied lints below. There is no run-time tracking of a dropped outcome.
+//!
+//! The lints that the docs tell a program to set: `unused_must_use = "deny"` and `unused_variables = "deny"` in
+//! `[lints.rust]`, and `clippy::unused_result_ok` in CI. `let _ = ..` is the documented deliberate discard.
 
 #![allow(unused_variables, dead_code)]
 #![allow(
     clippy::result_large_err,
     clippy::type_complexity,
     clippy::needless_pass_by_value,
-    reason = "the refusal enums and the signatures (calls, definitions and configs by value) of the frozen v9 surface are large and nested; the client does not change them"
+    clippy::new_without_default,
+    clippy::large_enum_variant,
+    reason = "the failure enums and the signatures of the frozen v10 surface (definitions, calls and configs by value) are large and nested; the client does not change them"
 )]
+
+/// `text()` (the stable code text, `"DATABASE_UNREACHABLE"`) and `Display` for a closed code enum.
+macro_rules! code_text {
+    ($($name:ident),* $(,)?) => {$(
+        impl $name {
+            /// The stable code text (`"DATABASE_UNREACHABLE"`).
+            pub fn text(self) -> &'static str {
+                crate::code_sets::ReasonCode::from(self).text()
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.text())
+            }
+        }
+    )*};
+}
+
+/// The conversions of a catalog of codes: `CodeSet` (its catalog is itself) and `From` into `ReasonCode`.
+macro_rules! catalog_codes {
+    ($($name:ident),* $(,)?) => {$(
+        impl crate::sealed::Sealed for $name {}
+        impl crate::reasons::CodeSet for $name {
+            type Catalog = $name;
+            fn catalog(self) -> $name {
+                self
+            }
+        }
+    )*};
+}
+
+/// `From` a catalog into `ReasonCode`, variant by variant: a variant that `ReasonCode` lacks fails the build.
+macro_rules! into_reason_code {
+    ($name:ident { $($variant:ident),* $(,)? }) => {
+        impl From<$name> for crate::code_sets::ReasonCode {
+            fn from(code: $name) -> crate::code_sets::ReasonCode {
+                match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
+            }
+        }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            /// The flat code as a member of this catalog. A code that the catalog does not list is refused.
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                match code {
+                    $(crate::code_sets::ReasonCode::$variant => Ok($name::$variant),)*
+                    other => Err(crate::reasons::CodeOutsideSet { code: other, set: stringify!($name) }),
+                }
+            }
+        }
+    };
+}
+
+/// A catalog that is a part of a wider one (`BuiltInCode` of `FailureCause`): `From` into the wider catalog, variant
+/// by variant.
+macro_rules! code_parts {
+    ($part:ident => $whole:ident { $($variant:ident),* $(,)? }) => {
+        impl From<$part> for crate::code_sets::$whole {
+            fn from(code: $part) -> crate::code_sets::$whole {
+                match code { $($part::$variant => crate::code_sets::$whole::$variant,)* }
+            }
+        }
+    };
+}
+
+/// An exact code set of a call: `CodeSet`, `From` into its catalog and into `ReasonCode` (variant by variant, so a
+/// code that its catalog lacks fails the build), `text()` and `Display`.
+macro_rules! code_set {
+    ($name:ident => $catalog:ident { $($variant:ident),* $(,)? }) => {
+        impl crate::sealed::Sealed for $name {}
+        impl From<$name> for $catalog {
+            fn from(code: $name) -> $catalog {
+                match code { $($name::$variant => $catalog::$variant,)* }
+            }
+        }
+        impl From<$name> for crate::code_sets::ReasonCode {
+            fn from(code: $name) -> crate::code_sets::ReasonCode {
+                match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
+            }
+        }
+        impl crate::reasons::CodeSet for $name {
+            type Catalog = $catalog;
+            fn catalog(self) -> $catalog {
+                self.into()
+            }
+        }
+        impl $name {
+            /// Every code of the set.
+            pub const ALL: &'static [$name] = &[$($name::$variant),*];
+        }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            /// The flat code as a member of this set. A code that the set does not list is refused with its text.
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                match $name::ALL.iter().copied().find(|member| crate::code_sets::ReasonCode::from(*member) == code) {
+                    Some(member) => Ok(member),
+                    None => Err(crate::reasons::CodeOutsideSet { code, set: stringify!($name) }),
+                }
+            }
+        }
+        impl TryFrom<$catalog> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            /// The code as a member of this set. A code that the set does not list is refused with its text.
+            fn try_from(code: $catalog) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                match $name::ALL.iter().copied().find(|member| $catalog::from(*member) == code) {
+                    Some(member) => Ok(member),
+                    None => Err(crate::reasons::CodeOutsideSet {
+                        code: crate::code_sets::ReasonCode::from(code),
+                        set: stringify!($name),
+                    }),
+                }
+            }
+        }
+        impl $name {
+            /// The stable code text (`"DATABASE_UNREACHABLE"`).
+            pub fn text(self) -> &'static str {
+                crate::code_sets::ReasonCode::from(self).text()
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.text())
+            }
+        }
+    };
+}
+
+/// A reason set: `Reason` (each method asks the reason inside), `Display` and `std::error::Error`.
+macro_rules! reason_set {
+    ($name:ident { $($variant:ident),* $(,)? }) => {
+        impl crate::reasons::Reason for $name {
+            fn code(&self) -> crate::code_sets::ReasonCode {
+                match self { $(Self::$variant(reason) => reason.code(),)* }
+            }
+            fn retry(&self) -> crate::reasons::RetryCondition {
+                match self { $(Self::$variant(reason) => reason.retry(),)* }
+            }
+            fn subject(&self) -> &crate::reasons::ReasonSubject {
+                match self { $(Self::$variant(reason) => reason.subject(),)* }
+            }
+            fn detail(&self) -> &str {
+                match self { $(Self::$variant(reason) => reason.detail(),)* }
+            }
+        }
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}: {}", crate::reasons::Reason::code(self), crate::reasons::Reason::detail(self))
+            }
+        }
+        impl std::error::Error for $name {}
+    };
+}
 
 #[cfg(feature = "tokio-postgres")]
 mod adapters;
 #[cfg(feature = "sqlx")]
 mod adapters_sqlx;
-mod app;
-pub mod blocking;
+mod blocking_forms;
 mod bodies;
+mod caller_adapter;
+mod caller_calls;
 mod calls;
-mod calls_caller;
-mod calls_commands;
-mod calls_durable;
-mod calls_ops;
-mod calls_reads;
-mod calls_schedules;
-mod calls_workflow;
+mod change_waits;
 mod checks;
 mod child;
+mod client;
+mod code_sets;
+mod commands;
 mod compile;
 mod config_data;
 mod context;
-mod convert;
 mod definitions;
+mod durable_calls;
 mod error_codec;
 mod events_map;
+mod graph;
 mod graph_build;
+mod held_apply;
 mod link;
+mod lost_parse;
 mod mirror;
+mod outcomes;
+mod reads;
+mod reasons;
+mod recorded_calls;
 mod refusal_map;
 mod registry;
-mod repair;
-mod results;
+mod run_ops;
 mod runs;
+mod state_map;
 mod step_connection;
+mod surfaces;
 mod testing;
 mod wire;
+#[cfg(test)]
+extern crate self as horsies;
+#[cfg(test)]
+mod wait_edges_tests;
+#[cfg(test)]
+mod workflow_attribute_tests;
 
-pub use app::*;
+pub(crate) mod sealed {
+    pub trait Sealed {}
+
+    /// The time bound that a [`TimeBound`](crate::TimeBound) holds. The trait is unnameable outside the crate.
+    pub trait BoundSource {
+        fn to_bound(&self) -> crate::registry::Bound;
+    }
+
+    /// What a schedule fires, as plain data. The trait is unnameable outside the crate.
+    pub trait ScheduleTargetSource {
+        fn schedule_target(&self) -> crate::registry::ScheduleTargetData;
+    }
+
+    /// The run limit that a [`RunLimitScope`](crate::RunLimitScope) holds, as plain data for an input type that is
+    /// `'static`. The trait is unnameable outside the crate.
+    /// The registry id of a graph node: its builder and its step number. The trait is unnameable outside the crate.
+    pub trait NodeRef {
+        fn node_ref(&self) -> (u64, i32);
+    }
+
+    /// What a start call (a durable function call or a graph call) holds, for a child node of a graph.
+    pub struct StartParts<'a> {
+        pub name: &'static str,
+        pub version: u16,
+        pub encoded_input: &'a Result<Vec<u8>, String>,
+        pub options: &'a crate::registry::WorkflowCallOptions,
+        pub input: &'a dyn std::any::Any,
+    }
+
+    /// The parts of a start call. The trait is unnameable outside the crate.
+    pub trait StartCallData {
+        /// The ref type of the run that the call starts.
+        type RunOf: crate::RunRef;
+        fn start_parts(&self) -> StartParts<'_>;
+        /// The ref of the run `id` of this call, with the readers of its types.
+        fn run_of(&self, id: crate::WorkflowRunId) -> Self::RunOf;
+    }
+
+    pub trait LimitSource<In> {
+        fn to_data(&self) -> crate::registry::RunLimitData
+        where
+            In: 'static;
+    }
+}
+
+/// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
+pub mod blocking {
+    pub use crate::blocking_forms::*;
+}
+
+pub use client::*;
+pub use code_sets::*;
 pub use context::*;
 pub use definitions::*;
-pub use horsies_derive::HorsiesError;
-pub use results::*;
+pub use graph::*;
+pub use horsies_derive::{HorsiesError, workflow};
+pub use outcomes::*;
+pub use reasons::*;
 pub use runs::*;
-pub use step_connection::StepConnection;
 pub use testing::*;
+
+/// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second
+/// `ctx.reply` to one signal, a call of the outer client inside a worker child process, a node value used outside a
+/// node input, a corrupt stored byte, an unrecognized PostgreSQL SQLSTATE.
+#[derive(Debug, Clone)]
+pub struct HorsiesDefect {
+    /// The call, definition or component where the defect occurred.
+    pub subject: String,
+    /// What went wrong.
+    pub cause: String,
+}
+
+impl std::fmt::Display for HorsiesDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.subject, self.cause)
+    }
+}

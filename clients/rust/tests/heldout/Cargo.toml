@@ -1,0 +1,24 @@
+# The eight held-out programs share one lock file and one set of dependencies. The workspace is
+# outside the root workspace of the repository (see `exclude` there).
+[workspace]
+resolver = "3"
+members = [
+    "q03_analytics_reporting",
+    "q06_crm_export",
+    "q09_game_backend",
+    "q11_ecommerce_checkout",
+    "q14_driver_payouts",
+    "q16_iot_firmware",
+    "q20_logistics_routing",
+    "q22_genomics_pipeline",
+]
+
+[workspace.dependencies]
+horsies = { path = "../../horsies", features = ["tokio-postgres"] }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"

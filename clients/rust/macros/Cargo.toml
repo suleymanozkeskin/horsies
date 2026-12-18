@@ -1,7 +1,7 @@
 [package]
 name = "horsies-derive"
 version = "0.9.0"
-edition = "2021"
+edition = "2024"
 description = "#[derive(HorsiesError)] for the closed error enum of a task or a durable function"
 license = "MIT"
 repository = "https://github.com/suleymanozkeskin/horsies"

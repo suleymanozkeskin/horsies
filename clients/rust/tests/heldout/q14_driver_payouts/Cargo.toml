@@ -1,0 +1,16 @@
+[package]
+name = "q14-driver-payouts"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Held-out program q14 (weekly driver payouts on a schedule with audit pause and backfill) on the horsies API v10 Rust crate."
+
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+
+[lints]
+workspace = true

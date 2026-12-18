@@ -4,11 +4,11 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{ToSql, Type};
 use uuid::Uuid;
 
-use crate::app::{CallerConnection, CallerStatementError};
-use crate::calls_caller::{
+use crate::caller_adapter::{
     format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
     parse_pg_timestamptz,
 };
+use crate::client::{CallerConnection, CallerStatementError};
 
 fn pg_err(err: tokio_postgres::Error) -> CallerStatementError {
     let sqlstate = err.code().map(|c| c.code().to_owned()).unwrap_or_else(|| {
