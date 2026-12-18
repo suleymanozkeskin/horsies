@@ -1,0 +1,94 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Shared reads and waits of the scenarios of group f (CTL-02 to CTL-07, SIG-02 to SIG-05).
+
+New module: it changes no shared helper (`harness.py`, `ledger.py`, `invariants.py`, `helpers_a.py`, `mix.py`).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.harness import wait_until, when_range_open
+
+STEP_BOUND: Final = timedelta(seconds=60)
+"""How long a gated step, a node, a state change or a run end may take to show on a loaded machine."""
+
+
+async def start_workflow(app: horsies.AsyncHorsies, workflow: Any, value: object, **options: Any) -> Any:
+    """Start a workflow run (the transient ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
+    started = await when_range_open(lambda: app.start(workflow, value, **options))
+    assert isinstance(started, horsies.Started), started
+    return started.run
+
+
+async def wait_state(app: horsies.AsyncHorsies, run: Any, wanted: object, what: str) -> None:
+    """Wait until the state of `run` equals `wanted`."""
+
+    async def read() -> bool | None:
+        state = await app.state(run)
+        assert isinstance(state, horsies.Found), state
+        return True if state.value.state == wanted else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+async def wait_end(app: horsies.AsyncHorsies, run: Any, *, bound: timedelta = STEP_BOUND) -> Any:
+    """The outcome of a run that must end within `bound`; a run that stays open fails with its description."""
+    outcome = await app.wait(run, max_wait=bound)
+    if isinstance(outcome, horsies.StillOpen):
+        state = await app.state(run)
+        raise AssertionError(f'run {run.id} did not end within {bound}: {state}')
+    return outcome
+
+
+async def child_ref(app: horsies.AsyncHorsies, parent: Any, number: int | str, definition: Any) -> Any:
+    """The ref of the child run that step `number` (or node) of `parent` made, once it made it."""
+
+    async def read() -> Any | None:
+        return await inv.step_run_id(app, parent, number, definition)
+
+    return definition.ref(await wait_until(read, bound=STEP_BOUND, what=f'the run of step {number} of {parent.id}'))
+
+
+async def wait_body_started(url: str, body: str, keys: set[str], *, what: str) -> None:
+    """Wait until the body `body` has started for every key of `keys`."""
+
+    async def read() -> bool | None:
+        standing = {s.key for s in ledger.body_starts(url, body)}
+        return True if keys <= standing else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+async def wait_effects(url: str, effect: str, keys: set[str], *, what: str) -> None:
+    """Wait until the effect `effect` is applied for every key of `keys`."""
+
+    async def read() -> bool | None:
+        applied = {e.key for e in ledger.effects(url) if e.effect == effect}
+        return True if keys <= applied else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+def change_times(
+    events: list[tuple[datetime, Any]], cause: horsies.StateChangeCause
+) -> list[datetime]:
+    """The times of the state changes of a run with `cause`, in order."""
+    return [
+        at for at, event in events if isinstance(event, horsies.WorkflowRunStateChangedEvent) and event.cause is cause
+    ]
+
+
+async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: Any, cause: horsies.CancelCause) -> None:
+    """outcome_everywhere for a workflow run that ended cancelled, by the reads that need no history: `app.wait` and
+    `app.state`."""
+    waited = await app.wait(run, max_wait=timedelta(0))
+    assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+    assert waited.reason.code is cause, waited
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found), state
+    assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state
