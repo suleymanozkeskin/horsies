@@ -32,6 +32,12 @@ exclude = [
     "tools/contract-check",
 ]
 
+# The one version of the published crates (`horsies-core`, `horsies-core-derive`, `horsies-check-rules`,
+# `horsies`, `horsies-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
+# dependency between them is the same text; `tools/release_metadata.py` pins that every version agrees.
+[workspace.package]
+version = "0.9.0"
+
 [workspace.lints.rust]
 unused_must_use = "deny"
 

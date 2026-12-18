@@ -1,6 +1,6 @@
 [package]
 name = "horsies-check-rules"
-version = "0.9.0"
+version.workspace = true
 edition = "2021"
 description = "The rule table of the checks that only a client can run: the rule texts, the floor lists of the body scan and the replacement hints"
 license = "MIT"

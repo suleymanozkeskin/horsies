@@ -1,6 +1,6 @@
 [package]
 name = "horsies-contract-check"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2021"
 description = "Repository tool: the CI contract check of the cluster contract (snapshot, release line, rules). Never published."
 license = "MIT"

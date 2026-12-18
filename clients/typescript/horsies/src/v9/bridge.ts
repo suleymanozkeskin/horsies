@@ -2,14 +2,7 @@
 // main-thread rule), unwraps NativeEnvelope<T> into values or HorsiesDefect,
 // and wraps JS callbacks with settleCallbackReturned / settleCallbackThrew.
 
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { openAddonFile } from "../native/addon-file.ts";
-import { DEV_ADDON_PATH_VARIABLE, loadDevAddon } from "../native/dev-addon.ts";
-import { hostSystem, keptLoad, loadAddon, loadedFrom, nativePlatform } from "../native/load.ts";
-import type { AddonLoad } from "../native/load.ts";
+import { loadAddon } from "../native/load.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { HorsiesDefect } from "./results.ts";
 
@@ -523,59 +516,14 @@ export interface BridgeAddon {
 
 let cachedAddon: BridgeAddon | null = null;
 
-function findWorkspaceDevAddonPath(): string | null {
-  const lookup = nativePlatform(hostSystem());
-
-  if (lookup.kind !== "supported") {
-    return null;
-  }
-
-  const here = dirname(fileURLToPath(import.meta.url));
-
-  // Walk up from src/v9 or dist/v9 to clients/typescript/bridge/horsies.<platform>.node
-  const candidates = [
-    resolve(here, "../../../bridge", `horsies.${lookup.platform}.node`),
-    resolve(here, "../../../../bridge", `horsies.${lookup.platform}.node`),
-  ];
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  return null;
-}
-
-function loadNativeAddon(): AddonLoad {
-  const envPath = process.env[DEV_ADDON_PATH_VARIABLE];
-
-  if (envPath !== undefined && envPath.length > 0) {
-    const dev = loadDevAddon(envPath);
-
-    if (dev.kind === "loaded") {
-      return { kind: "loaded", exports: dev.exports, source: { kind: "devBuild", path: dev.path } };
-    }
-  }
-
-  const workspacePath = findWorkspaceDevAddonPath();
-
-  if (workspacePath !== null) {
-    return keptLoad(() =>
-      loadedFrom({ kind: "devBuild", path: workspacePath }, openAddonFile(workspacePath)),
-    );
-  }
-
-  return loadAddon();
-}
-
 /** Return the loaded native addon, throwing `HorsiesDefect` if unavailable. */
 export function getAddon(): BridgeAddon {
   if (cachedAddon !== null) {
     return cachedAddon;
   }
 
-  const loaded = loadNativeAddon();
+  // The first load of the process is kept: a test that loaded the dev addon first (`tests/support/dev_addon_preload.ts`) is answered here.
+  const loaded = loadAddon();
 
   if (loaded.kind !== "loaded") {
     const cause =

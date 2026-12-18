@@ -1,0 +1,97 @@
+"""The release metadata check: every version of the 0.9.0 packages in the source is the one version of `pyproject.toml`.
+
+The sources: `pyproject.toml` (Python), the `[workspace.package]` table of the root `Cargo.toml` (the published
+crates), `package.json` (the npm packages). Every other place that states a version is compared with them.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import tomllib
+
+_REPO = pathlib.Path(__file__).resolve().parents[4]
+_PUBLISHED_CRATE_MANIFESTS = (
+    'core/Cargo.toml',
+    'core/derive/Cargo.toml',
+    'core/check-rules/Cargo.toml',
+    'clients/rust/horsies/Cargo.toml',
+    'clients/rust/macros/Cargo.toml',
+)
+_ENDORSED_CRATES = ('horsies', 'horsies-core', 'horsies-core-derive', 'horsies-derive', 'horsies-check-rules')
+_NPM_MANIFESTS = ('clients/typescript/horsies/package.json', 'clients/typescript/eslint-plugin/package.json')
+_CARGO_VERSION_FIELD = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
+_LOCK_ENTRY = re.compile(r'^name = "([^"]+)"\nversion = "([^"]+)"$', re.MULTILINE)
+
+
+def _text(relative: str) -> str:
+    return (_REPO / relative).read_text(encoding='utf-8')
+
+
+def _toml(relative: str) -> dict[str, object]:
+    return tomllib.loads(_text(relative))
+
+
+def _expected() -> str:
+    project = _toml('clients/python/pyproject.toml')['project']
+    assert isinstance(project, dict)
+    version = project['version']
+    assert isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version), version
+    return version
+
+
+def _disagreements() -> list[str]:
+    expected = _expected()
+    found: dict[str, str] = {}
+
+    workspace = _toml('Cargo.toml')['workspace']
+    assert isinstance(workspace, dict)
+    found['Cargo.toml [workspace.package]'] = workspace['package']['version']
+    for manifest in _PUBLISHED_CRATE_MANIFESTS:
+        package = _toml(manifest)['package']
+        assert isinstance(package, dict)
+        if package['version'] != {'workspace': True}:
+            found[manifest] = str(package['version'])
+    for manifest, dependency in (
+        ('core/Cargo.toml', 'horsies-core-derive'),
+        ('clients/rust/horsies/Cargo.toml', 'horsies-core'),
+        ('clients/rust/horsies/Cargo.toml', 'horsies-derive'),
+    ):
+        dependencies = _toml(manifest)['dependencies']
+        assert isinstance(dependencies, dict)
+        found[f'{manifest} dependency {dependency}'] = dependencies[dependency]['version']
+    for manifest in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.toml')):
+        relative = str(manifest.relative_to(_REPO))
+        if (match := _CARGO_VERSION_FIELD.search(manifest.read_text(encoding='utf-8'))) and match[1].startswith('0.9'):
+            found[relative] = match[1]
+    found['tools/contract-check/Cargo.toml'] = _CARGO_VERSION_FIELD.search(_text('tools/contract-check/Cargo.toml'))[1]  # pyright: ignore[reportOptionalSubscript]
+    lock_files = ['Cargo.lock', *(str(p.relative_to(_REPO)) for p in sorted((_REPO / 'clients/rust/tests').glob('*/Cargo.lock')))]
+    for lock in lock_files:
+        for name, version in _LOCK_ENTRY.findall(_text(lock)):
+            if name in _ENDORSED_CRATES:
+                found[f'{lock} entry {name}'] = version
+
+    found['clients/python/horsies/__init__.py __version__'] = re.search(
+        r"^__version__ = '([^']+)'$", _text('clients/python/horsies/__init__.py'), re.MULTILINE
+    )[1]  # pyright: ignore[reportOptionalSubscript]
+    uv_entries = dict(_LOCK_ENTRY.findall(_text('clients/python/uv.lock')))
+    found['clients/python/uv.lock entry horsies'] = uv_entries['horsies']
+
+    for manifest in _NPM_MANIFESTS:
+        found[manifest] = json.loads(_text(manifest))['version']
+    found['clients/typescript/horsies/src/_catalog/package_version.ts'] = re.search(
+        r'PACKAGE_VERSION = "([^"]+)";', _text('clients/typescript/horsies/src/_catalog/package_version.ts')
+    )[1]  # pyright: ignore[reportOptionalSubscript]
+    bun_lock = _text('clients/typescript/bun.lock')
+    for workspace_name in ('@horsies/eslint-plugin', 'horsies'):
+        match = re.search(r'"name": "' + re.escape(workspace_name) + r'",\n\s+"version": "([^"]+)"', bun_lock)
+        assert match is not None, f'bun.lock has no version of the workspace {workspace_name}'
+        found[f'clients/typescript/bun.lock workspace {workspace_name}'] = match[1]
+
+    return [f'{place}: {version} (expected {expected})' for place, version in found.items() if version != expected]
+
+
+def test_every_version_in_the_source_is_the_version_of_pyproject() -> None:
+    """A version field or text that differs from `pyproject.toml` is listed with its place."""
+    assert _disagreements() == []
