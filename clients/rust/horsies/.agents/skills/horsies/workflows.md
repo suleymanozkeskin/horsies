@@ -1,614 +1,584 @@
-# horsies (Rust) — Workflows
+# Workflows: graphs and durable functions
 
-Reference for building, starting and reading workflow DAGs with the
-`horsies` crate: workflow definitions, the spec builder, task nodes, data
-flow, the workflow context, sub-workflows, the starts and the workflow
-handle. The behaviour (statuses, joins, failure propagation, pause and
-resume) is on the shared docs page `concepts/workflows/workflow-semantics`.
+Horsies has two forms of workflow. Both run on one engine, share one run model, and compose in both directions.
 
-The DSL builds a spec as data in the client. A builder comes from an app:
-`app.workflow_builder(name)`, or `rt.workflow_builder(name)` in a task body.
-It resolves each task node against the tasks of that app when the node is
-added. `WorkflowSpecBuilder::build` checks the spec with Python's rules and
-`HRS-xxx` codes before anything is written.
-
-## A Workflow Definition
-
-```rust
-use std::convert::Infallible;
-
-use horsies::{
-    task, HorsiesError, NodeKey, TaskError, TaskOutcome, WorkflowContext, WorkflowDefinition,
-    WorkflowSpec, WorkflowSpecBuilder,
-};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Order {
-    order_id: String,
-    total_cents: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CheckoutParams {
-    order: Order,
-}
-
-#[task("charge_order")]
-async fn charge_order(order: Order) -> Result<u64, TaskError<Infallible>> {
-    Ok(order.total_cents)
-}
-
-#[task("send_receipt")]
-async fn send_receipt(
-    order_id: String,
-    charged: TaskOutcome<u64, Infallible>,
-) -> Result<String, TaskError<Infallible>> {
-    match charged {
-        TaskOutcome::Succeeded(cents) => Ok(format!("{order_id}: charged {cents}")),
-        TaskOutcome::Failed(error) => Ok(format!("{order_id}: {}", error.code().as_str())),
-    }
-}
-
-#[task("audit_checkout", workflow_context)]
-async fn audit_checkout(workflow_context: WorkflowContext) -> Result<bool, TaskError<Infallible>> {
-    let charged = workflow_context.result_for::<u64, Infallible>(&NodeKey::new("charge"));
-    Ok(matches!(charged, Ok(TaskOutcome::Succeeded(_))))
-}
-
-struct Checkout;
-
-impl WorkflowDefinition for Checkout {
-    type Output = String;
-    type Parameters = CheckoutParams;
-
-    fn name() -> &'static str {
-        "checkout"
-    }
-
-    fn definition_key() -> &'static str {
-        "shop.checkout.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: CheckoutParams,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder.definition_key(Self::definition_key());
-        let order_id = params.order.order_id.clone();
-        let charged = builder.task(
-            charge_order::node()
-                .node_id("charge")
-                .set(charge_order::fields::order(), params.order)?,
-        )?;
-        let receipt = builder.task(
-            send_receipt::node()
-                .node_id("receipt")
-                .set(send_receipt::fields::order_id(), order_id)?
-                .arg_from(send_receipt::fields::charged(), charged),
-        )?;
-        let _audit = builder.task(
-            audit_checkout::node()
-                .waits_for(charged)
-                .workflow_context_from([charged]),
-        )?;
-        builder.output(receipt);
-        builder.build()
-    }
-}
-```
-
-`WorkflowDefinition`:
-
-| Item | Rule |
-|---|---|
-| `type Output` | The type of the workflow's result: the output node's type, or `NoWorkflowOutput` for a workflow with no output node: the value of its sub-workflow node and of `get()` of its handle. The values of the nodes come from `results()`, `nodes()` and `result_for()` |
-| `type Parameters` | The parameters of `build_with` (`Serialize + DeserializeOwned`); `()` for a definition without parameters |
-| `fn name()` | The workflow name, unique in the app |
-| `fn definition_key()` | The stable identity, unique in the app. A start and the engine find the workflow by it |
-| `fn on_error()` | Default `OnError::Fail`; `OnError::Pause` pauses the workflow at a failure |
-| `fn define(builder)` | A definition without parameters adds its nodes and returns `WorkflowDefinitionConfig::new().output(node).success_policy(policy)`. The builder is a builder of the app, with the name, the key and `on_error` |
-| `fn build_with(builder, parameters)` | A definition with parameters builds its spec on `builder`, a builder of the app named after the definition. The engine calls it for each sub-workflow node that gives parameters, and may call it more than once for one node: give it no side effects |
-| `fn build(builder)` | Default: sets the key and `on_error` on `builder`, runs `define`, then `build`. Refuses an `Output` that is not the output node's type (`HRS-025`) |
-| `fn node(parameters)` | A sub-workflow node of this definition (see Sub-Workflows) |
-
-A definition implements `define` or `build_with`. One with neither is
-refused at build. In `build_with`, set the definition key and the
-`on_error` on the builder yourself. The app makes the builder of each build
-from itself, so the task nodes resolve against the tasks of that app. A
-definition without parameters builds when it registers: register its tasks
-first.
-
-## `WorkflowSpecBuilder` and `WorkflowSpec`
-
-| Method | Does |
-|---|---|
-| `app.workflow_builder(name)`, `rt.workflow_builder(name)` | A builder of the app, with `on_error` FAIL and no node |
-| `.task(node)` | Adds a task node. Returns `Result<TypedNodeRef<T>, HorsiesError>`, `T` the task's output type. `HRS-302` when the builder's app does not register the task with the node's input and output types; the node is not added |
-| `.sub_workflow(node)` | Adds a sub-workflow node. Returns `TypedNodeRef<T>`, `T` the child's output type |
-| `.definition_key(key)` | Sets the definition key. A start refuses a spec without one |
-| `.on_error(OnError)` | Sets what a failed node does to the workflow |
-| `.output(node)` | Sets the node whose result is the workflow's result |
-| `.success_policy(policy)` | Sets when the workflow succeeds |
-| `.build()` | `Result<WorkflowSpec, HorsiesError>` |
-
-- A node is added after the nodes it references, so a spec has no cycle.
-  A reference of another builder is refused (`HRS-006`, `HRS-011`,
-  `HRS-012`).
-- `WorkflowSpec` is immutable: `name()`, `definition_key()`, `on_error()`,
-  `node_count()`, `node_ids()`, and `key(node_ref)` (the `NodeKey<T>` of a
-  node, with its node id as built).
-- A node with no `node_id` gets `<workflow name slug>:<index>`.
-- `NodeRef` is a reference with no output type. `TypedNodeRef<T>` has
-  `untyped()` and converts with `Into<NodeRef>`.
-
-## Task Nodes
-
-`task_name::node()` and `TaskFunction::node()` return a
-`TaskNode<T, task_name::Input>` with the input `{}`. The node names its
-task and reads no registration. `builder.task(node)` gives it the queue
-(unless the node names one), the options and the workflow context flag of
-the task's registration on the builder's app.
-
-| Method | Does |
-|---|---|
-| `.set(field, value)` | Sets one parameter. Encoded and read back as a send does. `Result<Self, HorsiesError>` |
-| `.set_input(input)` | Sets the whole input from a value of `task_name::Input`. `Result<Self, HorsiesError>` |
-| `.input_json(text)` | Sets the whole input from one JSON object in the stored form. `Result<Self, HorsiesError>` |
-| `.arg_from(field, source)` | Gives the outcome of `source` to a parameter of type `TaskOutcome<S, E>`. The node waits for `source` |
-| `.waits_for(node)`, `.waits_for_all(nodes)` | Waits for nodes, with no data |
-| `.workflow_context_from(nodes)` | Gives the results of these dependencies in the workflow context |
-| `.node_id(id)` | Unique in the spec, `[A-Za-z0-9_\-:.]`, at most 128 characters |
-| `.queue(name)` | Runs on this queue in place of the task's queue |
-| `.priority(p)` | 1 (first) to 100 (last), in place of the queue's priority |
-| `.allow_failed_dependencies(true)` | Runs even when a dependency failed |
-| `.join_all()` (default), `.join_any()`, `.join_quorum(n)` | When the node becomes ready |
-| `.good_until(deadline)` | The task expires when it has not started by then |
-| `.key()` | `Option<NodeKey<T>>`: the key when the node has a given node id |
-
-- `set` and `arg_from` take the field tokens of the task's own module:
-  `task_name::fields::<name>()`. A token of another task, or a source of
-  another output type, is a compile error.
-- `E` in `TaskOutcome<S, E>` reads the source's custom codes. `CustomCode`
-  reads any custom code as checked text. A source task that declares codes
-  and stores a custom code that it does not declare fails the run with
-  `WORKER_SERIALIZATION_ERROR`, whatever `E` is.
-- The field `S` of `arg_from` must be the source's output type.
-
-Data flow rules:
-
-| Dependency | Default | `allow_failed_dependencies(true)` |
+| | Graph | Durable function |
 |---|---|---|
-| COMPLETED | Runs with `TaskOutcome::Succeeded(value)` | Same |
-| FAILED | The node is SKIPPED | Runs with `TaskOutcome::Failed(error)` |
-| SKIPPED | The node is SKIPPED | Runs with `Failed` and the code `UPSTREAM_SKIPPED` |
+| You write | A builder that makes nodes from the input. | A body that calls steps, waits and sleeps in code. |
+| Shape | A DAG known when the run starts. | Any control flow. A replay rebuilds the state from recorded steps. |
+| Joins and branches | `AllOf`, `AnyOf`, `QuorumOf` on nodes. | `if`, `match`, loops, `wait_first`, `wait_all`. |
+| Definition | `impl Graph for X`, with `#[horsies::workflow]` | `impl DurableFunction for X`, with `#[horsies::workflow]` |
+| Ref type | `GraphRunRef` | `DurableRunRef` |
 
-`arg_from` takes a field of type `TaskOutcome<S, E>`, which has no default.
-A node with `join_any()` or `join_quorum(n)` that has an `arg_from` is
-refused with `HRS-013`, because such a node can start before a source
-ended. Give that node its dependency results through the workflow context.
+Use a graph when the structure is data: fan-out over a list, a fixed pipeline, joins.
+Use a durable function when the next step depends on a result, a signal or a time.
+Tasks are the steps of both. See `tasks.md` for tasks, sends and waits.
 
-## The Workflow Context
+All names import from the crate root: `use horsies::{...}`.
 
-A task that takes the context has the attribute `workflow_context` and a
-parameter named `workflow_context` of type `WorkflowContext`. The child of the
-worker writes the context into that parameter.
-
-| Method | Returns |
-|---|---|
-| `workflow_id()` | The workflow's `Uuid` |
-| `node_index()` | The index of the task's node |
-| `task_name()` | The task name of the node |
-| `result_for::<T, E>(&key)` | `Result<TaskOutcome<T, E>, WorkflowContextError>` |
-| `has_result(node_id)` | Whether the context holds the node's result |
-| `summary_for(&key)` | `Result<&SubWorkflowSummary, WorkflowContextError>` of a sub-workflow node |
-| `output_for::<T>(&key)` | `Result<Option<T>, WorkflowContextError>`: the child's output |
-
-- `WorkflowContextError`: `NodeNotInContext { node_id }` (the node is not in
-  `workflow_context_from`, or it did not end),
-  `ResultDeserializationError { node_id, cause }`,
-  `UnknownCustomCode { node_id, cause }`.
-- Each node of `workflow_context_from` must be a dependency of the node.
-- `workflow_context_from` on a task without the `workflow_context` attribute is
-  refused (`HRS-010`).
-- Use a given `node_id` for each context source, and read it with
-  `NodeKey::new(id)`.
-
-## Sub-Workflows
-
-<!-- rust-check: skip partial -- fetch_report is a task that the file does not define -->
-```rust
-use horsies::{
-    HorsiesError, NoWorkflowOutput, SubWorkflowParameters, WorkflowDefinitionConfig, WorkflowDefinition,
-    WorkflowInput, WorkflowSpec, WorkflowSpecBuilder,
-};
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Serialize, Deserialize, WorkflowInput)]
-struct RegionParams {
-    region: String,
-}
-
-struct RegionReport;
-
-impl WorkflowDefinition for RegionReport {
-    type Output = NoWorkflowOutput;
-    type Parameters = RegionParams;
-
-    fn name() -> &'static str {
-        "region_report"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.region_report.v1"
-    }
-
-    fn build_with(
-        mut builder: WorkflowSpecBuilder,
-        params: RegionParams,
-    ) -> Result<WorkflowSpec, HorsiesError> {
-        builder.definition_key(Self::definition_key());
-        let _fetched = builder.task(
-            fetch_report::node().set(fetch_report::fields::region(), params.region)?,
-        )?;
-        builder.build()
-    }
-}
-
-struct AllRegions;
-
-impl WorkflowDefinition for AllRegions {
-    type Output = NoWorkflowOutput;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "all_regions"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.all_regions.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let _eu = builder.sub_workflow(
-            RegionReport::node(SubWorkflowParameters::Given(RegionParams { region: "eu".to_owned() }))?
-                .node_id("eu"),
-        );
-        let _us = builder.sub_workflow(
-            RegionReport::node(SubWorkflowParameters::NotGiven)?
-                .set(RegionParams::field_region(), "us".to_owned())?
-                .node_id("us"),
-        );
-        Ok(WorkflowDefinitionConfig::new())
-    }
-}
-```
-
-`fetch_report` is a task with one parameter `region: String`.
-
-- `#[derive(WorkflowInput)]` on a named-field struct generates one token
-  per field that serde reads: `RegionParams::field_region()`. It applies
-  `rename` and `rename_all`, and makes no token for a `skip` or
-  `skip_deserializing` field. A `flatten` field is a compile error.
-- `SubWorkflowParameters::NotGiven`: the child builds as defined and stores the
-  input `{}`. `Given(parameters)`: the engine calls the child's `build_with`.
-  Parameters given to a definition without parameters are refused (`HRS-022`).
-- `SubWorkflowNode` has `set`, `set_parameters`, `arg_from`, `waits_for`,
-  `waits_for_all`, `node_id`, `allow_failed_dependencies`, `join_all`,
-  `join_any`, `join_quorum` and `key`.
-- `SubWorkflowNode::of::<D>(parameters)` and a registered template's
-  `template.node(parameters)` also make one.
-- The depth limit of nested children is 32. `check()` reports a nesting
-  that reaches it for certain (`HRS-036`) or repeats a definition with the
-  same parameters at once (`HRS-037`). The walk of one root builds at most
-  320,000 children (`MAX_CHECK_SUBWORKFLOW_BUILDS`); at the bound it stops
-  and reports `HRS-039`.
-- A failed child gives its node a `TaskError` whose `sub_workflow()` is the
-  `SubWorkflowFailure`.
-
-## Register and Start
-
-Register the tasks first, then the workflow definitions.
-`register_workflow_definition` builds the spec at once on a builder of the
-app, and `builder.task(node)` refuses a task that the app does not
-register yet (`HRS-302`).
-
-| Method | Returns |
-|---|---|
-| `app.register_workflow_definition::<D>()` | `Result<WorkflowFunction<D::Output>, HorsiesError>`, for a definition without parameters |
-| `app.register_workflow_definition_with::<D>()` | `Result<WorkflowTemplate<D::Parameters, D::Output>, HorsiesError>`, for a definition with parameters |
-| `app.start_workflow::<D>()` | Starts `D` through its registration on this app (`register_workflow_definition`) |
-| `app.start_workflow_with::<D>(parameters)` | Starts `D` with parameters through its registration on this app (`register_workflow_definition_with`) |
-| `app.start::<T>(&spec)`, `app.start_with_id::<T>(&spec, id)` | Starts a spec that needs no registration. Its sub-workflow children must be registered |
-| `rt.start::<T>(&spec)`, `rt.start_with_id::<T>(&spec, id)` | The same, from a task body through `TaskRuntime` |
-| `app.workflow_handle::<T>(workflow_id)` | The handle of a started workflow. No I/O |
-
-| `WorkflowFunction<T>` | `WorkflowTemplate<P, T>` |
-|---|---|
-| `start()` | `start(parameters)` |
-| `start_with_id(workflow_id)` | `start_with_id(parameters, workflow_id)` |
-| `resend_start(&error)` | — |
-| `handle(workflow_id)` | `handle(workflow_id)` |
-| `spec()`, `name()`, `definition_key()` | `build(parameters)`, `node(parameters)`, `name()`, `definition_key()` |
+## Graphs
 
 ```rust
 use std::time::Duration;
 
-use horsies::{Horsies, HorsiesError, TaskOutcome, WaitLimit, WorkflowTemplate};
+use horsies::{
+    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
+    NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
+};
+use serde::{Deserialize, Serialize};
 
-fn register_checkout(
-    app: &mut Horsies,
-) -> Result<WorkflowTemplate<CheckoutParams, String>, HorsiesError> {
-    let _charge = charge_order::register(app)?;
-    let _receipt = send_receipt::register(app)?;
-    let _audit = audit_checkout::register(app)?;
-    app.register_workflow_definition_with::<Checkout>()
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Item {
+    pub sku: String,
 }
 
-async fn run_checkout(
-    checkout: &WorkflowTemplate<CheckoutParams, String>,
-    order: Order,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = checkout.start(CheckoutParams { order }).await?;
-    match handle.get(WaitLimit::Within(Duration::from_secs(60))).await? {
-        TaskOutcome::Succeeded(receipt) => println!("{receipt}"),
-        TaskOutcome::Failed(error) => println!("checkout ended with {}", error.code().as_str()),
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Basket {
+    pub skus: Vec<String>,
+}
+
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum StockError {
+    #[horsies(code = "OUT_OF_STOCK")]
+    OutOfStock { sku: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SizesInput {
+    pub sizes: Vec<NodeOutcomeValue<i64, StockError>>,
+}
+
+pub struct CheckStock;
+
+impl Task for CheckStock {
+    const NAME: &'static str = "check_stock";
+    type Input = Item;
+    type Output = i64;
+    type Error = StockError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
     }
-    Ok(())
+
+    async fn run(_attempt: Attempt, input: Item) -> Result<i64, AttemptStop<StockError>> {
+        if input.sku.starts_with('x') {
+            return Err(StockError::OutOfStock { sku: input.sku }.into());
+        }
+        Ok(input.sku.len() as i64)
+    }
+}
+
+pub struct SumSizes;
+
+impl Task for SumSizes {
+    const NAME: &'static str = "sum_sizes";
+    type Input = SizesInput;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: SizesInput) -> Result<i64, AttemptStop<NoError>> {
+        let mut total = 0;
+        for outcome in input.sizes {
+            match outcome.into_inner() {
+                Ok(size) => total += size,
+                // an out-of-stock item, a skipped node or a failed node adds nothing
+                Err(StepError::Failed(StockError::OutOfStock { .. })) => {}
+                Err(StepError::NotCompleted(_)) => {}
+            }
+        }
+        Ok(total)
+    }
+}
+
+pub struct BasketTotals;
+
+#[horsies::workflow]
+impl Graph for BasketTotals {
+    const NAME: &'static str = "basket_totals";
+    const VERSION: u16 = 1;
+    type Input = Basket;
+    type Output = i64;
+
+    fn spec() -> GraphSpec<Self> {
+        let two_items = Basket { skus: vec!["a".to_owned(), "bb".to_owned()] };
+        GraphSpec::new(Execution::Shared, Duration::from_secs(3_600), two_items)
+            .check_input(Basket { skus: Vec::new() })
+    }
+
+    fn build(g: &mut GraphBuilder, input: Basket) -> GraphEnd<i64> {
+        let stock_nodes: Vec<_> = input
+            .skus
+            .into_iter()
+            .enumerate()
+            .map(|(index, sku)| g.task(format!("stock_{index}"), CheckStock::call(Item { sku })))
+            .collect();
+        let total_call = SumSizes::call(SizesInput { sizes: outcomes_of(&stock_nodes) });
+        let total = if stock_nodes.is_empty() {
+            g.task("total", total_call)
+        } else {
+            g.task_after("total", total_call, AllOf::new().all_ended(&stock_nodes))
+        };
+        g.end(&total, AllOf::new().completed(&total))
+    }
 }
 ```
 
-- A start with an id that already exists starts nothing. The core compares
-  the start command of the start with the stored one:
-  - same name, same start command: the handle of that workflow;
-  - same name, another start command: `WORKFLOW_COMMAND_CONFLICT`;
-  - the id holds a sub-workflow: `WORKFLOW_COMMAND_CONFLICT`;
-  - another name: `WORKFLOW_ID_CONFLICT`;
-  - a run started before this release (no stored start command): the
-    handle of that workflow, with no compare.
-- The start command is the workflow name, definition key, `on_error`,
-  output, success policy, and each top-level node: index, node id, task
-  name, input (byte for byte), queue, priority, dependencies, `args_from`,
-  `workflow_context_from`, `allow_failed_dependencies`, join, `min_success`, task
-  options (with `good_until`), retention class and sub-workflow facts. The
-  workflow id, the start time, the trace and the pre-built child workflows
-  are not in it. A spec that changes between two starts with one id (a
-  value from the clock, a deploy) is a conflict. A task retry builds the
-  spec again, so the spec of `rt.start_with_id` must be the same on each
-  attempt.
-- `app.start_workflow::<D>()` and `app.start_workflow_with::<D>(parameters)` on
-  an app that does not register `D` in that form return `VALIDATION_FAILED`
-  with the cause `PreconditionFailed`. Nothing is written. A registration
-  on another app of the process does not count.
-- With `AppConfig.resend_on_transient_error`, the core runs a retryable start
-  failure again with the same workflow id, up to 3 times.
-- In a worker child a start goes through the child's producer handle. A
-  task that starts a workflow does not wait for it: a wait in a worker
-  child is `WaitInsideTask`.
-- Register every definition in `main`, so that each process (the worker
-  children included) has it.
+Rules of a graph:
 
-### `WorkflowStartError`
+- Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::NoDeadline` is a written choice) and one check input. `GraphSpec::new(execution, deadline, check_input)` takes them. `.check_input(..)` adds more (1 to 100 in all).
+  `horsies::check` runs the builder on each check input and validates the graph, with no database.
+- The builder is pure. `#[horsies::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(..)`.
+- A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
+- Nodes: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`,
+  `g.signal_wait(id, SIGNAL.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)`, `g.publish_as(&node, VALUE)`.
+  A `_after` form has a `waits_for` join. A `_with_end_hooks` form takes end hooks. A node deadline is the deadline of its call (`TaskCall::deadline`).
+- A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
+- Data flows through inputs: `node.value()` stands for the output of a node that completes (`NodeValue<T>`); `node.outcome()` stands for its outcome (`NodeOutcomeValue<T, E>`).
+  `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order. Use them only as a field of the input of a later node.
+  In the body of the later node, `value.into_inner()` gives the real value. Any other use of a stand-in is a defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
+  A node whose input reads `value()` of another node must wait for it (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`).
+- Joins: `AllOf::new()`, `AnyOf::new()`, `QuorumOf::new(min)`. Add members with `.completed(&node)` (needs it to complete), `.ended(&node)` (any end), `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other_join)`.
+- `NodeOutcome<T, E>` is `Result<T, StepError<E, NodeEndReason>>`: `Ok(value)`, `StepError::Failed(error)`, or `StepError::NotCompleted(..)` with `NodeEndReason::{SystemFailure, Cancelled, DeadlinePassed, NodeSkipped}`.
+- `g.end(&node, join)`: every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, the run ends `NotCompleted` with `EndJoinNotMet`.
+- A graph signal takes no reply (`Signal<P, Infallible>`). A graph cannot wait for the end request.
+- A graph declares no error: its `wait` has `NoError`.
 
-An enum with one variant per state: `ValidationFailed { message,
-workflow_name, workflow_id, cause }`, `IdConflict { message,
-workflow_name, workflow_id, existing_workflow_name }`, `CommandConflict {
-message, workflow_name, workflow_id }`, `EnqueueFailed {
-message, retryable, workflow_name, workflow_id, cause }` and `AsyncContext {
-message, workflow_name, workflow_id }`. The methods `code()`, `message()`,
-`retryable()`, `workflow_name()`, `workflow_id()` and `failure_cause()` read
-every variant. `workflow_id` is the id of the start: the caller's, or the
-id minted for it before the checks. The `cause` of `ValidationFailed` is a
-`StartRefusalCause`: `Error(WorkflowError)` for a refusal by the engine,
-`Check` for a refusal that a check found. The `cause` of `EnqueueFailed` is
-the `WorkflowError` that the start met; a failed connect or schema install
-is `WorkflowError::Broker`.
+## Durable functions
 
-| `WorkflowStartErrorCode` | When |
-|---|---|
-| `ValidationFailed` | Before any I/O: no definition key, an output type that is not the handle's (`HRS-025`), a sub-workflow node of a definition that is not registered (`HRS-020`), parameters given to a definition without parameters (`HRS-022`), a template build that refused, or a start before the registration in the process |
-| `WorkflowIdConflict` | The id belongs to another workflow name. Nothing was written |
-| `WorkflowCommandConflict` | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written. Not retryable |
-| `EnqueueFailed` | The connect, the schema install or the start failed. `retryable` is the classification of the cause. A start again with the same id finds the workflow when the commit reply was lost |
-| `AsyncContext` | A blocking start (`horsies::blocking`) on a thread that runs a tokio runtime. Nothing was written; `workflow_id` is the id of the start. Not retryable |
-
-`WorkflowFunction::resend_start(&error)` starts again with the error's
-`workflow_id`. It takes an `EnqueueFailed` or an `AsyncContext` error. It
-refuses with `ValidationFailed` an error with another code and an error of
-another workflow name. For a template, call `start_with_id(parameters, workflow_id)`
-with the error's id.
-
-## `WorkflowHandle<T>`
-
-| Method | Returns |
-|---|---|
-| `workflow_id()` | `Uuid` |
-| `get(wait)` | `Result<TaskOutcome<T, CustomCode>, WorkflowReadError>`: waits while the workflow runs, up to `wait`. A `WaitLimit::Within` limit above `MAX_WAIT_LIMIT_MS` is `InvalidInput`, as the first check |
-| `result_for::<V, E>(&key)` | `Result<TaskOutcome<V, E>, WorkflowReadError>`: one node, read with its types. Not a wait |
-| `status()` | `HandleResult<WorkflowStatus>` |
-| `results()` | `HandleResult<BTreeMap<String, NodeResult>>`: the stored result of each node with a node id |
-| `tasks()` | `HandleResult<Vec<WorkflowNodeInfo>>`: every node in index order |
-| `cancel()` | `HandleResult<()>`: cancels the workflow and its descendants. An ended workflow stays as it is |
-| `pause()` | `HandleResult<bool>`: `true` when a RUNNING workflow paused |
-| `resume()` | `HandleResult<bool>`: `true` when a PAUSED workflow resumed. The owed children build from the app's registered definitions |
-
-- `get` reads custom codes as checked text (`CustomCode`), because a workflow
-  holds the codes of many tasks. A FAILED, CANCELLED or EXPIRED workflow
-  is `Failed` with its stored error, or the code of its status. A PAUSED
-  workflow is `Failed` with `RUN_PAUSED`; a resume can continue it.
-- A workflow with no output node declares `type Output = NoWorkflowOutput`.
-  `get` gives `Succeeded(NoWorkflowOutput)` or the stored error; the node
-  outcomes are not in it. `results()`, `nodes()` and `result_for()` give the
-  value of each node.
-- A sub-workflow node of a child with no output node reads as the value
-  `NoWorkflowOutput` (the stored `Ok(null)`); another stored value does not
-  read.
-- `NodeResult` is `Outcome(TaskOutcome<JsonText, CustomCode>)` or
-  `Unreadable { cause }`.
-- `WorkflowNodeInfo` has `node_id`, `index`, `name`, `status`
-  (`WorkflowNodeStatus`), `result`, `started_at`, `completed_at`,
-  `sub_workflow_id`, `sub_workflow_summary`.
-
-| `WorkflowReadError` | Code | When |
-|---|---|---|
-| `WaitTimeout { workflow_id }` | `WAIT_TIMEOUT` | The workflow had not ended when the limit passed |
-| `WorkflowNotFound { workflow_id }` | `RUN_NOT_FOUND` | No workflow has the id |
-| `NodeNotFound { workflow_id, node_id }` | `NODE_NOT_FOUND` | `result_for`: the workflow has no node of the id. The same id gives the same error on every read |
-| `ResultNotReady { workflow_id, node_id }` | `RESULT_NOT_READY` | `result_for`: the node exists and stores no result yet |
-| `ResultDeserializationError { workflow_id, cause }` | `RESULT_DESERIALIZATION_ERROR` | The stored value does not read with the handle's types |
-| `UnknownCustomCode { workflow_id, cause }` | `UNKNOWN_CUSTOM_CODE` | The stored custom code is not a code of `E` |
-| `InvalidInput { workflow_id, cause }` | `INVALID_INPUT` | `get`: the `Within` limit is above `MAX_WAIT_LIMIT_MS` (4,294,967,295 ms); `cause` is `WaitLimitRefused`. The first check, before any statement |
-| `WaitInsideTask { message }` | `WAIT_INSIDE_TASK` | A wait in a worker child. Nothing was read |
-| `AsyncContext { message }` | `ASYNC_CONTEXT` | A blocking `get` or `result_for` on a thread that runs a tokio runtime. Nothing was read |
-| `DatabaseError { database_code, message, retryable }` | `DATABASE_ERROR` | The database or the connection failed; `database_code` is the handle code of the failed operation. From `result_for`, the message names the node: `DB query failed for result_for node <node_id> in workflow <id>: <cause>` |
-
-`WorkflowHandleError` (from `status`, `results`, `nodes`, `cancel`,
-`pause`, `resume`) is an enum with one variant per state; every variant
-has `message` and `workflow_id`, and `DatabaseOperationFailed` has `retryable`.
-`DatabaseOperationFailed`, `StoredDataInvalid` and `ResumeRecoveryFailed` carry
-their `cause`, the `WorkflowError`. A failure's message starts with the
-operation's label: `Status failed for workflow <id>: <cause>`.
-The methods `code()`, `message()`, `retryable()`, `workflow_id()` and
-`failure_cause()` read every variant. The operations document these codes: `WorkflowNotFound`, `DatabaseOperationFailed`,
-`StoredDataInvalid` (`status`, `nodes`, `resume`), and
-`ResumeRecoveryFailed` (`resume` committed and the work after it failed:
-the workflow is RUNNING). A blocking form (`handle.blocking()`) on a thread
-that runs a tokio runtime is `AsyncContext`, and nothing ran.
-
-## Success Policy and `on_error`
+A durable function is a type with an `async fn run(ctx: WorkflowContext, input)` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
+The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+`#[horsies::workflow]` scans the body at compile time and gives one compile error per finding (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others).
+The scan reads the written call paths. It does not follow an alias or a helper function. Put side effects in tasks.
 
 ```rust
-use horsies::{SuccessCase, SuccessPolicy, TypedNodeRef, WorkflowDefinitionConfig};
+use std::time::Duration;
 
-fn checkout_policy(
-    charged: TypedNodeRef<u64>,
-    receipt: TypedNodeRef<String>,
-    audit: TypedNodeRef<bool>,
-) -> WorkflowDefinitionConfig {
-    let policy = SuccessPolicy::new(vec![SuccessCase::new([charged.untyped(), receipt.untyped()])])
-        .optional([audit]);
-    WorkflowDefinitionConfig::new().output(receipt).success_policy(policy)
+use horsies::{DurableFunction, DurableFunctionSpec, FirstOf1, RunStop, Signal, WorkflowContext};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Approval {
+    pub by: String,
+}
+
+pub const APPROVAL: Signal<Approval, String> = Signal::new("approval", 5);
+
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum Rejected {
+    #[horsies(code = "NO_APPROVAL")]
+    NoApproval { hours: u32 },
+    #[horsies(code = "TOO_SLOW")]
+    TooSlow { minutes: u32 },
+}
+
+pub struct OrderFlow;
+
+#[horsies::workflow]
+impl DurableFunction for OrderFlow {
+    const NAME: &'static str = "order_flow";
+    const VERSION: u16 = 1;
+    type Input = Basket;
+    type Output = i64;
+    type Error = Rejected;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(2 * 86_400)).signal(APPROVAL)
+    }
+
+    async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<Rejected>> {
+        let total = ctx.run_child(BasketTotals::call(input)).await?;
+        match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(4 * 3_600)).await {
+            FirstOf1::First(received) => {
+                ctx.reply(&received, format!("approved by {}", received.payload.by)).await;
+            }
+            FirstOf1::TimeReached(_) => return Err(Rejected::NoApproval { hours: 4 }.into()),
+        }
+        ctx.sleep(Duration::from_secs(600)).await;
+        Ok(total)
+    }
 }
 ```
 
-- The workflow succeeds when one case has every required node COMPLETED.
-- `optional` is declarative: it records which nodes may fail, and it has
-  no runtime effect. A node that no case requires does not change the
-  result, with or without `optional`.
-- `OnError::Fail` (default): a failed node fails the workflow after the DAG
-  resolves. `OnError::Pause`: a failed node pauses the workflow;
-  `handle.resume()` continues it.
+Rules of a durable function:
 
-## Statuses
+- Required: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice).
+  Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000), `.waits_on`.
+- A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error.
+  `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `?` does the same for a step with no declared error (`StepError<NoError>`).
+  `?` does not compile for a step with a declared error: say what that error means for the run. A task that adds a declared error later fails the build on that line.
+- The failed outcome of a `ctx` call (`Err(reason)` of `ctx.send`, `ctx.state`, ...) converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
+- A body that does not look at an outcome does not compile (`#[must_use]`). `let _ = outcome;` is the one deliberate discard.
+- A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
+- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`). A build with `panic = "abort"` is a check problem for every app (`PANIC_STRATEGY_IS_ABORT`): a panic of a body would end the process.
 
-| `WorkflowStatus` | `WorkflowNodeStatus` |
+### Steps, children and waits
+
+| Call | Meaning |
 |---|---|
-| `Pending`, `Running`, `Completed`, `Failed`, `Paused`, `Cancelled`, `Expired` | `Pending`, `Ready`, `Enqueued`, `Running`, `Completed`, `Failed`, `Skipped` |
+| `ctx.run_step(Task::call(input)).await` | Run a queued task, wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(e))` or `Err(StepError::NotCompleted(..))`. |
+| `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
+| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. |
+| `ctx.run_database_step(DbTask::call(input)).await` | Run a `DatabaseStepTask` inside the step transaction, exactly once. |
+| `ctx.run_child(call).await` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
+| `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. |
+| `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
+| `ctx.wait_all_until((p1, p2), until).await`, `wait_all_or_signal` | The same with a time bound, or with an early member (`EndRequest::arrival()`). |
+| `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
+| `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
+| `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
+| `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
+| `ctx.patch_applies(PATCH).await` | True in runs that started after the patch was declared. |
+| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. |
 
-`JoinType`: `All`, `Any`, `Quorum { min_success }` (1 to the node's
-dependencies).
+Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
+`ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)`, and a `Pending` of a started step or child.
+Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded. It gives `Result<answer, reason>`: a recorded call has no `Maybe`.
 
-## Check Cases of a Dynamic Builder
-
-A function that builds a spec at run time has no registration that
-`check()` can build. Register check cases for it:
-
-<!-- rust-check: skip partial -- fetch_report is a task that the file does not define -->
 ```rust
-use horsies::{Horsies, HorsiesError, WorkflowSpec, WorkflowSpecBuilder};
+pub struct Double;
 
-fn region_spec(
-    mut builder: WorkflowSpecBuilder,
-    region: &String,
-) -> Result<WorkflowSpec, HorsiesError> {
-    builder.definition_key("reports.region_fetch.v1");
-    let fetched = builder.task(
-        fetch_report::node().set(fetch_report::fields::region(), region.clone())?,
-    )?;
-    builder.output(fetched);
-    builder.build()
+impl Task for Double {
+    const NAME: &'static str = "double";
+    type Input = Item;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, input: Item) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input.sku.len() as i64 * 2)
+    }
 }
 
-fn register_region_checks(app: &Horsies) -> Result<(), HorsiesError> {
-    app.check_workflow_builder("region_fetch", region_spec)
-        .cases(["eu".to_owned(), "us".to_owned()])
-        .register()
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pair {
+    pub left: String,
+    pub right: String,
+}
+
+pub struct ParallelSizes;
+
+#[horsies::workflow]
+impl DurableFunction for ParallelSizes {
+    const NAME: &'static str = "parallel_sizes";
+    const VERSION: u16 = 1;
+    type Input = Pair;
+    type Output = i64;
+    type Error = Rejected;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(3_600))
+    }
+
+    async fn run(ctx: WorkflowContext, input: Pair) -> Result<i64, RunStop<Rejected>> {
+        let first = ctx.start_step(Double::call(Item { sku: input.left })).await;
+        let second = ctx.start_step(Double::call(Item { sku: input.right })).await;
+        match ctx.wait_all_until((first, second), Duration::from_secs(300)).await {
+            FirstOf1::TimeReached(_) => Err(Rejected::TooSlow { minutes: 5 }.into()),
+            FirstOf1::First((left, right)) => Ok(left? + right?),
+        }
+    }
 }
 ```
 
-`check()` builds and checks a spec from each case. For each case it gives
-the function a new builder of the app, named after the check builder
-(`region_fetch`), and the case. A builder with no case is refused
-(`HRS-027`). A task body that builds the same spec at run time gets its
-builder from `rt.workflow_builder("region_fetch")`.
+### Signals
 
-For a template, pass the builder to `build_with`:
-`app.check_workflow_builder(Checkout::name(), |builder, params: &CheckoutParams| Checkout::build_with(builder, parameters.clone()))`.
+- Declare a signal as a constant: `const APPROVAL: Signal<Approval, String> = Signal::new("approval", 5)`. The first type is the payload, the second is the reply type.
+  `Signal<P, Infallible>` takes no reply. The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
+- Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.match_key("k")` routes. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`).
+  A buffered signal waits until a wait takes it. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`.
+- A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
+- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
+- A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
+  A signal with a reply goes only to a durable function.
+- `match_key` routes: `APPROVAL.arrival_matching("order-1")` takes only a signal sent with that key.
 
-## Validation Codes
+### Published values
 
-| Code | Refusal |
-|---|---|
-| `HRS-004` | Two nodes with one node id |
-| `HRS-006`, `HRS-011`, `HRS-012` | A reference of another builder (dependency, output, success policy) |
-| `HRS-010` | `workflow_context_from` on a task without `workflow_context` |
-| `HRS-013` | A quorum outside 1 to the node's dependencies, or `arg_from` on an `any` or quorum join |
-| `HRS-016` | A definition with an empty definition key |
-| `HRS-017` | A definition key or a workflow name that another registered definition has |
-| `HRS-019` | A key of the input that binds to no parameter, or a member name of the engine (`__h_...`, `__horsies_...`) |
-| `HRS-020` | A missing parameter; at start, a sub-workflow node of an unregistered definition |
-| `HRS-021` | A parameter that both `set` and `arg_from` give |
-| `HRS-022` | Parameters given to a definition without parameters |
-| `HRS-025` | An output type that is not the declared or the handle's type |
-| `HRS-026` | An input that is not a JSON object |
-| `HRS-031` | A value that does not encode, does not read back, or has another type; a key that binds to no field, or a field with no value, inside the value of a parameter |
-| `HRS-034` | A priority outside 1 to 100 |
-| `HRS-036`, `HRS-037` | A sub-workflow nesting that reaches the depth limit, or repeats at once |
-| `HRS-039` | The nesting walk of one root reached its bound of 320,000 child builds |
-| `HRS-302` | `builder.task(node)`: the builder's app does not register the task, or registers it with another input or output type. The node is not added |
+`const STAGE: PublishedValue<String> = PublishedValue::new("stage")` declares a named value. A workflow lists it with `.publish(STAGE)` in its spec; the body calls `ctx.publish(STAGE, "packing".to_owned()).await`.
+A reader calls `app.published(&run, STAGE)` (latest value, `PublishedAnswer::Published(v)` or `NotPublishedYet`) or `app.wait_published(&run, STAGE, max_wait)`.
+A graph node can publish its output with `g.publish_as(&node, STAGE)`.
 
-## Common Pitfalls
+### Versions and patches
 
-**Do not wait for a workflow in a task body.** `handle.get(..)` in a worker
-child is `WaitInsideTask`. Start the workflow and return, or make the
-waiting work a node of the workflow.
+A run keeps its version. Deploy a new version beside the old one: a second type with the same `NAME` and a higher `VERSION`. List both in `Definitions`.
+Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
+Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a small change of an existing body. Branch on `ctx.patch_applies(PATCH).await`.
+A replay that finds a different step than the record quarantines the run (see `monitoring.md`). `app.ops().replay_test(max_runs)` finds such runs before a deploy.
+`app.move_to_version(&run, version, reason)` moves an open durable-function run to another version. A graph run has no version move.
 
-**Give `build_with` no side effects.** The engine can call it more than
-once for one node.
+```rust
+use horsies::Patch;
 
-**Register the tasks before the definitions.** A definition without parameters
-builds at registration on a builder of the app, and `builder.task(node)`
-refuses a task that the app does not register yet (`HRS-302`).
+pub const NEW_PRICING: Patch = Patch::new("new_pricing");
 
-**Set the definition key in `build_with`.** The builder of `build_with` has
-only the name of the definition: set `definition_key` (and `on_error`) on
-it. A start refuses a spec without a key.
+pub struct PricedFlow;
 
-**Build a spec on a builder of the app that starts it.** A builder resolves
-its task nodes against its own app. Two apps in one process share no
-registration.
+#[horsies::workflow]
+impl DurableFunction for PricedFlow {
+    const NAME: &'static str = "priced_flow";
+    const VERSION: u16 = 1;
+    type Input = Basket;
+    type Output = i64;
+    type Error = NoError;
 
-**Use the context for an `any` or quorum join.** `arg_from` on such a node
-is `HRS-013`.
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(3_600)).patch(NEW_PRICING)
+    }
 
-## All Key Imports
+    async fn run(ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<NoError>> {
+        let cents_per_item = if ctx.patch_applies(NEW_PRICING).await { 200 } else { 100 };
+        Ok(cents_per_item * input.skus.len() as i64)
+    }
+}
+```
+
+### End hooks
+
+`.end_hook(EndHook::task(Hook::definition(), Some(deadline)))` in the spec starts a task when the run ends. The task input is `RunEndHookInput<In, T, E>` (a graph: `GraphRunEndHookInput<In, T>`)
+with `.run`, `.input`, `.end` and `.end_kind()`. A step hook has `StepEndHookInput`: use `ctx.run_step_with_end_hooks(call, [hook])` and `g.task_with_end_hooks(id, call, [hook])`.
+A hook target is a queued task or a workflow (`EndHook::workflow(Target::definition())`). At most 8 hooks per definition. Read them with `app.end_hooks(&run)`.
+
+```rust
+use horsies::{EndHook, RunEndHookInput};
+
+pub struct AuditEnd;
+
+impl Task for AuditEnd {
+    const NAME: &'static str = "audit_end";
+    type Input = RunEndHookInput<Basket, i64, Rejected>;
+    type Output = ();
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+
+    async fn run(_attempt: Attempt, _input: Self::Input) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+pub struct AuditedFlow;
+
+#[horsies::workflow]
+impl DurableFunction for AuditedFlow {
+    const NAME: &'static str = "audited_flow";
+    const VERSION: u16 = 1;
+    type Input = Basket;
+    type Output = i64;
+    type Error = Rejected;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, Duration::from_secs(3_600))
+            .end_hook(EndHook::task(AuditEnd::definition(), Some(Duration::from_secs(60))))
+    }
+
+    async fn run(_ctx: WorkflowContext, input: Basket) -> Result<i64, RunStop<Rejected>> {
+        Ok(input.skus.len() as i64)
+    }
+}
+```
+
+## Compose graphs and durable functions
+
+A durable function can run a graph as a child (`ctx.run_child(Graph::call(input))`), as `OrderFlow` does above.
+A graph can run a durable function as a node (`g.child(id, DurableFunction::call(input))`). Nesting goes both ways, to depth 32.
+
+```rust
+pub struct WrappedOrder;
+
+#[horsies::workflow]
+impl Graph for WrappedOrder {
+    const NAME: &'static str = "wrapped_order";
+    const VERSION: u16 = 1;
+    type Input = Basket;
+    type Output = i64;
+
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, Duration::from_secs(3 * 86_400), Basket { skus: vec!["a".to_owned()] })
+    }
+
+    fn build(g: &mut GraphBuilder, input: Basket) -> GraphEnd<i64> {
+        let order = g.child("order", OrderFlow::call(input));
+        g.end(&order, AllOf::new().completed(&order))
+    }
+}
+```
+
+A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`).
+A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
+Declare `.waits_on(Definition::definition())` in a spec to state what it waits for when the engine cannot see it.
+List every child, step and hook target in `Definitions` (`DEFINITION_NOT_LISTED`).
+
+## Start, command and wait
+
+```rust
+use horsies::{Client, Reason, SignalOutcome, StartOutcome, WaitAnswer};
+
+pub async fn start_and_approve(app: &Client) -> Result<i64, String> {
+    let basket = Basket { skus: vec!["aa".to_owned(), "b".to_owned()] };
+    let started = match app.start(OrderFlow::call(basket)).await {
+        StartOutcome::Started(started) => started,
+        StartOutcome::NotStarted(reason) => return Err(format!("not started: {}", reason.code())),
+        StartOutcome::MaybeStarted(maybe) => return Err(format!("start not confirmed: {}", maybe.reason)),
+    };
+    let approval = APPROVAL.with(Approval { by: "ann".to_owned() });
+    match app.signal(&started.run, approval).await {
+        SignalOutcome::Signaled(_) => {}
+        SignalOutcome::NotSignaled(reason) => return Err(format!("not signaled: {}", reason.code())),
+        SignalOutcome::MaybeSignaled(maybe) => return Err(format!("signal not confirmed: {}", maybe.reason)),
+    }
+    match app.wait(&started.run, Duration::from_secs(30)).await {
+        Ok(WaitAnswer::Completed(total)) => Ok(total),
+        Ok(WaitAnswer::StillOpen(open)) => Err(format!("still open: {}", open.state)),
+        Err(failure) => Err(failure.to_string()),
+    }
+}
+```
+
+- `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)`, `start_batch_keyed(items)`: the same outcomes as `send`
+  (`Started`, `NotStarted`, `MaybeStarted`, `KeyConflict`). Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)`, `.retention(..)`.
+- `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`.
+  A graph run adds `EndJoinNotMet` to the `NotCompleted` reasons.
+- Commands: `app.pause(&run, reason)`, `app.resume`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`,
+  `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)`, `app.move_to_version(&run, version, reason)`.
+  `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. A pause lets running steps finish.
+  Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`.
+- A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
+
+## Run it on the test runtime
 
 ```rust
 use horsies::{
-    // Definitions and specs
-    WorkflowDefinition, WorkflowDefinitionConfig, WorkflowSpec, WorkflowSpecBuilder, OnError,
-    SuccessPolicy, SuccessCase, NoWorkflowOutput,
-    // Nodes
-    TaskNode, SubWorkflowNode, SubWorkflowParameters, NodeRef, TypedNodeRef, NodeKey,
-    InputField, JoinType, WorkflowInput,
-    // Context
-    WorkflowContext, WorkflowContextError, SubWorkflowSummary, WorkflowMetadata,
-    // Starts
-    WorkflowFunction, WorkflowTemplate, WorkflowCheckBuilderRegistration,
-    WorkflowStartError, WorkflowStartErrorCode,
-    // Handle
-    WorkflowHandle, WorkflowReadError, NodeResult, WorkflowNodeInfo, WorkflowStatus,
-    WorkflowNodeStatus, WorkflowHandleError, WorkflowHandleErrorCode, HandleResult,
-    TaskOutcome, CustomCode, WaitLimit,
+    Definitions, PageRequest, ReplyWaitAnswer, RunFilter, RunSummary, TestRuntime, TestSettings,
 };
+
+pub fn workflow_definitions() -> Definitions {
+    Definitions::new()
+        .task::<CheckStock>()
+        .task::<SumSizes>()
+        .task::<Double>()
+        .task::<AuditEnd>()
+        .graph::<BasketTotals>()
+        .graph::<WrappedOrder>()
+        .durable_function::<OrderFlow>()
+        .durable_function::<ParallelSizes>()
+        .durable_function::<AuditedFlow>()
+        .durable_function::<PricedFlow>()
+}
+
+pub async fn run_workflow_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    TestRuntime::run(workflow_definitions(), TestSettings::new(database_url), async |rt| -> Result<(), Box<dyn std::error::Error>> {
+        let app = rt.app();
+
+        // a graph with a fan-out: 'xx' is out of stock and adds nothing
+        let skus = vec!["a".to_owned(), "bbb".to_owned(), "xx".to_owned()];
+        let graph_run = match app.start(BasketTotals::call(Basket { skus })).await {
+            StartOutcome::Started(started) => started.run,
+            other => return Err(format!("expected Started, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        let WaitAnswer::Completed(total) = app.wait(&graph_run, Duration::ZERO).await? else {
+            return Err("the graph is still open".into());
+        };
+        assert_eq!(total, 4);
+
+        // a durable function: a child graph, a signal with a reply, and a sleep
+        let basket = Basket { skus: vec!["aa".to_owned(), "b".to_owned()] };
+        let flow_run = match app.start(OrderFlow::call(basket)).await {
+            StartOutcome::Started(started) => started.run,
+            other => return Err(format!("expected Started, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        let signaled = match app.signal(&flow_run, APPROVAL.with(Approval { by: "ann".to_owned() })).await {
+            SignalOutcome::Signaled(signaled) => signaled,
+            other => return Err(format!("expected Signaled, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        match app.wait_reply(&signaled, Duration::ZERO).await? {
+            ReplyWaitAnswer::Replied(text) => assert_eq!(text, "approved by ann"),
+            other => return Err(format!("expected a reply, got {other:?}").into()),
+        }
+        // the ten-minute sleep ends
+        rt.clock().advance(Duration::from_secs(11 * 60)).await?;
+        rt.run_until_idle(500).await?;
+        let WaitAnswer::Completed(total) = app.wait(&flow_run, Duration::ZERO).await? else {
+            return Err("the order flow is still open".into());
+        };
+        assert_eq!(total, 3);
+
+        // two steps in parallel
+        let pair = Pair { left: "aa".to_owned(), right: "bbb".to_owned() };
+        let pair_run = match app.start(ParallelSizes::call(pair)).await {
+            StartOutcome::Started(started) => started.run,
+            other => return Err(format!("expected Started, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        let WaitAnswer::Completed(total) = app.wait(&pair_run, Duration::ZERO).await? else {
+            return Err("the parallel run is still open".into());
+        };
+        assert_eq!(total, 10);
+
+        // an end hook and a patch
+        let audited_run = match app.start(AuditedFlow::call(Basket { skus: vec!["a".to_owned()] })).await {
+            StartOutcome::Started(started) => started.run,
+            other => return Err(format!("expected Started, got {other:?}").into()),
+        };
+        let priced_run = match app.start(PricedFlow::call(Basket { skus: vec!["a".to_owned()] })).await {
+            StartOutcome::Started(started) => started.run,
+            other => return Err(format!("expected Started, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        let WaitAnswer::Completed(priced) = app.wait(&priced_run, Duration::ZERO).await? else {
+            return Err("the priced flow is still open".into());
+        };
+        assert_eq!(priced, 200);
+        let WaitAnswer::Completed(_) = app.wait(&audited_run, Duration::ZERO).await? else {
+            return Err("the audited flow is still open".into());
+        };
+        match app.end_hooks(&audited_run).await? {
+            horsies::EndHooksAnswer::Found(hook_runs) => assert_eq!(hook_runs.len(), 1),
+            horsies::EndHooksAnswer::SubjectNotEnded => return Err("the audited flow has not ended".into()),
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub async fn run_composition_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    TestRuntime::run(workflow_definitions(), TestSettings::new(database_url), async |rt| -> Result<(), Box<dyn std::error::Error>> {
+        let app = rt.app();
+        // a graph whose node is a durable function, which runs a graph
+        let wrapped = match app.start(WrappedOrder::call(Basket { skus: vec!["a".to_owned()] })).await {
+            StartOutcome::Started(started) => started.run,
+            other => return Err(format!("expected Started, got {other:?}").into()),
+        };
+        rt.run_until_idle(500).await?;
+        let children = app.ops().list_runs(RunFilter::children_of(&wrapped), PageRequest::first(10)).await?;
+        let child = match children.items.first() {
+            Some(RunSummary::Workflow(child)) => OrderFlow::ref_of(child.run.clone()),
+            _ => return Err("the graph has no child run".into()),
+        };
+        match app.signal(&child, APPROVAL.with(Approval { by: "ann".to_owned() })).await {
+            SignalOutcome::Signaled(_) => {}
+            other => return Err(format!("expected Signaled, got {other:?}").into()),
+        }
+        rt.run_until_idle(500).await?;
+        rt.clock().advance(Duration::from_secs(11 * 60)).await?;
+        rt.run_until_idle(500).await?;
+        let WaitAnswer::Completed(total) = app.wait(&wrapped, Duration::ZERO).await? else {
+            return Err("the wrapped order is still open".into());
+        };
+        assert_eq!(total, 1);
+        Ok(())
+    })
+    .await
+}
 ```
