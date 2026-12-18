@@ -597,7 +597,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             operation_chain_root: claimed.tree_root.uuid(),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: claimed.origin,
-            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
+            workflow: claimed.workflow,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
