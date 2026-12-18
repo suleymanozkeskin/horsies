@@ -37,6 +37,7 @@ RELEASE_VERSION_PATTERN: Final = re.compile(r'\d+\.\d+\.\d+')
 
 _GIT_TIMEOUT_SECONDS = 60
 _TARBALL_TIMEOUT_SECONDS = 60
+_GIT_PROBE_TIMEOUT_SECONDS = 10
 
 
 class DocsFetchError(Exception):
@@ -152,7 +153,7 @@ def _has_git() -> bool:
         result = subprocess.run(
             ['git', 'sparse-checkout', '--help'],
             capture_output=True,
-            timeout=10,
+            timeout=_GIT_PROBE_TIMEOUT_SECONDS,
         )
         return result.returncode == 0
     except (subprocess.TimeoutExpired, OSError):

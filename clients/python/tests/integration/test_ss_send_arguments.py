@@ -146,11 +146,6 @@ async def test_an_input_that_cannot_be_encoded_is_refused_as_input_refused_and_w
 # --- arguments that the call must refuse as a value, and that it raises for now --------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a send with a delay or a deadline time that has no time zone is refused as an InvalidCall with '
-    'TIME_ZONE_MISSING: the call raises ValueError (datetime on wire must be timezone-aware) instead',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -189,11 +184,6 @@ async def test_a_send_with_a_delay_that_does_not_fit_64_bits_is_refused_as_durat
     assert refused.reason.code is horsies.InvalidCallCode.DURATION_OUT_OF_RANGE
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a keyed send with a key that UTF-8 cannot encode is refused as an InvalidCall: the call raises '
-    'UnicodeEncodeError instead',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_keyed_send_with_a_key_that_utf_8_cannot_encode_is_refused_as_an_invalid_call_and_does_not_raise(

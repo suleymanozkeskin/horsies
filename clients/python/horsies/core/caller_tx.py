@@ -127,7 +127,7 @@ def transaction_state_of(conn: object) -> TransactionState:
     """
     kind = _driver_kind(conn)
     if kind in ('psycopg_sync', 'psycopg_async'):
-        autocommit = bool(getattr(conn, 'autocommit', False))
+        autocommit = bool(getattr(conn, 'autocommit'))
         status = int(getattr(getattr(conn, 'info'), 'transaction_status'))
         if autocommit and status == _PSYCOPG_IDLE_STATUS:
             return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')

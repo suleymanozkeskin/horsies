@@ -84,6 +84,27 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'class of a driver.',
     ),
     Boundary(
+        'core/docs_fetcher.py',
+        '_run_git',
+        'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
+        '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
+        'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_fetch_via_tarball',
+        'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
+        '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
+        'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_assemble_output',
+        'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
+        '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
+        'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
         'core/worker/preload_main.py',
         '_double_fork_child',
         'a bare `raise` forwards the `OSError` of `os.fork` after the pipe is closed.',

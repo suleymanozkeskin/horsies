@@ -460,6 +460,51 @@ uses = [
   { language = "core", file = "clients/typescript/bridge/src/process_core/runtime.rs", name = "RUNTIME_MAX_BLOCKING_THREADS", expr = "NonZeroUsize::new(16)" },
 ]
 
+[[bound]]
+name = "DOCS_FETCH_STEP_TIMEOUT_SECONDS"
+value = 60
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long one git command, or the tarball download, of `horsies get-docs` may run. No reason for 60 is written. At the limit the fetch step fails and the git path falls back to the tarball; the tarball path fails the command. Give a reason, or let the caller set it."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/docs_fetcher.py", name = "_GIT_TIMEOUT_SECONDS", expr = "60" },
+  { language = "python", file = "clients/python/horsies/core/docs_fetcher.py", name = "_TARBALL_TIMEOUT_SECONDS", expr = "60" },
+]
+
+[[bound]]
+name = "DOCS_GIT_PROBE_TIMEOUT_SECONDS"
+value = 10
+unit = "seconds"
+kind = "TIMING"
+status = "open"
+question = "How long the probe `git sparse-checkout --help` of `horsies get-docs` may run. No reason for 10 is written. At the limit git counts as absent and the tarball path runs. Give a reason."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/docs_fetcher.py", name = "_GIT_PROBE_TIMEOUT_SECONDS", expr = "10" },
+]
+
+[[bound]]
+name = "SKILL_DIRECTORY_DEPTH_MAXIMUM"
+value = 4
+unit = "depth"
+kind = "RESOURCE"
+status = "open"
+question = "How deep the folders of the packaged skill may nest when `horsies skills install` collects them. No reason for 4 is written. Past it the install is refused with the depth named. Give a reason, or derive it from the packaged skill."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/skills_installer.py", name = "MAX_SKILL_DIRECTORY_DEPTH", expr = "4" },
+]
+
+[[bound]]
+name = "SKILL_FILE_COUNT_MAXIMUM"
+value = 64
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "How many files the packaged skill may hold when `horsies skills install` collects them. No reason for 64 is written. Past it the install is refused with the count named. Give a reason, or derive it from the packaged skill."
+uses = [
+  { language = "python", file = "clients/python/horsies/core/skills_installer.py", name = "MAX_SKILL_FILE_COUNT", expr = "64" },
+]
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -544,7 +589,7 @@ reason = "The count of the type arguments of a generic type that the decoder rea
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["_decode_concrete_type"]
+scopes = ["_decode_bytes_value"]
 values = [255]
 reason = "The largest value of one byte."
 

@@ -347,7 +347,7 @@ async def test_an_input_nested_200_levels_deep_is_sent_and_one_level_more_is_ref
     assert isinstance(ended, horsies.Completed), ended
     assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
-    assert 'nested deeper than 200 levels' in refused.reason.detail
+    assert refused.reason.detail == 'value nesting depth exceeds 200'
     assert written == 1
 
 
@@ -461,11 +461,6 @@ async def test_a_tagged_union_result_of_three_variants_and_of_a_thousand_rows_co
     assert isinstance(many, horsies.Completed) and many.value == [VariantA(x=n) for n in range(1000)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a result whose tag no variant holds is refused before it is stored (the task fails): the task completes '
-    'and app.wait raises CodecError (no union branch matched)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_tagged_value_with_a_tag_that_no_variant_holds_fails_the_task_and_the_wait_does_not_raise(

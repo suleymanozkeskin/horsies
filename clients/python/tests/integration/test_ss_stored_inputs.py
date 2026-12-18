@@ -401,11 +401,6 @@ async def test_a_stored_result_with_a_codec_header_that_is_not_known_is_a_deploy
     assert 'header' in end.reason.detail
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a stored result whose JSON text is empty or cut is a read that cannot read it, answered as NotRead: '
-    'app.wait raises CodecError (invalid JSON bytes) instead',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

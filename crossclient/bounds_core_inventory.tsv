@@ -603,8 +603,8 @@ core/src/web/trace_link.rs	14	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
 core/src/worker/connection_fit/app_database_relays.rs	30	RELAY_LISTEN_CONNECTIONS	u32	1	no
 core/src/worker/executor/child_host/body_scope.rs	47	SMALLEST	Self	Self(0)	no
 core/src/worker/executor/child_host/deadline_hold.rs	15	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
-core/src/worker/executor/child_host/handler_host.rs	57	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
-core/src/worker/executor/child_host/handler_host.rs	65	HANDLER_CHILD_FRAMES	NonZeroUsize	match NonZeroUsize::new(8) {	no
+core/src/worker/executor/child_host/handler_host.rs	59	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
+core/src/worker/executor/child_host/handler_host.rs	67	HANDLER_CHILD_FRAMES	NonZeroUsize	match NonZeroUsize::new(8) {	no
 core/src/worker/executor/child_host/handlers.rs	45	HANDLER_QUEUE_EVENTS	NonZeroUsize	match NonZeroUsize::new(10_000) {	no
 core/src/worker/executor/child_host/handlers.rs	54	HANDLER_ERROR_LOG_EVERY	u64	1_000	no
 core/src/worker/executor/child_host/handlers.rs	59	HANDLER_STATISTICS_INTERVAL	Duration	Duration::from_secs(5)	no
@@ -701,11 +701,11 @@ core/src/worker/executor/slots/scripted.rs	53	STATE_WAIT	Duration	Duration::from
 core/src/worker/executor/slots/scripted.rs	55	SPAWNER_STOP_WAIT	Duration	Duration::from_secs(10)	no
 core/src/worker/executor/slots/scripted.rs	60	TICKET_ATTEMPTS	u32	64	no
 core/src/worker/executor/slots/scripted.rs	64	NO_TICKET_EXIT_CODE	i32	97	no
-core/src/worker/executor/slots/scripted.rs	632	HELD_RUN_LEASE_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	672	ANSWERING_CHILD_FRAMES	usize	600	no
-core/src/worker/executor/slots/scripted.rs	675	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
-core/src/worker/executor/slots/scripted.rs	1423	CONCURRENT_TAKERS	usize	32	no
-core/src/worker/executor/slots/scripted.rs	1429	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
+core/src/worker/executor/slots/scripted.rs	633	HELD_RUN_LEASE_FRAMES	usize	600	no
+core/src/worker/executor/slots/scripted.rs	673	ANSWERING_CHILD_FRAMES	usize	600	no
+core/src/worker/executor/slots/scripted.rs	676	PLACEHOLDER_TASK_ID	&str	"00000000-0000-0000-0000-000000000000"	no
+core/src/worker/executor/slots/scripted.rs	1424	CONCURRENT_TAKERS	usize	32	no
+core/src/worker/executor/slots/scripted.rs	1430	TAKERS_WAIT	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/slots/seat_runs.rs	77	LOOP_BLOCK_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/slots/start.rs	23	BASELINE_WARN_SHARE	f64	0.8	no
 core/src/worker/executor/supervisor/boot.rs	19	CHILD_BOOT_ATTEMPTS	u32	3	no
@@ -760,7 +760,7 @@ core/src/worker/from_manifest/boot.rs	109	SPAWNER_STOP_BOUND	Duration	Duration::
 core/src/worker/from_manifest/boot.rs	112	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
 core/src/worker/from_manifest/feed_sequencer.rs	53	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	57	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
-core/src/worker/from_manifest/serve.rs	104	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
+core/src/worker/from_manifest/serve.rs	112	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	64	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	41	DELAY_MICROS	i64	3_600_000_000	no
 core/src/worker/from_manifest/test_child/loss_bodies.rs	84	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no

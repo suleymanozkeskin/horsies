@@ -36,21 +36,6 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         1,
         'The value that `__eq__` returns for an operand of another class (Python data model). It is no stub.',
     ),
-    ('_testing.py', 'waits for the core'): (
-        1,
-        'OPEN: `lose_reply_until_give_up` raises a defect until the test runtime of the core has an '
-        'arming that loses every reply of a call until `give_up_after`.',
-    ),
-    ('core/lost_calls.py', 'waits for the core'): (
-        2,
-        'OPEN: a lost call read back from its text has no run ids until the core has a function of '
-        'the text form that gives them.',
-    ),
-    ('core/wire_sends.py', 'waits for the core'): (
-        1,
-        'OPEN: the answer of a held call carries no pre-assigned run id until the core has per-verb '
-        'held answers.',
-    ),
 }
 
 
