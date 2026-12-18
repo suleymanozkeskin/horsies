@@ -914,9 +914,13 @@ fn boot_and_serve(
     }
     match hosted_child(init.child_kind) {
         HostedChild::Task(kind) => boot_and_serve_tasks(app, socket, reader, init, kind),
-        HostedChild::Handler => {
-            boot_and_serve_handlers(app.host.handler_child, socket, reader, app.host.exit)
-        }
+        HostedChild::Handler => boot_and_serve_handlers(
+            app.host.handler_child,
+            &init.ended_spans,
+            socket,
+            reader,
+            app.host.exit,
+        ),
     }
 }
 

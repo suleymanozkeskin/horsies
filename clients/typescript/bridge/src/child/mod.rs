@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use horsies_core::host::{
     child_mode as core_child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs,
-    ChildHostFacts, ChildMode, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    ChildHostFacts, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreState, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use napi::bindgen_prelude::{BigInt, FnArgs, Function, Object};
@@ -169,7 +169,7 @@ pub fn serve_child<'env>(
             handler_child: HandlerChildApp {
                 handlers: notice_set,
                 start_hook: handler_start_hook,
-                ended_spans: EndedSpanScope::NoSpans,
+                ended_spans: HandlerSpanSource::WorkerSetting,
             },
             event_loop: EventLoopWatch::Host(Arc::clone(&host_loop)),
             exit: child_process_exit(),

@@ -31,6 +31,7 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
             },
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+        ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
     });
     let encoded = encode_parent_frame(&init).unwrap().to_bytes();
     assert_eq!(decode_parent_bytes(&encoded), Ok(init));

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import json
 import time
-from typing import Any
+import uuid
+from typing import Any, Protocol, TypeVar
 
 from horsies._catalog import producer_metrics as pm
 from horsies._outcomes import (
@@ -23,6 +25,37 @@ from horsies._outcomes import (
     Started,
 )
 from horsies._reasons import BatchItemRunLimitFull, DeployError, RunLimitFull, TransientError
+
+
+class _WireTrace(Protocol):
+    """A wire `...Trace` type: the trace id of a send and the carrier of its context."""
+
+    def __init__(self, *, trace_id: uuid.UUID, carrier: bytes) -> None: ...
+
+
+_TraceT = TypeVar('_TraceT', bound=_WireTrace)
+
+
+def trace_of(trace_type: type[_TraceT]) -> _TraceT | None:
+    """The context of the active OpenTelemetry span as `trace_type`, or None when there is none.
+
+    None: OpenTelemetry is not installed, no span is active, or the propagator writes nothing.
+    The carrier is one JSON object of texts with sorted keys, as the core stores it.
+    """
+    try:
+        trace_api: Any = importlib.import_module('opentelemetry.trace')
+        propagate: Any = importlib.import_module('opentelemetry.propagate')
+    except ImportError:
+        return None
+    span_context = trace_api.get_current_span().get_span_context()
+    if not span_context.is_valid:
+        return None
+    carrier: dict[str, str] = {}
+    propagate.inject(carrier)
+    if not carrier:
+        return None
+    text = json.dumps(carrier, sort_keys=True, separators=(',', ':'))
+    return trace_type(trace_id=uuid.UUID(int=span_context.trace_id), carrier=text.encode('ascii'))
 
 
 def _result_label(outcome: object) -> str:

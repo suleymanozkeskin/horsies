@@ -98,10 +98,6 @@ async def test_a_stuck_shared_task_waits_for_its_neighbour_then_its_retry_runs_i
     # The timeout is recorded at the deadline; the child is killed only after the neighbour ended (it completed above).
     assert (attempts[0].end.ended_at - attempts[0].began_at).total_seconds() < neighbour_seconds
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a blocked loop of a shared child names the culprit: the culprit ends TASK_BLOCKED_EVENT_LOOP and is retried isolated, the neighbour ends NEIGHBOUR_BLOCKED_LOOP: the child is killed with no culprit and both end ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS',
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_blocked_loop_kills_the_shared_child_and_names_the_culprit(db_url: str, tmp_path: pathlib.Path) -> None:
@@ -116,7 +112,11 @@ async def test_a_blocked_loop_kills_the_shared_child_and_names_the_culprit(db_ur
             neighbour_out = await _end(app, neighbour, seconds=60)
             attempts = await _attempt_facts(app, culprit)
             neighbour_attempts = await _attempt_facts(app, neighbour)
-    assert culprit_out == horsies.Completed(isolated_pid)
+    # (an isolated child serves one attempt and is replaced: the retry ran in a fresh isolated child, not in the shared child
+    # and not in the isolated child that served the pid probe)
+    first_pid = int(next(line for line in (tmp_path / 'culprit').read_text().split() if line.startswith('1:')).split(':')[1])
+    assert isinstance(culprit_out, horsies.Completed) and culprit_out.value not in {first_pid, isolated_pid}
+    assert len(attempts) == 2
     assert isinstance(attempts[0].end, horsies.AttemptEndedByHorsies)
     assert attempts[0].end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP
     assert _failure_code(neighbour_out) is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP

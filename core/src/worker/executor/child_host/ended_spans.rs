@@ -54,6 +54,19 @@ pub enum EndedSpanScope {
     MakeSpans(Arc<dyn EndedSpanMaker>),
 }
 
+/// Where the handler child gets its [`EndedSpanScope`].
+#[derive(Clone)]
+pub enum HandlerSpanSource {
+    /// The scope that the host built itself (a test child, an in-process
+    /// host).
+    Scope(EndedSpanScope),
+    /// The setting of the worker: the handler child builds its scope from
+    /// the `ended_spans` member of its init frame
+    /// ([`EndedSpanScope::from_manifest`]). Every client that serves a
+    /// worker uses this; none reads an endpoint itself.
+    WorkerSetting,
+}
+
 impl EndedSpanScope {
     /// Exports each worker-ended attempt over OTLP/HTTP to `endpoint`.
     pub fn otlp(endpoint: &OtlpEndpointText) -> Result<Self, OtlpTraceError> {

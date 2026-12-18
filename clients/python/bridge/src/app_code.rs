@@ -29,6 +29,7 @@ use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::definitions::SegmentStepLimit;
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
+use horsies_core::host::HostLoop;
 use horsies_core::host::{
     current_attempt, run_cancel_signal, run_stop_request, run_task_attempt,
     with_host_callback_mark, AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure,
@@ -49,7 +50,7 @@ use horsies_core::testing::{
 use horsies_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -58,16 +59,59 @@ use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str, req_u32};
 use crate::value_codec::PyValueCodec;
 
+/// Whether the core watches the `asyncio` event loop of the host.
+#[derive(Clone, Default)]
+pub enum LoopWatch {
+    /// The core watches the loop: each step of a task coroutine marks its
+    /// run as the holder of the loop.
+    Watched(Arc<HostLoop>),
+    /// No watch (a test runtime).
+    #[default]
+    NotWatched,
+}
+
 /// Shared slot holding the active `asyncio` event loop of the host thread.
 #[derive(Clone, Default)]
 pub struct EventLoopSlot {
     loop_obj: Arc<Mutex<Option<Py<PyAny>>>>,
+    watch: LoopWatch,
 }
 
 impl EventLoopSlot {
     pub fn new(initial: Option<Py<PyAny>>) -> Self {
         Self {
             loop_obj: Arc::new(Mutex::new(initial)),
+            watch: LoopWatch::NotWatched,
+        }
+    }
+
+    /// A slot whose loop the core watches through `host_loop`.
+    pub fn watched(host_loop: Arc<HostLoop>) -> Self {
+        Self {
+            loop_obj: Arc::new(Mutex::new(None)),
+            watch: LoopWatch::Watched(host_loop),
+        }
+    }
+
+    /// The coroutine of the task run `task_id`, as the loop must drive it:
+    /// a watched loop gets a coroutine that holds the loop for the run
+    /// during each step; an unwatched loop gets `coroutine` itself.
+    pub fn coroutine_of_run<'py>(
+        &self,
+        coroutine: Bound<'py, PyAny>,
+        task_id: Uuid,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match &self.watch {
+            LoopWatch::NotWatched => Ok(coroutine),
+            LoopWatch::Watched(host_loop) => Ok(Bound::new(
+                coroutine.py(),
+                HeldCoroutine {
+                    coroutine: coroutine.unbind(),
+                    host_loop: Arc::clone(host_loop),
+                    task_id,
+                },
+            )?
+            .into_any()),
         }
     }
 
@@ -432,6 +476,66 @@ fn run_child_start_hook(
     })
 }
 
+/// A coroutine whose every step holds the host loop for one run. The loop
+/// of the host runs the steps of all its coroutines on one thread; the core
+/// names the run that holds the loop when the loop does not turn.
+#[pyclass(module = "horsies._core", name = "_HeldCoroutine", frozen)]
+struct HeldCoroutine {
+    coroutine: Py<PyAny>,
+    host_loop: Arc<HostLoop>,
+    task_id: Uuid,
+}
+
+impl HeldCoroutine {
+    /// One step of the inner coroutine, held for the run; released also
+    /// when the step raises.
+    fn step<'py>(
+        &self,
+        py: Python<'py>,
+        method: &str,
+        arguments: Bound<'py, PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.host_loop.hold(self.task_id);
+        let stepped = self.coroutine.bind(py).call_method1(method, arguments);
+        self.host_loop.release();
+        stepped
+    }
+}
+
+#[pymethods]
+impl HeldCoroutine {
+    fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "send", PyTuple::new(py, [value])?)
+    }
+
+    #[pyo3(signature = (*arguments))]
+    fn throw<'py>(
+        &self,
+        py: Python<'py>,
+        arguments: Bound<'py, PyTuple>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "throw", arguments)
+    }
+
+    fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.step(py, "close", PyTuple::empty(py))
+    }
+
+    fn __await__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    #[getter]
+    fn __name__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.coroutine.bind(py).getattr("__name__")
+    }
+
+    #[getter]
+    fn __qualname__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.coroutine.bind(py).getattr("__qualname__")
+    }
+}
+
 struct PyAsyncTask {
     task_name: String,
     callable: Py<PyAny>,
@@ -446,6 +550,7 @@ impl AsyncTaskFn for PyAsyncTask {
                 return task_unhandled("no AttemptHandle in task scope");
             };
             let scope = run_task_attempt().ok();
+            let held_run = scope.as_ref().map(|attempt| attempt.task_id());
             let cancel_signal = run_cancel_signal().ok();
             let stop_slot = StopSlot::default();
             let attempt = CoreAttempt::from_scope(
@@ -458,10 +563,15 @@ impl AsyncTaskFn for PyAsyncTask {
             let Some(callable) = Python::try_attach(|py| self.callable.clone_ref(py)) else {
                 return task_unhandled("Python interpreter shutting down");
             };
+            let loop_slot = self.loop_slot.clone();
             let mut body_fut = Box::pin(run_py_coro_on_loop(&self.loop_slot, move |py| {
                 let py_attempt = Py::new(py, attempt)?;
                 let py_input = PyBytes::new(py, &input);
-                callable.bind(py).call1((py_attempt, py_input))
+                let coroutine = callable.bind(py).call1((py_attempt, py_input))?;
+                match held_run {
+                    Some(task_id) => loop_slot.coroutine_of_run(coroutine, task_id),
+                    None => Ok(coroutine),
+                }
             }));
             let outcome = match cancel_signal {
                 Some(sig) => {

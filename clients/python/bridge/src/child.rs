@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use horsies_core::host::{
     child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs, ChildHostFacts,
-    ChildLogSetup, ChildMode, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    ChildLogSetup, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, LoopSpanDefect, CHILD_MODE_ARGUMENT,
 };
 use horsies_core::process_exit::{ExitDrain, ProcessExit};
@@ -144,7 +144,7 @@ pub fn serve_child_blocking(
     hostname: Option<String>,
 ) -> PyResult<i32> {
     let child_args = build_child_args(socket_fd, worker_pid)?;
-    let loop_slot = EventLoopSlot::default();
+    let loop_slot = EventLoopSlot::watched(host_loop.get().inner());
     let code_parts = parse_app_code(py, code, &loop_slot)?;
     let handler_start_hook = parse_child_start_hooks(&req_list(code, "child_start")?, &loop_slot)?;
     let handlers = parse_notice_handlers(notice_handlers)?;
@@ -159,7 +159,7 @@ pub fn serve_child_blocking(
             handler_child: HandlerChildApp {
                 handlers,
                 start_hook: handler_start_hook,
-                ended_spans: EndedSpanScope::NoSpans,
+                ended_spans: HandlerSpanSource::WorkerSetting,
             },
             event_loop: EventLoopWatch::Host(host_loop.get().inner()),
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),

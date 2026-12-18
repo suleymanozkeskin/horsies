@@ -40,7 +40,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{SpawnerHandle, CHILD_KILL_WAIT};
-use crate::worker_manifest::EventHandlers;
+use crate::worker_manifest::{EventHandlers, WorkerEndedSpans};
 
 /// The running notice pipeline of a worker.
 pub(crate) enum NoticePipeline {
@@ -145,7 +145,11 @@ pub enum HandlerChildEnd {
 
 /// The first frame of the handler child: the launch of the host. The child
 /// forwards no feed events: it commits none of a workflow.
-fn handler_init(launch: &ChildLaunch, stored_value_limit: StoredValueLimitBytes) -> InitFrame {
+fn handler_init(
+    launch: &ChildLaunch,
+    stored_value_limit: StoredValueLimitBytes,
+    ended_spans: WorkerEndedSpans,
+) -> InitFrame {
     InitFrame {
         program: launch.program.clone(),
         log_level: launch.log_level,
@@ -155,6 +159,7 @@ fn handler_init(launch: &ChildLaunch, stored_value_limit: StoredValueLimitBytes)
         start_hook: launch.start_hook,
         stored_value_limit,
         notice_forwarding: NoticeForwarding::NotForwarded,
+        ended_spans,
     }
 }
 
@@ -169,10 +174,11 @@ impl HandlerChildParts {
                     events,
                     spans,
                     metrics,
+                    ended_spans_setting,
                 } = *inputs;
                 let config = HandlerChildConfig {
                     command: start.launch.command.clone(),
-                    init: handler_init(start.launch, start.stored_value_limit),
+                    init: handler_init(start.launch, start.stored_value_limit, ended_spans_setting),
                     cpus: start.cpus,
                     kill_wait: CHILD_KILL_WAIT,
                     bounds: HandlerChildBounds::WORKER,

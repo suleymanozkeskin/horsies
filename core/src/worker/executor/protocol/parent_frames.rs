@@ -30,6 +30,7 @@ use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
+use crate::client::config::OtlpEndpointText;
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
@@ -38,6 +39,7 @@ use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::AttemptLineage;
 use crate::core::value_codec::CodecRoot;
 use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
 /// travels in the init frame (never in argv, which `ps` shows) and its debug
@@ -272,6 +274,10 @@ pub struct InitFrame {
     /// Whether the child sends the feed events that it commits to the
     /// parent, for the handlers of the app.
     pub notice_forwarding: NoticeForwarding,
+    /// The worker's setting for the spans of the attempts that it ends. The
+    /// handler child builds its span maker from it; a task child ignores it
+    /// and gets [`WorkerEndedSpans::NoSpans`].
+    pub ended_spans: WorkerEndedSpans,
 }
 
 /// Whether a child runs the app's start hook before it takes work.
@@ -690,6 +696,7 @@ enum ParentWire<'a> {
         start_hook: StartHookWire,
         stored_value_limit_bytes: u64,
         notice_forwarding: &'static str,
+        ended_spans: EndedSpansWire<'a>,
     },
     Run {
         task_id: Uuid,
@@ -942,6 +949,13 @@ enum ChildKindWire {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+enum EndedSpansWire<'a> {
+    MakeSpans { endpoint: &'a str },
+    NoSpans,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 enum StartHookWire {
     Within { max_micros: u64 },
     NoStartHook,
@@ -1066,6 +1080,15 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
     }
 }
 
+fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
+    match spans {
+        WorkerEndedSpans::MakeSpans { endpoint } => EndedSpansWire::MakeSpans {
+            endpoint: endpoint.as_str(),
+        },
+        WorkerEndedSpans::NoSpans => EndedSpansWire::NoSpans,
+    }
+}
+
 fn start_hook_wire(limit: StartHookLimit) -> StartHookWire {
     match limit {
         StartHookLimit::Within(max) => StartHookWire::Within {
@@ -1162,6 +1185,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 start_hook: start_hook_wire(init.start_hook),
                 stored_value_limit_bytes: init.stored_value_limit.get(),
                 notice_forwarding: init.notice_forwarding.as_str(),
+                ended_spans: ended_spans_wire(&init.ended_spans),
             },
             NO_BODY,
         ),
@@ -1529,6 +1553,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "start_hook",
         "stored_value_limit_bytes",
         "notice_forwarding",
+        "ended_spans",
     ])?;
     let database = match fields.optional_object("database")? {
         Some(db_fields) => Some(decode_database_init(&db_fields)?),
@@ -1543,7 +1568,25 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         start_hook: decode_start_hook(&fields.object("start_hook")?)?,
         stored_value_limit: fields.bounded_count("stored_value_limit_bytes")?,
         notice_forwarding: decode_notice_forwarding(fields)?,
+        ended_spans: decode_ended_spans(&fields.object("ended_spans")?)?,
     })
+}
+
+fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedFrame> {
+    match spans.kind()? {
+        "make_spans" => {
+            spans.only(&["kind", "endpoint"])?;
+            let endpoint = OtlpEndpointText::new(spans.owned_text("endpoint")?).map_err(|_| {
+                spans.broken_rule("endpoint", "is not an endpoint of 1 to the bound in bytes")
+            })?;
+            Ok(WorkerEndedSpans::MakeSpans { endpoint })
+        }
+        "no_spans" => {
+            spans.only(&["kind"])?;
+            Ok(WorkerEndedSpans::NoSpans)
+        }
+        other => Err(spans.unknown_kind(other)),
+    }
 }
 
 fn decode_notice_forwarding(fields: &Fields<'_>) -> Result<NoticeForwarding, MalformedFrame> {

@@ -124,7 +124,9 @@ pub use body_scope::{
     RunWorkflow, WorkflowNodeIndex,
 };
 pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
-pub use ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow};
+pub use ended_spans::{
+    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, HandlerSpanSource,
+};
 pub use event_loop::{EventLoopWatch, HostLoop, LoopSpanDefect, HOST_LOOP_TURN_TICK};
 pub use handle_setup::{child_handle_setup, ChildHandleRefused, ChildHandleSetup};
 pub use handlers::{

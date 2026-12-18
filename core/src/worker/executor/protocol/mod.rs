@@ -14,7 +14,15 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 16 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 17 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 16, and adds the member `ended_spans` to the init frame: the
+//! setting of the worker for the spans of the attempts that it ends,
+//! `{"kind":"make_spans","endpoint":...}` or `{"kind":"no_spans"}`. The
+//! handler child exports those spans to the endpoint; a task child reads
+//! nothing of it. An init frame without the member is malformed. A peer of
+//! version 16 is refused at boot.
+//!
+//! Version 16 ([`PROTOCOL_VERSION`] before version 17) keeps the framing and the content of
 //! version 15, and adds one run end: `stopped_at_drain`. The body of a run
 //! returned at a worker drain (it saw the stop request of the drain and left its
 //! attempt unfinished), so the worker releases the begun attempt to the queue
@@ -278,4 +286,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;

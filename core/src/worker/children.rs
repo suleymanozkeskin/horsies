@@ -77,6 +77,7 @@ use crate::worker::executor::supervisor::{
 };
 use crate::worker::held_ends::HeldEndsCapacity;
 use crate::worker::worker_state::{ChildProcessFact, ChildState, ClassCounts};
+use crate::worker_manifest::WorkerEndedSpans;
 
 #[cfg(test)]
 mod tests;
@@ -329,6 +330,7 @@ fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) ->
             WorkerWorkloadKind::TasksOnly => NoticeForwarding::NotForwarded,
             WorkerWorkloadKind::WithWorkflows => launch.notice_forwarding,
         },
+        ended_spans: WorkerEndedSpans::NoSpans,
     }
 }
 
