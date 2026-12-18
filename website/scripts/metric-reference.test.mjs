@@ -71,13 +71,23 @@ describe('parseSnapshot', () => {
 			fixed: [],
 			names: 'task names',
 			fallback: '(unregistered)',
+			after: [],
 		});
 		expect(labelValues('"" "TASK_TIMEOUT" then declared custom error codes, fallback "undeclared"')).toEqual({
 			kind: 'declared',
 			fixed: ['', 'TASK_TIMEOUT'],
 			names: 'custom error codes',
 			fallback: 'undeclared',
+			after: [],
 		});
+		expect(labelValues('declared schedule names, fallback "(unknown)", then "(data_schedule)"')).toEqual({
+			kind: 'declared',
+			fixed: [],
+			names: 'schedule names',
+			fallback: '(unknown)',
+			after: ['(data_schedule)'],
+		});
+		expect(labelValues('declared schedule names, fallback "(unknown)", then (data_schedule)')).toBeUndefined();
 		expect(labelValues('the version of the process')).toEqual({ kind: 'process-fact', fact: 'version' });
 	});
 
