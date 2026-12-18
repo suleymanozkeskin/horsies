@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -26,10 +27,11 @@ from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDef
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_client_checks
+from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
 from horsies.core.codec_failures import DecodeFailure
+from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
-    ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
     SIGNAL_NAME_ATTR,
     ValueCodecBridgeAdapter,
@@ -37,6 +39,7 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
+from horsies.core.retry_wire import retry_dict, retry_entry_code, td_us
 from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
 from horsies.core.wire_fields import required_field
@@ -70,15 +73,8 @@ if TYPE_CHECKING:
     )
 
 
-RETRY_DELAY_FALLBACK_MICROSECONDS: Final[int] = 1_000_000
-"""The delay that `_retry_dict` writes when a retry names no delay and no base (the `Retry` builders always name one)."""
-
 SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS: Final[int] = 100_000
 """The poll interval that a separate app database writes when its reader names none."""
-
-
-def _td_us(td: timedelta) -> int:
-    return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
 def _td_days(td: timedelta) -> int:
@@ -91,57 +87,13 @@ def _retention_dict(ret: Retention) -> dict[str, object]:
     return {'kind': 'PERIOD', 'days': ret._days}
 
 
-def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
-    if retry is None or retry._kind == 'NONE':
-        return None
-    codes = _retry_code_strings(retry)
-    max_retries = max(1, retry._max_attempts - 1)
-    if retry._kind == 'FIXED':
-        delay_us = _td_us(retry._delay) if retry._delay is not None else RETRY_DELAY_FALLBACK_MICROSECONDS
-        return {
-            'kind': 'FIXED',
-            'intervals_us': [delay_us],
-            'max_retries': max_retries,
-            'jitter_pct': retry._jitter_pct,
-            'retry_for': codes,
-        }
-    base_us = _td_us(retry._base) if retry._base is not None else RETRY_DELAY_FALLBACK_MICROSECONDS
-    max_delay_us = _td_us(retry._max_delay) if retry._max_delay is not None else None
-    return {
-        'kind': 'EXPONENTIAL',
-        'base_us': base_us,
-        'max_retries': max_retries,
-        'jitter_pct': retry._jitter_pct,
-        'max_delay_us': max_delay_us,
-        'retry_for': codes,
-    }
-
-
-def _retry_code_strings(retry: Retry) -> list[str]:
-    out: list[str] = []
-    for item in retry._on:
-        if isinstance(item, BuiltInCode):
-            out.append(item.value)
-        else:
-            code = getattr(item, ERROR_CODE_ATTR, None)
-            if isinstance(code, str):
-                out.append(code)
-            else:
-                out.append(item.__name__)
-    return out
-
-
 def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
     if retry is None or retry._kind == 'NONE':
         return None
-    entries: list[dict[str, str]] = []
-    for item in retry._on:
-        if isinstance(item, BuiltInCode):
-            entries.append({'kind': 'BUILT_IN', 'code': item.value})
-        else:
-            code = getattr(item, ERROR_CODE_ATTR, None)
-            entries.append({'kind': 'DECLARED', 'code': code if isinstance(code, str) else item.__name__})
-    return entries
+    return [
+        {'kind': 'BUILT_IN' if isinstance(item, BuiltInCode) else 'DECLARED', 'code': retry_entry_code(item)}
+        for item in retry._on
+    ]
 
 
 def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | None:
@@ -159,7 +111,7 @@ def _hook_target_dict(hook: EndHook) -> dict[str, object]:
         return {
             'kind': 'TASK',
             'task_name': hook._target.name,
-            'deadline_us': None if hook._deadline is None else _td_us(hook._deadline),
+            'deadline_us': None if hook._deadline is None else td_us(hook._deadline),
         }
     return {
         'kind': 'WORKFLOW_VERSION',
@@ -258,7 +210,7 @@ def compile_app_definitions(
             run_limits_seen[base._name] = {
                 'name': base._name,
                 'initial_max_open': base._initial_max_open,
-                'place_reuse_after_us': None if base._place_reuse_delay is None else _td_us(base._place_reuse_delay),
+                'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
                 'when_full': base._when_full.value,
                 'key_field': key_field,
                 'scope': scope,
@@ -277,9 +229,9 @@ def compile_app_definitions(
                     'queue_name': t._execution.queue.name,
                     'execution_mode': t._execution.kind.value,
                     'run_limit': _run_limit_binding(t._run_limit),
-                    'timeout_micros': _td_us(t._timeout),
-                    'cancel_grace_micros': None if t._execution._cancel_grace is None else _td_us(t._execution._cancel_grace),
-                    'retry': _retry_dict(t._retry),
+                    'timeout_micros': td_us(t._timeout),
+                    'cancel_grace_micros': None if t._execution._cancel_grace is None else td_us(t._execution._cancel_grace),
+                    'retry': retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
                 }
@@ -287,7 +239,7 @@ def compile_app_definitions(
             task_checks.append(
                 {
                     'task_name': t.name,
-                    'timeout_us': _td_us(t._timeout),
+                    'timeout_us': td_us(t._timeout),
                     'declared_error_codes': decl_codes,
                     'retry_codes': _retry_check_entries(t._retry),
                 }
@@ -299,8 +251,8 @@ def compile_app_definitions(
                 {
                     'kind': 'DATABASE_STEP',
                     'name': t.name,
-                    'timeout_micros': _td_us(t._timeout),
-                    'retry': _retry_dict(t._retry),
+                    'timeout_micros': td_us(t._timeout),
+                    'retry': retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [],
                 }
@@ -308,7 +260,7 @@ def compile_app_definitions(
             task_checks.append(
                 {
                     'task_name': t.name,
-                    'timeout_us': _td_us(t._timeout),
+                    'timeout_us': td_us(t._timeout),
                     'declared_error_codes': decl_codes,
                     'retry_codes': _retry_check_entries(t._retry),
                 }
@@ -353,7 +305,7 @@ def compile_app_definitions(
             'wake_up_priority': wf_impl._execution.queue._priority,
             'execution_mode': wf_impl._execution.kind.value,
             'run_limit': _run_limit_binding(wf_impl._run_limit),
-            'run_deadline_us': None if wf_impl._deadline is None else _td_us(wf_impl._deadline),
+            'run_deadline_us': None if wf_impl._deadline is None else td_us(wf_impl._deadline),
             'form': form,
             'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
             'step_definitions': [_wait_target_dict(w) for w in wf_impl._waits_on],
@@ -393,7 +345,7 @@ def _compile_code_schedule(
     Such a schedule is not compiled: the read of the definitions reports `SCHEDULE_INPUT_DOES_NOT_FIT`, and `create`
     and `check` refuse on it. No input is made up.
     """
-    from horsies._definitions import DatabaseStepTask, Retention, Task
+    from horsies._definitions import DatabaseStepTask, Retention, Task, retention_of
 
     target: Any = sched._target  # `Any`: a caller can pass a database step; the core refuses it below
     if sched._retention is not None:
@@ -403,14 +355,14 @@ def _compile_code_schedule(
         # retention below is never used by a run.
         ret = Retention.days(1)
     else:
-        ret = target._retention
+        ret = retention_of(target)
     if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
         target_dict: dict[str, object] = {
             'kind': 'TASK',
             'task_name': target.name,
             'priority': sched._priority,
-            'deadline_after_us': None if sched._deadline_after is None else _td_us(sched._deadline_after),
+            'deadline_after_us': None if sched._deadline_after is None else td_us(sched._deadline_after),
             'retention': _retention_dict(ret),
         }
     else:
@@ -455,8 +407,8 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                     return _stored_input_unreadable_end(decoded_in.error)
                 res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 return _encode_task_end(res, ledger, ok_tp)
-            except Exception as exc:
-                return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            except (Exception, KeyboardInterrupt) as exc:
+                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
 
@@ -470,8 +422,8 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 return _stored_input_unreadable_end(decoded_in.error)
             res = fn(Attempt(core_attempt), decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
-        except Exception as exc:
-            return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+        except (Exception, KeyboardInterrupt) as exc:
+            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
 
@@ -501,8 +453,8 @@ def wrap_database_step_body(
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
                 res = await fn(tx, decoded_in.value)
                 return _encode_task_end(res, ledger, ok_tp)
-            except Exception as exc:
-                return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            except (Exception, KeyboardInterrupt) as exc:
+                return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
 
@@ -517,8 +469,8 @@ def wrap_database_step_body(
             tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
-        except Exception as exc:
-            return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+        except (Exception, KeyboardInterrupt) as exc:
+            return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
 
@@ -724,9 +676,9 @@ def compile_database_config(db: Database) -> dict[str, object]:
         'url': db._url,
         'pooler_session_url': db._pooler_session_url,
         'pool_size': db._pool_size,
-        'acquire_timeout_us': _td_us(db._acquire_timeout),
-        'recycle_after_us': _td_us(db._recycle_after),
-        'tcp_user_timeout_us': _td_us(db._tcp_user_timeout),
+        'acquire_timeout_us': td_us(db._acquire_timeout),
+        'recycle_after_us': td_us(db._recycle_after),
+        'tcp_user_timeout_us': td_us(db._tcp_user_timeout),
     }
 
 
@@ -753,6 +705,8 @@ def compile_client_config(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
 ) -> dict[str, object]:
+    from horsies._app import LogFormat
+
     app_dbs: dict[str, dict[str, object]] = {}
     for adb in app_databases:
         rw = adb._relay_wake
@@ -761,7 +715,7 @@ def compile_client_config(
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:
-            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every) if rw._every is not None else SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS}
+            rw_dict = {'kind': 'POLL', 'every_micros': td_us(rw._every) if rw._every is not None else SEPARATE_DATABASE_POLL_DEFAULT_MICROSECONDS}
         app_dbs[adb._name] = {
             'kind': 'SEPARATE',
             'url': adb._url,
@@ -787,7 +741,7 @@ def compile_client_config(
             else {
                 'count': worker._shared_async._count,
                 'seats_per_process': worker._shared_async._seats_per_process,
-                'max_drain_time_us': _td_us(worker._shared_async._max_drain_time),
+                'max_drain_time_us': td_us(worker._shared_async._max_drain_time),
                 'database_step_connections': worker._shared_async._database_step_connections,
                 'recycle_after_count': worker._shared_async._recycle_after_count,
                 'recycle_above_memory_bytes': worker._shared_async._recycle_above_memory_bytes,
@@ -797,7 +751,7 @@ def compile_client_config(
             else {
                 'count': worker._shared_thread._count,
                 'seats_per_process': worker._shared_thread._seats_per_process,
-                'max_drain_time_us': _td_us(worker._shared_thread._max_drain_time),
+                'max_drain_time_us': td_us(worker._shared_thread._max_drain_time),
                 'database_step_connections': worker._shared_thread._database_step_connections,
                 'recycle_after_count': worker._shared_thread._recycle_after_count,
                 'recycle_above_memory_bytes': worker._shared_thread._recycle_above_memory_bytes,
@@ -806,25 +760,26 @@ def compile_client_config(
             if worker._workflows is None
             else {
                 'wake_up_crash_limit': worker._workflows._wake_up_crash_limit,
-                'wake_up_time_limit_us': _td_us(worker._workflows._wake_up_time_limit),
-                'wake_up_time_slice_us': _td_us(worker._workflows._wake_up_time_slice),
-                'linger_us': _td_us(worker._workflows._linger),
+                'wake_up_time_limit_us': td_us(worker._workflows._wake_up_time_limit),
+                'wake_up_time_slice_us': td_us(worker._workflows._wake_up_time_slice),
+                'linger_us': td_us(worker._workflows._linger),
             },
             'prefetch_buffer': 0 if worker._prefetch_buffer is None else worker._prefetch_buffer,
             'child_process_start_timeout_us': None
             if worker._child_process_start is None
-            else _td_us(worker._child_process_start._max_duration),
-            'claim_lease_us': _td_us(worker._claim_lease),
-            'beat_interval_us': _td_us(worker._beat_interval),
-            'self_stop_after_us': _td_us(worker._self_stop_after),
-            'liveness_margin_us': _td_us(worker._liveness_margin),
-            'shutdown_wait_limit_us': _td_us(worker._shutdown_wait_limit),
+            else td_us(worker._child_process_start._max_duration),
+            'claim_lease_us': td_us(worker._claim_lease),
+            'beat_interval_us': td_us(worker._beat_interval),
+            'self_stop_after_us': td_us(worker._self_stop_after),
+            'liveness_margin_us': td_us(worker._liveness_margin),
+            'shutdown_wait_limit_us': td_us(worker._shutdown_wait_limit),
             'parent_cpu': worker._parent_cpu.value,
         }
 
-    sched_dict = None if scheduler is None else {'check_interval_us': _td_us(scheduler._check_interval)}
+    sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
+    logs = cast('object', telemetry._logs)
     tel_dict: dict[str, object] = {
-        'logs': telemetry._logs.value,
+        'logs': logs.value if isinstance(logs, LogFormat) else logs,
         'metrics_port': telemetry._metrics_port,
         'otlp_trace': telemetry._otlp_trace_endpoint,
     }
@@ -835,7 +790,7 @@ def compile_client_config(
         'scheduler': sched_dict,
         'telemetry': tel_dict,
         'sends_and_starts_allowed': not refuse_sends_and_starts,
-        'give_up_after_micros': None if give_up_after is None else _td_us(give_up_after),
+        'give_up_after_micros': None if give_up_after is None else td_us(give_up_after),
     }
 
 
@@ -1075,7 +1030,7 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
 
     if give_up_after is None:
         return None
-    microseconds = _td_us(give_up_after)
+    microseconds = td_us(give_up_after)
     detail: str
     if microseconds < 0:
         detail = f'give_up_after is {give_up_after}; the least is 0 (one try)'
@@ -1105,28 +1060,80 @@ def schedule_pattern_refusal(definitions: Definitions, call: CallName) -> Invali
 
 
 def client_refusal(
-    definitions: Definitions, call: CallName, *, give_up_after: timedelta | None = None
+    definitions: Definitions,
+    call: CallName,
+    *,
+    give_up_after: timedelta | None = None,
+    settings: ClientSettings | None = None,
 ) -> InvalidConfig | None:
-    """`InvalidConfig` when `give_up_after` is outside the bound the core stores. `None` when it is in bound.
+    """`InvalidConfig` when a value is outside the bound the core stores, else `None`.
 
-    The refusal also lists the problems that the core finds in the definitions, so the definitions are refused all at
-    once. A host problem is not decided here: `create` sends it, and the core gives it its severity. Pure, no I/O.
+    It checks `give_up_after`, the bounds of the tasks and queues of `definitions` (`definition_bound_problems`), and,
+    when `settings` is given, the bounds of the settings of the app (`config_bound_problems`). Every problem is in
+    the one refusal, after the problems that the core finds in the definitions, so the definitions are refused all at
+    once. A schedule pattern that the core cannot parse is refused with these bounds and without the core check of the
+    definitions (`schedule_pattern_refusal`): the core builds its checks from parsed patterns. A host problem is not decided here: `create` sends it, and the core gives it its severity. Pure, no I/O.
     """
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
-    bound = give_up_after_problem(give_up_after)
+    bounds: list[ConfigProblem] = []
+    given_up = give_up_after_problem(give_up_after)
+    if given_up is not None:
+        bounds.append(given_up)
+    worker_configured = settings is not None and settings.config['worker'] is not None
+    definition_found = definition_bounds(definitions, queues_checked_by_core=worker_configured)
+    bounds.extend(definition_found.problems)
+    if settings is not None:
+        bounds.extend(config_bound_problems(settings.config, settings.cluster_settings))
     pattern_refusal = schedule_pattern_refusal(definitions, call)
     if pattern_refusal is not None:
-        refused = (*pattern_refusal.problems, *(() if bound is None else (bound,)))
+        refused = (*pattern_refusal.problems, *bounds)
         return PublicInvalidConfig(problems=(refused[0], *refused[1:]), call=call)
-    if bound is None:
+    if not bounds:
         return None
-    raw = _core.check_definitions(compile_check_inputs(definitions))
     core_problems: tuple[ConfigProblem, ...] = ()
-    if not raw.get('ok'):
-        core_problems = decode_invalid_config(required_field(raw, 'problems', 'client_refusal'), call).problems
-    problems = (*core_problems, bound)
+    if definition_found.core_can_read:
+        raw = _core.check_definitions(compile_check_inputs(definitions))
+        if not raw.get('ok'):
+            core_problems = decode_invalid_config(required_field(raw, 'problems', 'client_refusal'), call).problems
+    problems = (*core_problems, *bounds)
     return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
+
+
+@dataclasses.dataclass(frozen=True)
+class ClientSettings:
+    """The compiled settings of an app, as the bound check reads them: the config of the client and the cluster
+    settings of its worker."""
+
+    config: Mapping[str, object]
+    cluster_settings: Mapping[str, object]
+
+
+def client_settings_of(
+    definitions: Definitions,
+    *,
+    database: Database,
+    worker: Worker | None,
+    scheduler: Scheduler | None,
+    app_databases: tuple[AppDatabase, ...],
+    telemetry: Telemetry,
+    refuse_sends_and_starts: bool,
+    give_up_after: timedelta | None,
+) -> ClientSettings:
+    """The compiled settings of the arguments of `create`. Pure."""
+    return ClientSettings(
+        config=compile_client_config(
+            definitions,
+            database=database,
+            worker=worker,
+            scheduler=scheduler,
+            app_databases=app_databases,
+            telemetry=telemetry,
+            refuse_sends_and_starts=refuse_sends_and_starts,
+            give_up_after=give_up_after,
+        ),
+        cluster_settings=_compile_cluster_settings(worker._cluster if worker is not None else None),
+    )
 
 
 def host_findings(host_problems: object) -> list[ConfigProblem]:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
@@ -31,7 +31,6 @@ from horsies._runs import (
     GraphRunRef,
     KeyedRunEnded,
     KeyedRunOpen,
-    RunEndKind,
     SignalAwaitingReply,
     SignalDelivery,
     SignalSent,
@@ -48,6 +47,8 @@ from horsies.core.codec import (
     is_never_type,
     )
 from horsies.core.text_refusal import key_refusal, text_refusal
+from horsies.core.declared_members import undeclared_member
+from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import (
     value_unreadable,
     RefsOf,
@@ -157,7 +158,7 @@ def _input_invalid(
     )
 
 
-def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | None:
+def zone_missing_refusal(call: CallName, field: str, instant: object) -> InvalidCall | None:
     """`TIME_ZONE_MISSING` for a datetime without a time zone (or the datetime inside a `Deadline`), else `None`.
 
     The wire encoder trusts this check: it treats a datetime without a time zone as a defect.
@@ -173,14 +174,55 @@ def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | 
     return None
 
 
-def _zones_missing(call: CallName, delay: object, deadline: object) -> InvalidCall | None:
-    return _zone_missing(call, 'delay', delay) or _zone_missing(call, 'deadline', deadline)
+_WIRE_MICROSECONDS_MINIMUM: Final[int] = -(2**63)
+_WIRE_MICROSECONDS_MAXIMUM: Final[int] = 2**63 - 1
+"""A duration is a signed 64-bit count of microseconds on the wire."""
+
+
+def _duration_out_of_range(call: CallName, field: str, instant: object) -> InvalidCall | None:
+    """`DURATION_OUT_OF_RANGE` for a duration (or the duration inside a `Deadline`) that does not fit the wire count
+    of microseconds, else `None`. The wire encoder trusts this check."""
+    value = getattr(instant, '_start_by', instant)
+    if not isinstance(value, timedelta):
+        return None
+    microseconds = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+    if _WIRE_MICROSECONDS_MINIMUM <= microseconds <= _WIRE_MICROSECONDS_MAXIMUM:
+        return None
+    return InvalidCall(
+        code=InvalidCallCode.DURATION_OUT_OF_RANGE,
+        field=field,
+        subject=ReasonSubject(call=call, target=None),
+        detail=f'{field} is {value}; it does not fit a signed 64-bit count of microseconds',
+    )
+
+
+def _times_refused(call: CallName, delay: object, deadline: object) -> InvalidCall | None:
+    """The first refusal of the two times of a send or a start: a datetime without a time zone, or a duration that
+    does not fit the wire."""
+    return (
+        zone_missing_refusal(call, 'delay', delay)
+        or zone_missing_refusal(call, 'deadline', deadline)
+        or _duration_out_of_range(call, 'delay', delay)
+        or _duration_out_of_range(call, 'deadline', deadline)
+    )
 
 
 def _encoded(
-    value: object, call: CallName, field: str, code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED
+    value: object,
+    call: CallName,
+    field: str,
+    code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED,
+    *,
+    declared: object = object,
 ) -> bytes | InvalidCall:
-    """The wire bytes of `value`, or the `InvalidCall` (with `code`) that names why the value cannot cross the wire."""
+    """The wire bytes of `value`, or the `InvalidCall` (with `code`) that names why the value cannot cross the wire.
+
+    `declared` is the type that the definition declares for the value: a `TypedDict` key that it does not name is refused
+    as a member of a dataclass or a pydantic model is.
+    """
+    undeclared = undeclared_member(value, declared)
+    if undeclared is not None:
+        return _input_invalid(call, field, undeclared.message, code)
     encoded = encode_value(value)
     if isinstance(encoded, Err):
         return _input_invalid(call, field, encoded.error.message, code)
@@ -260,10 +302,10 @@ def build_send_task_call(
     retention: Retention | None,
     queue: Queue | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    plain_input = _encoded(input_val, CallName.SEND, 'input')
+    plain_input = _encoded(input_val, CallName.SEND, 'input', declared=task._input_type)
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.SEND, delay, deadline)
+    zone_refusal = _times_refused(CallName.SEND, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.SEND, 'key', key)
@@ -318,10 +360,10 @@ def decode_send_task_reply(
 def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.SendTaskBatchReqItemsItem] = []
     for it in items:
-        plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items')
+        plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items', declared=task._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.SEND_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.SEND_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
@@ -382,10 +424,10 @@ def build_start_workflow_call(
     priority: int | None,
     retention: Retention | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    plain_input = _encoded(input_val, CallName.START, 'input')
+    plain_input = _encoded(input_val, CallName.START, 'input', declared=workflow._input_type)
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.START, delay, deadline)
+    zone_refusal = _times_refused(CallName.START, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.START, 'key', key)
@@ -438,10 +480,10 @@ def decode_start_workflow_reply(
 def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.StartWorkflowBatchReqItemsItem] = []
     for it in items:
-        plain_input = _encoded(it._input, CallName.START_BATCH, 'items')
+        plain_input = _encoded(it._input, CallName.START_BATCH, 'items', declared=workflow._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.START_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.START_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
@@ -570,7 +612,7 @@ def build_signal_or_start_call(
     sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
     if not isinstance(sig_name, str):
         return _input_invalid(CallName.SIGNAL_OR_START, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
-    plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input')
+    plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input', declared=workflow._input_type)
     if isinstance(plain_input, InvalidCall):
         return plain_input
     refused_key = key_refusal(CallName.SIGNAL_OR_START, 'key', key)
@@ -751,7 +793,7 @@ def build_run_for_key_call(
 
 
 def _keyed_run[R](run: R, end: str | None) -> KeyedRunOpen[R] | KeyedRunEnded[R]:
-    return KeyedRunOpen(run) if end is None else KeyedRunEnded(run, RunEndKind(end))
+    return KeyedRunOpen(run) if end is None else KeyedRunEnded(run, run_end_kind_of(end, 'wire.keyed_run'))
 
 
 def decode_run_for_key_reply(
@@ -796,10 +838,10 @@ def build_send_in_caller_call(
     retention: Retention | None,
     queue: Queue | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    plain_input = _encoded(input_val, CallName.SEND, 'input')
+    plain_input = _encoded(input_val, CallName.SEND, 'input', declared=task._input_type)
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.SEND, delay, deadline)
+    zone_refusal = _times_refused(CallName.SEND, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.SEND, 'key', key)
@@ -842,10 +884,10 @@ def build_send_batch_in_caller_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.SendTaskBatchInCallerReqCallItemsItem] = []
     for it in items:
-        plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items')
+        plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items', declared=task._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.SEND_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.SEND_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
@@ -897,10 +939,10 @@ def build_start_in_caller_call(
     priority: int | None,
     retention: Retention | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    plain_input = _encoded(input_val, CallName.START, 'input')
+    plain_input = _encoded(input_val, CallName.START, 'input', declared=workflow._input_type)
     if isinstance(plain_input, InvalidCall):
         return plain_input
-    zone_refusal = _zones_missing(CallName.START, delay, deadline)
+    zone_refusal = _times_refused(CallName.START, delay, deadline)
     if zone_refusal is not None:
         return zone_refusal
     refused_key = key_refusal(CallName.START, 'key', key)
@@ -942,10 +984,10 @@ def build_start_batch_in_caller_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.StartWorkflowBatchInCallerReqCallItemsItem] = []
     for it in items:
-        plain_input = _encoded(it._input, CallName.START_BATCH, 'items')
+        plain_input = _encoded(it._input, CallName.START_BATCH, 'items', declared=workflow._input_type)
         if isinstance(plain_input, InvalidCall):
             return plain_input
-        zone_refusal = _zones_missing(CallName.START_BATCH, it._delay, it._deadline)
+        zone_refusal = _times_refused(CallName.START_BATCH, it._delay, it._deadline)
         if zone_refusal is not None:
             return zone_refusal
         refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
@@ -1031,7 +1073,7 @@ def build_signal_or_start_in_caller_call(
     sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
     if not isinstance(sig_name, str):
         return _input_invalid(CallName.SIGNAL_OR_START, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
-    plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input')
+    plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input', declared=workflow._input_type)
     if isinstance(plain_input, InvalidCall):
         return plain_input
     refused_key = key_refusal(CallName.SIGNAL_OR_START, 'key', key)

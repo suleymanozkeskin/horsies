@@ -130,6 +130,47 @@ function serializeRetry(retry: RetryInternal<AnyErrorDefinition> | undefined): u
   };
 }
 
+/**
+ * The stored task options text that the core reads for the retry of an inline or a database step (`retry_policy` and
+ * `timeout_micros`). `null` when the task has no retry policy: the step has one attempt. Pure.
+ */
+export function storedStepOptionsText(
+  retry: RetryInternal<AnyErrorDefinition> | undefined,
+  timeout: Duration,
+): string | null {
+  if (retry === undefined || retry._kind === "NONE") {
+    return null;
+  }
+
+  const { strings } = retryCodeStrings(retry);
+
+  const policy =
+    retry._kind === "FIXED"
+      ? {
+          max_retries: retry._maxRetries,
+          intervals_micros: (retry._intervals ?? []).map((interval) => durationToMicros(interval, "retry.intervals")),
+          backoff_strategy: "fixed",
+          jitter_percent: retry._jitterPct,
+          retry_for: strings,
+        }
+      : {
+          max_retries: retry._maxRetries,
+          intervals_micros: [retry._base !== undefined ? durationToMicros(retry._base, "retry.base") : 1_000_000],
+          backoff_strategy: "exponential",
+          jitter_percent: retry._jitterPct,
+          ...(retry._maxDelay !== undefined
+            ? { max_delay_micros: durationToMicros(retry._maxDelay, "retry.maxDelay") }
+            : {}),
+          retry_for: strings,
+        };
+
+  return JSON.stringify({
+    retry_policy: policy,
+    good_until: null,
+    timeout_micros: durationToMicros(timeout, "timeout"),
+  });
+}
+
 function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   if (hook._kind === "TASK") {
     return {

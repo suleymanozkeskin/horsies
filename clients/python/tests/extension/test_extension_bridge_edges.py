@@ -198,26 +198,34 @@ async def test_a_blocking_write_that_its_caller_leaves_by_a_signal_still_runs_to
 ) -> None:
     async with await _installed_database(db_url):
         holder = await psycopg.AsyncConnection.connect(db_url)
-        await holder.execute('LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE')
-        script = _LEAVE_SCRIPT.format(url=db_url, wait_seconds=2.5)
-        child = await asyncio.create_subprocess_exec(
-            sys.executable, '-c', script, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env=dict(os.environ, PYTHONPATH=str(PY_ROOT), PYTHONDONTWRITEBYTECODE='1'), cwd=str(PY_ROOT),
-        )
-        assert child.stdout is not None
-        waiting = await _until(lambda: _writes_waiting_for_the_lock(db_url) >= 1, seconds=60)
-        assert waiting, 'no statement of the child waited for the lock on horsies_task_runs'
-        lines: list[bytes] = []
-        while not lines or not lines[-1].startswith(b'LEFT_WRITE'):
-            line = await asyncio.wait_for(child.stdout.readline(), timeout=60)
-            assert line, 'the child ended before it left the write'
-            lines.append(line)
-        still_waiting = _writes_waiting_for_the_lock(db_url)
-        await holder.rollback()
-        await holder.close()
-        rest, err = await asyncio.wait_for(child.communicate(), timeout=60)
-        out = b''.join(lines) + rest
-        after = _run_count(db_url)
+        child: asyncio.subprocess.Process | None = None
+        try:
+            await holder.execute('LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE')
+            script = _LEAVE_SCRIPT.format(url=db_url, wait_seconds=2.5)
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, '-c', script, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                env=dict(os.environ, PYTHONPATH=str(PY_ROOT), PYTHONDONTWRITEBYTECODE='1'), cwd=str(PY_ROOT),
+            )
+            assert child.stdout is not None
+            waiting = await _until(lambda: _writes_waiting_for_the_lock(db_url) >= 1, seconds=60)
+            assert waiting, 'no statement of the child waited for the lock on horsies_task_runs'
+            lines: list[bytes] = []
+            while not lines or not lines[-1].startswith(b'LEFT_WRITE'):
+                line = await asyncio.wait_for(child.stdout.readline(), timeout=60)
+                assert line, 'the child ended before it left the write'
+                lines.append(line)
+            still_waiting = _writes_waiting_for_the_lock(db_url)
+            await holder.rollback()
+            rest, err = await asyncio.wait_for(child.communicate(), timeout=60)
+            out = b''.join(lines) + rest
+            after = _run_count(db_url)
+        finally:
+            # the lock must be free before the database is dropped, also when an assertion above failed
+            await holder.rollback()
+            await holder.close()
+            if child is not None and child.returncode is None:
+                child.kill()
+                await child.wait()
     assert still_waiting >= 1, 'the write did not wait for the lock after its caller had left'
     assert child.returncode == 0, (out, err)
     assert b'LEFT_WRITE' in out and b'LATER_CALL_WORKS' in out, out

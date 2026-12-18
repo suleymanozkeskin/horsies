@@ -1,0 +1,291 @@
+"""The numeric bounds of the settings and of the definitions that the Python objects do not enforce when they are built.
+
+Every bound is the one of the API model (`definitions.toml`). A value outside its bound is a `VALUE_OUT_OF_BOUND`
+problem, a name or a url that UTF-8 cannot encode is a `NAME_INVALID` or a `DATABASE_URL_MALFORMED` problem. The core
+cannot see these values: the wire conversion of a number outside its width stops before the core check. Every function
+reads its arguments and does no I/O. The problems are public `ConfigProblem`s, not host problems: a host problem
+carries a code of the client only.
+"""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Final, cast
+
+from horsies._errors import ERROR_CODE_ATTR
+from horsies._reasons import CheckProblemCode
+from horsies.core.codec import declared_error_classes
+
+if TYPE_CHECKING:
+    from horsies._app import ConfigProblem
+    from horsies._definitions import DatabaseStepTask, Definitions, Queue, Retry, Schedule, Task
+
+TIMEOUT_MINIMUM: Final[timedelta] = timedelta(seconds=1)
+"""The least task timeout (the API model: `1 s..49.7 days`)."""
+
+TIMEOUT_MAXIMUM: Final[timedelta] = timedelta(milliseconds=4_294_967_295)
+"""The most task timeout: the core stores it as a 32-bit count of milliseconds (about 49.7 days)."""
+
+RETRY_ATTEMPTS_MINIMUM: Final[int] = 2
+"""The least attempt count of a retry policy: the first attempt and one more. `Retry.none()` is no policy."""
+
+RETRY_ATTEMPTS_MAXIMUM: Final[int] = 32_767
+"""The most attempt count of a retry policy: the core stores it as a signed 16-bit count."""
+
+QUEUE_PRIORITY_MINIMUM: Final[int] = 1
+QUEUE_PRIORITY_MAXIMUM: Final[int] = 100
+
+QUEUE_CAP_MINIMUM: Final[int] = 1
+QUEUE_CAP_MAXIMUM: Final[int] = 2_147_483_647
+"""The most a queue cap: the core stores it as a signed 32-bit count."""
+
+METRICS_PORT_MINIMUM: Final[int] = 1
+METRICS_PORT_MAXIMUM: Final[int] = 65_535
+
+SCHEDULER_INTERVAL_MINIMUM: Final[timedelta] = timedelta(seconds=1)
+SCHEDULER_INTERVAL_MAXIMUM: Final[timedelta] = timedelta(seconds=60)
+"""The scheduler check interval is whole seconds from 1 to 60."""
+
+WIRE_INTEGER_MAXIMUM: Final[int] = 18_446_744_073_709_551_615
+"""The widest unsigned field of the core: no setting is above it, and no setting is negative."""
+
+_MICROSECONDS_PER_SECOND: Final[int] = 1_000_000
+
+_PATTERN_PROBE_START: Final[datetime] = datetime(2000, 1, 1, tzinfo=UTC)
+_PATTERN_PROBE_END: Final[datetime] = datetime(2000, 1, 2, tzinfo=UTC)
+"""A day of fire times is asked to read the pattern of a schedule: the read refuses a pattern that cannot be read."""
+
+
+def _problem(code: CheckProblemCode, subject: str, detail: str) -> ConfigProblem:
+    from horsies._app import CheckSubject, ConfigProblem
+
+    return ConfigProblem(code=code, severity='PROBLEM', subject=CheckSubject(text=subject), detail=detail)
+
+
+def _out_of_bound(subject: str, detail: str) -> ConfigProblem:
+    return _problem(CheckProblemCode.VALUE_OUT_OF_BOUND, subject, detail)
+
+
+def _timeout_problems(subject: str, timeout: timedelta) -> list[ConfigProblem]:
+    if TIMEOUT_MINIMUM <= timeout <= TIMEOUT_MAXIMUM:
+        return []
+    return [_out_of_bound(subject, f'timeout is {timeout}; it is {TIMEOUT_MINIMUM} to {TIMEOUT_MAXIMUM}')]
+
+
+def _retry_problems(subject: str, retry: Retry) -> list[ConfigProblem]:
+    if retry._kind == 'NONE' or RETRY_ATTEMPTS_MINIMUM <= retry._max_attempts <= RETRY_ATTEMPTS_MAXIMUM:
+        return []
+    return [
+        _out_of_bound(
+            subject,
+            f'max_attempts is {retry._max_attempts}; it is {RETRY_ATTEMPTS_MINIMUM} to {RETRY_ATTEMPTS_MAXIMUM}',
+        )
+    ]
+
+
+def _queue_problems(queue: Queue) -> list[ConfigProblem]:
+    subject = f'queue {queue._name}'
+    problems: list[ConfigProblem] = []
+    if not QUEUE_PRIORITY_MINIMUM <= queue._priority <= QUEUE_PRIORITY_MAXIMUM:
+        problems.append(
+            _out_of_bound(
+                subject, f'priority is {queue._priority}; it is {QUEUE_PRIORITY_MINIMUM} to {QUEUE_PRIORITY_MAXIMUM}'
+            )
+        )
+    limit = queue._cap._limit
+    if limit is not None and not QUEUE_CAP_MINIMUM <= limit <= QUEUE_CAP_MAXIMUM:
+        problems.append(_out_of_bound(subject, f'cap is {limit}; it is {QUEUE_CAP_MINIMUM} to {QUEUE_CAP_MAXIMUM}'))
+    problems.extend(_name_problems(subject, queue._name))
+    return problems
+
+
+def _is_unencodable(text: str) -> bool:
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _name_problems(subject: str, name: str) -> list[ConfigProblem]:
+    return [_unencodable_name(subject)] if _is_unencodable(name) else []
+
+
+def _unencodable_name(subject: str) -> ConfigProblem:
+    return _problem(CheckProblemCode.NAME_INVALID, subject, 'the name has a lone surrogate that UTF-8 cannot encode')
+
+
+def _task_problems(task: Task[object, object, object]) -> list[ConfigProblem]:
+    subject = f'task {task.name}'
+    problems = _name_problems(subject, task.name)
+    problems.extend(_timeout_problems(subject, task._timeout))
+    problems.extend(_retry_problems(subject, task._retry))
+    problems.extend(_error_code_problems(subject, task._err_type))
+    grace = task._execution._cancel_grace
+    if grace is not None and grace <= timedelta(0):
+        problems.append(_out_of_bound(subject, f'cancel_grace is {grace}; it is above 0'))
+    return problems
+
+
+def _database_step_problems(step: DatabaseStepTask[object, object, object]) -> list[ConfigProblem]:
+    subject = f'task {step.name}'
+    problems = _name_problems(subject, step.name)
+    problems.extend(_timeout_problems(subject, step._timeout))
+    problems.extend(_error_code_problems(subject, step._err_type))
+    if step._retry is not None:
+        problems.extend(_retry_problems(subject, step._retry))
+    return problems
+
+
+@dataclasses.dataclass(frozen=True)
+class DefinitionBounds:
+    """The bound problems of the definitions, and whether the core can read the definitions at all. The core cannot
+    read a name that UTF-8 cannot encode or a schedule pattern that does not parse: its check is not asked then."""
+
+    problems: tuple[ConfigProblem, ...]
+    core_can_read: bool
+
+
+def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool = False) -> DefinitionBounds:
+    """Every bound problem of the tasks and the queues of `definitions`: a task first, then each distinct queue.
+
+    The core checks the priority and the cap of the queues of a worker when it builds the worker
+    (`queues_checked_by_core`): the queues are then left to it, and a negative value is found by `config_bound_problems`
+    before the core is asked. With no worker the core does not check them, and they are checked here.
+    """
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+
+    found: list[ConfigProblem] = []
+    queues: list[Queue] = []
+    for task in definitions._tasks:
+        if isinstance(task, Task):
+            typed_task = cast('Task[object, object, object]', task)
+            found.extend(_task_problems(typed_task))
+            queues.append(typed_task._execution._queue)
+        elif isinstance(task, DatabaseStepTask):
+            found.extend(_database_step_problems(cast('DatabaseStepTask[object, object, object]', task)))
+    for workflow in definitions._workflows:
+        if isinstance(workflow, (DurableFunction, Graph)):
+            typed_workflow = cast('DurableFunction[object, object, object] | Graph[object, object]', workflow)
+            found.extend(_name_problems(f'workflow {workflow.name}', workflow.name))
+            found.extend(_error_code_problems(f'workflow {workflow.name}', typed_workflow._err_type))
+            queues.append(typed_workflow._execution._queue)
+    pattern_unreadable = False
+    for schedule in definitions._schedules:
+        found.extend(_name_problems(f'schedule {schedule._name}', schedule._name))
+        pattern_problem = _schedule_pattern_problem(schedule)
+        if pattern_problem is not None:
+            found.append(pattern_problem)
+            pattern_unreadable = True
+    seen: set[tuple[str, int, int | None]] = set()
+    for queue in () if queues_checked_by_core else queues:
+        identity = (queue._name, queue._priority, queue._cap._limit)
+        if identity not in seen:
+            seen.add(identity)
+            found.extend(_queue_problems(queue))
+    name_unencodable = any(problem.code is CheckProblemCode.NAME_INVALID for problem in found)
+    return DefinitionBounds(problems=tuple(found), core_can_read=not (name_unencodable or pattern_unreadable))
+
+
+def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:
+    problems: list[ConfigProblem] = []
+    for cls in declared_error_classes(error_type):
+        code = getattr(cls, ERROR_CODE_ATTR)
+        if not isinstance(code, str):
+            problems.append(
+                _problem(
+                    CheckProblemCode.ERROR_CODE_TEXT_INVALID,
+                    f'error code {code}',
+                    f'{subject}: the code of the declared error {cls.__name__} is {code!r}; a code is text',
+                )
+            )
+    return problems
+
+
+def _schedule_pattern_problem(schedule: Schedule) -> ConfigProblem | None:
+    """A problem when the pattern of a schedule cannot be read: one read of the first fire time asks the core, with
+    no I/O (`SchedulePattern.fire_times`)."""
+    from horsies._outcomes import Err
+
+    read = schedule._pattern.fire_times(schedule._timezone, _PATTERN_PROBE_START, _PATTERN_PROBE_END, 1)
+    if isinstance(read, Err):
+        return _out_of_bound(f'schedule {schedule._name}', read.error.detail)
+    return None
+
+
+def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> None:
+    """A whole number of the compiled settings below 0 or above `WIRE_INTEGER_MAXIMUM`, and the same in a nested list
+    or mapping. A boolean is not a number here."""
+    if isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        if not 0 <= value <= WIRE_INTEGER_MAXIMUM:
+            found.append(_out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {WIRE_INTEGER_MAXIMUM}'))
+        return
+    if isinstance(value, Mapping):
+        for key, item in cast('Mapping[str, object]', value).items():
+            _integer_problems(f'{path}.{key}', item, found)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        for index, item in enumerate(cast('Sequence[object]', value)):
+            _integer_problems(f'{path}[{index}]', item, found)
+
+
+def config_bound_problems(
+    config: Mapping[str, object], cluster_settings: Mapping[str, object]
+) -> list[ConfigProblem]:
+    """The bound problems of the compiled settings (`compile_client_config`) and of the compiled cluster settings: a
+    number outside the width of its field, a metrics port outside 1 to 65535, a scheduler interval that is not whole
+    seconds from 1 to 60, and a name or a url that UTF-8 cannot encode."""
+    from horsies._app import LogFormat
+
+    found: list[ConfigProblem] = []
+    for key in ('database', 'worker', 'scheduler', 'app_databases'):
+        _integer_problems(key, config.get(key), found)
+    _integer_problems('cluster', cluster_settings, found)
+    telemetry = cast('Mapping[str, object]', config['telemetry'])
+    logs = telemetry['logs']
+    if logs not in {log_format.value for log_format in LogFormat}:
+        found.append(
+            _out_of_bound(
+                'config telemetry.logs', f'logs is {logs!r}; it is one of {", ".join(f.value for f in LogFormat)}'
+            )
+        )
+    port = telemetry['metrics_port']
+    if isinstance(port, int) and not isinstance(port, bool) and not METRICS_PORT_MINIMUM <= port <= METRICS_PORT_MAXIMUM:
+        found.append(
+            _out_of_bound(
+                'config telemetry.metrics_port',
+                f'metrics_port is {port}; it is {METRICS_PORT_MINIMUM} to {METRICS_PORT_MAXIMUM}',
+            )
+        )
+    scheduler = config.get('scheduler')
+    if isinstance(scheduler, Mapping):
+        interval_us = cast('int', cast('Mapping[str, object]', scheduler)['check_interval_us'])
+        whole = interval_us % _MICROSECONDS_PER_SECOND == 0
+        low = SCHEDULER_INTERVAL_MINIMUM // timedelta(microseconds=1)
+        high = SCHEDULER_INTERVAL_MAXIMUM // timedelta(microseconds=1)
+        if not whole or not low <= interval_us <= high:
+            found.append(
+                _out_of_bound(
+                    'config scheduler.check_interval',
+                    f'check_interval is {timedelta(microseconds=interval_us)}; it is whole seconds from 1 to 60',
+                )
+            )
+    database = cast('Mapping[str, object]', config['database'])
+    url = database['url']
+    if isinstance(url, str) and _is_unencodable(url):
+        found.append(
+            _problem(
+                CheckProblemCode.DATABASE_URL_MALFORMED, 'config database.url', 'the url has a character that UTF-8 cannot encode'
+            )
+        )
+    worker = config.get('worker')
+    if isinstance(worker, Mapping):
+        name = cast('Mapping[str, object]', worker)['name']
+        if isinstance(name, str) and _is_unencodable(name):
+            found.append(_unencodable_name('config worker.name'))
+    return found

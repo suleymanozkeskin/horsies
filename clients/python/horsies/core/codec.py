@@ -35,6 +35,7 @@ from horsies._reasons import (
     ReasonSubject,
     SystemFailure,
 )
+from horsies.core.end_kind import run_end_kind_of
 from horsies.core.codec_failures import (
     BytesNotJson,
     CoreRefusedValue,
@@ -42,6 +43,7 @@ from horsies.core.codec_failures import (
     DecodeFailure,
     EncodeFailure,
     MemberMissing,
+    MemberNotInType,
     NestingTooDeep,
     NoUnionBranch,
     NumberNotFinite,
@@ -51,7 +53,7 @@ from horsies.core.codec_failures import (
     WrongJsonKind,
     decode_failure_of_encode,
 )
-from horsies._runs import RunEndKind, StepEndKind
+from horsies._runs import StepEndKind
 from horsies._runs import (
     ChangeToken,
     DurableRunRef,
@@ -279,10 +281,10 @@ def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeF
 
 def _native_items(items: Sequence[object], *, depth: int) -> Ok[list[object]] | Err[EncodeFailure]:
     out: list[object] = []
-    for item in items:
+    for index, item in enumerate(items):
         native = to_json_native(item, depth=depth + 1)
         if isinstance(native, Err):
-            return native
+            return Err(_under(native.error, f'[{index}]'))
         out.append(native.value)
     return Ok(out)
 
@@ -292,9 +294,18 @@ def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, 
     for name, item in fields.items():
         native = to_json_native(item, depth=depth + 1)
         if isinstance(native, Err):
-            return native
+            return Err(_under(native.error, name))
         out[name] = native.value
     return Ok(out)
+
+
+def _under(failure: EncodeFailure, parent: str) -> EncodeFailure:
+    """`failure` seen from the parent member `parent`: only a member path grows; every other failure is unchanged."""
+    return failure.under(parent) if isinstance(failure, MemberNotInType) else failure
+
+
+def _undeclared_members(declared: Sequence[str], present: Mapping[str, object]) -> list[str]:
+    return [name for name in present if name not in declared]
 
 
 def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
@@ -330,9 +341,17 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
             text_keyed[k] = v
         return _native_fields(text_keyed, depth=depth)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _native_fields({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, depth=depth)
+        names = [f.name for f in dataclasses.fields(value)]
+        extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
+        if extra:
+            return Err(MemberNotInType(extra[0]))
+        return _native_fields({name: getattr(value, name) for name in names}, depth=depth)
     if _is_pydantic_model_instance(value):
         fields_dict = cast('Mapping[str, object]', getattr(type(value), 'model_fields'))
+        extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
+        extra = [*extra_members, *_undeclared_members([*fields_dict, *extra_members], vars(value))]
+        if extra:
+            return Err(MemberNotInType(extra[0]))
         return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
     return Err(TypeCannotCrossWire(type(value).__name__))
 
@@ -445,7 +464,7 @@ def _decode_literal(value: object, allowed: tuple[object, ...]) -> Ok[object] | 
     for item in allowed:
         if type(value) is type(item) and value == item:
             return Ok(value)
-    return Err(ValueRefused('Literal', f'value {value!r} does not match Literal{allowed!r}'))
+    return Err(ValueRefused('Literal', f'a {_found(value)} does not match Literal{allowed!r}'))
 
 
 def _decode_completed_wrapper(
@@ -493,7 +512,7 @@ def _decode_union(
         tried.append(f'{member!r}: {decoded.error.message}')
     if raw_value is None:
         return Err(ValueRefused('union', f'None not allowed in union {members!r}'))
-    return Err(NoUnionBranch(repr(raw_value), tuple(tried)))
+    return Err(NoUnionBranch(_found(raw_value), tuple(tried)))
 
 
 def _try_decode_graph_outcome_union(
@@ -750,15 +769,15 @@ def _decode_rich_type(
             return Err(WrongJsonKind('ISO date str', _found(value)))
         try:
             return Ok(date.fromisoformat(value))
-        except ValueError as err:
-            return Err(ValueRefused('date', f'invalid date: {err}'))
+        except ValueError:
+            return Err(ValueRefused('date', 'not an ISO date'))
     if tp is time:
         if not isinstance(value, str):
             return Err(WrongJsonKind('ISO time str', _found(value)))
         try:
             return Ok(time.fromisoformat(value))
-        except ValueError as err:
-            return Err(ValueRefused('time', f'invalid time: {err}'))
+        except ValueError:
+            return Err(ValueRefused('time', 'not an ISO time'))
     if tp is Decimal:
         return _decode_decimal(value)
     if tp is timedelta:
@@ -769,7 +788,7 @@ def _decode_rich_type(
         try:
             return Ok(tp(value))
         except ValueError:
-            return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} value {value!r}'))
+            return Err(ValueRefused(tp.__name__, f'not a value of {tp.__name__}'))
     return _decode_structured_type(value, tp, error_map=error_map)
 
 
@@ -785,6 +804,18 @@ def _decode_decimal(value: object) -> Ok[object] | Err[DecodeFailure]:
     return Ok(dec)
 
 
+def model_problems(err: ValueError) -> str:
+    """The places and the rules of a model refusal (a pydantic `ValidationError` is a `ValueError`). The refused input
+    and the chained error are left out. A `ValueError` that has no `errors()` gives no detail."""
+    errors = getattr(err, 'errors', None)
+    if not callable(errors):
+        return 'the model refused the value'
+    problems = cast('list[dict[str, Any]]', errors(include_url=False, include_context=False, include_input=False))
+    return '; '.join(
+        f'{".".join(str(part) for part in cast("list[object]", p["loc"])) or "<root>"}: {p["msg"]}' for p in problems
+    )
+
+
 def _decode_structured_type(
     value: object,
     tp: type[object],
@@ -798,7 +829,7 @@ def _decode_structured_type(
         res = parse_fn(value)
         if isinstance(res, Ok):
             return Ok(cast('Ok[object]', res).value)
-        return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} text: {value!r}'))
+        return Err(ValueRefused(tp.__name__, f'not the text form of a {tp.__name__}'))
     if tp is TaskRunRef:
         return _decode_task_run_ref(value)
     if tp is DurableRunRef:
@@ -824,8 +855,8 @@ def _decode_structured_type(
         validate = getattr(tp, 'model_validate')
         try:
             return Ok(validate(value))
-        except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
-            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {err}'))
+        except ValueError as err:
+            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {model_problems(err)}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
 
 
@@ -838,7 +869,7 @@ def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
         return Err(MemberMissing('TaskRunRef', 'id'))
     parsed = TaskRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        return Err(ValueRefused('TaskRunRef', f'invalid TaskRunRef id {raw_id!r}'))
+        return Err(ValueRefused('TaskRunRef', 'the id of a TaskRunRef is not the text form of a run id'))
     name = d.get('task_name')
     if not isinstance(name, str):
         return Err(MemberMissing('TaskRunRef', 'task_name'))
@@ -856,7 +887,7 @@ def _decode_workflow_run_ref(
         return Err(MemberMissing(ref_type.__name__, 'id'))
     parsed = WorkflowRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        return Err(ValueRefused(ref_type.__name__, f'invalid {ref_type.__name__} id {raw_id!r}'))
+        return Err(ValueRefused(ref_type.__name__, f'the id of a {ref_type.__name__} is not the text form of a run id'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
     if not isinstance(name, str):
@@ -866,11 +897,17 @@ def _decode_workflow_run_ref(
     return Ok(ref_type(parsed.value, name, version, None))
 
 
+def _is_class_var(hint: object) -> bool:
+    return hint is typing.ClassVar or get_origin(hint) is typing.ClassVar
+
+
 def _safe_type_hints(cls: type[object]) -> dict[str, object]:
+    """The field hints of a record class. A `ClassVar` is no field and is left out."""
     try:
-        return dict(typing.get_type_hints(cls, include_extras=True))
+        hints = dict(typing.get_type_hints(cls, include_extras=True))
     except Exception:
-        return dict(getattr(cls, '__annotations__', {}))
+        hints = dict(getattr(cls, '__annotations__', {}))
+    return {name: hint for name, hint in hints.items() if not _is_class_var(hint)}
 
 
 def _decode_typed_dict(
@@ -974,7 +1011,7 @@ def _decode_run_end_hook_input(
     decoded_input = decode_parsed(d.get('input'), in_tp)
     if isinstance(decoded_input, Err):
         return decoded_input
-    end_kind = RunEndKind(end_kind_str)
+    end_kind = run_end_kind_of(end_kind_str, 'RunEndHookInput')
     ended_at = _required_hook_instant(d, 'RunEndHookInput')
     end_val = _decode_hook_end_value(
         end_kind_str=end_kind_str,
@@ -1197,24 +1234,33 @@ def parse_iso_datetime(text: str) -> Ok[datetime] | Err[ValueRefused]:
     normalized = text[:-1] + '+00:00' if text.endswith('Z') else text
     try:
         dt = datetime.fromisoformat(normalized)
-    except ValueError as err:
-        return Err(ValueRefused('datetime', f'invalid ISO datetime {text!r}: {err}'))
+    except ValueError:
+        return Err(ValueRefused('datetime', 'not an ISO datetime'))
     if dt.tzinfo is None or dt.utcoffset() is None:
-        return Err(ValueRefused('datetime', f'datetime {text!r} must be timezone-aware'))
+        return Err(ValueRefused('datetime', 'datetime must be timezone-aware'))
     return Ok(dt)
 
 
-def extract_error_classes(error_type: object) -> dict[str, type]:
-    """Extract `{code: cls}` from a declared error type or union (ignoring `Never`)."""
-    out: dict[str, type] = {}
+def declared_error_classes(error_type: object) -> list[type]:
+    """The classes of a declared error type or union that carry an error code of any kind (ignoring `Never`)."""
+    classes: list[type] = []
     for member in _flatten_union(error_type):
         unwrapped = unwrap_type(member)
         if is_never_type(unwrapped) or unwrapped is object or unwrapped is Any or unwrapped is EncodedError:
             continue
-        if isinstance(unwrapped, type):
-            code = getattr(unwrapped, ERROR_CODE_ATTR, None)
-            if isinstance(code, str):
-                out[code] = unwrapped
+        if isinstance(unwrapped, type) and hasattr(unwrapped, ERROR_CODE_ATTR):
+            classes.append(unwrapped)
+    return classes
+
+
+def extract_error_classes(error_type: object) -> dict[str, type]:
+    """Extract `{code: cls}` from a declared error type or union (ignoring `Never`). A class whose code is not text
+    is left out here and refused by the check of the definitions (`declared_error_code_problems`)."""
+    out: dict[str, type] = {}
+    for cls in declared_error_classes(error_type):
+        code = getattr(cls, ERROR_CODE_ATTR)
+        if isinstance(code, str):
+            out[code] = cls
     return out
 
 

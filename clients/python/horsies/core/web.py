@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Final, cast
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
+from typing import Any, Final, cast
+from urllib.parse import quote
 
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
@@ -11,7 +12,7 @@ from horsies._reasons import HorsiesDefect
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
 
-type _AsgiMessage = Mapping[str, object]
+type _AsgiMessage = MutableMapping[str, Any]
 
 
 def _extract_header(headers: Sequence[tuple[bytes, bytes]], key: bytes) -> str | None:
@@ -22,10 +23,26 @@ def _extract_header(headers: Sequence[tuple[bytes, bytes]], key: bytes) -> str |
 
 
 def _strip_root_path(path: str, root_path: str) -> str:
-    if root_path and path.startswith(root_path):
-        stripped = path[len(root_path) :]
-        return stripped if stripped.startswith('/') else '/' + stripped
+    """The path below the mount. A path that only starts with the mount text (`/monitoring2` under `/monitoring`)
+    is not under the mount and stays whole."""
+    if root_path:
+        if path == root_path:
+            return '/'
+        if path.startswith(root_path + '/'):
+            return path[len(root_path) :]
     return path if path else '/'
+
+
+def _request_path_text(scope: _AsgiMessage) -> str:
+    """The path of the request as the client wrote it: percent-encoded, so that `%2F` stays inside one segment.
+
+    A server that sends `raw_path` gives it (ASGI: bytes, with no query). With no `raw_path` the decoded `path`
+    is encoded again.
+    """
+    raw = scope.get('raw_path')
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw).decode('latin-1')
+    return quote(str(scope.get('path', '/')), safe='/')
 
 
 class AsgiWebUi:
@@ -74,9 +91,8 @@ class AsgiWebUi:
         send: Callable[[_AsgiMessage], Awaitable[None]],
     ) -> None:
         method = str(scope.get('method', 'GET'))
-        raw_path = str(scope.get('path', '/'))
         root_path = str(scope.get('root_path', ''))
-        rel_path = _strip_root_path(raw_path, root_path)
+        rel_path = _strip_root_path(_request_path_text(scope), quote(root_path, safe='/'))
         raw_qs = scope.get('query_string', b'')
         qs_bytes = raw_qs if isinstance(raw_qs, (bytes, bytearray)) else b''
         raw_query = bytes(qs_bytes).decode('latin-1') if qs_bytes else None

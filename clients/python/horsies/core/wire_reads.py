@@ -15,7 +15,6 @@ from horsies._catalog.catalog import (
     ChildProcessExitKind,
     ExecutionKind,
     LimitPlace,
-    RunEndKind,
     TaskRunStateCode,
     WhenFull,
     WorkflowCommand,
@@ -177,6 +176,7 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunState,
 )
+from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
     decode_bytes,
     cancelled_end,
@@ -189,6 +189,7 @@ from horsies.core.codec import (
 )
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_feed_event_raw, decode_workflow_run_event_raw
+from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
 from horsies.core.refusals import LostWriteWire, ScheduleNameTakenWire, decode_refusal
 
@@ -331,7 +332,7 @@ def workflow_status_of(
                 pause_reason=PauseReason(need(pause_reason, 'the pause reason')),
             )
         case WorkflowRunStateCode.ENDED:
-            return RunEnded(end=RunEndKind(need(end_kind, 'the end')))
+            return RunEnded(end=run_end_kind_of(need(end_kind, 'the end'), subject))
 
 
 def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
@@ -368,7 +369,7 @@ def task_status_of(state_code: TaskRunStateCode, end_kind: str | None, subject: 
         case TaskRunStateCode.ENDED:
             if end_kind is None:
                 raise HorsiesDefect(subject, 'core fact missing: the end of a task run in the state ENDED')
-            return RunEnded(end=RunEndKind(end_kind))
+            return RunEnded(end=run_end_kind_of(end_kind, subject))
         case (
             TaskRunStateCode.WAITING
             | TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN
@@ -399,7 +400,7 @@ def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
     if live_facts is not None:
         status = task_status_of(TaskRunStateCode(live_facts.state_code), None, f'ctx.{call.value}')
     else:
-        status = RunEnded(end=RunEndKind(ans.state.end.outcome))
+        status = RunEnded(end=run_end_kind_of(ans.state.end.outcome, f'ctx.{call.value}'))
     return TaskRunState(
         state=status,
         task_name=run.task_name,
@@ -664,7 +665,7 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
                 raise HorsiesDefect('wire.step', f'core fact missing: a step in state {state.value} has no end')
             return StepEnded(
                 number=number, node=node, kind=kind, run=_ended_step_run(kind, number, run_id), recorded_at=recorded_at,
-                end=RunEndKind(item.end),
+                end=run_end_kind_of(item.end, 'wire.step'),
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
@@ -1089,7 +1090,7 @@ def decode_wait_signal_reply(answered: bool, meta: bytes, values: bytes, sent: S
             return reply
         return Replied(reply.value)
     if isinstance(ans, wo.WaitReplyAnsNotComing):
-        return ReplyNotComing(cause=ReplyNotComingCause(ans.cause), receiver_end=RunEndKind(ans.receiver_end))
+        return ReplyNotComing(cause=ReplyNotComingCause(ans.cause), receiver_end=run_end_kind_of(ans.receiver_end, 'wire.reply_not_coming'))
     return StillOpen(state=WorkflowRunStateCode(ans.receiver_state))
 
 
@@ -1109,7 +1110,7 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if isinstance(ans, wo.WaitOutputAnsTimedOut):
         return NoOutputYet(state=TaskRunStateCode(ans.last_state))
     if isinstance(ans, wo.WaitOutputAnsDone):
-        return OutputDone(end=RunEndKind(ans.end.outcome))
+        return OutputDone(end=run_end_kind_of(ans.end.outcome, 'wire.output'))
     chunks: list[OutputChunk] = []
     for item in ans.chunks:
         if isinstance(item.data, wo.WaitOutputAnsChunksChunksItemDataErased):
@@ -1167,6 +1168,14 @@ def build_schedule_create_or_change_call(
     from horsies._definitions import Task
 
     call = CallName.CHANGE_SCHEDULE if is_change else CallName.CREATE_SCHEDULE
+    zone_key = zone_key_of(timezone_val)
+    if zone_key is None:
+        return InvalidCall(
+            code=InvalidCallCode.TIME_ZONE_MISSING,
+            field='timezone',
+            subject=ReasonSubject(call=call, target=None),
+            detail=f'the time zone {timezone_val!r} has no IANA name; pass a ZoneInfo such as ZoneInfo("UTC")',
+        )
     encoded_input = encode_value(input_val)
     if isinstance(encoded_input, Err):
         return InvalidCall(
@@ -1194,7 +1203,7 @@ def build_schedule_create_or_change_call(
                 target=t_wire,
                 input=plain_input,
                 pattern=pattern._document,
-                timezone=timezone_val.key,
+                timezone=zone_key,
                 catch_up=catch_up,
                 retention=r_wire,
                 reason=reason,
@@ -1216,7 +1225,7 @@ def build_schedule_create_or_change_call(
             target=ct_wire,
             input=plain_input,
             pattern=pattern._document,
-            timezone=timezone_val.key,
+            timezone=zone_key,
             catch_up=catch_up,
             retention=cr_wire,
             reason=reason,

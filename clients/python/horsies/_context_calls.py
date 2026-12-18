@@ -35,6 +35,7 @@ from horsies.core.durable import (
     retention_of_ref,
 )
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.exception_text import exception_message
 from horsies.core.wire_sends import (
     build_attempt_publish_call,
     build_attempt_read_published_call,
@@ -448,6 +449,7 @@ class AsyncWorkflowContext:
                 wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_step',
         )
 
     async def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[StepOutcome[T, E]]:
@@ -491,6 +493,7 @@ class AsyncWorkflowContext:
                 wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_database_step',
         )
 
     @overload
@@ -782,28 +785,44 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A] | S | TimeReached: ...
+    async def wait_all[A](self, a: Pending[A], /) -> tuple[A]: ...
+    @overload
+    async def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B] | S | TimeReached: ...
+    async def wait_all[A, B](self, a: Pending[A], b: Pending[B], /) -> tuple[A, B]: ...
+    @overload
+    async def wait_all[A, B, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, C, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C] | S | TimeReached: ...
+    async def wait_all[A, B, C](self, a: Pending[A], b: Pending[B], c: Pending[C], /) -> tuple[A, B, C]: ...
+    @overload
+    async def wait_all[A, B, C, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, C, D, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D] | S | TimeReached: ...
+    async def wait_all[A, B, C, D](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /) -> tuple[A, B, C, D]: ...
+    @overload
+    async def wait_all[A, B, C, D, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, C, D, E, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+    async def wait_all[A, B, C, D, E](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /) -> tuple[A, B, C, D, E]: ...
+    @overload
+    async def wait_all[A, B, C, D, E, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, C, D, E, F, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+    async def wait_all[A, B, C, D, E, F](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /) -> tuple[A, B, C, D, E, F]: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, C, D, E, F, G, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+    async def wait_all[A, B, C, D, E, F, G](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], /) -> tuple[A, B, C, D, E, F, G]: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
 
     @overload
-    async def wait_all[A, B, C, D, E, F, G, H, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
+    async def wait_all[A, B, C, D, E, F, G, H](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], h: Pending[H], /) -> tuple[A, B, C, D, E, F, G, H]: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G, H, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
 
     async def wait_all(
         self,
@@ -875,7 +894,7 @@ class AsyncWorkflowContext:
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=str(exc)),
+                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
                 )
             )
             await self._eng._call_async(
@@ -1250,6 +1269,7 @@ class WorkflowContext:
                 wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_step',
         )
 
     def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[StepOutcome[T, E]]:
@@ -1293,6 +1313,7 @@ class WorkflowContext:
                 wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_database_step',
         )
 
     @overload
@@ -1677,7 +1698,7 @@ class WorkflowContext:
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
-                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=str(exc)),
+                    computed=wc.CtxRecordFinishReqComputedRaised(error_type=type(exc).__name__, message=exception_message(exc)),
                 )
             )
             self._eng._call_blocking(

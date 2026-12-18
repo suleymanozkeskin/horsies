@@ -101,7 +101,10 @@ from horsies._runs import (
     WorkflowRunStateCode,
 )
 from horsies.core.codec_failures import DecodeFailure
+from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
+from horsies.core.end_kind import run_end_kind_of
+from horsies.core.exception_text import exception_message
 from horsies.core.outcome_map import value_unreadable
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
@@ -465,12 +468,12 @@ def _workflow_state_enum(text: str) -> WorkflowRunStateCode:
     return WorkflowRunStateCode(text)
 
 
-def _end_kind_from_wf_state(text: str) -> RunEndKind:
+def _end_kind_from_wf_state(text: str, subject: str) -> RunEndKind:
+    """The end kind of an ended workflow state text. `EXPIRED` is the state text of `DEADLINE_PASSED`. A text that
+    names no end kind is a defect of the client build (`HorsiesDefect` with the subject and the text)."""
     if text == 'EXPIRED':
         return RunEndKind.DEADLINE_PASSED
-    if text in ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED'):
-        return RunEndKind(text)
-    return RunEndKind.FAILED
+    return run_end_kind_of(text, subject)
 
 
 def _decode_absent_reason(reason: str, call: CallName) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
@@ -529,7 +532,7 @@ def _decode_change_answer(
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplyNotComing, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing)):
         return ReplyNotComing(
             cause=ReplyNotComingCause(answer.cause),
-            receiver_end=_end_kind_from_wf_state(answer.receiver_end),
+            receiver_end=_end_kind_from_wf_state(answer.receiver_end, f'ctx.{CallName.WAIT_REPLY.value}'),
         )
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplied, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied)):
         plain = _unwrap_stored_bytes(
@@ -879,6 +882,22 @@ def encode_wait_all_early(arr: SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem:
     return wc.CtxWaitAllReqEarlyItemDeclared(name=str(sig_name), match_key=mk)
 
 
+def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
+    """The retry of an inline step: by the stored options of its task, none when the task has no policy."""
+    options = stored_step_options(task._retry, task._timeout)
+    if options is None:
+        return wc.CtxRunInlineStepReqConfigRetryNoRetry()
+    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+
+
+def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunDatabaseStepReqConfigRetry:
+    """The retry of a database step: by the stored options of its task, none when the task has no policy."""
+    options = stored_step_options(task._retry, task._timeout)
+    if options is None:
+        return wc.CtxRunDatabaseStepReqConfigRetryNoRetry()
+    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+
+
 class DurableContextEngine:
     """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`."""
 
@@ -906,11 +925,12 @@ class DurableContextEngine:
         *,
         call: CallName,
         invalid_as: Callable[[InvalidCall], Any] | None = None,
+        named_as: str | None = None,
     ) -> Any:
         """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
         a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
-        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as)
+        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
     def _call_blocking(
         self,
@@ -920,9 +940,10 @@ class DurableContextEngine:
         *,
         call: CallName,
         invalid_as: Callable[[InvalidCall], Any] | None = None,
+        named_as: str | None = None,
     ) -> Any:
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
-        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as)
+        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
     def _finish(
         self,
@@ -932,13 +953,17 @@ class DurableContextEngine:
         decode_fn: Callable[[bytes, bytes], Any],
         call: CallName,
         invalid_as: Callable[[InvalidCall], Any] | None,
+        named_as: str | None,
     ) -> Any:
+        """`named_as` is the name of the call in the text of an end (`ctx.run_step`) when the call has no `CallName` of
+        its own; the reason of a refusal keeps `call`."""
+        tracked_name = named_as if named_as is not None else call.value
         if answered:
-            return track_if_failed(decode_fn(ans_meta, ans_values), call.value)
+            return track_if_failed(decode_fn(ans_meta, ans_values), tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
         if invalid_as is None or not isinstance(refused, InvalidCall):
-            return track_if_failed(refused, call.value)
-        return track_if_failed(invalid_as(refused), call.value)
+            return track_if_failed(refused, tracked_name)
+        return track_if_failed(invalid_as(refused), tracked_name)
 
     def encode_run_step(
         self,
@@ -1002,7 +1027,7 @@ class DurableContextEngine:
             task_name=task.name,
             plain_input=_encoded_or_defect(input_val, 'ctx.run_inline_step', 'the step input'),
             config=wc.CtxRunInlineStepReqConfig(
-                retry=wc.CtxRunInlineStepReqConfigRetryNoRetry(),
+                retry=_inline_step_retry(task),
                 attempt_timeout=task._timeout,
                 stored_value_limit=CLUSTER_STORED_VALUE_LIMIT_BYTES,
             ),
@@ -1026,7 +1051,7 @@ class DurableContextEngine:
             task_name=task.name,
             plain_input=_encoded_or_defect(input_val, 'ctx.run_database_step', 'the step input'),
             config=wc.CtxRunDatabaseStepReqConfig(
-                retry=wc.CtxRunDatabaseStepReqConfigRetryNoRetry(),
+                retry=_database_step_retry(task),
                 step_timeout=task._timeout,
                 stored_value_limit=CLUSTER_STORED_VALUE_LIMIT_BYTES,
             ),
@@ -1601,7 +1626,7 @@ class DurableContextEngine:
                 return AlreadyInTargetState()
             case wc.CtxCancelTaskRunAnsAlreadyEnded(outcome=out, ended_at=at):
                 return NotApplied(
-                    RunAlreadyEnded(end=RunEndKind(out), ended_at=at, subject=subj, detail='task run already ended')
+                    RunAlreadyEnded(end=run_end_kind_of(out, f'ctx.{CallName.CANCEL_RUN.value}'), ended_at=at, subject=subj, detail='task run already ended')
                 )
             case wc.CtxCancelTaskRunAnsRefusedTaskRunning():
                 return NotApplied(CancelRefusedTaskRunning(subject=subj, detail='task is running'))
@@ -1642,7 +1667,7 @@ class DurableContextEngine:
                     case wc.CtxRequestEndAnsRefusedRefusalRunAlreadyEnded(state=st, ended_at=at):
                         return NotApplied(
                             RunAlreadyEnded(
-                                end=_end_kind_from_wf_state(st), ended_at=at, subject=subj, detail='already ended'
+                                end=_end_kind_from_wf_state(st, f'ctx.{CallName.REQUEST_WORKFLOW_END.value}'), ended_at=at, subject=subj, detail='already ended'
                             )
                         )
                     case wc.CtxRequestEndAnsRefusedRefusalCommandOnOwnRun():
@@ -1790,7 +1815,7 @@ def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallNam
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnding():
             return SignalRefusedWorkflowRunEnding(subject=subj, detail='workflow run ending')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(end=end, ended_at=ended_at):
-            return RunAlreadyEnded(end=RunEndKind(end), ended_at=ended_at, subject=subj, detail='workflow run ended')
+            return RunAlreadyEnded(end=run_end_kind_of(end, f'ctx.{call.value}'), ended_at=ended_at, subject=subj, detail='workflow run ended')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(found=found):
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=found), subject=subj, detail='another definition')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared():
@@ -1854,7 +1879,7 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
             return CommandNotAllowedInState(state=_workflow_state_enum(st), subject=subj, detail=f'not allowed in {st}')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded(state=st, ended_at=at):
-            return RunAlreadyEnded(end=_end_kind_from_wf_state(st), ended_at=at, subject=subj, detail='already ended')
+            return RunAlreadyEnded(end=_end_kind_from_wf_state(st, f'ctx.{subj.call.value}'), ended_at=at, subject=subj, detail='already ended')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined():
             return NotQuarantined(subject=subj, detail='not quarantined')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(current=cur):
@@ -1954,8 +1979,8 @@ def wrap_async_durable_body(
             return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
-        except Exception as exc:
-            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+        except (Exception, KeyboardInterrupt) as exc:
+            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
 
@@ -1979,8 +2004,8 @@ def wrap_blocking_durable_body(
             return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
-        except Exception as exc:
-            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+        except (Exception, KeyboardInterrupt) as exc:
+            return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
 

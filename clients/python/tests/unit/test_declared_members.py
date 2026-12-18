@@ -1,0 +1,91 @@
+"""A `TypedDict` key that the declared type does not name is found with its path from the root, in every place that
+a declared type holds a value: a key, a record field, a list, a tuple, a mapping value and a union."""
+
+from __future__ import annotations
+
+import datetime
+from dataclasses import dataclass
+from typing import NotRequired, TypedDict
+
+import pydantic
+import pytest
+
+import horsies
+from horsies.core.declared_members import undeclared_member
+from horsies.core.wire_sends import build_send_task_call
+
+
+class Ticket(TypedDict):
+    seat: int
+    note: NotRequired[str]
+
+
+@dataclass(frozen=True)
+class Booking:
+    main: Ticket
+    others: list[Ticket]
+
+
+class BookingModel(pydantic.BaseModel):
+    main: Ticket
+
+
+@pytest.mark.parametrize(
+    ('value', 'declared', 'path'),
+    [
+        pytest.param({'seat': 1, 'extra': 2}, Ticket, 'extra', id='key'),
+        pytest.param(Booking({'seat': 1, 'x': 2}, []), Booking, 'main.x', id='dataclass-field'),
+        pytest.param(Booking({'seat': 1}, [{'seat': 1}, {'seat': 2, 'x': 3}]), Booking, 'others[1].x', id='list-in-record'),
+        pytest.param(BookingModel.model_construct(main={'seat': 1, 'x': 2}), BookingModel, 'main.x', id='pydantic-field'),
+        pytest.param([{'seat': 1, 'x': 2}], list[Ticket], '[0].x', id='list'),
+        pytest.param(({'seat': 1}, {'seat': 1, 'x': 2}), tuple[Ticket, Ticket], '[1].x', id='tuple'),
+        pytest.param({'a': {'seat': 1, 'x': 2}}, dict[str, Ticket], 'a.x', id='mapping-value'),
+        pytest.param({'seat': 1, 'x': 2}, Ticket | None, 'x', id='optional'),
+    ],
+)
+def test_the_first_key_that_the_type_does_not_name_is_found_with_its_path(value: object, declared: object, path: str) -> None:
+    found = undeclared_member(value, declared)
+    assert found is not None and found.path == path, found
+
+
+@pytest.mark.parametrize(
+    ('value', 'declared'),
+    [
+        pytest.param({'seat': 1}, Ticket, id='required-only'),
+        pytest.param({'seat': 1, 'note': 'n'}, Ticket, id='not-required-given'),
+        pytest.param({'anything': 1}, dict[str, int], id='plain-mapping'),
+        pytest.param({'anything': 1}, object, id='no-declared-type'),
+    ],
+)
+def test_a_value_that_the_type_names_completely_has_no_undeclared_key(value: object, declared: object) -> None:
+    assert undeclared_member(value, declared) is None
+
+
+def test_a_union_of_two_typed_dicts_accepts_a_value_that_one_of_them_names_completely() -> None:
+    class Other(TypedDict):
+        x: int
+
+    assert undeclared_member({'x': 1}, Ticket | Other) is None
+    found = undeclared_member({'seat': 1, 'y': 1}, Ticket | Other)
+    assert found is not None and found.path == 'y'
+
+
+def test_a_send_builder_refuses_a_typed_dict_key_that_the_task_input_type_does_not_name() -> None:
+    @horsies.task(
+        'declared_members_task',
+        execution=horsies.Execution.SHARED,
+        timeout=datetime.timedelta(seconds=10),
+        cancel_grace=datetime.timedelta(seconds=1),
+        retry=horsies.Retry.none(),
+        retention=horsies.Retention.days(1),
+    )
+    async def take(attempt: horsies.AsyncAttempt, ticket: Ticket) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(ticket['seat'])
+
+    refused = build_send_task_call(
+        take, {'seat': 1, 'x': 2}, key=None, deadline=None, delay=None, priority=None, retention=None, queue=None
+    )
+    assert isinstance(refused, horsies.InvalidCall)
+    assert refused.code is horsies.InvalidCallCode.INPUT_REFUSED
+    assert 'x' in refused.detail

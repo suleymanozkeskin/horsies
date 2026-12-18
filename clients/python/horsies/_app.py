@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -44,6 +44,7 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunStateCode,
 )
+from horsies.core.client_checks.bounds import definition_bounds
 from horsies.core.compile import (
     compile_check_inputs,
     schedule_pattern_refusal,
@@ -577,8 +578,14 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     inputs = compile_check_inputs(definitions)
     findings_of_host = host_findings(inputs['host_problems'])
     inputs['host_problems'] = host_problems_that_block(inputs['host_problems'])
+    bounds_read = definition_bounds(definitions)
+    bounds = bounds_read.problems
+    if not bounds_read.core_can_read:
+        # The core cannot be asked about a name that UTF-8 cannot encode: the name problems are the whole answer.
+        problems = (*bounds, *findings_of_host)
+        return Err(InvalidConfig(problems=(problems[0], *problems[1:]), call=CallName.CHECK))
     raw = _core.check_definitions(inputs)
-    if raw.get('ok'):
+    if raw.get('ok') and not bounds:
         core_findings = decode_config_problems(raw['findings'])
         return Ok(
             CheckPassed(
@@ -587,8 +594,13 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
                 findings=(*core_findings, *findings_of_host),
             )
         )
-    core_failure = decode_invalid_config(required_field(raw, 'problems', 'app.check'), CallName.CHECK)
-    return Err(InvalidConfig(problems=(*core_failure.problems, *findings_of_host), call=CallName.CHECK))
+    core_problems = (
+        ()
+        if raw.get('ok')
+        else decode_invalid_config(required_field(raw, 'problems', 'app.check'), CallName.CHECK).problems
+    )
+    problems = (*core_problems, *bounds, *findings_of_host)
+    return Err(InvalidConfig(problems=(problems[0], *problems[1:]), call=CallName.CHECK))
 
 
 # --- Caller transactions and outbox
@@ -876,7 +888,7 @@ type _OpenTaskState = Literal[
     TaskRunStateCode.CANCELLING,
 ]
 
-type _AsgiMessage = Mapping[str, object]
+type _AsgiMessage = MutableMapping[str, Any]
 
 
 class AsgiApp(Protocol):

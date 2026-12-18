@@ -91,7 +91,7 @@ kind = "DEFAULT"
 status = "open"
 question = "A fallback that the Python and TypeScript clients write when a retry names no delay or no base. The retry builders always name one, so the fallback never runs; it is a made-up value for a missing fact. The core refuses a retry interval below 1 s (`MIN_RETRY_INTERVAL_MICROS`). Decide: remove the fallback and treat a missing delay as a defect."
 uses = [
-  { language = "python", file = "clients/python/horsies/core/compile.py", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
+  { language = "python", file = "clients/python/horsies/core/retry_wire.py", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
   { language = "typescript", file = "clients/typescript/horsies/src/v9/serialize.ts", name = "RETRY_DELAY_FALLBACK_MICROSECONDS", expr = "1_000_000" },
 ]
 

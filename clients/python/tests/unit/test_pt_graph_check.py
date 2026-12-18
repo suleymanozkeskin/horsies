@@ -1,0 +1,104 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
+"""What `horsies.check` does with graph builders: one run for each check input in order, the problems of several graphs
+in one report, a graph that is its own child, and a lone surrogate in the input of a node."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import horsies
+from horsies import AllOf, CheckPassed, GraphBuilder, GraphEnd, InvalidConfig
+from tests.unit.test_graph_builder import (
+    _RET,
+    _WF_EXEC,
+    _StepIn,
+    _g_child,
+    _g_collect,
+    _g_run_hook,
+    _g_step,
+    _g_step_hook,
+    _g_sum,
+)
+
+
+def _graph(name: str, builder: Any, check_inputs: tuple[Any, ...] = (_StepIn(label='x', value=1),)) -> Any:
+    builder.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
+    return horsies.graph(
+        name,
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=check_inputs,
+    )(builder)
+
+
+def _check(*graphs: Any) -> Any:
+    definitions = horsies.Definitions(
+        tasks=(_g_step, _g_sum, _g_collect, _g_step_hook, _g_run_hook),
+        workflows=(_g_child, *graphs),
+    )
+    return horsies.check(definitions)
+
+
+def _problems(result: Any) -> list[tuple[str, str, str]]:
+    assert isinstance(result, horsies.Err), result
+    assert isinstance(result.error, InvalidConfig), result
+    return [(p.code.value, p.subject.text, p.detail) for p in result.error.problems]
+
+
+def test_the_builder_runs_once_for_each_check_input_in_the_order_of_the_inputs() -> None:
+    seen: list[str] = []
+
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        seen.append(data.label)
+        a = g.task('a', _g_step, data)
+        return g.end(output=a, completes_when=AllOf(a))
+
+    inputs = (_StepIn(label='one', value=1), _StepIn(label='two', value=2), _StepIn(label='three', value=3))
+    result = _check(_graph('pt_counted', build, inputs))
+    assert isinstance(result, horsies.Ok) and isinstance(result.value, CheckPassed), result
+    assert result.value.builders_run == 3
+    assert seen == ['one', 'two', 'three']
+
+
+def test_the_problems_of_several_graphs_are_all_in_one_report() -> None:
+    def raises_first(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        raise RuntimeError('first failure')
+
+    def raises_second(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        raise ValueError('second failure')
+
+    problems = _problems(_check(_graph('pt_raises_first', raises_first), _graph('pt_raises_second', raises_second)))
+    assert [(code, subject) for code, subject, _ in problems] == [
+        ('GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'workflow pt_raises_first version 1 check input 0'),
+        ('GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'workflow pt_raises_second version 1 check input 0'),
+    ]
+    assert 'RuntimeError: first failure' in problems[0][2] and 'ValueError: second failure' in problems[1][2]
+
+
+def test_a_graph_that_is_its_own_child_is_one_problem_and_the_check_ends() -> None:
+    holder: dict[str, Any] = {}
+
+    def nests_itself(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        inner = g.child('inner', holder['self'], data)
+        return g.end(output=inner, completes_when=AllOf(inner))
+
+    holder['self'] = _graph('pt_nests_itself', nests_itself)
+    problems = _problems(_check(holder['self']))
+    assert [(code, subject) for code, subject, _ in problems] == [
+        ('GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR', 'workflow pt_nests_itself version 1 node inner')
+    ]
+
+
+def test_a_lone_surrogate_in_the_input_of_a_node_is_a_builder_refusal_that_names_the_surrogate() -> None:
+    def surrogate_in_node(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, _StepIn(label='bad\ud800', value=1))
+        return g.end(output=a, completes_when=AllOf(a))
+
+    problems = _problems(_check(_graph('pt_surrogate_in_node', surrogate_in_node)))
+    assert [(code, subject) for code, subject, _ in problems] == [
+        ('GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'workflow pt_surrogate_in_node version 1 check input 0')
+    ]
+    assert 'lone UTF-16 surrogate' in problems[0][2]

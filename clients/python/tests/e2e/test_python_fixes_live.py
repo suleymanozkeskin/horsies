@@ -1,0 +1,381 @@
+# pyright: reportPrivateUsage=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Live-worker tests of the Python client fixes: a record with a `ClassVar` crosses the wire on every execution
+mode, a stored input that does not read ends the run without a part of the stored value in the failure, a send with a
+refused argument writes nothing and the next send runs, and the web UI under a mount routes by segment."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import pathlib
+import signal
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from typing import Any, cast
+
+import psycopg
+import pytest
+
+import horsies
+from tests.e2e import python_fix_apps as apps
+from tests.e2e.test_six_programs_live_worker import (
+    _producer,
+    _running_worker,
+    _send_ready,
+    _start_ready,
+    _wait_for_live_worker,
+)
+from tests.integration.test_pt_web_shell import _asgi_get
+from tests.ss_support import uuid_of
+
+LOCATOR = 'tests.e2e.python_fix_apps:fix_app'
+WAIT = timedelta(seconds=30)
+MARKER = 'secretMARKER'
+JSON_HEADER = b'\x00'
+
+TASKS = [
+    pytest.param(apps.order_async, id='shared-async'),
+    pytest.param(apps.order_thread, id='shared-thread'),
+    pytest.param(apps.order_isolated, id='isolated'),
+]
+
+# A stored input per read of the codec: the stored order is good except for the one member that is changed.
+BAD_MEMBERS = [
+    pytest.param('mode', MARKER, id='literal'),
+    pytest.param('count', MARKER, id='optional-int'),
+    pytest.param('day', MARKER, id='date'),
+    pytest.param('color', MARKER, id='enum'),
+    pytest.param('line', {'quantity': MARKER}, id='nested-model'),
+]
+
+
+async def _pause(app: horsies.AsyncHorsies) -> None:
+    assert isinstance(await app.queues.pause(apps.HOLD_QUEUE.name, reason='hold'), horsies.Applied)
+
+
+async def _resume(app: horsies.AsyncHorsies) -> None:
+    assert isinstance(await app.queues.resume(apps.HOLD_QUEUE.name, reason='go'), horsies.Applied)
+
+
+def _store_input(db_url: str, run: Any, stored: dict[str, object]) -> None:
+    with psycopg.connect(db_url, autocommit=True) as connection:
+        connection.execute(
+            'UPDATE horsies.horsies_task_runs SET input = %s WHERE id = %s',
+            (JSON_HEADER + json.dumps(stored, separators=(',', ':')).encode(), uuid_of(run)),
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', TASKS)
+async def test_a_record_with_a_class_var_is_sent_and_read_on_each_execution_mode(db_url: str, task: Any) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sent = await _send_ready(app, task, apps.order_of(3))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+    assert isinstance(ended, horsies.Completed), ended
+    assert ended.value.startswith('order:2:')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', TASKS)
+@pytest.mark.parametrize(('member', 'bad'), BAD_MEMBERS)
+async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_and_the_failure_names_no_part_of_it(
+    db_url: str, task: Any, member: str, bad: object
+) -> None:
+    good = {'mode': 'a', 'count': 3, 'day': '2026-01-01', 'color': 'red', 'line': {'quantity': 2}}
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            await _pause(app)
+            sent = await _send_ready(app, task, apps.order_of(3))
+            assert isinstance(sent, horsies.Sent), sent
+            _store_input(db_url, sent.run, {**good, member: bad})
+            await _resume(app)
+            ended = await app.wait(sent.run, max_wait=WAIT)
+            neighbour = await _send_ready(app, task, apps.order_of(4))
+            assert isinstance(neighbour, horsies.Sent), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert ended.reason.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+    assert MARKER not in ended.reason.detail and MARKER not in repr(ended), ended
+    assert isinstance(neighbour_end, horsies.Completed), neighbour_end
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_send_with_an_argument_that_the_wire_cannot_hold_writes_nothing_and_the_next_send_runs(db_url: str) -> None:
+    refused_arguments: list[tuple[dict[str, Any], horsies.InvalidCallCode]] = [
+        ({'delay': datetime(2030, 1, 1)}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
+        ({'deadline': horsies.Deadline.first_attempt(datetime(2030, 1, 1))}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
+        ({'delay': timedelta(microseconds=2**63)}, horsies.InvalidCallCode.DURATION_OUT_OF_RANGE),
+    ]
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            for arguments, code in refused_arguments:
+                refused = await app.send(apps.echo, apps.Echo(text='x'), **arguments)
+                assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+                assert refused.reason.code is code, refused.reason
+            keyed = await app.send_keyed(apps.echo, apps.Echo(text='x'), key=horsies.Once('\ud800', keep=timedelta(days=1)))
+            assert isinstance(keyed, horsies.NotSent) and isinstance(keyed.reason, horsies.InvalidCall), keyed
+            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+            sent = await _send_ready(app, apps.echo, apps.Echo(text='after'))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+    assert ended == horsies.Completed('after')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_the_web_ui_under_a_mount_lists_the_runs_of_a_live_worker_and_routes_by_segment(db_url: str) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sent = await _send_ready(app, apps.echo, apps.Echo(text='listed'))
+            assert isinstance(sent, horsies.Sent), sent
+            assert await app.wait(sent.run, max_wait=WAIT) == horsies.Completed('listed')
+            web = app.ops.web_ui(allow_commands=False)
+            under, under_headers, under_body = await _asgi_get(web, '/mon/api/tasks', root_path='/mon')
+            beside, beside_headers, _ = await _asgi_get(web, '/monapi/tasks', root_path='/mon')
+            slash, _, slash_body = await _asgi_get(web, '/api/tasks/a/b', raw_path=b'/api/tasks/a%2Fb')
+    assert under == 200 and under_headers['content-type'].startswith('application/json'), under_body[:200]
+    assert beside == 200 and beside_headers['content-type'].startswith('text/html')
+    assert slash == 400 and json.loads(slash_body)['code'] == 'INVALID_INPUT', slash_body
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_shared_async_task_that_ends_at_its_timeout_does_not_run_on_and_frees_its_seat(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    marker = tmp_path / 'late.txt'
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            slow = await _send_ready(app, apps.slow_async, apps.MarkerPath(path=str(marker)))
+            assert isinstance(slow, horsies.Sent), slow
+            ended = await app.wait(slow.run, max_wait=WAIT)
+            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+            assert ended.reason.code is horsies.BuiltInCode.TASK_TIMEOUT
+            nxt = await _send_ready(app, apps.echo, apps.Echo(text='next'))
+            assert isinstance(nxt, horsies.Sent), nxt
+            assert await app.wait(nxt.run, max_wait=timedelta(seconds=10)) == horsies.Completed('next')
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not marker.exists():
+                await asyncio.sleep(0.1)
+    assert not marker.exists(), 'the body of a task that ended at its timeout ran on'
+
+
+RETURNS_THAT_DO_NOT_FIT = [
+    pytest.param(apps.wrong_type_async, id='wrong-type-shared-async'),
+    pytest.param(apps.wrong_type_thread, id='wrong-type-shared-thread'),
+    pytest.param(apps.wrong_type_isolated, id='wrong-type-isolated'),
+    pytest.param(apps.nan_async, id='nan-shared-async'),
+    pytest.param(apps.nan_thread, id='nan-shared-thread'),
+    pytest.param(apps.nan_isolated, id='nan-isolated'),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', RETURNS_THAT_DO_NOT_FIT)
+async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_mismatch_on_a_live_worker(
+    db_url: str, task: Any
+) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sent = await _send_ready(app, task, apps.Echo(text='x'))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+            neighbour = await _send_ready(app, apps.echo, apps.Echo(text='next'))
+            assert isinstance(neighbour, horsies.Sent), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+    assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
+    assert neighbour_end == horsies.Completed('next')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused_and_a_fire_with_one_runs(
+    db_url: str,
+) -> None:
+    naive = datetime(2030, 1, 1)
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            created = await app.schedules.create(
+                'fix_hourly',
+                apps.echo,
+                apps.Echo(text='scheduled'),
+                pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+                timezone=ZoneInfo('UTC'),
+                catch_up=1,
+                reason='test',
+            )
+            assert isinstance(created, horsies.Created), created
+            refused_fire = await app.schedules.fire('fix_hourly', fire_time=naive, reason='manual')
+            refused_window_start = await app.schedules.fires('fix_hourly', page_size=10, from_at=naive)
+            refused_window_end = await app.schedules.fires('fix_hourly', page_size=10, to_at=naive)
+            before = await app.schedules.fires('fix_hourly', page_size=10)
+            fired = await app.schedules.fire('fix_hourly', fire_time=created.schedule.first_fire_at, reason='manual')
+            assert isinstance(fired, horsies.Fired), fired
+            after = await app.schedules.fires('fix_hourly', page_size=10)
+    for refused, expected in (
+        (refused_fire, horsies.NotFired),
+        (refused_window_start, horsies.NotRead),
+        (refused_window_end, horsies.NotRead),
+    ):
+        assert isinstance(refused, expected) and isinstance(refused.reason, horsies.InvalidCall), refused
+        assert refused.reason.code is horsies.InvalidCallCode.TIME_ZONE_MISSING, refused.reason
+    assert isinstance(before, horsies.Found) and before.value.items == (), before
+    assert isinstance(after, horsies.Found) and len(after.value.items) == 1, after
+
+
+TICKET_TASKS = [
+    pytest.param(apps.ticket_async, id='shared-async'),
+    pytest.param(apps.ticket_thread, id='shared-thread'),
+    pytest.param(apps.ticket_isolated, id='isolated'),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', TICKET_TASKS)
+async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
+    db_url: str, task: Any
+) -> None:
+    extra = cast('Any', {'seat': 3, 'note': 'extra'})
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            refused = await app.send(task, extra)
+            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            sent = await _send_ready(app, task, apps.ticket_of(4))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
+    assert 'note' in refused.reason.detail, refused.reason.detail
+    assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert ended == horsies.Completed('seat:4'), ended
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', TASKS)
+async def test_a_send_of_a_record_with_a_member_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
+    db_url: str, task: Any
+) -> None:
+    order = apps.order_of(3)
+    object.__setattr__(order.line, 'note', 'extra')
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            refused = await app.send(task, order)
+            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            sent = await _send_ready(app, task, apps.order_of(4))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
+    assert 'line.note' in refused.reason.detail, refused.reason.detail
+    assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert isinstance(ended, horsies.Completed), ended
+
+
+INTERRUPT_TASKS = [
+    pytest.param(apps.interrupt_async, id='shared-async'),
+    pytest.param(apps.interrupt_thread, id='shared-thread'),
+    pytest.param(apps.interrupt_isolated, id='isolated'),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', INTERRUPT_TASKS)
+async def test_a_body_that_raises_keyboard_interrupt_ends_unhandled_exception_naming_the_type_and_the_next_run_completes(
+    db_url: str, task: Any
+) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            sent = await _send_ready(app, task, apps.Echo(text='stop'))
+            assert isinstance(sent, horsies.Sent), sent
+            interrupted = await app.wait(sent.run, max_wait=WAIT)
+            neighbour = await _send_ready(app, apps.order_async, apps.order_of(1))
+            assert isinstance(neighbour, horsies.Sent), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert isinstance(interrupted, horsies.NotCompleted) and isinstance(interrupted.reason, horsies.SystemFailure), interrupted
+    failure = interrupted.reason
+    assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert failure.detail.startswith('KeyboardInterrupt'), failure.detail
+    assert isinstance(neighbour_end, horsies.Completed), neighbour_end
+
+
+async def _wait_for_lines(path: pathlib.Path, count: int, *, within_s: float) -> None:
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        if path.exists() and len(path.read_text().splitlines()) >= count:
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f'{path} has fewer than {count} lines after {within_s} s')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctrl_c_to_the_process_group_drains_the_running_work_of_every_execution_mode_and_the_worker_exits_zero(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    markers = {task: tmp_path / f'{task.name}.txt' for task in (apps.drain_async, apps.drain_thread, apps.drain_isolated)}
+    async with _running_worker(LOCATOR, db_url, own_process_group=True) as worker:
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            runs = []
+            for task, marker in markers.items():
+                sent = await _send_ready(app, task, apps.MarkerPath(path=str(marker)))
+                assert isinstance(sent, horsies.Sent), sent
+                runs.append(sent.run)
+            for marker in markers.values():
+                await _wait_for_lines(marker, 1, within_s=30)
+            os.killpg(worker.pid, signal.SIGINT)
+            deadline = time.monotonic() + 30
+            while worker.poll() is None and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            exit_code = worker.poll()
+            ends = [await app.wait(run, max_wait=WAIT) for run in runs]
+    assert exit_code == 0, exit_code
+    assert ends == [horsies.Completed('finished')] * 3, ends
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_durable_body_that_raises_keyboard_interrupt_quarantines_its_run_naming_the_type_and_the_worker_goes_on(
+    db_url: str,
+) -> None:
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            started = await _start_ready(app, apps.interrupt_flow, 'stop')
+            assert isinstance(started, horsies.Started), started
+            quarantine = None
+            deadline = time.monotonic() + 30
+            while quarantine is None and time.monotonic() < deadline:
+                state = await app.state(started.run)
+                if isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunQuarantined):
+                    quarantine = state.value.state.quarantine
+                await asyncio.sleep(0.2)
+            neighbour = await _start_ready(app, apps.plain_flow, 'next')
+            assert isinstance(neighbour, horsies.Started), neighbour
+            neighbour_end = await app.wait(neighbour.run, max_wait=WAIT)
+    assert quarantine is not None, 'the run did not reach a quarantine'
+    assert 'KeyboardInterrupt' in quarantine.detail, quarantine
+    assert neighbour_end == horsies.Completed('next'), neighbour_end

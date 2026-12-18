@@ -340,11 +340,6 @@ def test_one_problem_is_one_invalid_config_with_one_problem() -> None:
 # --- the settings that create must refuse and does not -----------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a setting below its range is an InvalidConfig with VALUE_OUT_OF_BOUND: create raises OverflowError '
-    '(out of range integral type conversion attempted) for a negative number',
-)
 @pytest.mark.parametrize(
     'make',
     [
@@ -391,11 +386,6 @@ def test_a_queue_priority_outside_1_to_100_is_refused_at_create(priority: int) -
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a shared task timeout of 1 s to 49.7 days and a cancel grace above 0 are the documented bounds: create '
-    'accepts a timeout of 0 and of 36,500 days and a cancel grace of 0',
-)
 @pytest.mark.parametrize(
     'arguments',
     [
@@ -427,10 +417,6 @@ def test_a_shared_task_timeout_outside_1_second_to_49_days_or_a_cancel_grace_of_
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='the scheduler check interval is whole seconds from 1 to 60: create accepts 0 s, 61 s and 500 ms',
-)
 @pytest.mark.parametrize(
     'interval',
     [pytest.param(timedelta(0), id='0s'), pytest.param(timedelta(seconds=61), id='61s'), pytest.param(timedelta(milliseconds=500), id='500ms')],
@@ -449,11 +435,6 @@ def test_the_largest_metrics_port_is_accepted() -> None:
     assert isinstance(_create(telemetry=horsies.Telemetry(metrics_port=65535)), horsies.Ok)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a metrics port outside 1 to 65535 is an InvalidConfig: create raises ValueError (metrics_port must be '
-    '1..=65535) for 0 and OverflowError for 65536',
-)
 @pytest.mark.parametrize('port', [0, 65536])
 def test_a_metrics_port_outside_1_to_65535_is_refused_as_an_invalid_config(port: int) -> None:
     created = _create(telemetry=horsies.Telemetry(metrics_port=port))
@@ -497,11 +478,6 @@ def test_a_queue_name_outside_1_to_255_bytes_is_refused_naming_the_byte_count(na
     assert f'a name is 1 to 255 bytes; the name `{name}` has {size} bytes' in problems[0][2]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a queue name that UTF-8 cannot encode (a lone surrogate) is an InvalidConfig: create raises '
-    'UnicodeEncodeError',
-)
 def test_a_queue_name_with_a_lone_surrogate_is_refused_as_an_invalid_config() -> None:
     created = _create_with_queue('\ud800')
     assert isinstance(created, horsies.Err), created

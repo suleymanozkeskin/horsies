@@ -62,11 +62,6 @@ async def test_a_retry_policy_with_an_attempt_count_inside_the_bounds_is_accepte
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='retry bounds: a policy with max_attempts of 0, 1 or 32768 is accepted by create, check and the test '
-    'runtime; the stub says 2 to 32,767 (Retry.exponential); no check code names the bound',
-)
 @pytest.mark.parametrize('policy', [_fixed, _exponential], ids=['fixed', 'exponential'])
 @pytest.mark.parametrize('attempts', [0, 1, MAX_ATTEMPTS_HIGH + 1])
 async def test_a_retry_policy_with_an_attempt_count_outside_the_bounds_is_refused_naming_the_number(
@@ -236,11 +231,6 @@ async def test_a_timeout_and_a_cancel_grace_on_their_bounds_are_accepted(db_url:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='task bounds: the stub says `timeout` 1 s to 49.7 days and `cancel_grace` above 0; create, check and the '
-    'test runtime accept a timeout of 500 ms or 999 ms, a timeout of 50 days and a cancel grace of 0',
-)
 @pytest.mark.parametrize(
     ('timeout', 'grace'),
     [

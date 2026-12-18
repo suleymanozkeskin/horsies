@@ -154,6 +154,7 @@ import {
   unwrapStoredValueBytes,
 } from "./schema.ts";
 import { schemaOk } from "./schema.ts";
+import { storedStepOptionsText } from "./serialize.ts";
 import type { EndedFacts, SchemaResult } from "./schema.ts";
 import { brand } from "./types.ts";
 import type {
@@ -726,6 +727,18 @@ function decodedOrDefect<T>(decoded: SchemaResult<T>, subject: string, what: str
 }
 
 /** The wire bytes of a value. A value that cannot cross the wire where the call has no refusal is a defect. */
+/** The retry of an inline or a database step: by the stored options of its task, none when the task has no policy. */
+function stepRetryOfTask(task: {
+  readonly _retry?: Parameters<typeof storedStepOptionsText>[0];
+  readonly _timeout: Duration;
+}):
+  | { readonly kind: "no_retry" }
+  | { readonly kind: "by_task_options"; readonly options: Uint8Array } {
+  const text = storedStepOptionsText(task._retry, task._timeout);
+
+  return text === null ? { kind: "no_retry" } : { kind: "by_task_options", options: UTF8_ENCODER.encode(text) };
+}
+
 function encodedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
   if (!encoded.ok) {
     throw new HorsiesDefect(subject, `${what} cannot be encoded: ${encoded.error.message}`);
@@ -2069,7 +2082,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       taskName: def.name,
       plainInput,
       config: {
-        retry: { kind: "no_retry" },
+        retry: stepRetryOfTask(def),
         attemptTimeout: durationToMicros(def._timeout, "timeout"),
         storedValueLimit: CLUSTER_STORED_VALUE_LIMIT_BYTES,
       },
@@ -2101,7 +2114,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       taskName: def.name,
       plainInput,
       config: {
-        retry: { kind: "no_retry" },
+        retry: stepRetryOfTask(def),
         stepTimeout: durationToMicros(def._timeout, "timeout"),
         storedValueLimit: CLUSTER_STORED_VALUE_LIMIT_BYTES,
       },

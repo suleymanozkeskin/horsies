@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pathlib
+import subprocess
 import sys
 import types
 from datetime import timedelta
@@ -106,21 +108,43 @@ def test_a_module_that_raises_when_it_is_imported_exits_5_and_names_the_error(
     assert 'the module failed at import' in capsys.readouterr().err
 
 
-def test_a_value_that_is_not_an_app_or_definitions_is_exit_4_and_names_its_type(
+def test_a_value_that_is_not_an_app_or_definitions_is_exit_64_and_names_its_type(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _install(monkeypatch, '_pu_cli_wrong', value=123)
     code = cli_mod.main(['check', '_pu_cli_wrong:value'])
-    assert code == cli_mod.EXIT_BAD_ARGS
+    assert code == cli_mod.EXIT_USAGE_INVALID
     assert 'expected AsyncHorsies, Horsies, or Definitions; got int' in capsys.readouterr().err
 
 
-def test_the_exit_codes_are_the_named_numbers_0_to_5() -> None:
+def test_the_exit_codes_are_the_named_numbers_and_a_usage_error_is_64() -> None:
     assert (
         cli_mod.EXIT_OK,
         cli_mod.EXIT_FINDINGS,
         cli_mod.EXIT_REFUSED,
         cli_mod.EXIT_TRANSIENT,
-        cli_mod.EXIT_BAD_ARGS,
+        cli_mod.EXIT_USAGE_INVALID,
         cli_mod.EXIT_IMPORT_ERROR,
-    ) == (0, 1, 2, 3, 4, 5)
+    ) == (0, 1, 2, 3, 64, 5)
+
+
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        pytest.param([], id='no-command'),
+        pytest.param(['unknown-command'], id='unknown-command'),
+        pytest.param(['worker'], id='worker-without-locator'),
+        pytest.param(['check', '--no-such-option', 'a:b'], id='unknown-option'),
+        pytest.param(['installation', 'reset', 'a:b'], id='reset-without-current'),
+    ],
+)
+def test_the_command_run_as_a_module_exits_64_for_a_usage_error(arguments: list[str]) -> None:
+    ran = subprocess.run(
+        [sys.executable, '-m', 'horsies.core.cli', *arguments],
+        cwd=pathlib.Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert ran.returncode == 64, ran.stderr

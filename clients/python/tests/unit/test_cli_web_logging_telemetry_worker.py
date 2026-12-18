@@ -117,11 +117,11 @@ def _install_fake_mod(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: objec
     ('argv', 'expected_code'),
     [
         pytest.param(['--help'], cli_mod.EXIT_OK, id='help_exits_0'),
-        pytest.param([], cli_mod.EXIT_BAD_ARGS, id='no_subcommand_bad_args'),
-        pytest.param(['unknown-cmd'], cli_mod.EXIT_BAD_ARGS, id='unknown_subcommand_bad_args'),
-        pytest.param(['check'], cli_mod.EXIT_BAD_ARGS, id='check_missing_app'),
-        pytest.param(['worker'], cli_mod.EXIT_BAD_ARGS, id='worker_missing_app'),
-        pytest.param(['installation', 'reset', 'm:a'], cli_mod.EXIT_BAD_ARGS, id='reset_missing_current'),
+        pytest.param([], cli_mod.EXIT_USAGE_INVALID, id='no_subcommand_bad_args'),
+        pytest.param(['unknown-cmd'], cli_mod.EXIT_USAGE_INVALID, id='unknown_subcommand_bad_args'),
+        pytest.param(['check'], cli_mod.EXIT_USAGE_INVALID, id='check_missing_app'),
+        pytest.param(['worker'], cli_mod.EXIT_USAGE_INVALID, id='worker_missing_app'),
+        pytest.param(['installation', 'reset', 'm:a'], cli_mod.EXIT_USAGE_INVALID, id='reset_missing_current'),
     ],
 )
 def test_cli_argument_parsing_exit_codes(argv: list[str], expected_code: int) -> None:
@@ -130,7 +130,7 @@ def test_cli_argument_parsing_exit_codes(argv: list[str], expected_code: int) ->
 
 
 def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`horsies check` returns EXIT_OK on valid `Definitions`, EXIT_REFUSED on invalid, EXIT_BAD_ARGS for `--live`."""
+    """`horsies check` returns EXIT_OK on valid `Definitions`, EXIT_REFUSED on invalid, EXIT_USAGE_INVALID for `--live`."""
     _install_fake_mod(
         monkeypatch,
         '_horsies_cli_defs_mod',
@@ -140,8 +140,8 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     )
     assert cli_mod.main(['check', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_OK
     assert cli_mod.main(['check', '_horsies_cli_defs_mod:INVALID']) == cli_mod.EXIT_REFUSED
-    assert cli_mod.main(['check', '--live', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_BAD_ARGS
-    assert cli_mod.main(['check', '_horsies_cli_defs_mod:WRONG']) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['check', '--live', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_USAGE_INVALID
+    assert cli_mod.main(['check', '_horsies_cli_defs_mod:WRONG']) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['check', '_no_such_module_xyz:APP']) == cli_mod.EXIT_IMPORT_ERROR
 
 
@@ -209,7 +209,7 @@ def test_cli_worker_exit_codes(
     monkeypatch.setattr(Horsies, 'serve', lambda _self: serve_outcome)
     _install_fake_mod(monkeypatch, '_horsies_cli_wk_mod', APP=app, BAD='not_app')
     assert cli_mod.main(['worker', '_horsies_cli_wk_mod:APP']) == expected_rc
-    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == cli_mod.EXIT_IMPORT_ERROR
 
 
@@ -234,8 +234,8 @@ def test_cli_installation_reset_outcomes(
     monkeypatch.setattr(cli_mod._core, 'reset_installation_blocking', lambda _cfg, _u, _loop: core_reply)  # pyright: ignore[reportPrivateUsage]
     uid = str(uuid.uuid4())
     assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', uid]) == expected_rc
-    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', 'not-a-uuid']) == cli_mod.EXIT_BAD_ARGS
-    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:BAD', '--current', uid]) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', 'not-a-uuid']) == cli_mod.EXIT_USAGE_INVALID
+    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:BAD', '--current', uid]) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['installation', 'reset', '_missing_reset_mod:APP', '--current', uid]) == cli_mod.EXIT_IMPORT_ERROR
 
 

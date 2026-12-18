@@ -167,11 +167,6 @@ async def test_a_send_with_a_time_that_has_no_time_zone_is_refused_as_time_zone_
     assert refused.reason.code is horsies.InvalidCallCode.TIME_ZONE_MISSING
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a send with a delay of 2**63 microseconds is refused as an InvalidCall with DURATION_OUT_OF_RANGE: '
-    'the call raises HorsiesDefect (the call metadata does not have the shape of its operation) instead',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_send_with_a_delay_that_does_not_fit_64_bits_is_refused_as_duration_out_of_range_and_does_not_raise(
