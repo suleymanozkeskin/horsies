@@ -10,7 +10,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, Once, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, implement, Once, ok, Retention } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -49,8 +49,19 @@ const TEXT_INPUT = defineTask({ name: "live_strict_input", input: h.string(), ou
 const DATED = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...OPTIONS });
 const LISTED = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...OPTIONS });
 
+const OPTION_WORKFLOW = defineDurableFunction({
+  name: "live_option_workflow",
+  version: 1,
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(1),
+  retention: Retention.days(1),
+});
+
 const SENDER = Definitions({
   tasks: [ECHO, NOT_A_RESULT, WRONG_TYPE, UNDECLARED, FRACTIONAL, TEXT_INPUT, DATED, LISTED].map((task) => implement(task, async () => ok(0))),
+  workflows: [implement(OPTION_WORKFLOW, async (_ctx, input) => ok(input))],
 });
 
 type AnyTask = Parameters<Horsies["send"]>[0];
@@ -129,6 +140,113 @@ describe("a live worker ends and refuses as the spec says", () => {
 
       assert.deepEqual([hole.kind, number.kind, noOffset.kind], ["NOT_SENT", "NOT_SENT", "NOT_SENT"]);
     });
+  }, TIMEOUT_MS);
+
+  test("a priority, retention or delay the wire cannot carry is refused at every send and start entry, in and out of a caller transaction", async () => {
+    await withLiveWorker("tsfix_options", async (client, databaseUrl) => {
+      const refusedOptions: ReadonlyArray<readonly [string, string, Record<string, unknown>]> = [
+        ["priority", "COUNT_OUT_OF_RANGE", { priority: 1.5 }],
+        ["retention", "COUNT_OUT_OF_RANGE", { retention: Retention.days(1.5) }],
+        ["delay", "DUE_TIME_OVER_MAXIMUM", { delay: new Date("+010000-01-01T00:00:00Z") }],
+      ];
+
+      type Refused = { readonly kind: string; readonly reason?: { readonly code: string } };
+      const keyOf = (label: string) => Once(`option-${label}`, { keep: Duration.days(1) });
+      const pg = new Client({ connectionString: databaseUrl });
+
+      await pg.connect();
+
+      const countRuns = async (): Promise<number> =>
+        Number((await pg.query("SELECT (SELECT count(*) FROM horsies.horsies_task_runs) + (SELECT count(*) FROM horsies.horsies_workflow_runs) AS n")).rows[0]?.n);
+
+      try {
+        const before = await countRuns();
+
+        for (const [label, code, options] of refusedOptions) {
+          const app = client as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
+
+          const entries: ReadonlyArray<readonly [string, string, Refused]> = [
+            ["send", "NOT_SENT", await app["send"]!(ECHO, 1, options)],
+            ["sendKeyed", "NOT_SENT", await app["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
+            ["sendBatch", "NOT_SENT", await app["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
+            ["sendBatchKeyed", "NOT_SENT", await app["sendBatchKeyed"]!(ECHO, [{ input: 1, ...options, key: keyOf(label) }])],
+            ["start", "NOT_STARTED", await app["start"]!(OPTION_WORKFLOW, 1, options)],
+            ["startKeyed", "NOT_STARTED", await app["startKeyed"]!(OPTION_WORKFLOW, 1, { ...options, key: keyOf(label) })],
+            ["startBatch", "NOT_STARTED", await app["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
+            ["startBatchKeyed", "NOT_STARTED", await app["startBatchKeyed"]!(OPTION_WORKFLOW, [{ input: 1, ...options, key: keyOf(label) }])],
+          ];
+
+          for (const [entry, kind, outcome] of entries) {
+            assert.equal(outcome.kind, kind, `${entry} with ${label}`);
+            assert.equal(outcome.reason?.code, code, `${entry} with ${label}`);
+          }
+
+          let txEntries: ReadonlyArray<readonly [string, string, Refused]> = [];
+
+          await client.inTransaction(pg, async (tx) => {
+            const inTx = tx as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
+
+            txEntries = [
+              ["tx.send", "NOT_SENT", await inTx["send"]!(ECHO, 1, options)],
+              ["tx.sendKeyed", "NOT_SENT", await inTx["sendKeyed"]!(ECHO, 1, { ...options, key: keyOf(label) })],
+              ["tx.sendBatch", "NOT_SENT", await inTx["sendBatch"]!(ECHO, [{ input: 1, ...options }])],
+              ["tx.start", "NOT_STARTED", await inTx["start"]!(OPTION_WORKFLOW, 1, options)],
+              ["tx.startBatch", "NOT_STARTED", await inTx["startBatch"]!(OPTION_WORKFLOW, [{ input: 1, ...options }])],
+            ];
+
+          });
+
+          assert.equal(txEntries.length, 5);
+
+          for (const [entry, kind, outcome] of txEntries) {
+            assert.equal(outcome.kind, kind, `${entry} with ${label}`);
+            assert.equal(outcome.reason?.code, code, `${entry} with ${label}`);
+          }
+        }
+
+        assert.equal(await countRuns(), before);
+      } finally {
+        await pg.end();
+      }
+    });
+  }, TIMEOUT_MS);
+
+  test("a worker that another worker declared dead stops itself and exits with 5 (SELF_STOPPED_BY_LIVENESS)", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-liveness-"));
+
+    try {
+      await withTempDatabase("tsfix_liveness", async (databaseUrl) => {
+        const scriptPath = path.join(directory, "worker_script.ts");
+
+        writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE), "utf8");
+
+        const worker = spawnWorker([scriptPath], databaseUrl);
+        const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
+
+        assert.ok(created.kind === "OK");
+
+        const pg = new Client({ connectionString: databaseUrl });
+
+        try {
+          await untilLive(created.value, worker.stderr);
+          await pg.connect();
+
+          const declared = await pg.query("UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE dead_at IS NULL");
+
+          assert.ok((declared.rowCount ?? 0) >= 1);
+
+          const ended = await endedWithin(worker.ended);
+
+          assert.equal(ended.code, 5, worker.stderr());
+        } finally {
+          worker.child.kill("SIGKILL");
+          await pg.end();
+          await created.value.close();
+        }
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   }, TIMEOUT_MS);
 
   test("a caller transaction used after its commit or rollback sends nothing", async () => {

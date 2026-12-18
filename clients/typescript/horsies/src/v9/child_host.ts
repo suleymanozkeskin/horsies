@@ -1,7 +1,8 @@
 // Worker child-process entry point: detects child mode from argv and serves
 // task/workflow/notice host callbacks with a 100 ms event-loop heartbeat.
 
-import { childFlagIndex } from "./child_flag.ts";
+import { CHILD_MODE_FLAG, childFlagIndex } from "./child_flag.ts";
+import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
@@ -44,7 +45,8 @@ export function checkChildMode(argv?: readonly string[]): {
   readonly workerPid?: number;
   readonly error?: string;
 } {
-  const args = argv !== undefined ? [...argv] : [...process.argv];
+  const recorded = argv === undefined ? readChildProcessState() : undefined;
+  const args = recorded !== undefined ? [process.argv[0] ?? "horsies", CHILD_MODE_FLAG, String(recorded.socketFd), String(recorded.workerPid)] : argv !== undefined ? [...argv] : [...process.argv];
   const flagIndex = childFlagIndex(args);
   // The core reads the flag as the first argument after the program name; the entry point and module come before it.
   const coreArgs = flagIndex === undefined ? args : [args[0] ?? "horsies", ...args.slice(flagIndex)];

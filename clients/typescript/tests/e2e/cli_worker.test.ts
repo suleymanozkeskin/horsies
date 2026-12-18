@@ -50,7 +50,7 @@ describe("the worker command: stop signals", () => {
 });
 
 describe("the worker command: a worker that cannot serve, and a usage error", () => {
-  test("a worker whose database does not exist exits with 1 and writes its refusal", async () => {
+  test("a worker whose database does not exist exits with 3 (DEPLOYMENT_PROBLEM) and writes its refusal", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-refused-"));
 
     try {
@@ -62,8 +62,8 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
       const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing);
       const end = await endedWithin(worker.ended);
 
-      assert.equal(end.code, 1, worker.stderr());
-      assert.match(worker.stderr(), /horsies worker refused \[[A-Z_]+\]: /u);
+      assert.equal(end.code, 3, worker.stderr());
+      assert.match(worker.stderr(), /horsies worker refused \[DATABASE_DROPPED\]: /u);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -117,6 +117,28 @@ describe("the check command: problem subjects", () => {
       assert.equal(result.status, 1, result.stderr);
       assert.doesNotMatch(result.stderr, /\[object Object\]/u);
       assert.match(result.stderr, /\[[A-Z_]+\] \[[A-Z_]+\] task cli_thread_task: /u);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the worker command: a module that raises when it is imported", () => {
+  test("exits with 6 (MODULE_IMPORT_FAILED), a code that no other cause of the worker uses", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-import-"));
+
+    try {
+      const modulePath = path.join(directory, "worker_module.ts");
+
+      writeFileSync(modulePath, `throw new Error("the module raised");\nexport {};\n`, "utf8");
+
+      await withTempDatabase("cli_import", async (databaseUrl) => {
+        const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
+        const end = await endedWithin(worker.ended);
+
+        assert.deepEqual(end, { code: 6, signal: null }, worker.stderr());
+        assert.match(worker.stderr(), /APP_IMPORT_RAISED: the module raised/u);
+      });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

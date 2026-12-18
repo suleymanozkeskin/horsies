@@ -404,7 +404,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     const untypedTaskRef = TaskRunRef.ofId(taskId.value);
 
     assert.equal(untypedTaskRef.id.toText(), formattedTaskRunId);
-    assert.equal(untypedTaskRef.taskName, "");
+    assert.throws(() => untypedTaskRef.taskName, /a ref from an id carries no task name/u);
 
     const untypedWfRef = DurableRunRef.ofId(wfId.value);
     const untypedGraphRef = GraphRunRef.ofId(wfId.value);
@@ -413,8 +413,8 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(untypedGraphRef.form, "GRAPH");
 
     assert.equal(untypedWfRef.id.toText(), formattedWorkflowRunId);
-    assert.equal(untypedWfRef.workflowName, "");
-    assert.equal(untypedWfRef.workflowVersion, 0);
+    assert.throws(() => untypedWfRef.workflowName, /a ref from an id carries no workflow name/u);
+    assert.throws(() => untypedWfRef.workflowVersion, /a ref from an id carries no workflow version/u);
 
     const queue = Queue("default", { priority: 1 });
 

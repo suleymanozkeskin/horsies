@@ -16,6 +16,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
+# The skill pages name time zones (`chrono_tz::Tz`); the same pin as the client.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 axum = "0.8"
 sqlx = { version = "0.9", default-features = false, features = [

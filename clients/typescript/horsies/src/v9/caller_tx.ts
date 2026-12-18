@@ -55,8 +55,12 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import {
+  factsDefinitionOf,
+  knownWorkflowName,
   makeTaskRunIdFromUuid,
+  makeTaskRunRef,
   makeWorkflowRunIdFromUuid,
+  makeWorkflowRunRef,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
@@ -104,6 +108,7 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
+import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros } from "./wire_convert.ts";
@@ -169,8 +174,10 @@ function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
 type AnySignalDefinition = SignalDefinition<string, unknown, unknown>;
 
 function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string {
-  if (typeof run.workflowName === "string" && run.workflowName.length > 0) {
-    return run.workflowName;
+  const known = knownWorkflowName(run);
+
+  if (known !== undefined) {
+    return known;
   }
 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
@@ -192,15 +199,7 @@ function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: stri
     return def.ref(newId);
   }
 
-  const refObj = {
-    id: newId,
-    taskName: source.taskName,
-    _definition: internal._definition,
-    _isUntyped: internal._isUntyped,
-  };
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(refObj) as unknown as TaskRunRef<I, O, E>;
+  return makeTaskRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped);
 }
 
 function makeRerunWorkflowRef<I, O, E>(
@@ -217,17 +216,7 @@ function makeRerunWorkflowRef<I, O, E>(
     return def.ref(newId);
   }
 
-  const refObj = {
-    id: newId,
-    form: source.form,
-    workflowName: source.workflowName,
-    workflowVersion: source.workflowVersion,
-    _definition: internal._definition,
-    _isUntyped: internal._isUntyped,
-  };
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(refObj) as unknown as WorkflowRunRef<I, O, E>;
+  return makeWorkflowRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped, source.form);
 }
 
 function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention {
@@ -1036,6 +1025,22 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       : this.#notDone(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
   }
 
+  /** The refusal of a call whose priority, retention or delay the wire cannot carry, or `undefined`. The call is not
+   * written and the transaction can only roll back. */
+  #optionRefusal<K extends string>(
+    kind: K,
+    call: CallName,
+    subject: string,
+    options: Parameters<typeof firstSendOptionRefusal>[0],
+    fieldOverride: string | undefined,
+  ): { readonly kind: K; readonly reason: Reason } | undefined {
+    const refused = firstSendOptionRefusal(options);
+
+    return refused === undefined
+      ? undefined
+      : this.#notDone(kind, subject, makeInvalidCall(refused.code, call, refused.message, fieldOverride ?? refused.field));
+  }
+
   /** A failed call: the transaction can only roll back from now on. */
   #notDone<K extends string>(kind: K, subject: string, reason: Reason): { readonly kind: K; readonly reason: Reason } {
     this.#state.failed = true;
@@ -1098,6 +1103,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return notUtf8;
     }
 
+    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options, undefined);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let built: SchemaResult<SendTaskInCallerReqCallItem>;
@@ -1157,6 +1168,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     if (notUtf8 !== undefined) {
       return notUtf8;
+    }
+
+    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options, undefined);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
     }
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1492,6 +1509,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         return notUtf8;
       }
 
+      const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND_BATCH", subject, it, "items");
+
+      if (optionRefusal !== undefined) {
+        return optionRefusal;
+      }
+
       let built: SchemaResult<SendTaskInCallerReqCallItem>;
 
       try {
@@ -1569,6 +1592,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
       if (notUtf8 !== undefined) {
         return notUtf8;
+      }
+
+      const optionRefusal = this.#optionRefusal("NOT_STARTED", "START_BATCH", subject, it, "items");
+
+      if (optionRefusal !== undefined) {
+        return optionRefusal;
       }
 
       let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
