@@ -9,9 +9,9 @@ import pytest
 
 import horsies
 from tests.e2e import integration_behaviour_apps as apps
-from tests.e2e.test_cluster_live import _locator, _wait_for_workers
+from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
-from tests.e2e.test_task_processes_live import _end, _sent, _until
+from tests.e2e.test_task_processes_live import _end, _until
 
 
 @pytest.mark.e2e

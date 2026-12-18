@@ -19,9 +19,9 @@ import pytest
 
 import horsies
 from tests.e2e import integration_behaviour_apps as apps
-from tests.e2e.test_cluster_live import _locator, _wait_for_workers
+from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
-from tests.e2e.test_task_processes_live import _end, _sent, _until
+from tests.e2e.test_task_processes_live import _end, _until
 
 ENDPOINT_MAX_CONNECTIONS = 16
 """The number of connections that the metrics endpoint serves at once (`core/src/telemetry/endpoint.rs`)."""
@@ -71,7 +71,7 @@ async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
     return [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)]
 
 
-async def _facts_until(app: horsies.AsyncHorsies, condition: Any, *, seconds: float = 30) -> horsies.WorkerFacts:
+async def _facts_until(app: horsies.AsyncHorsies, condition: Any, *, seconds: float = 60) -> horsies.WorkerFacts:
     deadline = time.monotonic() + seconds
     last: list[horsies.WorkerFacts] = []
     while time.monotonic() < deadline:
@@ -208,7 +208,7 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
             async with _producer(apps.IG_DEFS, db_url) as app:
                 await _wait_for_workers(app, 1)
                 first = await _end(app, await _sent(app, apps.isolated_quick, 1))
-                down = await _facts_until(app, lambda f: f.telemetry_state == 'DOWN')
+                down = await _facts_until(app, lambda f: f.telemetry_state == 'DOWN', seconds=90)  # a snapshot is written about every 30 s
                 for holder in holders:
                     holder.close()
                 second = await _end(app, await _sent(app, apps.isolated_quick, 2))
