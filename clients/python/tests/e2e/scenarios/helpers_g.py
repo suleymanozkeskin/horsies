@@ -6,11 +6,13 @@ These helpers add to `harness.py`, `invariants.py` and `helpers_a.py` without ch
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
+import os
+from datetime import datetime, timedelta
+from typing import Any, Final
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import WorkerProcess
 
 
@@ -56,3 +58,20 @@ async def kinds_of_steps(app: horsies.AsyncHorsies, run: Any) -> dict[horsies.St
     for step in await inv.steps(app, run):
         counted[step.kind] = counted.get(step.kind, 0) + 1
     return counted
+
+
+SCHEDULER_CHECK_INTERVAL: Final = timedelta(seconds=1)
+"""How often the scheduler of a scenario worker looks for due fire times: below the 1 s interval of the shortest
+schedule, so a fire time is made within about a second of its due time."""
+
+
+def worker_app_with_scheduler(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.AsyncHorsies:
+    """The async worker app of a scenario that also runs the scheduler (`Scheduler`), on the database of the scenario."""
+    created = horsies.AsyncHorsies.create(
+        definitions,
+        database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]),
+        worker=worker,
+        scheduler=horsies.Scheduler(check_interval=SCHEDULER_CHECK_INTERVAL),
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
