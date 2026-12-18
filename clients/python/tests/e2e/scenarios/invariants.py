@@ -181,3 +181,47 @@ async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> N
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
     assert state.value.origin == origin, f'{run.id}: origin {state.value.origin}, expected {origin}'
+
+
+# --- Control scenarios (added for CTL-01, CTL-05)
+
+
+async def check_workflow_not_completed(
+    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, reason_kind: type, code: object
+) -> None:
+    """outcome_everywhere, for a workflow run that ended with no output: `app.wait` reads `NotCompleted(reason)` with a
+    reason of type `reason_kind` and the code `code`, `app.state` reads `RunEnded(end)`, and the one end event agrees."""
+    waited = await app.wait(run, max_wait=timedelta(0))
+    assert isinstance(waited, horsies.NotCompleted), f'{run.id}: wait read {waited}, expected NotCompleted'
+    reason = waited.reason
+    assert isinstance(reason, reason_kind), f'{run.id}: reason {reason}, expected a {reason_kind.__name__}'
+    assert reason.code == code, f'{run.id}: reason code {reason.code}, expected {code}'
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found), state
+    assert state.value.state == horsies.RunEnded(end=end), f'{run.id}: state {state.value.state}, expected {end}'
+    event = await end_event(app, run)
+    assert event.end is end, f'{run.id}: end event {event}, expected {end}'
+
+
+async def state_causes(app: horsies.AsyncHorsies, run: Any) -> list[horsies.StateChangeCause]:
+    """The cause of every state change of a workflow run, in order."""
+    return [e.cause for e in events_of(await history(app, run), horsies.WorkflowRunStateChangedEvent) if e.run == run.id]
+
+
+async def step_was_completed(app: horsies.AsyncHorsies, run: Any, step: int | str, definition: Any) -> bool:
+    """True when the step or node ended with a `Completed` outcome; False when it has another outcome or none."""
+    found = await app.step(run, step, definition)
+    assert isinstance(found, horsies.Found), f'{run.id} step {step}: {found}'
+    return isinstance(found.value.outcome, horsies.Completed)
+
+
+async def check_completed_iff_effect(
+    app: horsies.AsyncHorsies, url: str, run: Any, step: int | str, definition: Any, *, effect: str, key: str
+) -> None:
+    """history_matches_effects, for one task step: the step read `Completed` exactly when its effect is in the ledger.
+    A completed step without its effect, or an effect of a step that did not complete, is a mismatch."""
+    completed = await step_was_completed(app, run, step, definition)
+    applied = any(e.effect == effect and e.key == key for e in ledger.effects(url))
+    assert completed == applied, (
+        f'{run.id} step {step}: completed={completed} but effect {effect}/{key} applied={applied}'
+    )
