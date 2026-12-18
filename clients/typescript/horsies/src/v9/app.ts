@@ -402,6 +402,39 @@ function convertNativeProblems(
 // =============================================================================
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
+/**
+ * The problems of the configuration texts that are not valid UTF-16 (a lone surrogate cannot be written as UTF-8), as a
+ * non-empty list, or `undefined` when they have none. Pure.
+ */
+function textProblemsOfConfig(
+  databaseUrl: string,
+  workerName: string | undefined,
+): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const found: ConfigProblem[] = [];
+
+  if (!databaseUrl.isWellFormed()) {
+    found.push({
+      severity: "PROBLEM",
+      code: "DATABASE_URL_MALFORMED",
+      subject: checkSubject("database.url"),
+      detail: "the database URL holds a lone surrogate, which is not text",
+    });
+  }
+
+  if (workerName !== undefined && !workerName.isWellFormed()) {
+    found.push({
+      severity: "PROBLEM",
+      code: "NAME_INVALID",
+      subject: checkSubject("worker.name"),
+      detail: "the worker name holds a lone surrogate, which is not text",
+    });
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 /** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
 export function firstScheduleProblems(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
   const [first, ...rest] = scheduleProblems(definitions);
@@ -4016,6 +4049,12 @@ export const Horsies: HorsiesApi = Object.freeze({
 
     if (refusedSchedules !== undefined) {
       return makeErr(invalidConfig(refusedSchedules, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
+
+    if (refusedTexts !== undefined) {
+      return makeErr(invalidConfig(refusedTexts, "CREATE"), undefined, "Horsies.create");
     }
 
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");

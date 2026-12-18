@@ -72,24 +72,24 @@ describe("a value outside its closed union, and a text with a lone surrogate", (
     assert.equal(Horsies.create(DEFINITIONS, { database: { url: URL } }).kind, "OK");
   });
 
-  test("the defect of a lone surrogate holds no part of the text", () => {
-    try {
-      Horsies.create(DEFINITIONS, { database: { url: `postgresql://user:${PASSWORD}\ud800@127.0.0.1:55433/x` } });
-      assert.fail("create did not raise");
-    } catch (cause) {
-      assert.ok(cause instanceof HorsiesDefect);
-      assert.equal(String(cause.message).includes(PASSWORD), false);
-      assert.equal(String(cause.message).includes("\ud800"), false);
-    }
+  test("the refusal of a lone surrogate holds no part of the text", () => {
+    const refused = Horsies.create(DEFINITIONS, { database: { url: `postgresql://user:${PASSWORD}\ud800@127.0.0.1:55433/x` } });
+
+    assert.ok(refused.kind === "ERR");
+
+    const shown = JSON.stringify(refused.error);
+
+    assert.equal(shown.includes(PASSWORD), false);
+    assert.equal(shown.includes("\\ud800"), false);
   });
 
-  test.failing("a database URL with a lone surrogate is refused as INVALID_CONFIG, not raised", () => {
+  test("a database URL with a lone surrogate is refused as INVALID_CONFIG, not raised", () => {
     const refused = Horsies.create(DEFINITIONS, { database: { url: "postgresql://user:\ud800@127.0.0.1:55433/x" } });
 
     assert.equal(refused.kind, "ERR");
   });
 
-  test.failing("a worker name with a lone surrogate is refused as INVALID_CONFIG, not raised", () => {
+  test("a worker name with a lone surrogate is refused as INVALID_CONFIG, not raised", () => {
     const refused = Horsies.create(DEFINITIONS, { database: { url: URL }, worker: { name: "w\ud800", sharedAsync: SHARED_ASYNC } });
 
     assert.equal(refused.kind, "ERR");
