@@ -128,11 +128,15 @@ pub async fn inspect_task_crash_attempts(
     let mut entries = Vec::with_capacity(attempts.len());
     for attempt in attempts {
         let (number, worker) = (attempt.number(), attempt.worker().clone());
-        let end = match attempt {
-            AttemptFacts::Open(_) => None,
-            AttemptFacts::Ended(ended) => Some(ended),
+        let (category, detail, ended_by_recovery) = match attempt {
+            AttemptFacts::Open(_) => classify_attempt_end(None),
+            AttemptFacts::ReleasedAtDrain(released) => (
+                CrashCauseCategory::ReleasedAtDrain,
+                format!("released at a drain at {:?}; a worker claims attempt {number} again", released.released_at),
+                false,
+            ),
+            AttemptFacts::Ended(ended) => classify_attempt_end(Some(ended)),
         };
-        let (category, detail, ended_by_recovery) = classify_attempt_end(end);
         entries.push(AttemptCrashEntry {
             attempt_number: number,
             worker_id: worker.to_string(),

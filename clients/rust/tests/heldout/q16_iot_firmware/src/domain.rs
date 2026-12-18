@@ -52,6 +52,9 @@ pub enum CrashCauseCategory {
     /// The run was cancelled while this attempt ran (an operator, a workflow end, an end window).
     Cancelled,
     StillRunning,
+    /// The worker drained and gave the attempt back after its body began. The attempt is not ended: a worker claims it
+    /// again, so it is no crash.
+    ReleasedAtDrain,
 }
 
 #[derive(Debug, Clone)]

@@ -444,7 +444,22 @@ pub mod t32 {
     pub fn case(attempt: &AttemptFacts) -> AttemptEnd {
         match attempt {
             AttemptFacts::Open(open) => open.end.clone(),
+            AttemptFacts::ReleasedAtDrain(released) => released.end.clone(),
             AttemptFacts::Ended(ended) => ended.end.clone(),
+        }
+    }
+}
+
+#[cfg(feature = "t39_end_of_an_attempt_released_at_a_drain")]
+pub mod t39 {
+    use horsies::{AttemptEnd, AttemptFacts};
+    /// An attempt that its worker released at a drain is not ended, so it has no end; only `AttemptEnded` holds one
+    /// (E0609). `controls::end_of_an_attempt` is the control.
+    pub fn case(attempt: &AttemptFacts) -> Option<AttemptEnd> {
+        match attempt {
+            AttemptFacts::Open(_) => None,
+            AttemptFacts::ReleasedAtDrain(released) => Some(released.end.clone()),
+            AttemptFacts::Ended(ended) => Some(ended.end.clone()),
         }
     }
 }

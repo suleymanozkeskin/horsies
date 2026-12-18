@@ -302,7 +302,7 @@ impl Graph for Batch {
 /// Controls of the negative cases, compiled with no feature.
 pub mod controls {
     use super::*;
-    use horsies::{KeyedSendOutcome, OpenStepRun, Once, RunId, StepFacts, StepRun, StepStateCode};
+    use horsies::{AttemptEnd, AttemptFacts, KeyedSendOutcome, OpenStepRun, Once, RunId, StepFacts, StepRun, StepStateCode};
 
     /// Control of t35: the Maybe of a KEYED send converts into `AttemptStop` (the same call again is safe), and so
     /// does the reason of a `NotSent`. A body may return both.
@@ -324,6 +324,14 @@ pub mod controls {
                 StepRun::StepHasNoRun => None,
             },
             StepFacts::Open(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => None,
+        }
+    }
+
+    /// Control of t39: the end of an attempt is read only from an ended attempt.
+    pub fn end_of_an_attempt(attempt: &AttemptFacts) -> Option<AttemptEnd> {
+        match attempt {
+            AttemptFacts::Open(_) | AttemptFacts::ReleasedAtDrain(_) => None,
+            AttemptFacts::Ended(ended) => Some(ended.end.clone()),
         }
     }
 
