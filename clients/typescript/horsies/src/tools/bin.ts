@@ -64,8 +64,8 @@ function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): 
   return undefined;
 }
 
-/** The exit status of a command that was called wrong. */
-const USAGE_EXIT_STATUS = 2;
+/** The exit status of a command that was called wrong (`USAGE_INVALID`): `EX_USAGE` of `sysexits.h`. */
+const USAGE_EXIT_STATUS = 64;
 
 /** The exit status of a check that found problems, and of a `horsies worker` refused for its configuration. */
 const CONFIG_INVALID_EXIT_STATUS = 1;
@@ -219,7 +219,7 @@ async function run(): Promise<number> {
   if (modulePath === undefined) {
     printUsage();
 
-    return 2;
+    return USAGE_EXIT_STATUS;
   }
 
   let mod: Record<string, unknown>;
@@ -287,7 +287,7 @@ async function run(): Promise<number> {
 
   printUsage();
 
-  return 2;
+  return USAGE_EXIT_STATUS;
 }
 
 run()

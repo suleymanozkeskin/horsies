@@ -1565,7 +1565,7 @@ class RegisteredWorkflow:
 
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 7)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 7, and 64)."""
 
     STOPPED = 'STOPPED'
     CONFIG_INVALID = 'CONFIG_INVALID'
@@ -1575,6 +1575,7 @@ class WorkerExitCode(Enum):
     SELF_STOPPED_BY_LIVENESS = 'SELF_STOPPED_BY_LIVENESS'
     MODULE_IMPORT_FAILED = 'MODULE_IMPORT_FAILED'
     SELF_STOPPED_BY_SCHEMA = 'SELF_STOPPED_BY_SCHEMA'
+    USAGE_INVALID = 'USAGE_INVALID'
 
 
 WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
@@ -1586,6 +1587,7 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
     WorkerExitCode.SELF_STOPPED_BY_LIVENESS: 5,
     WorkerExitCode.MODULE_IMPORT_FAILED: 6,
     WorkerExitCode.SELF_STOPPED_BY_SCHEMA: 7,
+    WorkerExitCode.USAGE_INVALID: 64,
 }
 
 

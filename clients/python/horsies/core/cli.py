@@ -39,7 +39,8 @@ EXIT_OK: Final[int] = 0
 EXIT_FINDINGS: Final[int] = 1
 EXIT_REFUSED: Final[int] = 2
 EXIT_TRANSIENT: Final[int] = 3
-EXIT_BAD_ARGS: Final[int] = 4
+EXIT_BAD_ARGS: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_INVALID]
+"""The command line was called wrong (`USAGE_INVALID`): `EX_USAGE` of `sysexits.h`. Never 2 or 4: those are `WORKER_CONFIG_MISSING` and `DATABASE_UNREACHABLE`."""
 EXIT_IMPORT_ERROR: Final[int] = 5
 EXIT_TOOL_FAILED: Final[int] = 1
 WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]

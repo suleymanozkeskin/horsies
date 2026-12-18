@@ -664,3 +664,10 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
     assert await async_run({'sql': 'SELECT 1', 'named_sql': 'SELECT 1', 'parameters': [], 'shape': 'ROWS'}) == {'ok': True, 'rows': [[1, 'a']]}
     fail_async = await async_run({'sql': 'FAIL', 'named_sql': 'FAIL', 'parameters': [], 'shape': 'ROWS'})
     assert fail_async['ok'] is False and fail_async['sqlstate'] == '40001'
+
+
+def test_cli_usage_errors_exit_with_usage_invalid_never_2_or_4() -> None:
+    """An unknown option or a missing argument ends with 64 (`USAGE_INVALID`), not 2 (`WORKER_CONFIG_MISSING`) or 4."""
+    assert cli_mod.EXIT_BAD_ARGS == 64
+    assert cli_mod.main(['worker', '--no-such-option', 'm:a']) == 64
+    assert cli_mod.main(['worker']) == 64

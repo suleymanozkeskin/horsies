@@ -1,6 +1,6 @@
 // The `horsies worker <module>` command of the CLI in a real process: the first SIGINT or SIGTERM stops the worker and the
 // process exits with 0; a later signal does not end the stop again; a worker that cannot serve exits with 1 and its text;
-// an unknown command is a usage error with exit 2. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// an unknown command is a usage error with exit 64 (USAGE_INVALID). Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -69,7 +69,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
     }
   });
 
-  test("an unknown command with a module is a usage error with exit 2", () => {
+  test("an unknown command with a module is a usage error with exit 64 (USAGE_INVALID)", () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-usage-"));
 
     try {
@@ -79,11 +79,19 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 
       const result = spawnSync(process.execPath, [BIN_PATH, "bogus", modulePath], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
 
-      assert.equal(result.status, 2, result.stderr);
+      assert.equal(result.status, 64, result.stderr);
       assert.match(result.stderr, /Usage:/u);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  test("an unknown option and a missing module path are usage errors with exit 64, never 2 or 4", () => {
+    const unknownOption = spawnSync(process.execPath, [BIN_PATH, "check", "--no-such-option", "module.ts"], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
+    const missingModule = spawnSync(process.execPath, [BIN_PATH, "worker"], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
+
+    assert.equal(unknownOption.status, 64, unknownOption.stderr);
+    assert.equal(missingModule.status, 64, missingModule.stderr);
   });
 
   test("no command prints the usage text", () => {
