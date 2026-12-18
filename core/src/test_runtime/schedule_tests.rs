@@ -150,8 +150,6 @@ async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
 /// default queue priority, which the check accepts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_default_queue_has_the_default_queue_priority() {
-    use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
-
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_with(definitions(), &database).await;
     let stored: i16 = database
@@ -163,6 +161,6 @@ async fn the_default_queue_has_the_default_queue_priority() {
         .await
         .expect("read the default queue")
         .get(0);
-    assert_eq!(i64::from(stored), i64::from(DEFAULT_QUEUE_PRIORITY));
+    assert_eq!(stored, 50, "the API model fixes the default queue priority at 50");
     runtime.close().await.expect("close");
 }

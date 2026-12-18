@@ -3036,4 +3036,18 @@ mod tests {
         drop(client);
         h.teardown().await;
     }
+
+    #[test]
+    fn an_error_code_of_64_bytes_is_valid_and_one_of_65_is_not() {
+        let run = Uuid::nil();
+        assert!(validate_error_code(run, &"E".repeat(64)).is_ok());
+        assert!(matches!(
+            validate_error_code(run, &"E".repeat(65)),
+            Err(TerminalizationError::InvalidErrorCode { .. })
+        ));
+        assert!(matches!(
+            validate_error_code(run, ""),
+            Err(TerminalizationError::InvalidErrorCode { .. })
+        ));
+    }
 }
