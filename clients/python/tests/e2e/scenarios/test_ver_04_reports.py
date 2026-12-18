@@ -106,6 +106,23 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         assert isinstance(m2_state, horsies.Found) and isinstance(m2_state.value.state, horsies.WorkflowRunOpen), m2_state
         assert [type(e) for _, e in await inv.history(app, m2)] == [horsies.WorkflowRunStartedEvent]
 
+        # The live check of the build without the report names the run that waits to be built.
+        checked = await app_no_report.ops.check_live()
+        assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
+        unbuilt = [
+            (p.code, p.severity, p.subject.text, p.detail) for p in checked.problems if p.subject.text != 'server'
+        ]
+        # (The build also drops the version and the tasks of the report, and the check names those too.)
+        workflow_version = 'workflow ver04_monthly_report version 1'
+        assert (
+            horsies.CheckProblemCode.GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS, 'PROBLEM', workflow_version,
+            '1 runs wait to be built; this build has no builder',
+        ) in unbuilt, unbuilt
+        assert (
+            horsies.CheckProblemCode.VERSION_WITH_OPEN_RUNS_REMOVED, 'PROBLEM', workflow_version,
+            '1 open runs; this build does not declare the version',
+        ) in unbuilt, unbuilt
+
         # The build with the report is back: the run is built (three sections) and completes.
         w3.terminate()
         w4 = worker('build1-again', THREE_SECTIONS_BUILD)
