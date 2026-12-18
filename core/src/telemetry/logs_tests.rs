@@ -131,6 +131,38 @@ fn a_json_line_holds_each_correlation_field_with_its_value() {
 }
 
 #[test]
+fn a_json_line_without_correlation_has_null_in_each_context_key() {
+    let bare = LogRecord {
+        correlation: Correlation::none(),
+        ..full_record()
+    };
+    let value = json_of(&render_json(&bare, 4242));
+    for key in [
+        "workflow_run_id",
+        "step_seq",
+        "wake_up_generation",
+        "task_run_id",
+        "attempt",
+        "trace_id",
+        "span_id",
+        "exc",
+    ] {
+        assert_eq!(value[key], serde_json::Value::Null, "{key}");
+    }
+}
+
+#[test]
+fn a_message_with_non_ascii_characters_reads_back_equal_in_the_json_line() {
+    let message = "caf\u{e9} \u{1F600} \"q\"\n";
+    let record = LogRecord {
+        message: message.to_owned(),
+        ..full_record()
+    };
+    let value = json_of(&render_json(&record, 1));
+    assert_eq!(value["message"], message);
+}
+
+#[test]
 fn a_text_line_shows_each_present_field_and_no_absent_one() {
     let line = render_text(&full_record());
     assert_eq!(

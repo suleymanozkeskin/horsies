@@ -104,6 +104,40 @@ async fn a_state_read_after_retention_dropped_the_range_is_run_dropped_by_retent
 }
 
 #[tokio::test]
+async fn a_state_read_of_an_absent_id_born_before_the_kept_history_is_run_not_found_and_one_born_in_it_may_still_commit(
+) {
+    let fx = TaskSendFixture::new().await;
+    let on = connect_plain(fx.pool.url()).await;
+    let sent = send_task_run(&fx, "plain_task").await;
+    fx.end_task_run_completed(sent.uuid(), fx.period_14d_class)
+        .await;
+    fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+    close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("close the ranges");
+    fx.advance_clock(Duration::from_secs(16 * 86_400)).await;
+    drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
+        .await
+        .expect("drop the ranges");
+    fx.ensure_coverage_now().await;
+    let now = fx.db_now().await;
+    let before_all_history = crate::core::history::identity::uuid7::mint_task_id_at(
+        (now - chrono::Duration::days(400)).timestamp_millis(),
+    )
+    .expect("an id of a time long before the history");
+    let in_the_open_range = TaskRunId::new(fx.mint_id_at_db_now().await);
+
+    assert_eq!(
+        refusal_of(&on, state_of(TaskRunId::new(before_all_history))).await,
+        RefusalKind::RunNotFound
+    );
+    assert_eq!(
+        refusal_of(&on, state_of(in_the_open_range)).await,
+        RefusalKind::RunNotFoundMayStillCommit
+    );
+}
+
+#[tokio::test]
 async fn a_state_read_of_a_run_of_another_definition_names_the_definition_found() {
     let fx = TaskSendFixture::new().await;
     let on = connect_plain(fx.pool.url()).await;

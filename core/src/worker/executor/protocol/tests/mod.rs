@@ -4,6 +4,7 @@
 mod field_checks;
 mod frame_steps;
 mod held_blocks;
+mod parent_field_checks;
 mod python_vectors;
 mod version_eight;
 mod version_eighteen;

@@ -249,4 +249,65 @@ mod tests {
             CORE_STOPPED_EXIT_CODE
         );
     }
+
+    /// The end of a child whose host core stopped after a body: the frame of
+    /// the body goes out first, then the last log line names the moment, the
+    /// cause and the exit code.
+    #[tokio::test]
+    async fn a_core_stop_after_a_body_writes_the_frame_then_logs_the_cause() {
+        use std::os::unix::net::UnixStream;
+
+        use crate::process_exit::ProcessExit;
+        use crate::test_support::LogCapture;
+        use crate::worker::executor::protocol::{
+            decode_child_frame, ChildAfterFrame, ChildFrame, FrameReader, NoLeftWork,
+            ResultEnvelopeText, ResultFrame, RssReading, RunEnd,
+        };
+
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+        let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+        theirs
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a read timeout");
+        let writer = FrameWriter::start(ours, 4, ProcessExit::Standard).expect("the writer starts");
+        let task_id = Uuid::from_u128(9);
+        let end = CoreStopCause::HostCore(CoreStopEnd {
+            stop: stop(),
+            moment: CoreStopMoment::AfterBody(task_id),
+        });
+        writer
+            .send(ChildFrame::Result(ResultFrame {
+                task_id,
+                end: RunEnd::Result(ResultEnvelopeText::new(r#"{"ok":1}"#.to_owned())),
+                started_at: crate::events::AttemptStart::Reported {
+                    started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                },
+                rss: RssReading::Unreadable,
+                task_loop: NoLeftWork::NoTaskLoop,
+                child: ChildAfterFrame::EndsItself,
+            }))
+            .await;
+
+        end_after_core_stop(&writer, &end).await;
+
+        let mut reader = FrameReader::new();
+        let mut parent = &theirs;
+        let raw = super::super::link::read_frame(&mut parent, &mut reader)
+            .expect("the frame was written");
+        match decode_child_frame(&raw.meta, raw.body) {
+            Ok(ChildFrame::Result(result)) => {
+                assert_eq!(result.task_id, task_id);
+                assert_eq!(result.child, ChildAfterFrame::EndsItself);
+                assert!(matches!(result.end, RunEnd::Result(_)), "{result:?}");
+            }
+            other => panic!("expected the result of the body, got {other:?}"),
+        }
+        let lines = capture.lines_starting(
+            tracing::Level::ERROR,
+            &format!("After the body of task {task_id}: the core of this child stopped"),
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].message.ends_with("exit code 80"), "{lines:?}");
+    }
 }

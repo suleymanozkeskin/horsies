@@ -726,3 +726,306 @@ fn the_span_scope_of_the_handler_child_follows_the_worker_setting() {
     assert!(matches!(host_scope, EndedSpanScope::NoSpans));
     runtime.shutdown_background();
 }
+
+/// A run frame is not a frame of a handler child: the service ends with the
+/// bad-frame end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_frame_ends_the_service_as_a_bad_frame() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
+    let mut set = EventHandlerSet::new();
+    set.add_blocking::<FeedNotice>("slots".to_owned(), ignore_event_blocking)
+        .unwrap();
+    let running = set.start(roomy()).unwrap();
+    let (parent, mut frames) = tokio::sync::mpsc::channel(8);
+    parent
+        .send(ParentFrame::Run {
+            run: super::cancel_tests::run_frame(Uuid::from_u128(1), time()),
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+        })
+        .await
+        .unwrap();
+    let times = HandlerChildTimes {
+        stats_every: Duration::from_secs(60),
+        ..HandlerChildTimes::CHILD
+    };
+    let end = serve_handlers(running, &EndedSpans::none(), writer, &mut frames, times).await;
+    assert_eq!(end, ServeEnd::BadParentFrame);
+}
+
+/// A cancel frame names no run of a handler child: it is ignored, and the
+/// stop frame after it still ends the service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_frame_is_ignored_and_the_stop_after_it_ends_the_service() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
+    let mut set = EventHandlerSet::new();
+    set.add_blocking::<FeedNotice>("slots".to_owned(), ignore_event_blocking)
+        .unwrap();
+    let running = set.start(roomy()).unwrap();
+    let (parent, mut frames) = tokio::sync::mpsc::channel(8);
+    parent
+        .send(ParentFrame::CancelRun {
+            target: crate::worker::executor::protocol::CancelTarget::Isolated {
+                task_id: Uuid::from_u128(1),
+            },
+            cause: crate::worker::executor::protocol::CancelRunCause::Operator,
+        })
+        .await
+        .unwrap();
+    parent.send(ParentFrame::Stop).await.unwrap();
+    let times = HandlerChildTimes {
+        stats_every: Duration::from_secs(60),
+        ..HandlerChildTimes::CHILD
+    };
+    let end = serve_handlers(running, &EndedSpans::none(), writer, &mut frames, times).await;
+    assert_eq!(end, ServeEnd::Stopped);
+}
+
+/// An event that does not decode is skipped and logged once, and the next
+/// event of the same frame reaches its handler.
+#[tokio::test]
+async fn an_event_that_does_not_decode_is_skipped_and_logged_and_the_next_event_is_delivered() {
+    let capture = crate::test_support::LogCapture::new();
+    let _default = capture.set_default();
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let writer = FrameWriter::start(ours, 8, ProcessExit::Standard).unwrap();
+    let (slots_seen, slots) = channel::<u32>();
+    let mut set = EventHandlerSet::new();
+    set.add_blocking::<FeedNotice>("slots".to_owned(), move |event| {
+        let _sent = slots_seen.send(number_of(&event));
+        Ok(())
+    })
+    .unwrap();
+    let running = set.start(roomy()).unwrap();
+    let good = WireEvent::of(&AnyEvent::from(task_ended(5))).unwrap();
+    let body = format!(r#"[["NoSuchEvent"],{}]"#, good.as_str());
+    let frame = match crate::worker::executor::protocol::decode_parent_frame(
+        br#"{"kind":"events"}"#,
+        body.into_bytes(),
+    ) {
+        Ok(ParentFrame::Events(frame)) => frame,
+        other => panic!("expected an events frame, got {other:?}"),
+    };
+    let (parent, mut frames) = tokio::sync::mpsc::channel(8);
+    parent.send(ParentFrame::Events(frame)).await.unwrap();
+    parent.send(ParentFrame::Stop).await.unwrap();
+    let times = HandlerChildTimes {
+        stats_every: Duration::from_secs(60),
+        drain: WAIT,
+        last_stats: WAIT,
+    };
+    let end = serve_handlers(running, &EndedSpans::none(), writer, &mut frames, times).await;
+    assert_eq!(end, ServeEnd::Stopped);
+    let delivered = tokio::task::spawn_blocking(move || next(&slots))
+        .await
+        .unwrap();
+    assert_eq!(delivered, 5);
+    let lines = capture.lines_starting(
+        tracing::Level::ERROR,
+        "an event of an events frame does not decode",
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
+/// The events of a frame are checked as strict JSON: a body with `NaN`, and
+/// a body with a repeated key, are not an events frame.
+#[test]
+fn an_events_frame_body_that_the_strict_parser_refuses_is_not_json() {
+    for body in [
+        br#"[["FeedNotice",NaN]]"#.as_slice(),
+        br#"[["FeedNotice",{"a":1,"a":2}]]"#.as_slice(),
+    ] {
+        let refused = crate::worker::executor::protocol::decode_parent_frame(
+            br#"{"kind":"events"}"#,
+            body.to_vec(),
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(
+                    crate::worker::executor::protocol::ParentFrameRefusal::Malformed(
+                        crate::worker::executor::protocol::MalformedFrame::EventsBodyNotJson(_)
+                    )
+                )
+            ),
+            "{}: {refused:?}",
+            String::from_utf8_lossy(body)
+        );
+    }
+}
+
+/// What a handler child that boots from a socket writes, read from the
+/// parent end: the frames that arrived, until the socket holds no more.
+fn frames_written(parent: &UnixStream) -> Vec<ChildFrame> {
+    parent
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let mut reader = FrameReader::new();
+    let mut stream = parent;
+    let mut frames = Vec::new();
+    while let Ok(raw) = read_frame(&mut stream, &mut reader) {
+        frames.push(decode_child_frame(&raw.meta, raw.body).unwrap());
+    }
+    frames
+}
+
+/// The bytes of the parent frames `frames`, one after the other.
+fn parent_bytes(frames: &[ParentFrame]) -> Vec<u8> {
+    frames
+        .iter()
+        .flat_map(|frame| {
+            crate::worker::executor::protocol::encode_parent_frame(frame)
+                .unwrap()
+                .to_bytes()
+        })
+        .collect()
+}
+
+/// Boot a handler child on a socket whose parent end holds `frames`
+/// already, and serve it. `app_of` builds the app with a view of the parent
+/// end. Both ends stay open for the life of the process: a core thread of the
+/// child ends the process when it reads the end of a closed socket.
+fn boot_on_a_socket_with(
+    app_of: impl FnOnce(&UnixStream) -> HandlerChildApp,
+    frames: &[ParentFrame],
+) -> (ChildHostExit, &'static UnixStream) {
+    use std::io::Write;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let app = app_of(&theirs);
+    let mut parent = &theirs;
+    parent.write_all(&parent_bytes(frames)).unwrap();
+    let exit = boot_and_serve_handlers_on(
+        &runtime,
+        app,
+        &ours,
+        FrameReader::new(),
+        ProcessExit::Standard,
+    );
+    std::mem::forget(ours);
+    runtime.shutdown_background();
+    // Never closed: the control thread of the child exits the process when
+    // it reads the end of the socket.
+    (exit, Box::leak(Box::new(theirs)))
+}
+
+/// The child runs its start hook before it writes anything, sends the ready
+/// frame, serves the events, and stops with exit 0; the last stats frame
+/// counts the one error of the handler.
+#[test]
+fn the_handler_child_boots_runs_the_hook_serves_and_stops() {
+    use std::io::Read;
+    let hook_calls = Arc::new(Mutex::new(Vec::new()));
+    let (exit, parent) = boot_on_a_socket_with(
+        |parent| {
+            let peer = parent.try_clone().unwrap();
+            let calls = Arc::clone(&hook_calls);
+            let hook = NamedChildStartHook {
+                name: "hook".to_owned(),
+                start: Box::new(move |_facts| -> ChildStartFuture {
+                    Box::pin(async move {
+                        // Nothing came from the child before its hook ran.
+                        peer.set_nonblocking(true).unwrap();
+                        let mut byte = [0_u8; 1];
+                        let read = (&peer).read(&mut byte);
+                        peer.set_nonblocking(false).unwrap();
+                        let kind = read.map(|_| ()).map_err(|error| error.kind());
+                        calls.lock().unwrap().push(kind);
+                        Ok(())
+                    })
+                }),
+            };
+            let mut handlers = EventHandlerSet::new();
+            handlers
+                .add_blocking::<FeedNotice>("slots".to_owned(), |_event| {
+                    Err(HandlerError::new("the claim was not written"))
+                })
+                .unwrap();
+            HandlerChildApp {
+                handlers,
+                start_hook: ChildStartHook::Run(vec![hook]),
+                ended_spans: EndedSpanScope::NoSpans,
+            }
+        },
+        &[
+            ParentFrame::Events(events_frame(&[AnyEvent::from(task_ended(1))])),
+            ParentFrame::Stop,
+        ],
+    );
+
+    assert_eq!(exit, ChildHostExit::Stopped);
+    assert_eq!(exit.exit_code(), 0);
+    assert_eq!(
+        *hook_calls.lock().unwrap(),
+        vec![Err(std::io::ErrorKind::WouldBlock)],
+        "the hook ran once, before the child wrote a byte"
+    );
+    let written = frames_written(parent);
+    assert!(
+        matches!(written.first(), Some(ChildFrame::Ready(_))),
+        "{written:?}"
+    );
+    let Some(ChildFrame::HandlerStats(last)) = written.last() else {
+        panic!("the last frame is a stats frame: {written:?}");
+    };
+    assert_eq!(last.handlers.handlers(), [counts("slots", 1, 0)]);
+}
+
+/// A child with no handler sends ready, takes an event, stops with exit 0,
+/// and its last stats frame names no handler.
+#[test]
+fn a_handler_child_with_no_handler_serves_and_stops() {
+    let (exit, parent) = boot_on_a_socket_with(
+        |_parent| HandlerChildApp::without_handlers(),
+        &[
+            ParentFrame::Events(events_frame(&[AnyEvent::from(task_ended(1))])),
+            ParentFrame::Stop,
+        ],
+    );
+    assert_eq!(exit, ChildHostExit::Stopped);
+    assert_eq!(exit.exit_code(), 0);
+    let written = frames_written(parent);
+    assert!(
+        matches!(written.first(), Some(ChildFrame::Ready(_))),
+        "{written:?}"
+    );
+    let Some(ChildFrame::HandlerStats(last)) = written.last() else {
+        panic!("the last frame is a stats frame: {written:?}");
+    };
+    assert!(last.handlers.handlers().is_empty(), "{last:?}");
+}
+
+/// A start hook that fails ends the boot before the ready frame: the parent
+/// gets no frame at all, and the exit is the hook-failed code.
+#[test]
+fn a_failed_boot_of_the_handler_child_sends_no_ready_frame() {
+    let failing = NamedChildStartHook {
+        name: "exporter".to_owned(),
+        start: Box::new(|_facts| -> ChildStartFuture {
+            Box::pin(async {
+                Err(ChildHookFailure {
+                    cause: "the exporter did not start".to_owned(),
+                })
+            })
+        }),
+    };
+    let app = HandlerChildApp {
+        handlers: EventHandlerSet::new(),
+        start_hook: ChildStartHook::Run(vec![failing]),
+        ended_spans: EndedSpanScope::NoSpans,
+    };
+    let (exit, parent) = boot_on_a_socket_with(|_parent| app, &[]);
+    assert_eq!(exit, ChildHostExit::ChildHookFailed);
+    let written = frames_written(parent);
+    assert!(
+        !written
+            .iter()
+            .any(|frame| matches!(frame, ChildFrame::Ready(_))),
+        "{written:?}"
+    );
+}

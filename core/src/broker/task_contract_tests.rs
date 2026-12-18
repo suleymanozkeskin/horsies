@@ -710,6 +710,126 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
     assert_eq!((queue_rows, sup_rows), (0, 0));
 }
 
+/// One claimed task of the queue `default` on the isolated route: its id and
+/// its claim.
+async fn claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, crate::broker::claims::ClaimedAttempt) {
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    item.max_attempts = 2;
+    let task_run_id = match send_item(fx, &item).await {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let route_id = route_id_for(fx, "default", ExecutionMode::Isolated).await;
+    let claimed = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id: fx.ids.queues["default"],
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim task");
+    assert_eq!(claimed.claimed.len(), 1);
+    (task_run_id, claimed.claimed[0].clone())
+}
+
+/// A cancel of a task that is claimed and not begun ends it as cancelled by
+/// the task run cancel, and no attempt began: the end names no begin time,
+/// no final attempt, and no attempt was superseded.
+#[tokio::test]
+async fn cancel_of_a_claimed_task_records_no_attempt() {
+    let fx = TaskSendFixture::new().await;
+    let (task_run_id, _claim) = claimed_plain_task(&fx).await;
+
+    let cancelled = cancel_task_run(
+        &fx.core,
+        StatementLog::Off,
+        &crate::broker::task_run_cancel::test_cancels::cancel_of(
+            task_run_id,
+            Some(fx.period_14d_class),
+            CancelTaskRunCause::Operator,
+            crate::broker::task_run_cancel::CancelScope::StopIfRunning,
+        ),
+        None,
+    )
+    .await
+    .expect("cancel claimed task");
+    assert!(
+        matches!(cancelled, CancelTaskRunOutcome::Cancelled { .. }),
+        "{cancelled:?}"
+    );
+
+    let (began_at, final_attempt, outcome): (Option<DateTime<Utc>>, Option<i16>, i16) =
+        sql::query_as(
+            "SELECT began_at, final_attempt, outcome \
+             FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (began_at, final_attempt, outcome),
+        (None, None, RunEndKind::Cancelled.to_db_code())
+    );
+    let superseded: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(superseded, 0);
+}
+
+/// A begin that names another claim generation than the generation of the
+/// live claim is lost, and the row stays claimed under its own generation.
+#[tokio::test]
+async fn a_claim_of_another_generation_is_lost() {
+    let fx = TaskSendFixture::new().await;
+    let (task_run_id, claim) = claimed_plain_task(&fx).await;
+    let other_generation = BeginAttemptItem {
+        claim_generation: claim.claim_generation + 1,
+        ..BeginAttemptItem::from_claimed(&claim, None)
+    };
+
+    let begun = begin_attempt_batch(
+        &fx.core,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &[other_generation],
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("begin with another generation");
+
+    assert_eq!(
+        begun.outcomes.get(&task_run_id),
+        Some(&BeginAttemptOutcome::LostClaim)
+    );
+    let (state, worker_id, generation): (i16, Option<i32>, Option<i64>) = sql::query_as(
+        "SELECT state, worker_id, claim_generation \
+         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (state, worker_id, generation),
+        (2, Some(fx.ids.worker_id), Some(claim.claim_generation))
+    );
+}
+
 #[tokio::test]
 async fn retried_attempt_joins_claim_order_at_new_due_at() {
     let fx = TaskSendFixture::new().await;

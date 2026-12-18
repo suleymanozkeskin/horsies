@@ -435,7 +435,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use chrono::{DateTime, Utc};
-    use opentelemetry::trace::Status;
+    use opentelemetry::trace::{SpanKind, Status};
     use opentelemetry_sdk::error::OTelSdkResult;
     use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData, SpanExporter};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -998,6 +998,180 @@ mod tests {
         );
         let _first = spans.open(&run);
         let _second = spans.open(&run);
+    }
+
+    /// The one span that the maker makes for `attempt`.
+    fn span_made_for(attempt: &EndedAttempt<'_>) -> SpanData {
+        let exporter = CapturingExporter::default();
+        let captured = Arc::clone(&exporter.spans);
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter)
+            .build();
+        let maker = OtlpEndedSpanMaker::from_provider(provider);
+        maker.make(attempt);
+        maker.force_flush().expect("flush");
+        let mut spans = captured.lock().expect("lock spans");
+        assert_eq!(spans.len(), 1);
+        spans.remove(0)
+    }
+
+    fn attribute_keys(span: &SpanData) -> Vec<String> {
+        span.attributes
+            .iter()
+            .map(|kv| kv.key.as_str().to_owned())
+            .collect()
+    }
+
+    fn times() -> (DateTime<Utc>, DateTime<Utc>) {
+        (
+            DateTime::from_timestamp(1_700_000_000, 0).expect("start"),
+            DateTime::from_timestamp(1_700_000_005, 0).expect("end"),
+        )
+    }
+
+    #[test]
+    fn each_worker_end_makes_one_consumer_span_with_its_error_status_and_no_links() {
+        let carrier = sample_carrier();
+        let (started_at, ended_at) = times();
+        for (seat_end, error_code) in [
+            (
+                SeatEndCode::TimeLimitAloneInOwnCode,
+                BuiltInCode::TaskTimeout,
+            ),
+            (
+                SeatEndCode::CrashedAloneInFreshChildProcess,
+                BuiltInCode::AttemptCrashedItsChildProcess,
+            ),
+            (
+                SeatEndCode::BlockedSharedEventLoop,
+                BuiltInCode::TaskBlockedEventLoop,
+            ),
+            (
+                SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+                BuiltInCode::NeighbourBlockedLoop,
+            ),
+            (SeatEndCode::StuckChildKilled, BuiltInCode::TaskStuck),
+        ] {
+            let attempt = EndedAttempt {
+                seat_end,
+                error_code,
+                ..sample_attempt(
+                    &carrier,
+                    started_at,
+                    ended_at,
+                    EndedWorkflow::WorkflowNotKnown,
+                )
+            };
+            let span = span_made_for(&attempt);
+            assert_eq!(span.span_kind, SpanKind::Consumer, "{error_code:?}");
+            assert_eq!(
+                span.status,
+                Status::error(error_code.as_str().to_owned()),
+                "{error_code:?}"
+            );
+            assert!(span.links.links.is_empty(), "{error_code:?}");
+            assert_eq!(span.start_time, SystemTime::from(started_at));
+            assert_eq!(span.end_time, SystemTime::from(ended_at));
+            let seat_end_attribute = span
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == "horsies.seat_end")
+                .map(|kv| kv.value.as_str().into_owned());
+            assert_eq!(seat_end_attribute.as_deref(), Some(seat_end.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_task_with_no_carrier_gets_a_root_span() {
+        let (started_at, ended_at) = times();
+        let carrier = BodyCarrier::NoCarrier;
+        let attempt = sample_attempt(
+            &carrier,
+            started_at,
+            ended_at,
+            EndedWorkflow::WorkflowNotKnown,
+        );
+        let span = span_made_for(&attempt);
+        assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    }
+
+    #[test]
+    fn a_workflow_not_known_and_a_task_outside_a_workflow_give_no_workflow_attribute() {
+        let carrier = sample_carrier();
+        let (started_at, ended_at) = times();
+        for workflow in [
+            EndedWorkflow::WorkflowNotKnown,
+            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+        ] {
+            let attempt = sample_attempt(&carrier, started_at, ended_at, workflow);
+            let keys = attribute_keys(&span_made_for(&attempt));
+            assert!(
+                keys.iter().all(|key| !key.starts_with("horsies.workflow")),
+                "{workflow:?}: {keys:?}"
+            );
+        }
+    }
+
+    fn carrier_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_carrier_with_an_upper_case_key_gives_the_span_of_its_traceparent() {
+        let carrier = BodyCarrier::Carrier(carrier_of(&[(
+            "TRACEPARENT",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )]));
+        let (started_at, ended_at) = times();
+        let attempt = sample_attempt(
+            &carrier,
+            started_at,
+            ended_at,
+            EndedWorkflow::WorkflowNotKnown,
+        );
+        let span = span_made_for(&attempt);
+        assert_eq!(
+            span.span_context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
+        assert_eq!(span.parent_span_id.to_string(), "00f067aa0ba902b7");
+    }
+
+    #[test]
+    fn a_key_as_written_is_read_before_a_key_that_differs_by_ascii_case() {
+        let map = carrier_of(&[("TRACEPARENT", "upper"), ("traceparent", "lower")]);
+        let extractor = MapExtractor(&map);
+        assert_eq!(extractor.get("traceparent"), Some("lower"));
+        assert_eq!(extractor.get("TRACEPARENT"), Some("upper"));
+    }
+
+    #[test]
+    fn a_key_that_differs_only_in_ascii_case_is_read() {
+        let map = carrier_of(&[("TraceState", "vendor=1")]);
+        assert_eq!(MapExtractor(&map).get("tracestate"), Some("vendor=1"));
+    }
+
+    #[test]
+    fn a_key_that_is_not_in_the_carrier_reads_as_none() {
+        let map = carrier_of(&[("traceparent", "x")]);
+        assert_eq!(MapExtractor(&map).get("tracestate"), None);
+    }
+
+    #[test]
+    fn case_is_folded_for_ascii_only() {
+        let map = carrier_of(&[("\u{c4}", "capital a with diaeresis")]);
+        let extractor = MapExtractor(&map);
+        assert_eq!(extractor.get("\u{e4}"), None);
+        assert_eq!(extractor.get("\u{c4}"), Some("capital a with diaeresis"));
+    }
+
+    #[test]
+    fn the_keys_of_the_extractor_are_the_stored_keys() {
+        let map = carrier_of(&[("traceparent", "x"), ("TraceState", "y")]);
+        assert_eq!(MapExtractor(&map).keys(), ["TraceState", "traceparent"]);
     }
 
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);

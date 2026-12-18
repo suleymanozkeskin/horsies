@@ -405,6 +405,31 @@ mod tests {
     }
 
     #[test]
+    fn the_stored_options_give_the_class() {
+        for (stored, class) in [
+            (None, ExecutionMode::Isolated),
+            (
+                Some(serde_json::json!({"timeout_micros": 1_000_000})),
+                ExecutionMode::Isolated,
+            ),
+            (
+                Some(serde_json::json!({
+                    "execution": "SHARED_ASYNC",
+                    "cancel_grace_micros": 500_000,
+                })),
+                ExecutionMode::SharedAsync,
+            ),
+            (
+                Some(serde_json::json!({"execution": "SHARED_THREAD"})),
+                ExecutionMode::SharedThread,
+            ),
+        ] {
+            let stored = stored.map(options);
+            assert_eq!(stored_execution(stored.as_ref()), Ok(class), "{stored:?}");
+        }
+    }
+
+    #[test]
     fn isolated_on_stop_request_maps_between_policy_and_stored_grace() {
         use crate::core::task::TaskOptions;
         use crate::frame_protocol::CancelGraceMicros;

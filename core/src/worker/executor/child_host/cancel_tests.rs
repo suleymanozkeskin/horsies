@@ -319,6 +319,56 @@ impl AsyncTaskFn for HostEndsItsWork {
     }
 }
 
+/// The longest that the host of [`HostEndsWhenAsked`] waits to be asked to
+/// stop its work before it ends the work itself: a test that never asks
+/// leaves no thread running.
+const HOST_ASKED_BOUND: Duration = Duration::from_secs(20);
+/// The time between two reads of the stop state by that host.
+const HOST_ASKED_POLL: Duration = Duration::from_millis(10);
+
+/// An async body that returns at once with host-held work left. The host
+/// ends that work when a round asks it to stop.
+struct HostEndsWhenAsked {
+    log: BodyLog,
+}
+
+impl AsyncTaskFn for HostEndsWhenAsked {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            let work = register_host_work();
+            let _host = std::thread::spawn(move || {
+                let until = Instant::now() + HOST_ASKED_BOUND;
+                while Instant::now() < until {
+                    match work.stop_state() {
+                        HostStopState::Requested { .. } => break,
+                        _ => std::thread::sleep(HOST_ASKED_POLL),
+                    }
+                }
+                work.end();
+            });
+            self.log.note_start();
+            returns_one()
+        })
+    }
+}
+
+/// An async body that waits until its test releases it, ignoring any
+/// cancel, and then returns a value.
+struct ReturnsWhenReleased {
+    log: BodyLog,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl AsyncTaskFn for ReturnsWhenReleased {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            self.log.note_start();
+            self.release.notified().await;
+            returns_one()
+        })
+    }
+}
+
 /// The names of the work that a report names.
 fn names_of(names: &[crate::worker::executor::protocol::LeftoverName]) -> Vec<&str> {
     names.iter().map(|name| name.as_str()).collect()
@@ -1435,6 +1485,284 @@ async fn an_isolated_run_reports_left_host_work_that_does_not_end_as_stuck() {
             cause: WorkStopCause::LeftWork
         }
     );
+}
+
+/// A run that left no work reports its result before half the leftover
+/// grace has passed: the child does not wait for work that is not there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_run_that_leaves_no_work_reports_its_result_before_half_the_grace() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let switch = CoreSwitch::running();
+    let task = async_task(StopsTheCore {
+        log: log.clone(),
+        switch,
+        stop: CoreStop::Never,
+    });
+    let (context, mut child) = context_with(task);
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, begun_at),
+                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+            })
+            .await
+            .expect("the serve loop reads");
+        let ended = tokio::time::timeout(
+            crate::worker::executor::protocol::ISOLATED_LEFTOVER_GRACE / 2,
+            child.next(),
+        )
+        .await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        ended
+    };
+    let (end, ended) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    match ended {
+        Ok(ChildFrame::Result(result)) => assert_eq!(result.task_id, task_id),
+        other => panic!("expected the result within half the grace, got {other:?}"),
+    }
+}
+
+/// Host-held work that an isolated body left and that the host ends within
+/// the leftover grace: `body_returned` names it, then `left_work_ended` with
+/// the end `in_grace`, and the child serves on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_run_whose_left_host_work_ends_within_the_grace_reports_it_ended_in_grace() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let task = async_task(HostEndsItsWork {
+        log: log.clone(),
+        returns: BodyReturn::BeforeTheWorkEnds,
+    });
+    let (context, mut child) = context_with(task);
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, begun_at),
+                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+            })
+            .await
+            .expect("the serve loop reads");
+        let reported = vec![child.next().await, child.next().await];
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        reported
+    };
+    let (end, reported) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    match &reported[0] {
+        ChildFrame::BodyReturned(returned) => {
+            assert_eq!(returned.task_id, task_id);
+            assert_eq!(names_of(returned.left.names()), [HOST_WORK_NAME]);
+        }
+        other => panic!("expected body_returned, got {other:?}"),
+    }
+    match &reported[1] {
+        ChildFrame::LeftWorkEnded(ended) => {
+            assert_eq!(ended.task_id, task_id);
+            assert_eq!(ended.end, LeftWorkEnd::InGrace);
+        }
+        other => panic!("expected left_work_ended, got {other:?}"),
+    }
+}
+
+/// Host-held work that an isolated body left, that outlives the leftover
+/// grace, and that the host ends when a round asks it to stop:
+/// `body_returned`, then `left_work_ended` with the end `cancelled`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_run_whose_left_host_work_outlives_the_grace_reports_it_ended_cancelled() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let (context, mut child) = context_with(async_task(HostEndsWhenAsked { log: log.clone() }));
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, begun_at),
+                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+            })
+            .await
+            .expect("the serve loop reads");
+        let reported = vec![child.next().await, child.next().await];
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        reported
+    };
+    let (end, reported) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    assert!(
+        matches!(&reported[0], ChildFrame::BodyReturned(returned) if returned.task_id == task_id),
+        "{:?}",
+        reported[0]
+    );
+    match &reported[1] {
+        ChildFrame::LeftWorkEnded(ended) => {
+            assert_eq!(ended.task_id, task_id);
+            assert_eq!(ended.end, LeftWorkEnd::Cancelled);
+        }
+        other => panic!("expected left_work_ended, got {other:?}"),
+    }
+}
+
+/// A claim that was lost before the body starts keeps the body from
+/// starting: `run_cancelled` with the body `not_started`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_lost_claim_before_the_body_keeps_the_body_from_starting() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let (context, mut child) = context_with(async_task(WaitsForCancel { log: log.clone() }));
+    let run = run_frame(task_id, begun_at);
+    let scope =
+        super::run_work::RunScope::isolated(run.task_attempt(), context.writer.clone(), task_id);
+    let _fired = scope.fire_cancel(CancelCause::ClaimLost);
+    let after = run_isolated(&context, run, &scope).await;
+    let frame = child.next().await;
+
+    assert_eq!(after, RunAfter::ServesOn);
+    match frame {
+        ChildFrame::RunCancelled(cancelled) => {
+            assert_eq!(cancelled.task_id, task_id);
+            assert_eq!(cancelled.body, CancelledBody::NotStarted);
+        }
+        other => panic!("expected run_cancelled, got {other:?}"),
+    }
+    assert_eq!(log.starts(), 0);
+}
+
+/// An events frame is for the handler child. A task child that reads one
+/// ends its serve as a bad parent frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_events_frame_ends_the_serve_of_an_isolated_task_child_as_a_bad_parent_frame() {
+    let notice = crate::events::FeedNotice {
+        event: crate::events::FeedEventNotice::TaskRun {
+            event: crate::events::TaskRunNotice::Ended {
+                run: Uuid::from_u128(7),
+                end: crate::catalog::RunEndKind::Completed,
+                cause: crate::events::TaskEndCauseNotice::NoCause,
+            },
+        },
+    };
+    let wire = crate::worker::executor::protocol::WireEvent::of(&notice.into())
+        .expect("a feed event has a wire form");
+    let log = BodyLog::default();
+    let (context, _child) = context_with(async_task(WaitsForCancel { log }));
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(ParentFrame::Events(
+                crate::worker::executor::protocol::EventsFrame {
+                    events: crate::worker::executor::protocol::EventBatch::new(&[wire])
+                        .expect("one event is a batch"),
+                },
+            ))
+            .await
+            .expect("the serve loop reads");
+    };
+    let (end, ()) = tokio::join!(serve, script);
+    assert_eq!(end, TaskServeEnd::BadParentFrame);
+}
+
+/// A shared async child ignores a cancel of a dispatch that it does not run,
+/// a cancel of its dispatch with another task id, and a cancel after the run
+/// ended: the end of the run is what the body returned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_cancel_that_names_no_run_of_the_child_is_ignored() {
+    let (task_id, begun_at) = begun_attempt();
+    let log = BodyLog::default();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let task = async_task(ReturnsWhenReleased {
+        log: log.clone(),
+        release: Arc::clone(&release),
+    });
+    let (context, mut child) = context_with(task);
+    let run = RunRef {
+        dispatch: dispatch(7),
+        task_id,
+    };
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_shared_async(
+        context,
+        PollWatch::without_thread(Instant::now()),
+        &mut frames,
+        2,
+    );
+    let script = async {
+        parent
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MICROS)),
+                run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+            })
+            .await
+            .expect("the serve loop reads");
+        log.until_started().await;
+        for target in [
+            RunRef {
+                dispatch: dispatch(PROBE_DISPATCH),
+                task_id,
+            },
+            RunRef {
+                dispatch: run.dispatch,
+                task_id: Uuid::new_v4(),
+            },
+        ] {
+            parent
+                .send(ParentFrame::CancelRun {
+                    target: CancelTarget::Shared(target),
+                    cause: CancelRunCause::Operator,
+                })
+                .await
+                .expect("the serve loop reads");
+        }
+        until_the_frames_are_handled(&parent, shared_probe()).await;
+        child.none_within(FRAME_READ_PAUSE).await;
+        release.notify_one();
+        let ended = child.next().await;
+        parent
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
+            .await
+            .expect("the serve loop reads");
+        until_the_frames_are_handled(&parent, shared_probe()).await;
+        child.none_within(FRAME_READ_PAUSE).await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        ended
+    };
+    let (end, ended) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    match ended {
+        ChildFrame::SharedResult(result) => {
+            assert_eq!(result.run, run);
+            assert!(
+                matches!(result.end, SeatEnd::Finished(RunEnd::Result(_))),
+                "{result:?}"
+            );
+        }
+        other => panic!("expected the result of the run, got {other:?}"),
+    }
+    assert_eq!(log.starts(), 1);
 }
 
 // ---------------------------------------------------------------------------

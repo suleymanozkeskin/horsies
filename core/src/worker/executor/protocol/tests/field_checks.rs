@@ -259,6 +259,27 @@ fn every_stuck_report_field_is_checked() {
     ));
 }
 
+/// A report of 12 live tasks names 10 of them: one name is not enough.
+#[test]
+fn a_stuck_report_whose_names_do_not_fit_its_count_is_refused() {
+    let ten: Vec<String> = (0..MAX_LEFTOVER_TASK_NAMES)
+        .map(|at| format!("job_{at}"))
+        .collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+    let frame = child_bytes(&ChildFrame::RunStuck(RunStuckFrame {
+        run: run_ref(3, T1),
+        work: StuckWork::new(12, 0, names(&ten)).unwrap(),
+    }));
+    assert!(decode_child_bytes(&frame).is_ok());
+    assert_each_change_refused(
+        &frame,
+        &[
+            ("names", Some(json!(["job_0"]))),
+            ("names", Some(json!([]))),
+        ],
+    );
+}
+
 /// Python `TestChildKindPool::test_every_blocked_loop_field_is_checked`.
 #[test]
 fn every_blocked_loop_field_is_checked() {

@@ -616,6 +616,8 @@ mod tests {
             r#"{"__h_task_result__":false,"ok":1,"err":null}"#,
             r#"{"ok":1,"err":null}"#,
             r#"{"__h_task_result__":true,"ok":1}"#,
+            r#"{"__h_task_result__":true,"err":null}"#,
+            r#"{"__h_task_result__":true}"#,
             r#"{"__h_task_result__":true,"ok":1,"err":null,"extra":1}"#,
             r#"{"__h_task_result__":true,"ok":1,"err":{"error_code":"X","message":"m"}}"#,
         ] {
