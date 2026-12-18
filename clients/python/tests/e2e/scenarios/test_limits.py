@@ -1,0 +1,198 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Limit scenarios of the catalog (LIM-...), on live workers."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.programs.common import DEATH_SPAN, Mode
+from tests.e2e.scenarios.programs.limits import (
+    LIMIT_MAX_OPEN,
+    LIMIT_NAME,
+    VENDOR_GATE,
+    CallIn,
+    OrchestrateIn,
+    Refusals,
+    Resume,
+    SessionIn,
+    program,
+)
+
+STEP_BOUND: Final = timedelta(seconds=60)
+"""How long a gated body, a refusal or an arrival may take to show on a loaded machine."""
+
+DELAY: Final = timedelta(seconds=3)
+"""The delay of the send that arrives at the full limit."""
+
+RECOVERY_BOUND: Final = DEATH_SPAN + timedelta(seconds=60)
+"""From the kill to the end of the orchestrating run: no recovery is needed (it is suspended), so only the boot of a
+new worker and the wake-up count."""
+
+MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
+
+
+def is_run_limit_full(refused: object) -> bool:
+    return (
+        isinstance(refused, (horsies.NotSent, horsies.NotStarted))
+        and isinstance(refused.reason, horsies.RunLimitFull)
+        and refused.reason.limit == LIMIT_NAME
+        and refused.reason.max_open == LIMIT_MAX_OPEN
+    )
+
+
+def is_refused_call(outcome: object) -> bool:
+    """A step or node outcome of a call that the full limit refused: failed by horsies with RUN_LIMIT_FULL."""
+    return (
+        isinstance(outcome, horsies.NotCompleted)
+        and isinstance(outcome.reason, horsies.SystemFailure)
+        and outcome.reason.code is horsies.BuiltInCode.RUN_LIMIT_FULL
+    )
+
+
+async def places_held(app: horsies.AsyncHorsies) -> tuple[Any, ...]:
+    found = await app.limits.list_runs(LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
+    assert isinstance(found, horsies.Found), found
+    return found.value.items
+
+
+async def wait_suspended_waiting(app: horsies.AsyncHorsies, run: Any) -> None:
+    """The run waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended SUSPENDED."""
+
+    async def read() -> bool | None:
+        waiting = any(
+            isinstance(s, horsies.StepOpen) and s.kind is horsies.StepKind.WAIT_FOR_FIRST for s in await inv.steps(app, run)
+        )
+        wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        return True if waiting and wake_ups and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED else None
+
+    await wait_until(read, bound=STEP_BOUND, what='the orchestrating run suspended at its Resume wait')
+
+
+async def check_refused_step(app: horsies.AsyncHorsies, run: Any, number: int, definition: Any, kind: horsies.StepKind) -> None:
+    """The call of step `number` ended FAILED with no run, and its outcome is the refusal."""
+    found = await app.step(run, number, definition)
+    assert isinstance(found, horsies.Found), found
+    facts = found.value.facts
+    assert facts.kind is kind, facts
+    assert isinstance(facts, horsies.StepEnded), facts
+    assert facts.run == horsies.StepHasNoRun(), facts
+    assert facts.end is horsies.RunEndKind.FAILED, facts
+    assert is_refused_call(found.value.outcome), found.value.outcome
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_a_recorded_refusal_replays_the_same(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    locator = f'tests.e2e.scenarios.programs.limits:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+
+        # S1: a batch that meets the limit on its second item writes nothing, not even the first item.
+        items = tuple(horsies.SendItem(CallIn(ref=f'batch-{n}', hold=False)) for n in range(3))
+        batch = await when_range_open(lambda: app.send_batch(prog.call_vendor, items))
+        assert isinstance(batch, horsies.NotSent) and isinstance(batch.reason, horsies.BatchItemRunLimitFull), batch
+        assert batch.reason.item == 1 and batch.reason.limit == LIMIT_NAME, batch.reason
+        assert await places_held(app) == (), 'the refused batch holds a place'
+
+        # One run holds the only place at the gate.
+        sent = await app.send(prog.call_vendor, CallIn(ref='holder', hold=True))
+        assert isinstance(sent, horsies.Sent), sent
+        holder = sent.run
+
+        async def holder_at_gate() -> bool | None:
+            return True if ledger.body_starts(scenario.url, 'vendor') else None
+
+        await wait_until(holder_at_gate, bound=STEP_BOUND, what='the holder body at its gate')
+        held = await places_held(app)
+        assert [h.run for h in held] == [holder.id], f'places held: {held}'
+        limit_state = await app.limits.state(LIMIT_NAME)
+        assert isinstance(limit_state, horsies.Found) and limit_state.value.max_open == LIMIT_MAX_OPEN, limit_state
+
+        # R08: the caller refusals, with the limit and its live bound. S1/D20: nothing is written.
+        refused_send = await app.send(prog.call_vendor, CallIn(ref='caller-send', hold=False))
+        assert is_run_limit_full(refused_send), refused_send
+        refused_start = await app.start(prog.vendor_session, SessionIn(ref='caller-start'))
+        assert is_run_limit_full(refused_start), refused_start
+        delayed = await app.send(prog.call_vendor, CallIn(ref='delayed', hold=False), delay=DELAY)
+        assert isinstance(delayed, horsies.Sent), delayed
+
+        # D20, G08: a durable that steps and runs a child, and a graph with a child node.
+        orchestrated = await app.start(prog.orchestrate, OrchestrateIn(ref='orch'))
+        assert isinstance(orchestrated, horsies.Started), orchestrated
+        graphed = await app.start(prog.vendor_graph, SessionIn(ref='graph'))
+        assert isinstance(graphed, horsies.Started), graphed
+
+        graph_end = await app.wait(graphed.run, max_wait=STEP_BOUND)
+        assert isinstance(graph_end, horsies.NotCompleted) and isinstance(graph_end.reason, horsies.EndJoinNotMet), graph_end
+        delayed_end = await app.wait(delayed.run, max_wait=STEP_BOUND)
+        assert isinstance(delayed_end, horsies.NotCompleted), delayed_end
+        assert isinstance(delayed_end.reason, horsies.Cancelled), delayed_end
+        assert delayed_end.reason.code is horsies.CancelCause.REFUSED_BY_RUN_LIMIT, delayed_end
+        await wait_suspended_waiting(app, orchestrated.run)
+        assert [h.run for h in await places_held(app)] == [holder.id], 'a refused call took the place'
+
+        # The place frees; the worker dies while the orchestrating run waits; a fresh worker replays it.
+        ledger.open_gate(scenario.url, VENDOR_GATE)
+        assert await app.wait(holder, max_wait=STEP_BOUND) == horsies.Completed('holder')
+        assert await places_held(app) == (), 'the place is still held after the holder ended'
+        first.kill_tree()
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        signaled = await app.signal(orchestrated.run, Resume(note='go'))
+        assert isinstance(signaled, horsies.Signaled), signaled
+        end = await app.wait(orchestrated.run, max_wait=RECOVERY_BOUND)
+        assert end == horsies.Completed(Refusals(step_code='RUN_LIMIT_FULL', child_code='RUN_LIMIT_FULL')), end
+
+        # outcome_everywhere.
+        await inv.check_workflow_end(app, orchestrated.run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_end_reads(
+            app, graphed.run, horsies.RunEndKind.FAILED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet), subject='graph',
+        )
+        await inv.check_end_reads(
+            app, delayed.run, horsies.RunEndKind.CANCELLED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.Cancelled)
+            and o.reason.code is horsies.CancelCause.REFUSED_BY_RUN_LIMIT,
+            subject='delayed send',
+        )
+        await check_refused_step(app, orchestrated.run, 1, prog.call_vendor, horsies.StepKind.TASK)
+        await check_refused_step(app, orchestrated.run, 2, prog.vendor_session, horsies.StepKind.CHILD)
+        node = await app.step(graphed.run, 'session', prog.vendor_session)
+        assert isinstance(node, horsies.Found) and is_refused_call(node.value.outcome), node
+        assert isinstance(node.value.facts, horsies.StepEnded) and node.value.facts.run == horsies.StepHasNoRun(), node
+
+        # effects_once, bodies_bounded: only the holder ever ran a body.
+        inv.check_effects_once(scenario.url, {'vendor': {'holder'}})
+        inv.check_body_starts(scenario.url, {('vendor', 'holder'): 1})
+
+        # history_matches_effects: the holder's one attempt completed and is the attempt that applied the effect.
+        attempts = await inv.attempts(app, holder)
+        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
+        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts[0]
+        applied = ledger.effects(scenario.url)
+        assert [e.attempt for e in applied] == [attempts[0].number], (applied, attempts)
+
+        # Nothing was written for a refused call: the only run that did not complete is the delayed one, and no
+        # run of vendor_session exists (the caller start, the child step and the child node were all refused).
+        not_completed = await app.ops.list_runs(horsies.RunFilter.not_completed_task_runs(), page_size=inv.PAGE_SIZE)
+        assert isinstance(not_completed, horsies.Found), not_completed
+        assert [r.run for r in not_completed.value.items] == [delayed.run.id], not_completed.value.items
+        sessions = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.vendor_session), page_size=inv.PAGE_SIZE)
+        assert isinstance(sessions, horsies.Found) and sessions.value.items == (), sessions
+
+        # no_stuck_run, and the kill left no lost wake-up (the run was suspended, not running).
+        await inv.check_no_stuck_run(app)
+        await inv.check_lost_wake_ups(app, orchestrated.run, killed_worker)

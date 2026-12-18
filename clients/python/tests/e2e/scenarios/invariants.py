@@ -8,6 +8,7 @@ the difference. Expected values come from the scenario's own specification, neve
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, Final
 
@@ -181,3 +182,21 @@ async def check_origin(app: horsies.AsyncHorsies, run: Any, origin: object) -> N
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
     assert state.value.origin == origin, f'{run.id}: origin {state.value.origin}, expected {origin}'
+
+
+async def check_end_reads(
+    app: horsies.AsyncHorsies, run: Any, end: horsies.RunEndKind, matches: Callable[[Any], bool], *, subject: str
+) -> Any:
+    """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
+    cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's
+    history end event reads the same end. Gives the waited outcome. (New beside `check_workflow_end`, which compares
+    the outcome by equality.)"""
+    waited = await app.wait(run, max_wait=timedelta(0))
+    assert matches(waited), f'{subject}: wait read {waited}'
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found), f'{subject}: {state}'
+    assert state.value.state == horsies.RunEnded(end=end), f'{subject}: state {state.value.state}, expected {end}'
+    if isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)):
+        event = await end_event(app, run)
+        assert event.end is end, f'{subject}: end event {event}, expected {end}'
+    return waited
