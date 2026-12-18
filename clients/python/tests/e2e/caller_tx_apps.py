@@ -1,13 +1,14 @@
 """Definitions and the worker app of the live caller-transaction tests.
 
-Every body writes one marker file per execution (`<label>.<attempt>.<pid>`), so a test counts the executions of a call
-that horsies held and applied: exactly one on a commit, none on a rollback.
+Every body writes one marker file per execution (`<label>.<attempt>.<pid>.<execution id>`), so a test counts the
+executions of a call that horsies held and applied: exactly one on a commit, none on a rollback.
 """
 
 from __future__ import annotations
 
 import os
 import pathlib
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -37,8 +38,10 @@ class GoSignal(horsies.Signal[None]):
 
 
 def leave_marker(data: Effect, attempt_number: int) -> None:
+    """Writes the marker of one execution: `<label>.<attempt>.<pid>.<execution id>`. A rerun runs the same input with
+    the same attempt number, often in the same child process: the execution id keeps its marker apart."""
     folder = pathlib.Path(data.marker_dir)
-    (folder / f'{data.label}.{attempt_number}.{os.getpid()}').write_text('1', encoding='utf-8')
+    (folder / f'{data.label}.{attempt_number}.{os.getpid()}.{uuid.uuid4().hex}').write_text('1', encoding='utf-8')
 
 
 @horsies.task(

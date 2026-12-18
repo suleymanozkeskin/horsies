@@ -699,7 +699,7 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 assert isinstance(sent, horsies.Sent), sent
                 source = sent.run
             ended = await app.wait(source, max_wait=_RUN_WAIT)
-            assert isinstance(ended, horsies.NotCompleted), ended
+            assert isinstance(ended, TxFailure) and ended.reason == label, ended
             before = len(_markers(live_env, label))
             assert before == 1
 
@@ -724,7 +724,7 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
             if commit:
                 assert rows == 1
                 again = await app.wait(new_run, max_wait=_RUN_WAIT)
-                assert isinstance(again, horsies.NotCompleted), again
+                assert isinstance(again, TxFailure) and again.reason == label, again
                 await _eventually(
                     lambda: _async_value(len(_markers(live_env, label))), lambda n: n == before + 1, f'markers of {label}'
                 )
