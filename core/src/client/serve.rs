@@ -55,10 +55,14 @@ pub struct ServeStopped {
 const SERVE_REFUSALS: &[RefusalCode] =
     crate::refusal_set![&[], INVALID_CALL_CODES, DEPLOY_CODES, TRANSIENT_CODES];
 
-/// The site of the start of a worker: its statements write.
+/// The site of the start of a worker. Its statements register the worker and
+/// are idempotent: a statement whose reply is lost is run again by the next
+/// start, so a lost reply is a transient refusal (the site is `ReadOnly` for
+/// the refusal rule), never an unknown outcome that `serve` has no repair
+/// for.
 const SERVE_SITE: CallSite = CallSite {
     call: CallName::Serve,
-    access: StatementAccess::Writes,
+    access: StatementAccess::ReadOnly,
     lost_reply: LostReplyRepair::ReadOnly,
 };
 

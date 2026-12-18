@@ -1358,3 +1358,32 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
         begun.elapsed()
     );
 }
+
+#[tokio::test]
+async fn a_replay_test_on_a_database_that_was_never_installed_reports_no_run() {
+    let database = TestDatabase::create_empty().await;
+    let client = client_on(database.url());
+    let operation = crate::operations::ops::replay_test::ReplayTest::new(Arc::new(app_code()), 10);
+
+    let report = client
+        .run(operation, CallForm::Async)
+        .await
+        .expect("a database with no schema holds no run to replay");
+
+    assert_eq!((report.tested, report.not_tested), (0, 0));
+    assert!(report.clean(), "{report:?}");
+    let present: bool = database
+        .client()
+        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
+        .await
+        .expect("read the catalog")
+        .get(0);
+    assert!(!present, "the replay test wrote no schema");
+    let refused = client
+        .run(ProbeSend, CallForm::Async)
+        .await
+        .expect_err("another call on the same database is still refused");
+    assert_eq!(refused.code(), RefusalCode::DatabaseSchemaObjectMissing);
+    let _closed = client.close().await;
+    database.drop().await;
+}

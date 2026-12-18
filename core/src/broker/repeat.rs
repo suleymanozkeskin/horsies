@@ -32,6 +32,7 @@ use crate::broker::workflow_start::{
     StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
     WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace, WorkflowStartValidationError,
 };
+use crate::broker::workflow_waits::{ChangeToken, ChangeTokenRefused};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS, TEXT_FORM_MAX_CHANGE_TOKEN,
@@ -662,8 +663,30 @@ impl ChangeTokenText {
         encode_text_form(TextFormKind::ChangeToken, &self.0)
     }
 
+    /// Reads the text and checks the whole body: the envelope, then the token
+    /// bytes ([`ChangeToken::from_bytes`]).
+    ///
+    /// Errors: [`TextFormError`] for the envelope, or `Malformed` for a body
+    /// that is no token.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
-        Ok(Self(decode_text_form(TextFormKind::ChangeToken, text)?))
+        let bytes = decode_text_form(TextFormKind::ChangeToken, text)?;
+        match ChangeToken::from_bytes(&bytes) {
+            Ok(_) => Ok(Self(bytes)),
+            Err(refused) => Err(TextFormError::Malformed {
+                expected: TextFormKind::ChangeToken,
+                reason: match refused {
+                    ChangeTokenRefused::WrongLength { .. } => "the token has the wrong length",
+                    ChangeTokenRefused::UnknownKind { .. } => "the token has an unknown kind",
+                    ChangeTokenRefused::CountBelowOne { .. } => "the token count is below 1",
+                    ChangeTokenRefused::StateTokenNamesAValue { .. } => {
+                        "a state change token names a value"
+                    }
+                    ChangeTokenRefused::PublishedTokenNamesNoValue { .. } => {
+                        "a published value token names no value"
+                    }
+                },
+            }),
+        }
     }
 }
 
@@ -3189,7 +3212,11 @@ mod tests {
         assert_eq!(FeedPositionText::parse(&fp_text).unwrap(), fp);
 
         // 6. ChangeToken
-        let ct = ChangeTokenText(vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let ct = ChangeTokenText(
+            ChangeToken::of_state_change_seq(Uuid::from_u128(8), 3)
+                .to_bytes()
+                .to_vec(),
+        );
         let ct_text = ct.to_text().unwrap();
         assert!(ct_text.starts_with("ct_"));
         assert_eq!(ChangeTokenText::parse(&ct_text).unwrap(), ct);
@@ -3740,5 +3767,31 @@ mod tests {
             lost,
             OperatorCommandRepeatProbe::LostToRetention { command_id, .. } if command_id == unseen
         ));
+    }
+
+    #[test]
+    fn a_change_token_text_with_a_valid_envelope_and_a_body_that_is_no_token_is_malformed() {
+        let wrong_length = encode_text_form(TextFormKind::ChangeToken, &[1, 2, 3, 4, 5, 6, 7, 8])
+            .expect("a short body encodes");
+        let error = ChangeTokenText::parse(&wrong_length).unwrap_err();
+        assert!(
+            matches!(error, TextFormError::Malformed { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.invalid_call_code(),
+            InvalidCallCode::TextFormMalformed
+        );
+        let mut unknown_kind = ChangeToken::of_state_change_seq(Uuid::from_u128(8), 3)
+            .to_bytes()
+            .to_vec();
+        unknown_kind[16] = 9;
+        let text = encode_text_form(TextFormKind::ChangeToken, &unknown_kind)
+            .expect("a token body encodes");
+        let error = ChangeTokenText::parse(&text).unwrap_err();
+        assert_eq!(
+            error.invalid_call_code(),
+            InvalidCallCode::TextFormMalformed
+        );
     }
 }

@@ -55,6 +55,8 @@ const STEP_HOOKS_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::StepNotRecordedYet,
         RefusalCode::GraphNotBuiltYet,
         RefusalCode::NodeIdOnDurableFunctionRun,
+        RefusalCode::TextSizeOutOfRange,
+        RefusalCode::CountOutOfRange,
     ]
 ];
 

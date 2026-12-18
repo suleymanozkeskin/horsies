@@ -131,6 +131,40 @@ async fn a_refused_transient_sqlstate_is_a_transient_refusal_on_a_read_and_on_a_
 }
 
 #[tokio::test]
+async fn a_server_that_refuses_a_write_with_completion_unknown_has_lost_its_reply() {
+    for sqlstate in ["40003", "08007"] {
+        let failure = refused(sqlstate).await;
+        let keyed = database_failure(&failure, &write_site());
+        assert!(
+            matches!(kind_of(&keyed), RefusalKind::OutcomeUnknown { .. }),
+            "{sqlstate}: {keyed:?}"
+        );
+        let unkeyed = database_failure(
+            &failure,
+            &site(StatementAccess::Writes, LostReplyRepair::CallAgain),
+        );
+        assert_eq!(
+            kind_of(&unkeyed),
+            &RefusalKind::OutcomeUnknownCallAgain,
+            "{sqlstate}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_a_read_with_completion_unknown_answers_a_transient_refusal() {
+    let read = site(StatementAccess::ReadOnly, LostReplyRepair::ReadOnly);
+    assert_eq!(
+        kind_of(&database_failure(&refused("40003").await, &read)),
+        &RefusalKind::Transient(TransientCode::DatabaseStatementCompletionUnknown)
+    );
+    assert_eq!(
+        kind_of(&database_failure(&refused("08007").await, &read)),
+        &RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+}
+
+#[tokio::test]
 async fn a_refused_deploy_sqlstate_is_a_deploy_refusal() {
     let failure = refused("42501").await;
     let answer = database_failure(&failure, &write_site());

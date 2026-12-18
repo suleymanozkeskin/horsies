@@ -15,16 +15,18 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::support::run;
+use super::support::{connect_app, refusal_of, run, ErasableCodec};
 use super::workflow_world::{completes, durable_turn, run_id, world, yields};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::DeployCode;
 use crate::catalog::{WorkflowRunStateCode, WorkflowStateChangeCause};
 use crate::events::{FeedEventNotice, WorkflowRunNotice};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::PageSize;
+use crate::refusal::RefusalKind;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
@@ -209,5 +211,47 @@ async fn a_durable_run_that_returns_with_no_open_step_has_an_ended_event_in_its_
         "{labels:?}"
     );
     assert!(!labels.contains(&"state_changed"), "{labels:?}");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_end_request_of_an_erased_key_is_value_erased_and_one_with_no_codec_is_codec_refused() {
+    let (h, plain) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    let codec = ErasableCodec::new();
+    let codec_ref: &dyn crate::core::value_codec::ValueCodec = codec.as_ref();
+    request_end(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        Some(codec_ref),
+        &EndRequestCommand {
+            target: WorkflowRunLocation {
+                workflow_run_id: id,
+                retention_class_id: h.workflow_class_id,
+            },
+            window: Duration::from_secs(3_600),
+            command_id: crate::core::history::identity::uuid7::mint_workflow_id()
+                .expect("a command id"),
+            operator_reason: "encoded end request".to_owned(),
+            issuer: EndRequestIssuer::Operator,
+        },
+    )
+    .await
+    .expect("the end request is recorded");
+    assert_eq!(
+        refusal_of(&plain, history_of(id, page(1_000, None))).await,
+        RefusalKind::Deploy(DeployCode::ValueCodecRefused),
+        "no codec reads an encoded end request"
+    );
+    let keyed = connect_app(h.db.url(), codec.clone()).await;
+    run(&keyed, history_of(id, page(1_000, None)))
+        .await
+        .expect("the key is there");
+    codec.erase();
+    assert_eq!(
+        refusal_of(&keyed, history_of(id, page(1_000, None))).await,
+        RefusalKind::ValueErased
+    );
     h.teardown().await;
 }

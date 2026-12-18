@@ -463,3 +463,26 @@ async fn worker_self_stop_uses_each_configured_process_exit_choice() {
         "Immediate(WithHost) must skip atexit handlers: {host_out}"
     );
 }
+
+#[test]
+fn a_lost_reply_of_the_worker_registration_is_a_transient_refusal_and_no_defect() {
+    use crate::catalog::TransientCode;
+    use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+    use crate::refusal::convert::RefusalOf;
+
+    let lost = StatementFailure::OutcomeUnknown {
+        statement: "register_worker",
+        cause: UnknownOutcomeCause::NoReplyWithinBound {
+            bound: Duration::from_secs(1),
+            grace: Duration::from_secs(1),
+            cancel: CancelRequestOutcome::Sent,
+        },
+    };
+    match lost.failure(&SERVE_SITE) {
+        Failure::Refused { kind, .. } => assert_eq!(
+            kind,
+            RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+        ),
+        Failure::Defect(defect) => panic!("a defect was raised: {defect:?}"),
+    }
+}

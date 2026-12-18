@@ -31,6 +31,7 @@ use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::rerun::CallerTransaction;
+use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
@@ -217,6 +218,10 @@ impl ClientCore {
                 return Err(refusal);
             }
         };
+        if let Some(answer) = self.answer_on_never_installed::<O>(wait).await {
+            self.faults.end_of_call(O::CALL);
+            return Ok(answer);
+        }
         let within = CallBound {
             bound: self.bound_of_call(wait, give_up),
             started: tokio::time::Instant::now(),
@@ -243,6 +248,30 @@ impl ClientCore {
         };
         self.faults.end_of_call(O::CALL);
         result
+    }
+
+    /// The answer of a call that needs no schema, when the database was never
+    /// installed: `Some` only for an operation that states one
+    /// ([`CoreOperation::ANSWER_ON_NEVER_INSTALLED`]) and a connect that met
+    /// no schema `horsies`. Every other state of the connect is for the call
+    /// itself to meet. The check connects as the call does and keeps no
+    /// state.
+    async fn answer_on_never_installed<O: CoreOperation>(
+        &self,
+        wait: ConnectWait,
+    ) -> Option<O::Answer> {
+        let answer = O::ANSWER_ON_NEVER_INSTALLED?;
+        match connected_for(&self.shared, O::CALL, wait).await {
+            Err(NotConnected::NeverInstalled(_)) => Some(answer()),
+            Ok(_)
+            | Err(
+                NotConnected::AttemptFailed(_)
+                | NotConnected::BoundPassed
+                | NotConnected::Closed
+                | NotConnected::AttemptLost
+                | NotConnected::SchemaStopped(_),
+            ) => None,
+        }
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of
@@ -280,7 +309,11 @@ impl ClientCore {
         caller: &mut T,
         form: CallForm,
     ) -> Result<O::Answer, Refusal> {
-        let result = match self.build_caller::<O>(request, form).await {
+        let result = match self
+            .build_caller::<O>(request, form)
+            .await
+            .map_err(lift_refusal)
+        {
             Ok(operation) => {
                 self.run_caller_leaving_transaction(operation, caller, form)
                     .await
@@ -317,7 +350,8 @@ impl ClientCore {
         let subject = self.guarded_subject(O::CALL, op.target(), form)?;
         let connected = self
             .connected(O::CALL, &subject, O::REFUSALS, ConnectWait::ForConnectBound)
-            .await?;
+            .await
+            .map_err(lift_refusal)?;
         dispatch_caller(&connected, op, caller, &self.faults).await
     }
 
@@ -379,7 +413,7 @@ impl ClientCore {
     ) -> Result<Arc<crate::client::Connected>, Refusal> {
         match connected_for(&self.shared, call, wait).await {
             Ok(connected) => Ok(connected),
-            Err(NotConnected::AttemptFailed(failure)) => {
+            Err(NotConnected::AttemptFailed(failure) | NotConnected::NeverInstalled(failure)) => {
                 Err(refusal_of_failure(failure, subject.clone(), allowed))
             }
             Err(NotConnected::SchemaStopped(stop)) => Err(refusal_of_failure(

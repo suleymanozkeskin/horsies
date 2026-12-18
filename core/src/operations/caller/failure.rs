@@ -14,15 +14,15 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::TransientCode;
+use crate::catalog::{DeployCode, TransientCode};
 use crate::core::history::rerun::SqlStateOf;
 use crate::db::{classify_transient_or_deploy, SqlStateClassification, IN_FAILED_SQL_TRANSACTION};
 use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::{defect, transaction_already_aborted};
 use crate::refusal::{
-    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, RefusalKind,
-    RefusalOf, StoredWhat, UnclassifiedSqlState,
+    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, Refusal,
+    RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
 };
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`.
@@ -71,6 +71,95 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
             },
             CoreComponent::Conversion,
         ),
+    }
+}
+
+/// The cause that a fault of the horsies database gives to a call inside the
+/// caller's transaction, or no cause for a refusal that is no such fault.
+///
+/// A call inside the caller's transaction opens the horsies database before
+/// it runs a statement on the caller's connection. The refusal of that
+/// database leaves the caller's transaction able only to roll back, so the
+/// same call again is not an answer: it is a failure of the caller's
+/// transaction with the code of the fault as its cause. A code that names a
+/// registration or a value of the call (`TASK_NOT_REGISTERED`,
+/// `SENDS_AND_STARTS_TURNED_OFF`, ...) is no fault of the database. Pure.
+fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
+    if let RefusalKind::Transient(code) = kind {
+        return match code {
+            TransientCode::DatabaseUnreachable
+            | TransientCode::DatabaseConnectionLost
+            | TransientCode::DatabasePoolWaitTimedOut
+            | TransientCode::DatabaseConnectionLimitReached
+            | TransientCode::DatabaseServerResourcesExhausted
+            | TransientCode::DatabaseServerOutOfMemory
+            | TransientCode::DatabaseTransactionConflict
+            | TransientCode::DatabaseTransactionRolledBack
+            | TransientCode::DatabaseLockWaitTimedOut
+            | TransientCode::DatabaseStatementTimedOut
+            | TransientCode::DatabaseServerUnavailable
+            | TransientCode::DatabaseStatementCompletionUnknown
+            | TransientCode::IdRangeNotOpen => Some(CallerStatementCause::Transient(*code)),
+            TransientCode::KeyMovedDuringCall | TransientCode::AppDatabaseUnreachable => None,
+        };
+    }
+    let RefusalKind::Deploy(code) = kind else {
+        return None;
+    };
+    let is_fault = matches!(
+        code,
+        DeployCode::DatabaseServerDiskFull
+            | DeployCode::DatabaseAuthenticationRefused
+            | DeployCode::DatabasePermissionDenied
+            | DeployCode::DatabaseSchemaObjectMissing
+            | DeployCode::DatabaseSchemaNewerThanClient
+            | DeployCode::DatabaseSchemaOlderThanClient
+            | DeployCode::DatabaseSchemaNotOwnChain
+            | DeployCode::DatabaseSchemaVersionDiffersFromClient
+            | DeployCode::DatabaseOfOtherClientFamily
+            | DeployCode::DatabaseReadOnly
+            | DeployCode::DatabaseConfigurationLimitReached
+            | DeployCode::DatabaseDropped
+            | DeployCode::DatabaseConnectionSettingsUnreadable
+    );
+    is_fault.then_some(CallerStatementCause::Deploy(*code))
+}
+
+/// The failure of a call inside the caller's transaction that its steps on
+/// the horsies database gave: a fault of that database becomes
+/// [`RefusalKind::CallerTransactionFailed`] with its code as the cause; every
+/// other failure stays as it is. Pure.
+pub(crate) fn lift_horsies_database_fault(failure: Failure) -> Failure {
+    match failure {
+        Failure::Refused {
+            kind,
+            detail,
+            target,
+        } => match horsies_database_fault(&kind) {
+            Some(cause) => Failure::Refused {
+                kind: RefusalKind::CallerTransactionFailed { cause },
+                detail,
+                target,
+            },
+            None => Failure::Refused {
+                kind,
+                detail,
+                target,
+            },
+        },
+        defect @ Failure::Defect(_) => defect,
+    }
+}
+
+/// The refusal of a call inside the caller's transaction, as
+/// [`lift_horsies_database_fault`] gives it for a failure. Pure.
+pub(crate) fn lift_refusal(refusal: Refusal) -> Refusal {
+    match horsies_database_fault(&refusal.kind) {
+        Some(cause) => Refusal {
+            kind: RefusalKind::CallerTransactionFailed { cause },
+            ..refusal
+        },
+        None => refusal,
     }
 }
 

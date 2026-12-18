@@ -428,7 +428,7 @@ async fn a_send_of_an_unregistered_task_in_the_callers_transaction_is_refused_be
 }
 
 #[tokio::test]
-async fn an_unreachable_database_before_the_callers_statements_is_transient_not_caller_transaction_failed(
+async fn an_unreachable_database_before_the_callers_statements_is_caller_transaction_failed_not_transient(
 ) {
     let fixture = TaskSendFixture::new().await;
     let unreachable = Connected::new(
@@ -456,9 +456,11 @@ async fn an_unreachable_database_before_the_callers_statements_is_transient_not_
     assert!(
         matches!(
             kind,
-            RefusalKind::Transient(
-                TransientCode::DatabaseUnreachable | TransientCode::DatabasePoolWaitTimedOut
-            )
+            RefusalKind::CallerTransactionFailed {
+                cause: CallerStatementCause::Transient(
+                    TransientCode::DatabaseUnreachable | TransientCode::DatabasePoolWaitTimedOut
+                )
+            }
         ),
         "got {kind:?}"
     );

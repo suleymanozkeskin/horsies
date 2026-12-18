@@ -24,6 +24,7 @@ use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimit, PrepareSendConfig, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::test_support::sql;
 
@@ -225,4 +226,28 @@ async fn a_client_on_the_database_clock_mints_its_command_ids_at_the_database_ti
         minted_at >= ahead - chrono::Duration::seconds(5),
         "minted at {minted_at}, the database clock is at {ahead}"
     );
+}
+
+#[tokio::test]
+async fn a_first_command_from_a_clock_behind_the_swept_records_is_refused_for_its_clock() {
+    let fixture = WireFixture::new().await;
+    sweep_operator_commands(fixture.fx.pool.url()).await;
+    let args = json!({"name": "default", "reason": REASON});
+    let raised = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        fixture.call("pause_queue", args, &[]),
+    ))
+    .await;
+    let reply = match raised {
+        Ok(reply) => reply,
+        Err(payload) => {
+            let defect = crate::refusal::defect_of_panic(
+                payload,
+                crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),
+            );
+            panic!("the call raised a defect: {defect}");
+        }
+    };
+    let record = refused(reply);
+    assert_eq!(record["class"], "Deploy", "{record}");
+    assert_eq!(record["code"], "CLIENT_CLOCK_SKEW_TOO_LARGE", "{record}");
 }

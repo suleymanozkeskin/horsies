@@ -195,6 +195,9 @@ const WAIT_PUBLISHED_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::TokenOfAnotherRun,
         RefusalCode::TextOfAnotherKind,
         RefusalCode::TextOfAnotherDefinition,
+        RefusalCode::TextFormMalformed,
+        RefusalCode::TextFromNewerFormat,
+        RefusalCode::TextSizeOutOfRange,
     ]
 ];
 

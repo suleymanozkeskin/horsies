@@ -16,7 +16,7 @@
 
 use crate::catalog::{CodeEnum, DeployCode, TransientCode};
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
-use crate::operations::{CallMode, CallName, CoreOperation, LostReplyRepair};
+use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
     HorsiesDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
@@ -227,6 +227,37 @@ pub(crate) fn refusal_of_failure(
     }
 }
 
+/// The judgement of a first copy of a call that a repeat repairs, when the
+/// record of its id is already swept: the clock of the client is behind the
+/// sweep mark of the request records. The first copy cannot be a repeat of a
+/// lost call, so `OutcomeUnknowable` is not its answer: it answers
+/// `CLIENT_CLOCK_SKEW_TOO_LARGE`, as a send does. A repeat keeps
+/// `OutcomeUnknowable`, and so does the call `repeat` itself: it runs the
+/// repeat copy of the lost call. Every other outcome is unchanged. Pure.
+pub(crate) fn first_copy_of_a_clock_behind<A>(
+    applied: Applied<A>,
+    call: CallName,
+    mode: CallMode,
+    repair: &LostReplyRepair,
+) -> Applied<A> {
+    match (mode.copy, repair, applied) {
+        (
+            CallCopy::First,
+            LostReplyRepair::Repeat(_),
+            Applied::Failed(Failure::Refused {
+                kind: RefusalKind::OutcomeUnknowable { .. },
+                detail,
+                target,
+            }),
+        ) if call != CallName::Repeat => Applied::Failed(Failure::Refused {
+            kind: RefusalKind::Deploy(DeployCode::ClientClockSkewTooLarge),
+            detail,
+            target,
+        }),
+        (_, _, applied) => applied,
+    }
+}
+
 /// Runs `op` on `on` as `mode` says and answers its success or its refusal.
 ///
 /// Steps, in order: the crash plan wraps the apply (a test runtime only); the
@@ -245,8 +276,14 @@ pub(crate) async fn dispatch<O: CoreOperation>(
         call: O::CALL,
         target: op.target(),
     };
-    let lost_kind = lost_reply_kind(&op.lost_reply());
-    let applied = apply_under_seam(on, op, mode, faults).await;
+    let repair = op.lost_reply();
+    let lost_kind = lost_reply_kind(&repair);
+    let applied = first_copy_of_a_clock_behind(
+        apply_under_seam(on, op, mode, faults).await,
+        O::CALL,
+        mode,
+        &repair,
+    );
     settle(
         applied,
         O::CALL,

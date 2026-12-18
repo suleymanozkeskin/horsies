@@ -18,6 +18,7 @@ use crate::broker::workflow_history::{read_history_sources, HistorySourceRows};
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
 };
+use crate::catalog::DeployCode;
 use crate::client::Connected;
 use crate::events::notice_of;
 use crate::feed::decode::{decode_event, needs_of, read_facts, FactsReadError, NameCache};
@@ -55,6 +56,7 @@ const HISTORY_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::CursorOfAnotherList,
         RefusalCode::TextFormMalformed,
         RefusalCode::TextFromNewerFormat,
+        RefusalCode::ValueErased,
     ]
 ];
 
@@ -63,6 +65,9 @@ fn build_failure(error: &HistoryBuildError) -> Failure {
     match error {
         HistoryBuildError::EndRequestErased(erased) => {
             Failure::refused(RefusalKind::ValueErased, &erased.to_string())
+        }
+        HistoryBuildError::EndRequestCodecRefused(detail) => {
+            Failure::refused(RefusalKind::Deploy(DeployCode::ValueCodecRefused), detail)
         }
         HistoryBuildError::StateReplay { .. }
         | HistoryBuildError::Shape(_)

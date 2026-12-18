@@ -129,8 +129,7 @@ impl BytesAboveBound {
 /// Why a text is not a user value of a value slot.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UserJsonRefused {
-    /// The text is above [`STORED_VALUE_MAXIMUM`] bytes:
-    /// `BYTE_SIZE_OUT_OF_RANGE`.
+    /// The text is above [`STORED_VALUE_MAXIMUM`] bytes: `VALUE_TOO_LARGE`.
     #[error(transparent)]
     AboveBound(BytesAboveBound),
     /// The text is not strict JSON: `INPUT_REFUSED`.
@@ -146,7 +145,7 @@ impl UserJsonRefused {
     /// The `InvalidCall` code of the refusal.
     pub const fn invalid_call(&self) -> InvalidCallCode {
         match self {
-            Self::AboveBound(above) => above.invalid_call(),
+            Self::AboveBound(_) => InvalidCallCode::ValueTooLarge,
             Self::NotJson(_) | Self::NotUserValue(_) => InvalidCallCode::InputRefused,
         }
     }

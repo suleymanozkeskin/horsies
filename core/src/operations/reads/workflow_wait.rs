@@ -142,6 +142,9 @@ const WAIT_CHANGE_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::DurationOutOfRange,
         RefusalCode::TokenOfAnotherRun,
         RefusalCode::TextOfAnotherKind,
+        RefusalCode::TextFormMalformed,
+        RefusalCode::TextFromNewerFormat,
+        RefusalCode::TextSizeOutOfRange,
     ]
 ];
 
@@ -164,6 +167,9 @@ const WAIT_PUBLISHED_AFTER_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::PublishedValueNotDeclared,
         RefusalCode::TokenOfAnotherRun,
         RefusalCode::TextOfAnotherKind,
+        RefusalCode::TextFormMalformed,
+        RefusalCode::TextFromNewerFormat,
+        RefusalCode::TextSizeOutOfRange,
         RefusalCode::TextOfAnotherDefinition,
     ]
 ];

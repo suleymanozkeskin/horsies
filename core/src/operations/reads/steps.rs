@@ -81,6 +81,8 @@ const STEP_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::ValueErased,
         RefusalCode::NodeIdOnDurableFunctionRun,
         RefusalCode::StepOfAnotherDefinition,
+        RefusalCode::TextSizeOutOfRange,
+        RefusalCode::CountOutOfRange,
     ]
 ];
 

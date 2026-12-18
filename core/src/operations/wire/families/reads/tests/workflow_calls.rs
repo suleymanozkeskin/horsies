@@ -236,3 +236,41 @@ async fn a_history_read_given_a_cursor_of_the_steps_is_a_cursor_of_another_list_
     );
     world.teardown().await;
 }
+
+/// The refusal that `read_step` and `read_step_end_hooks` answer for the step
+/// address `step` of a graph run, as the code and the field.
+async fn step_address_refusal(op: &str, step: Value) -> (String, String) {
+    let world = WorkflowWorld::new().await;
+    let id = world.ended_graph_run().await;
+    let args = match op {
+        "read_step" => json!({
+            "run": id_text(id),
+            "expected": "wf.main",
+            "step": step,
+            "definition": {"kind": "task", "name": "t.a"},
+        }),
+        _ => json!({"run": id_text(id), "expected": null, "step": step}),
+    };
+    let refusal = invalid_call_of(&refused(world.call(op, args).await));
+    world.teardown().await;
+    refusal
+}
+
+#[tokio::test]
+async fn a_node_id_above_255_bytes_and_a_step_number_above_32_bits_are_invalid_calls_on_each_step_read(
+) {
+    for op in ["read_step", "read_step_end_hooks"] {
+        let long_node = json!({"kind": "node", "node": "n".repeat(256)});
+        assert_eq!(
+            step_address_refusal(op, long_node).await,
+            ("TEXT_SIZE_OUT_OF_RANGE".to_owned(), "step".to_owned()),
+            "{op}"
+        );
+        let big_number = json!({"kind": "number", "number": 2_147_483_648_i64});
+        assert_eq!(
+            step_address_refusal(op, big_number).await,
+            ("COUNT_OUT_OF_RANGE".to_owned(), "step".to_owned()),
+            "{op}"
+        );
+    }
+}

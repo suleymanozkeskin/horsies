@@ -45,7 +45,9 @@ use tokio::time::{sleep, Instant};
 use crate::catalog::{RetryCondition, TransientCode};
 use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
-use crate::operations::dispatch::{apply_losing_armed_reply, settle, Applied};
+use crate::operations::dispatch::{
+    apply_losing_armed_reply, first_copy_of_a_clock_behind, settle, Applied,
+};
 use crate::operations::{CallCopy, CallMode, CoreOperation};
 use crate::refusal::{Failure, Refusal, RefusalCode, RefusalKind, RefusalSubject};
 
@@ -279,7 +281,12 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
             origin: mode.origin,
             copy,
         };
-        let applied = apply_losing_armed_reply(on, op.clone(), run_mode, faults).await;
+        let applied = first_copy_of_a_clock_behind(
+            apply_losing_armed_reply(on, op.clone(), run_mode, faults).await,
+            O::CALL,
+            run_mode,
+            &op.lost_reply(),
+        );
         tries = tries.saturating_add(1);
         let again = match judge(applied, copy, reach) {
             Judged::Finished(applied) => return applied,

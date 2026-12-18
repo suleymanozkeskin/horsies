@@ -23,7 +23,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::connect::{connect_until_stopped, ConnectEnd, ConnectingProcess};
+use crate::broker::connect::{
+    connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError,
+};
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 use crate::check::CheckedClient;
 use crate::client::{Connected, ConnectedScope};
@@ -75,6 +77,10 @@ pub(crate) enum ConnectResult {
     /// The attempt failed with this failure. The failure holds no subject:
     /// each waiting call gives its own.
     Failed(Failure),
+    /// The attempt met a database that was never installed (no schema
+    /// `horsies`, or an empty one). The failure is the one that a call refuses
+    /// with; a call whose answer needs no schema answers instead.
+    NeverInstalled(Failure),
     /// `close` ended the attempt.
     StoppedByClose,
 }
@@ -109,6 +115,9 @@ impl ConnectWait {
 pub(crate) enum NotConnected {
     /// The attempt that the call waited for failed.
     AttemptFailed(Failure),
+    /// The attempt that the call waited for met a database that was never
+    /// installed.
+    NeverInstalled(Failure),
     /// The call waited for its bound and the connect still ran.
     BoundPassed,
     /// `close` ended the call's wait, or the client was closed already.
@@ -240,7 +249,10 @@ async fn run_attempt(
             ConnectResult::StoppedByClose,
             AttemptEnd::ClosedByClose(pools),
         ),
-        Err(error) => settle_failed(&shared, error.failure(&connect_site(call))),
+        Err(error) => {
+            let never_installed = matches!(error, ProcessConnectError::SchemaMissing);
+            settle_failed(&shared, error.failure(&connect_site(call)), never_installed)
+        }
     };
     sender.send_replace(result);
     end
@@ -282,13 +294,21 @@ async fn settle_connected(
 
 /// The stage after a connect failed: back to `NotConnected` (a failure is not
 /// kept), unless `close` ran meanwhile.
-fn settle_failed(shared: &ClientShared, failure: Failure) -> (ConnectResult, AttemptEnd) {
+fn settle_failed(
+    shared: &ClientShared,
+    failure: Failure,
+    never_installed: bool,
+) -> (ConnectResult, AttemptEnd) {
     let mut stage = shared.stage.lock();
     match &*stage {
         ClientStage::Closed => (ConnectResult::StoppedByClose, AttemptEnd::NothingLeftOpen),
         ClientStage::Connecting(_) | ClientStage::NotConnected | ClientStage::Connected(_) => {
             *stage = ClientStage::NotConnected;
-            (ConnectResult::Failed(failure), AttemptEnd::NothingLeftOpen)
+            let result = match never_installed {
+                true => ConnectResult::NeverInstalled(failure),
+                false => ConnectResult::Failed(failure),
+            };
+            (result, AttemptEnd::NothingLeftOpen)
         }
     }
 }
@@ -346,6 +366,7 @@ async fn connected_stage_for(
     match result {
         Some(ConnectResult::Done(connected)) => Ok(connected),
         Some(ConnectResult::Failed(failure)) => Err(NotConnected::AttemptFailed(failure)),
+        Some(ConnectResult::NeverInstalled(failure)) => Err(NotConnected::NeverInstalled(failure)),
         Some(ConnectResult::StoppedByClose) => Err(NotConnected::Closed),
         Some(ConnectResult::Pending) | None => Err(NotConnected::AttemptLost),
     }

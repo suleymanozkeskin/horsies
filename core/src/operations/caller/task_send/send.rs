@@ -108,13 +108,12 @@ impl SendTaskInCaller {
         log: StatementLog,
         deadline: WorkDeadline,
     ) -> Result<CallerSendAnswer, crate::refusal::Failure> {
-        let prelude = prelude_site(CallName::Send);
         let site = caller_site(CallName::Send);
         let item = self.send.prepared();
         if item.once.is_none() {
             let _ = ensure_route_priorities_in_tx(tx, log, std::slice::from_ref(item), deadline)
                 .await
-                .map_err(|error| error.failure(&prelude))?;
+                .map_err(|error| error.failure(&site))?;
         }
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
         let mut run = CallerRun::new(&mut own);
@@ -205,13 +204,12 @@ impl SendTaskBatchInCaller {
         log: StatementLog,
         deadline: WorkDeadline,
     ) -> Result<CallerBatchAnswer, crate::refusal::Failure> {
-        let prelude = prelude_site(CallName::SendBatch);
         let site = caller_site(CallName::SendBatch);
         let batch = self.batch.prepared();
         if batch.items.iter().all(|item| item.once.is_none()) {
             let _ = ensure_route_priorities_in_tx(tx, log, &batch.items, deadline)
                 .await
-                .map_err(|error| error.failure(&prelude))?;
+                .map_err(|error| error.failure(&site))?;
         }
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
         let mut run = CallerRun::new(&mut own);
