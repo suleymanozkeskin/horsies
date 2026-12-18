@@ -8,6 +8,7 @@
 // A process loads the addon once: call `requireDevAddon` (or `loadDevAddon`) before the first call
 // that needs the addon. A load of another source that came first is kept, and this entry reports it.
 
+import { HorsiesDefect } from "../defect.ts";
 import { isAbsolute } from "node:path";
 
 import { openAddonFile } from "./addon-file.ts";
@@ -120,5 +121,5 @@ export function requireDevAddon(): object {
     return load.exports;
   }
 
-  throw new Error(devLoadFailureText(load));
+  throw new HorsiesDefect("native addon", devLoadFailureText(load));
 }

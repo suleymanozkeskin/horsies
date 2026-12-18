@@ -1,170 +1,189 @@
 ---
 title: Testing
-summary: Run a task body with implementation.run and a TaskRuntime.forTest runtime, give it app state, check the app with Horsies.create and the check command, and suppress sends.
-related: [../tasks/defining-tasks, ../configuration/app-config, ../workers/worker-setup, ../cli]
-tags: [typescript, testing, unit test, TaskRuntime, forTest, implementation.run, HORSIES_SUPPRESS_SENDS]
+summary: Test tasks, graphs and durable functions against a real PostgreSQL test database with TestRuntime, move its clock, replace a body, and inject a crash, a lost reply or a lost worker.
+related: [../tasks/defining-tasks, ../workers/worker-setup, ../configuration/app-config, ../../operations/testing]
+tags: [typescript, testing, TestRuntime, clock, fault injection, withBody]
 ---
 
 # Testing
 
-`app.implement` returns an `Implementation`. Its `run(input, runtime)` runs the body with no worker and no database, and checks the input and the output with the contract's types as a worker does. `TaskRuntime.forTest` gives the body a runtime with fixed answers. A test reads the `TaskOutcome` that `run` returns.
+`TestRuntime` runs the real engine on a real PostgreSQL test database. It fakes only two things: the clock, and the faults that you inject. A test runs one due item at a time, so it needs no worker process and no sleep.
 
-## Why and When
+## Create a Runtime
 
-- Test the logic of a task body, its codes and its exception map with `implementation.run`.
-- Test the app state that a body reads with the state entries of `TaskRuntime.forTest`.
-- Test the config and the contract list with `Horsies.create`, and the app entry with the `check` command. Neither needs a database.
-- Test the stored outcome, the retries, the deadline and the cancel with a worker on a test database.
+`TestRuntime.create(definitions, { url, wakeUpCrashLimit })` makes a fresh horsies schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3.
 
-## Run a Task Body
+- The database must exist and must hold no production schema (`TEST_DATABASE_IS_PRODUCTION`). Another live runtime must not hold it (`TEST_DATABASE_IN_USE`).
+- `runtime.app` is a `Horsies` app. Use it as in production: `send`, `start`, `wait`, `signal`.
+- `runtime.close()` drops the test schema and closes the connections. `await using runtime = ...` closes it at the end of the block.
 
-```ts
+## A Test with a Retry, a Sleep, a Crash and a Lost Reply
+
+The task `charge_card` calls an outside payment gateway. The durable function `settle_order` charges the card, sleeps for one hour and returns.
+
+`definitions.ts`:
+
+```ts title="definitions.ts"
+import {
+  defineDurableFunction,
+  defineError,
+  defineTask,
+  Definitions,
+  Duration,
+  err,
+  h,
+  implement,
+  ok,
+  Retention,
+  Retry,
+  type TaskResult,
+  type WorkflowResult,
+} from "horsies";
+
+export const GatewayDown = defineError("GATEWAY_DOWN");
+
+// The call to the outside payment gateway. It retries 3 times in all, 30 seconds apart.
+export const chargeCard = defineTask({
+  name: "charge_card",
+  input: h.object({ orderId: h.string(), cents: h.int() }),
+  output: h.object({ receipt: h.string() }),
+  errors: [GatewayDown],
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+  retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(30), on: [GatewayDown] }),
+  retention: Retention.days(1),
+});
+
+export const settleOrder = defineDurableFunction({
+  name: "settle_order",
+  version: 1,
+  input: h.object({ orderId: h.string(), cents: h.int() }),
+  output: h.object({ receipt: h.string(), settledAfterHours: h.int() }),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.days(2),
+  retention: Retention.days(1),
+});
+
+// The real body calls the gateway. A test replaces it with `withBody`.
+export const chargeCardBody = implement(chargeCard, async (): Promise<TaskResult<{ receipt: string }, ReturnType<typeof GatewayDown>>> => {
+  return err(GatewayDown());
+});
+
+export const settleOrderBody = implement(settleOrder, async (ctx, input): Promise<WorkflowResult<{ receipt: string; settledAfterHours: number }, never>> => {
+  const charged = await ctx.runStep(chargeCard, { orderId: input.orderId, cents: input.cents });
+  if (charged.kind !== "COMPLETED") {
+    return ok({ receipt: `charge ended: ${charged.kind}`, settledAfterHours: -1 });
+  }
+  // A durable timer. The test moves the clock past it.
+  await ctx.sleep(Duration.hours(1));
+  return ok({ receipt: charged.value.receipt, settledAfterHours: 1 });
+});
+
+export const definitions = Definitions({ tasks: [chargeCardBody], workflows: [settleOrderBody] });
+```
+
+`settle.test.ts`:
+
+```ts title="settle.test.ts"
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AttemptNumber, defineTask, h, Horsies, OutageTolerance, TaskId, TaskRuntime } from "horsies";
+import { Duration, err, ok, TestRuntime } from "horsies";
+import { chargeCard, definitions, GatewayDown, settleOrder } from "./definitions.ts";
 
-const validateOrder = defineTask({
-  name: "validate_order",
-  input: { totalCents: h.int() },
-  output: h.int(),
-  errorCodes: ["LIMIT_EXCEEDED"],
-});
+const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"] ?? "";
 
-const welcomeUser = defineTask({
-  name: "welcome_user",
-  input: { user: h.string() },
-  output: h.string(),
-});
+test("a durable function retries a charge after a gateway outage and settles after its sleep", async () => {
+  const created = await TestRuntime.create(definitions, { url: TEST_DATABASE_URL });
+  assert.equal(created.kind, "OK");
+  if (created.kind !== "OK") {
+    return;
+  }
+  await using runtime = created.value;
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "value", value: "postgresql://localhost/horsies_test" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [validateOrder, welcomeUser],
-});
+  // The gateway is down for the first attempt and up for the second.
+  let calls = 0;
+  runtime.withBody(chargeCard, async (_attempt, input) => {
+    calls += 1;
+    return calls === 1 ? err(GatewayDown()) : ok({ receipt: `receipt-${input.orderId}` });
+  });
 
-if (!created.ok) {
-  throw new Error(created.error.refusals.map((refusal) => `${refusal.code} ${refusal.path}: ${refusal.message}`).join("\n"));
-}
+  // The reply of the start is lost; the call repeats itself and the app sees the start.
+  runtime.loseNextReply("START");
+  // The engine pass that claims the first attempt dies after its commit; a new worker recovers it.
+  runtime.crashAt("AFTER_CLAIM_COMMIT");
 
-const app = created.value;
+  const started = await runtime.app.start(settleOrder, { orderId: "o-1", cents: 1250 });
+  assert.equal(started.kind, "STARTED");
+  if (started.kind !== "STARTED") {
+    return;
+  }
 
-const validate = app.implement(validateOrder, ({ totalCents }, { ok, err }) =>
-  totalCents > 1_000_000 ? err({ code: "LIMIT_EXCEEDED", message: "order over the limit" }) : ok(totalCents),
-);
+  // Run due work. The retry waits 30 seconds and the sleep waits 1 hour on the test clock.
+  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+  assert.equal(calls, 1);
 
-const TASK_ID = TaskId.parse("0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b");
-const FIRST_ATTEMPT = AttemptNumber.parse(1);
+  assert.equal((await runtime.clock.advance(Duration.seconds(31))).kind, "OK");
+  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
+  assert.equal(calls, 2);
 
-if (!TASK_ID.ok || !FIRST_ATTEMPT.ok) {
-  throw new Error("the test task id or attempt number is refused");
-}
+  assert.equal((await runtime.clock.advance(Duration.hours(2))).kind, "OK");
+  assert.equal((await runtime.runUntilIdle({ maxSteps: 200 })).kind, "OK");
 
-test("an order over the limit is refused", async () => {
-  const runtime = TaskRuntime.forTest({ taskId: TASK_ID.value, attempt: FIRST_ATTEMPT.value });
-  const outcome = await validate.run({ totalCents: 2_000_000 }, runtime);
-
-  assert.equal(outcome.kind, "failed");
-
-  if (outcome.kind === "failed") {
-    assert.equal(outcome.error.kind, "custom");
-    assert.equal(outcome.error.code, "LIMIT_EXCEEDED");
+  const ended = await runtime.app.wait(started.run, { maxWait: Duration.seconds(5) });
+  assert.equal(ended.kind, "COMPLETED");
+  if (ended.kind === "COMPLETED") {
+    assert.deepEqual(ended.value, { receipt: "receipt-o-1", settledAfterHours: 1 });
   }
 });
 ```
 
-- `Horsies.create` opens no database connection: the test needs no database. On the main thread it loads the addon of the platform for the core's checks.
-- `node:test` runs on Node (`node --test`) and on Bun (`bun test`).
+Run it against a test database:
 
-`implementation.run(input, runtime)` returns `Promise<TaskOutcome<O, E>>`, the outcome as a task read gives it:
-
-1. The input encodes with the contract's parameters and reads back, as a send does. A refusal is the outcome `failed` with the library code `WORKER_SERIALIZATION_ERROR`, and the body does not run.
-2. The body runs with the decoded input, defaults filled, and `runtime`.
-3. A value of `ok(...)` reads back with the output type; a refusal is `WORKER_SERIALIZATION_ERROR`. An error of `err(...)` is stored with its custom code. Any other return is `RETURN_TYPE_MISMATCH`. `ok` and `err` are members of the second argument of the body.
-4. A thrown error of a class in the `exceptionMapper` option of `app.implement` is stored with its mapped code; any other thrown error is stored as `UNHANDLED_EXCEPTION`. Both carry the exception record.
-
-A rule of the core on a custom code is not checked by `run`: that check needs a worker.
-
-## TaskRuntime.forTest
-
-`TaskRuntime.forTest(options)` builds a runtime with no worker, no database and no addon.
-
-| Option | Type | Required | Description |
-|--------|------|----------|-------------|
-| `taskId` | `TaskId` | Yes | `runtime.taskId`, from `TaskId.parse` |
-| `attempt` | `AttemptNumber` | Yes | The attempt number, from `AttemptNumber.parse`: a whole number from `AttemptNumber.MIN` (1) to `AttemptNumber.MAX` |
-| `state` | entries | No | The app state of the test: `[[Key, value], ...]`, each a key that `app.provide` returned and a value of the key's type |
-| `workflowContext` | stored workflow context | No | The form of the `workflow_context` member of a workflow node: `workflow_id`, `task_index`, `task_name` and `results_by_id`. Left out, the runtime holds `{ kind: "noContext" }`. A form that does not read throws `TypeError` |
-
-The runtime answers:
-
-| Member | In a test |
-|--------|-----------|
-| `taskId` | The `taskId` option |
-| `fencingToken` | `{ taskId, value: attempt }` |
-| `signal` | A signal that never fires |
-| `cancelState()` | `{ kind: "notRequested" }` |
-| `spawn(name, work)` | Runs `work` at once with a signal of its own that never fires. It is never refused |
-| `state(key)` | The value of the entry for `key`. A key with no entry throws `ClientDefect` |
-| `workflowContext` | `{ kind: "context", context }` from the `workflowContext` option, else `{ kind: "noContext" }`. The reads of the context are on [Read the Workflow Context](/horsies/typescript/concepts/workflows/workflow-api/#read-the-workflow-context) |
-
-## Give a Body Its App State
-
-`app.provide(factory)` returns a `StateKey`. In a worker, the factory runs in each task child before the child serves. In a test the factory does not run: the state entries of `TaskRuntime.forTest` give the value.
-
-```ts
-type Greeter = { readonly greeting: string };
-
-const GreeterKey = app.provide((): Greeter => ({ greeting: "welcome" }));
-
-const welcome = app.implement(welcomeUser, ({ user }, { ok, state }) =>
-  ok(`${state(GreeterKey).greeting}, ${user}`),
-);
-
-test("welcome reads the greeter", async () => {
-  const runtime = TaskRuntime.forTest({
-    taskId: TASK_ID.value,
-    attempt: FIRST_ATTEMPT.value,
-    state: [[GreeterKey, { greeting: "hello" }]],
-  });
-
-  assert.deepEqual(await welcome.run({ user: "ada" }, runtime), { kind: "succeeded", value: "hello, ada" });
-});
+```bash
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies_test
+bun test settle.test.ts
 ```
 
-The typecheck refuses an entry whose value does not have the key's type.
-
-## Check the App
-
-`Horsies.create(config)` checks the config and every listed contract, and returns `Err(ValidationReport)`, whose `refusals` holds every refusal. A test of the app's config asserts that it passes:
-
-<!-- ts-check: skip partial -- appConfig is the config of the user's app -->
-```ts
-test("the app config and the contracts pass", () => {
-  const checked = Horsies.create(appConfig);
-
-  assert.ok(checked.ok, checked.ok ? "" : checked.error.refusals.map((refusal) => refusal.message).join("\n"));
-});
+```text
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file.
 ```
 
-Each `Refusal` has `code` (an `HRS-nnn` code), `path`, `message` and `help`. The `check` command of the app entry runs the checks of a worker start, the implementations included, with no database. See [CLI Reference](/horsies/typescript/cli/).
+The test proves five behaviours in one run:
 
-## Suppress Sends
+- `withBody` replaces the body of `charge_card` in this runtime. The outside gateway is a stand-in that is down for the first attempt.
+- `loseNextReply("START")` loses the reply of the start once. The call repeats itself inside `giveUpAfter`, so the app sees `STARTED`.
+- `crashAt("AFTER_CLAIM_COMMIT")` kills the next engine pass right after it claims the first attempt. The runtime then recovers as a new worker would.
+- `clock.advance(Duration.seconds(31))` moves the clock past the retry delay of 30 seconds. The second attempt runs.
+- `clock.advance(Duration.hours(2))` moves the clock past the durable sleep. The function ends.
 
-A test that runs code which sends can suppress the sends of the process with the environment variable `HORSIES_SUPPRESS_SENDS=1`.
+## The Calls
 
-- The variable is read at each send. The whitespace around the value is ignored.
-- A suppressed send returns `SEND_SUPPRESSED` and writes nothing.
-- The check runs after the list check of the contract and before the options, the input and the database, so the test needs no database.
-- The `check` command suppresses the sends of its process too.
+| Call | Does |
+|------|------|
+| `step()` | Runs one due item (an attempt, a wake-up, a timer or a fire). `OK(false)`: nothing was due. |
+| `runUntilIdle({ maxSteps })` | Runs due work until none is due. Answers the step count. `maxSteps` is 1 to 1,000,000. A run that needs more steps gives `STEP_LIMIT_REACHED`. |
+| `clock.advance(by)` | Moves the database clock forward. Timers that are now due fire at the next step. `by` is more than 0. |
+| `clock.now()` | Reads the database clock. |
+| `withBody(task, standIn)` | Runs `standIn` in place of the body of `task` in this runtime. A database step task takes a stand-in with `(tx, input)`. |
+| `crashAt(point)` | The next engine pass that reaches `point` dies there. The runtime recovers as a new worker would. |
+| `loseNextReply(call)` | The next call of that name commits and its reply is lost once. The call repeats itself, so the app sees the success. |
+| `loseWorker()` | The worker of this process dies with its claims. The next step recovers as a new worker would. |
 
-See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/#suppressed-sends).
+The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.
+
+`loseNextReply` names a call such as `"SEND"`, `"START"` or `"SIGNAL"`. The calls `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose. Naming one is a defect.
+
+## What a Test Run Covers
+
+- A test runtime runs bodies in the process of the test, not in a child process. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
+- A graph and a durable function run through their real engine. `clock.advance` is the way to pass a sleep, a deadline or a retry delay.
+- A test that sleeps for real time is a bug. Move the clock instead.
 
 ## Things to Avoid
 
-**Do not test the worker's behaviour with `implementation.run`.** A run has no deadline, no retry, no cancel and no stored outcome. Start a worker against a test database for those.
-
-**Do not run a task with an `h.taskOutcome(contract)` parameter through `implementation.run`.** Such a parameter takes its value from a workflow node only. Test that body with a workflow.
-
-**Do not run a test that sends against the database of a deployment.** Give the app of the test the URL of a test database, or suppress the sends.
+- Do not point `TestRuntime.create` at a database that you use for anything else.
+- Do not share one test database between two runtimes at once.
+- Do not replace a body with `withBody` in a test that must prove the real body. Test the real body in its own test.

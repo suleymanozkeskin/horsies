@@ -181,7 +181,7 @@ def decode_refusal(
     try:
         rec = decode_refusal_record(meta)
         return decode_refusal_from_record(rec, lost_decoder=lost_decoder)
-    except (WireDecodeError, ValueError, KeyError) as err:
+    except (ValueError, KeyError) as err:
         raise HorsiesDefect('wire.refusal', f'malformed core refusal record: {err}') from err
 
 

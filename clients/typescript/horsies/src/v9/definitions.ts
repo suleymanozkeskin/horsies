@@ -969,6 +969,14 @@ function formatIso8601Seconds(totalSeconds: number): string {
   return out;
 }
 
+/** The ISO 8601 text of a length with a part of a second, for example 1.5 s as `PT1.5S`. Pure. */
+function fractionalIsoSeconds(microseconds: number): string {
+  const whole = Math.trunc(microseconds / 1_000_000);
+  const part = String(microseconds - whole * 1_000_000).padStart(6, "0").replace(/0+$/u, "");
+
+  return `PT${String(whole)}.${part}S`;
+}
+
 function makeSchedulePattern(
   patternDoc: Record<string, unknown> | string,
 ): SchedulePatternType {
@@ -985,6 +993,13 @@ function makeSchedulePattern(
       readonly end: Date;
       readonly limit: number;
     }): Ok<readonly Date[]> | Err<InvalidCall<FireTimesInvalid>> {
+      if (!Number.isInteger(options.limit)) {
+        return err(
+          // SAFETY: COUNT_OUT_OF_RANGE is one of the declared refusals of `fireTimes`.
+          makeInvalidCall("COUNT_OUT_OF_RANGE", "PARSE", `limit ${String(options.limit)} is not a whole number`, "limit") as InvalidCall<FireTimesInvalid>,
+        );
+      }
+
       const startUs = BigInt(options.start.getTime()) * 1_000n;
       const endUs = BigInt(options.end.getTime()) * 1_000n;
 
@@ -1019,10 +1034,12 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    // An interval is whole seconds: a part below one second, also one below a microsecond, is cut.
-    const seconds = Math.trunc(every.microseconds / 1_000_000);
+    // A part of a second is written in the text as it is, so the core refuses it and no part is cut.
+    const wholeSeconds = Math.trunc(every.microseconds / 1_000_000);
+    const partMicroseconds = every.microseconds - wholeSeconds * 1_000_000;
+    const text = formatIso8601Seconds(wholeSeconds);
 
-    return makeSchedulePattern({ kind: "interval", every: formatIso8601Seconds(seconds) });
+    return makeSchedulePattern({ kind: "interval", every: partMicroseconds <= 0 ? text : fractionalIsoSeconds(every.microseconds) });
   },
   hourly(options: { readonly minute: number; readonly second?: number | undefined }): SchedulePatternType {
     return makeSchedulePattern({

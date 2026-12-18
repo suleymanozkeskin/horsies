@@ -1,0 +1,94 @@
+// The `horsies worker <module>` command of the CLI in a real process: the first SIGINT or SIGTERM stops the worker and the
+// process exits with 0; a later signal does not end the stop again; a worker that cannot serve exits with 1 and its text;
+// an unknown command is a usage error with exit 2. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, test } from "node:test";
+
+import { Definitions, Horsies } from "../../horsies/src/index.ts";
+import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
+import { withTempDatabase } from "../support/pg.ts";
+
+describe("the worker command: stop signals", () => {
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    test(`the first ${signal} stops the worker and the process exits with 0; a later signal does not end the stop again`, async () => {
+      const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-signal-"));
+
+      try {
+        await withTempDatabase("cli_signal", async (databaseUrl) => {
+          const modulePath = path.join(directory, "worker_module.ts");
+
+          writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
+
+          const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
+          const client = Horsies.create(Definitions({}), { database: { url: databaseUrl } });
+
+          assert.ok(client.kind === "OK");
+
+          try {
+            await untilLive(client.value, worker.stderr);
+            worker.child.kill(signal);
+            worker.child.kill(signal);
+
+            const end = await endedWithin(worker.ended);
+
+            assert.deepEqual(end, { code: 0, signal: null }, worker.stderr());
+          } finally {
+            worker.child.kill("SIGKILL");
+            await client.value.close();
+          }
+        });
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe("the worker command: a worker that cannot serve, and a usage error", () => {
+  test("a worker whose database does not exist exits with 3 (DEPLOYMENT_PROBLEM) and writes its refusal", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-refused-"));
+
+    try {
+      const modulePath = path.join(directory, "worker_module.ts");
+
+      writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
+
+      const missing = "postgresql://postgres@127.0.0.1:55433/horsies_tsr_database_that_does_not_exist";
+      const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing);
+      const end = await endedWithin(worker.ended);
+
+      assert.equal(end.code, 3, worker.stderr());
+      assert.match(worker.stderr(), /horsies worker refused \[DATABASE_DROPPED\]: /u);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("an unknown command with a module is a usage error with exit 2", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-usage-"));
+
+    try {
+      const modulePath = path.join(directory, "empty_module.ts");
+
+      writeFileSync(modulePath, "export const nothing = 1;\n", "utf8");
+
+      const result = spawnSync(process.execPath, [BIN_PATH, "bogus", modulePath], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
+
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /Usage:/u);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("no command prints the usage text", () => {
+    const result = spawnSync(process.execPath, [BIN_PATH], { cwd: TS_ROOT, encoding: "utf8", timeout: 20_000 });
+
+    assert.match(result.stderr, /Usage:/u);
+  });
+});

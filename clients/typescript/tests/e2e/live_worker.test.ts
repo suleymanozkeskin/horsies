@@ -403,7 +403,8 @@ const emitNotice = (event: { readonly kind: string }): void => {
   process.stdout.write("NOTICE:" + JSON.stringify({ kind: event.kind }) + "\\n");
 };
 
-const rawArgs = process.argv.slice(2);
+const childFlagAt = process.argv.indexOf("--horsies-child");
+const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
 if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
   const code = await serveChildProcess({
     socketFd: Number.parseInt(rawArgs[0]!, 10),
@@ -708,7 +709,8 @@ const isoDefs = Definitions({
   ],
 });
 
-const rawArgs = process.argv.slice(2);
+const childFlagAt = process.argv.indexOf("--horsies-child");
+const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
 if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
   const code = await serveChildProcess({
     socketFd: Number.parseInt(rawArgs[0]!, 10),

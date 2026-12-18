@@ -17,7 +17,8 @@ pub fn generated_files() -> Vec<GeneratedFile> {
 }
 
 const WIRE_COMMON_SECTIONS: &[&str] = &[
-    r#"import type { CallName, RefusalCode } from "./catalog.ts";"#,
+    r#"import { HorsiesDefect } from "../defect.ts";
+import type { CallName, RefusalCode } from "./catalog.ts";"#,
     r#"const UTF8_ENCODER: TextEncoder = new TextEncoder();
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
 const CANONICAL_UUID_PATTERN: RegExp = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/u;
@@ -43,11 +44,23 @@ export type WireJson =
 export interface WireJsonObject {
   readonly [key: string]: WireJson;
 }"#,
-    r#"/** Raised when wire bytes from horsies-core do not match the generated schema. */
-export class WireDecodeError extends Error {
-  constructor(message: string) {
-    super(message);
+    r#"/**
+ * A defect: wire bytes from horsies-core do not match the schema that this build was generated from. The core
+ * answered a shape that this build does not know (a missing member, an unknown tag or choice). `cause` names the
+ * wire field or the fact.
+ */
+export class WireDecodeError extends HorsiesDefect {
+  constructor(cause: string) {
+    super("wire decode", cause);
     this.name = "WireDecodeError";
+  }
+}
+
+/** A defect: a request reached the generated wire encoder in a form that the call must have refused first. */
+export class WireEncodeError extends HorsiesDefect {
+  constructor(cause: string) {
+    super("wire encode", cause);
+    this.name = "WireEncodeError";
   }
 }"#,
     r#"/** One call in its wire form: UTF-8 JSON metadata plus concatenated value slots. */
@@ -85,7 +98,7 @@ export interface RefusalRecord {
 }"#,
     r#"function strictJsonReplacer(_key: string, value: WireJson): WireJson {
   if (typeof value === "number" && !Number.isFinite(value)) {
-    throw new RangeError("wire JSON does not allow non-finite numbers");
+    throw new WireEncodeError("wire JSON does not allow non-finite numbers");
   }
 
   return value;
@@ -122,7 +135,7 @@ export class WireEncoder {
 
   epochMicros(value: number): number {
     if (!Number.isSafeInteger(value)) {
-      throw new RangeError(`epoch microseconds ${value} must be a safe integer`);
+      throw new WireEncodeError(`epoch microseconds ${value} must be a safe integer`);
     }
 
     return value;
@@ -130,7 +143,7 @@ export class WireEncoder {
 
   micros(value: number): number {
     if (!Number.isSafeInteger(value)) {
-      throw new RangeError(`duration microseconds ${value} must be a safe integer`);
+      throw new WireEncodeError(`duration microseconds ${value} must be a safe integer`);
     }
 
     return value;
@@ -140,7 +153,7 @@ export class WireEncoder {
     const json = JSON.stringify(metaObj, strictJsonReplacer);
 
     if (json === undefined) {
-      throw new RangeError("wire metadata did not serialize to JSON");
+      throw new WireEncodeError("wire metadata did not serialize to JSON");
     }
 
     const meta = UTF8_ENCODER.encode(json);
@@ -339,6 +352,7 @@ mod tests {
         let rendered = render_wire_common_module();
         for symbol in [
             "export class WireDecodeError",
+            "export class WireEncodeError",
             "export interface WireCall",
             "export interface WireSlot",
             "export interface OperationMeta",

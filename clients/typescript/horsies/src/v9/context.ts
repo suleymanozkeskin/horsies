@@ -141,7 +141,7 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
-import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
+import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded, makeValueUnreadable } from "./results.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
@@ -150,10 +150,10 @@ import {
   completed,
   notCompleted,
   reviveFailedStep,
-  SchemaValidationError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
-import type { EndedFacts } from "./schema.ts";
+import { schemaOk } from "./schema.ts";
+import type { EndedFacts, SchemaResult } from "./schema.ts";
 import { brand } from "./types.ts";
 import type {
   AlreadyInTargetState,
@@ -292,6 +292,7 @@ import type {
   WorkflowRunStateCode,
 } from "./types.ts";
 import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
+import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
@@ -707,6 +708,29 @@ function makeRunOfAnotherDefinition(
   };
 }
 
+/** The decoded value. A stored value that does not decode where the call has no unreadable answer is a defect. */
+function decodedOrDefect<T>(decoded: SchemaResult<T>, subject: string, what: string): T {
+  if (!decoded.ok) {
+    throw new HorsiesDefect(subject, `${what} does not decode into its declared type: ${decoded.error.message}`);
+  }
+
+  return decoded.value;
+}
+
+/** The wire bytes of a value. A value that cannot cross the wire where the call has no refusal is a defect. */
+function encodedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): Uint8Array {
+  if (!encoded.ok) {
+    throw new HorsiesDefect(subject, `${what} cannot be encoded: ${encoded.error.message}`);
+  }
+
+  return encoded.value;
+}
+
+/** The revived outcome of a failed end, or the `NOT_READ` answer for stored error data that does not decode. */
+function outcomeOrUnreadable(decoded: SchemaResult<unknown>, call: CallName, ledger: OutcomeLedger | undefined): unknown {
+  return decoded.ok ? decoded.value : notReadOf(makeValueUnreadable(call, decoded.error), ledger, "ChangeOf");
+}
+
 function makeValueErased(call: CallName, detail: string): ValueErased {
   return { kind: "VALUE_ERASED", code: "VALUE_ERASED", retry: "NEVER", subject: makeSubject(call), detail };
 }
@@ -866,7 +890,7 @@ export function decodeStepOutcome<O, E>(
         throw new HorsiesDefect("ctx.step", "step output was erased by value codec");
       }
 
-      return completed(decodeSchemaBytes(outputSchema, raw.bytes));
+      return completed(decodedOrDefect(decodeSchemaBytes(outputSchema, raw.bytes), "ctx.step", "the stored output of a step"));
     }
 
     case "failed": {
@@ -884,14 +908,10 @@ export function decodeStepOutcome<O, E>(
       }
 
       // SAFETY: declared/system error union matches the validated error payload.
-      return reviveFailedStep(
+      return decodedOrDefect(
+        reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? "", parsedData, declaredErrors, endedFactsOf(ans), ledger),
         "ctx.step",
-        ans.errorCode,
-        ans.errorMessage ?? "",
-        parsedData,
-        declaredErrors,
-        endedFactsOf(ans),
-        ledger,
+        "the stored error data of a step",
       ) as StepOutcome<O, E>;
     }
 
@@ -1030,12 +1050,13 @@ function decodeChangeAnswer(
         return unwrapped.outcome;
       }
 
-      return makeOutcome(
-        "REPLIED",
-        { value: cm._schema === undefined ? makeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes) },
-        undefined,
-        "ChangeOf.reply",
-      );
+      const reply = cm._schema === undefined ? schemaOk<unknown>(makeEncodedValue(unwrapped.bytes)) : decodeSchemaBytes(cm._schema, unwrapped.bytes);
+
+      if (!reply.ok) {
+        return notReadOf(makeValueUnreadable("WAIT_REPLY", reply.error), ledger, "ChangeOf.reply");
+      }
+
+      return makeOutcome("REPLIED", { value: reply.value }, undefined, "ChangeOf.reply");
     }
 
     case "observed":
@@ -1071,9 +1092,13 @@ function decodeObservedFact(
         return unwrapped.outcome;
       }
 
-      const value = cm._schema !== undefined ? decodeSchemaBytes(cm._schema, unwrapped.bytes) : makeEncodedValue(unwrapped.bytes);
+      const seenValue = cm._schema !== undefined ? decodeSchemaBytes(cm._schema, unwrapped.bytes) : schemaOk<unknown>(makeEncodedValue(unwrapped.bytes));
 
-      return seenOf(value, makeChangeToken(String(fact.publishCount)));
+      if (!seenValue.ok) {
+        return notReadOf(makeValueUnreadable("WAIT", seenValue.error), ledger, "ChangeOf");
+      }
+
+      return seenOf(seenValue.value, makeChangeToken(String(fact.publishCount)));
     }
 
     case "workflow_ended": {
@@ -1101,13 +1126,17 @@ function decodeObservedFact(
             parsedData = parseErrorData(unwrapped.bytes);
           }
 
-          return reviveFailedStep(
-            "ChangeOf.end",
-            failure.errorCode,
-            failureMessageText(failure.message),
-            parsedData,
-            cm._declaredErrors,
-            endedFactsOf(fact),
+          return outcomeOrUnreadable(
+            reviveFailedStep(
+              "ChangeOf.end",
+              failure.errorCode,
+              failureMessageText(failure.message),
+              parsedData,
+              cm._declaredErrors,
+              endedFactsOf(fact),
+              ledger,
+            ),
+            "WAIT",
             ledger,
           );
         }
@@ -1153,12 +1182,16 @@ function decodeObservedFact(
       }
 
       if (matchedDeclared) {
-        return reviveDeclaredOrSystemError(
-          taskFailure.errorCode,
-          failureMessageText(taskFailure.message),
-          errorBytes !== undefined ? parseErrorData(errorBytes) : undefined,
-          cm._declaredErrors,
-          undefined,
+        return outcomeOrUnreadable(
+          reviveDeclaredOrSystemError(
+            taskFailure.errorCode,
+            failureMessageText(taskFailure.message),
+            errorBytes !== undefined ? parseErrorData(errorBytes) : undefined,
+            cm._declaredErrors,
+            undefined,
+            ledger,
+          ),
+          "WAIT",
           ledger,
         );
       }
@@ -1167,13 +1200,17 @@ function decodeObservedFact(
         return makeEncodedError(taskFailure.errorCode, "", errorBytes);
       }
 
-      return reviveFailedStep(
-        "ChangeOf.end",
-        taskFailure.errorCode,
-        failureMessageText(taskFailure.message),
-        undefined,
-        cm._declaredErrors,
-        endedFactsOf(fact),
+      return outcomeOrUnreadable(
+        reviveFailedStep(
+          "ChangeOf.end",
+          taskFailure.errorCode,
+          failureMessageText(taskFailure.message),
+          undefined,
+          cm._declaredErrors,
+          endedFactsOf(fact),
+          ledger,
+        ),
+        "WAIT",
         ledger,
       );
     }
@@ -1192,7 +1229,10 @@ function completedValue(
   if (storedResult === null) {
     const nullBytes = UTF8_ENCODER.encode("null");
 
-    return completed(cm._isUntyped || cm._schema === undefined ? makeEncodedValue(nullBytes) : decodeSchemaBytes(cm._schema, nullBytes));
+    return completedOrUnreadable(
+      cm._isUntyped || cm._schema === undefined ? schemaOk<unknown>(makeEncodedValue(nullBytes)) : decodeSchemaBytes(cm._schema, nullBytes),
+      ledger,
+    );
   }
 
   const unwrapped = unwrapOrErased(storedResult, valueCodec, "OUTPUT", root, "WAIT", what, ledger);
@@ -1201,9 +1241,15 @@ function completedValue(
     return unwrapped.outcome;
   }
 
-  return completed(
-    cm._isUntyped || cm._schema === undefined ? makeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes),
+  return completedOrUnreadable(
+    cm._isUntyped || cm._schema === undefined ? schemaOk<unknown>(makeEncodedValue(unwrapped.bytes)) : decodeSchemaBytes(cm._schema, unwrapped.bytes),
+    ledger,
   );
+}
+
+/** `COMPLETED` of a stored value, or the `NOT_READ` answer for a value that does not decode. */
+function completedOrUnreadable(decoded: SchemaResult<unknown>, ledger: OutcomeLedger | undefined): unknown {
+  return decoded.ok ? completed(decoded.value) : notReadOf(makeValueUnreadable("WAIT", decoded.error), ledger, "ChangeOf");
 }
 
 // ---- Wait member encoding ----
@@ -1418,7 +1464,7 @@ function decodeSignalReceived(
   }
 
   const plainPayload = stripPlainHeader(sig.payload);
-  const decodedPayload = decodeSchemaBytes(sigDef._payloadSchema, plainPayload);
+  const decodedPayload = decodedOrDefect(decodeSchemaBytes(sigDef._payloadSchema, plainPayload), "ctx.wait", "the stored payload of a signal");
 
   return Object.freeze({
     kind: "SIGNAL_RECEIVED" as const,
@@ -1947,7 +1993,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = encodeSchemaBytes(def._signature.input, input);
+    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunStep({
       taskName: def.name,
@@ -1979,7 +2025,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<Pending<StepOutcome<O, E>>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = encodeSchemaBytes(def._signature.input, input);
+    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxStartStep({
       taskName: def.name,
@@ -2009,7 +2055,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = encodeSchemaBytes(def._signature.input, input);
+    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunInlineStep({
       taskName: def.name,
@@ -2041,7 +2087,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
-    const plainInput = encodeSchemaBytes(def._signature.input, input);
+    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunDatabaseStep({
       taskName: def.name,
@@ -2087,7 +2133,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<unknown> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = encodeSchemaBytes(def._signature.input, input);
+    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunChild({
       workflowName: def.name,
@@ -2138,7 +2184,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<Pending<unknown>> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = encodeSchemaBytes(def._signature.input, input);
+    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxStartChild({
       workflowName: def.name,
@@ -2188,19 +2234,21 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: SendOptions | KeyedSendOptions | undefined,
   ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
+
+    if (notUtf8 !== undefined) {
+      return this.#notSent(makeInvalidCall("TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    let plainInput: Uint8Array;
+    const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
 
-    try {
-      plainInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input"));
-      }
-
-      throw err;
+    if (!encodedPlainInput.ok) {
+      return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", encodedPlainInput.error.message, "input"));
     }
+
+    const plainInput = encodedPlainInput.value;
 
     const encoded = encodingDurations(() =>
       encodeCtxSend({
@@ -2304,19 +2352,21 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: (StartOptions | KeyedStartOptions) | undefined,
   ): Promise<unknown> {
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
+
+    if (notUtf8 !== undefined) {
+      return this.#notStarted(makeInvalidCall("TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    let plainInput: Uint8Array;
+    const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
 
-    try {
-      plainInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", err.message, "input"));
-      }
-
-      throw err;
+    if (!encodedPlainInput.ok) {
+      return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", encodedPlainInput.error.message, "input"));
     }
+
+    const plainInput = encodedPlainInput.value;
 
     const encoded = encodingDurations(() =>
       encodeCtxStart({
@@ -2403,19 +2453,21 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options?: SignalOptions,
   ): Promise<unknown> {
+    const notUtf8 = firstTextNotUtf8({ matchKey: options?.matchKey, dedupKey: options?.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return this.#notSignaled(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
-    let payloadBytes: Uint8Array;
+    const encodedPayloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
-    try {
-      payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return this.#notSignaled(makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload"));
-      }
-
-      throw err;
+    if (!encodedPayloadBytes.ok) {
+      return this.#notSignaled(makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayloadBytes.error.message, "payload"));
     }
+
+    const payloadBytes = encodedPayloadBytes.value;
 
     const call = encodeCtxSignal({
       target: {
@@ -2498,27 +2550,34 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options: SignalOrStartOptions,
   ): Promise<unknown> {
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options.key), matchKey: options.matchKey, dedupKey: options.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return this.#notSignaledOrStarted(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
-    let plainInput: Uint8Array;
-    let payloadBytes: Uint8Array;
+    const encodedInput = encodeSchemaBytes(def._signature.input, input);
 
-    try {
-      plainInput = encodeSchemaBytes(def._signature.input, input);
-      payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        const refused = err.message.includes("payload")
-          ? makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", err.message, "payload")
-          : makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input");
-
-        return this.#notSignaledOrStarted(refused);
-      }
-
-      throw err;
+    if (!encodedInput.ok) {
+      return this.#notSignaledOrStarted(
+        makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", encodedInput.error.message, "input"),
+      );
     }
+
+    const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
+
+    if (!encodedPayload.ok) {
+      return this.#notSignaledOrStarted(
+        makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
+      );
+    }
+
+    const plainInput = encodedInput.value;
+    const payloadBytes = encodedPayload.value;
 
     const encoded = encodingDurations(() =>
       encodeCtxSignalOrStart({
@@ -2719,7 +2778,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           return this.#notRead(makeValueErased("PUBLISHED", "published value erased by value codec"), "ctx.published");
         }
 
-        return this.#outcome("PUBLISHED", { value: decodeSchemaBytes(pub._schema, unwrapped.bytes) }, "ctx.published");
+        const decoded = decodeSchemaBytes(pub._schema, unwrapped.bytes);
+
+        if (!decoded.ok) {
+          return this.#notRead(makeValueUnreadable("PUBLISHED", decoded.error), "ctx.published");
+        }
+
+        return this.#outcome("PUBLISHED", { value: decoded.value }, "ctx.published");
       }
 
       case "not_published":
@@ -2737,17 +2802,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
-    let plainValue: Uint8Array;
+    const encodedPlainValue = encodeSchemaBytes(pub._schema, value);
 
-    try {
-      plainValue = encodeSchemaBytes(pub._schema, value);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        throw new HorsiesDefect("ctx.publish", `the value of \`${pub.name}\` does not match its schema: ${err.message}`);
-      }
-
-      throw err;
+    if (!encodedPlainValue.ok) {
+      throw new HorsiesDefect("ctx.publish", `the value of \`${pub.name}\` does not match its schema: ${encodedPlainValue.error.message}`);
     }
+
+    const plainValue = encodedPlainValue.value;
 
     const call = encodeCtxPublish({ name: pub.name, plainValue });
     const dispatched = await this.#dispatchChecked(call, decodeCtxPublishAnswer, "PUBLISH");
@@ -2768,7 +2829,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw new HorsiesDefect("ctx.reply", "signal does not declare a reply schema");
     }
 
-    const plainValue = encodeSchemaBytes(rec._replySchema, value);
+    const plainValue = encodedOrDefect(encodeSchemaBytes(rec._replySchema, value), "ctx.reply", "the reply value");
 
     const call = encodeCtxReply({
       received: {
@@ -3075,24 +3136,20 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       throw err;
     }
 
-    let encodedBytes: Uint8Array;
+    const encodedEncodedBytes = encodeSchemaBytes(value, computedVal);
 
-    try {
-      encodedBytes = encodeSchemaBytes(value, computedVal);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        const finishCall = encodeCtxRecordFinish({
-          slot: typedBegin.slot,
-          computed: { kind: "raised", errorType: err.name, message: err.message },
-        });
+    if (!encodedEncodedBytes.ok) {
+      const finishCall = encodeCtxRecordFinish({
+        slot: typedBegin.slot,
+        computed: { kind: "raised", errorType: "EncodeFailure", message: encodedEncodedBytes.error.message },
+      });
 
-        void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "WAIT"));
+      void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "WAIT"));
 
-        return this.#recordRefused(makeInvalidCall("INPUT_REFUSED", "WAIT", err.message, "value"));
-      }
-
-      throw err;
+      throw new HorsiesDefect("ctx.record", `the computed value cannot be encoded: ${encodedEncodedBytes.error.message}`);
     }
+
+    const encodedBytes = encodedEncodedBytes.value;
 
     const finishCall = encodeCtxRecordFinish({
       slot: typedBegin.slot,
@@ -3114,7 +3171,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     out: { readonly kind: string; readonly output?: Uint8Array; readonly errorCode?: string; readonly errorMessage?: string | null },
   ): Ok<V> | Err<InvalidCall<RecordedValueInvalid>> {
     if (out.kind === "succeeded" && out.output !== undefined) {
-      return makeOk(decodeSchemaBytes(value, stripPlainHeader(out.output)));
+      return makeOk(decodedOrDefect(decodeSchemaBytes(value, stripPlainHeader(out.output)), "ctx.record", "the recorded value"));
     }
 
     if (out.kind === "failed" && out.errorCode === "VALUE_TOO_LARGE") {
@@ -3172,7 +3229,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       );
     }
 
-    const carry = encodeSchemaBytes(def._signature.input, input);
+    const carry = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.newSegment", "the carried input");
     const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
 
     const reply = unwrapSync("CoreDurableContext.newSegment", () =>

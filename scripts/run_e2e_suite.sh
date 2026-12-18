@@ -19,33 +19,6 @@ set -u
 
 E2E_DIR="clients/python/tests/e2e"
 
-# Excluded from the normal-topology run. Each entry documents the job that
-# owns it instead. Existence is asserted so a renamed or deleted file fails
-# here loudly instead of silently vanishing from the job that runs it.
-EXCLUDED=(
-    "clients/python/tests/e2e/test_pgbouncer_smoke.py"  # PgBouncer topology; dedicated job
-    "clients/python/tests/e2e/test_observability_stack.py"  # Collector containers; observability-stack job
-)
-
-for excluded in "${EXCLUDED[@]}"; do
-    if [[ ! -f "${excluded}" ]]; then
-        echo "error: excluded path ${excluded} does not exist; update the" \
-            "exclusion list in ${BASH_SOURCE[0]}" >&2
-        exit 1
-    fi
-done
-
-is_excluded() {
-    local candidate="$1"
-    local excluded
-    for excluded in "${EXCLUDED[@]}"; do
-        if [[ "${candidate}" == "${excluded}" ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
 cleanup_workers() {
     pkill -TERM -f "horsies worker" 2>/dev/null || true
     sleep 5
@@ -63,10 +36,6 @@ fi
 failed=()
 ran=0
 for file in "${discovered[@]}"; do
-    if is_excluded "${file}"; then
-        echo "excluded: ${file} (runs in its dedicated job)"
-        continue
-    fi
     echo "::group::${file}"
     uv run --project clients/python pytest "${file}" "$@"
     status=$?
@@ -79,7 +48,7 @@ for file in "${discovered[@]}"; do
     ran=$((ran + 1))
 done
 
-echo "e2e suite: ${ran} files run, ${#failed[@]} failed, ${#EXCLUDED[@]} excluded"
+echo "e2e suite: ${ran} files run, ${#failed[@]} failed"
 if [[ "${#failed[@]}" -ne 0 ]]; then
     printf 'failed: %s\n' "${failed[@]}"
     exit 1

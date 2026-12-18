@@ -17,6 +17,7 @@ from horsies._outcomes import (
     CallNotCommittedYet,
     CallNotYetApplied,
     DeferredCall,
+    Err,
     Found,
     NoRunForKey,
     NotPublishedYet,
@@ -48,13 +49,14 @@ from horsies._runs import (
 from horsies._definitions import retention_of
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
-    CodecError,
     decode_bytes,
     encode_value,
     extract_signal_reply_type,
     is_never_type,
     )
+from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.outcome_map import (
+    value_unreadable,
     RefsOf,
     RunIds,
     WriteVerb,
@@ -131,7 +133,10 @@ def _encode_run_limit[W, I, C](
     whole_cls: type[W],
     field_cls: type[I],
     creating_cls: type[C],
-) -> W | I | C | None:
+    call: CallName,
+    field: str,
+) -> W | I | C | None | InvalidCall:
+    """The wire form of a run limit, or the `InvalidCall` when the limit key of the input cannot be encoded."""
     from horsies._definitions import RunLimit
 
     if run_limit is None:
@@ -142,17 +147,52 @@ def _encode_run_limit[W, I, C](
         return creating_cls(limit=run_limit._limit._name)  # type: ignore[call-arg]
     if run_limit._field is not None and run_limit._key_fn is not None:
         key_val = run_limit._key_fn(input_val)
-        return field_cls(limit=run_limit._limit._name, field=run_limit._field, value=encode_value(key_val))  # type: ignore[call-arg]
+        encoded_key = _encoded(key_val, call, field)
+        if isinstance(encoded_key, InvalidCall):
+            return encoded_key
+        return field_cls(limit=run_limit._limit._name, field=run_limit._field, value=encoded_key)  # type: ignore[call-arg]
     return None
 
 
-def _input_invalid(call: CallName, field: str, err: Exception) -> InvalidCall:
+def _input_invalid(
+    call: CallName, field: str, detail: str, code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED
+) -> InvalidCall:
     return InvalidCall(
-        code=InvalidCallCode.INPUT_REFUSED,
+        code=code,
         field=field,
         subject=ReasonSubject(call=call, target=None),
-        detail=str(err),
+        detail=detail,
     )
+
+
+def _zone_missing(call: CallName, field: str, instant: object) -> InvalidCall | None:
+    """`TIME_ZONE_MISSING` for a datetime without a time zone (or the datetime inside a `Deadline`), else `None`.
+
+    The wire encoder trusts this check: it treats a datetime without a time zone as a defect.
+    """
+    value = getattr(instant, '_start_by', instant)
+    if isinstance(value, datetime) and (value.tzinfo is None or value.utcoffset() is None):
+        return InvalidCall(
+            code=InvalidCallCode.TIME_ZONE_MISSING,
+            field=field,
+            subject=ReasonSubject(call=call, target=None),
+            detail=f'{field} is a datetime without a time zone',
+        )
+    return None
+
+
+def _zones_missing(call: CallName, delay: object, deadline: object) -> InvalidCall | None:
+    return _zone_missing(call, 'delay', delay) or _zone_missing(call, 'deadline', deadline)
+
+
+def _encoded(
+    value: object, call: CallName, field: str, code: InvalidCallCode = InvalidCallCode.INPUT_REFUSED
+) -> bytes | InvalidCall:
+    """The wire bytes of `value`, or the `InvalidCall` (with `code`) that names why the value cannot cross the wire."""
+    encoded = encode_value(value)
+    if isinstance(encoded, Err):
+        return _input_invalid(call, field, encoded.error.message, code)
+    return encoded.value
 
 
 def _task_refs(task: Task[Any, Any, Any]) -> RefsOf:
@@ -221,17 +261,26 @@ def build_send_task_call(
     retention: Retention | None,
     queue: Queue | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    try:
-        plain_input = encode_value(input_val)
-        rl = _encode_run_limit(
-            task._run_limit,
-            input_val,
-            wo.SendTaskReqItemRunLimitWhole,
-            wo.SendTaskReqItemRunLimitInputField,
-            wo.SendTaskReqItemRunLimitCreatingRun,
-        )
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.SEND, 'input', err)
+    plain_input = _encoded(input_val, CallName.SEND, 'input')
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
+    zone_refusal = _zones_missing(CallName.SEND, delay, deadline)
+    if zone_refusal is not None:
+        return zone_refusal
+    refused_key = key_refusal(CallName.SEND, 'key', key)
+    if refused_key is not None:
+        return refused_key
+    rl = _encode_run_limit(
+        task._run_limit,
+        input_val,
+        wo.SendTaskReqItemRunLimitWhole,
+        wo.SendTaskReqItemRunLimitInputField,
+        wo.SendTaskReqItemRunLimitCreatingRun,
+        CallName.SEND,
+        'input',
+    )
+    if isinstance(rl, InvalidCall):
+        return rl
     ret = retention if retention is not None else retention_of(task)
     req = wo.SendTaskReq(
         task=wo.SendTaskReqTask(name=task.name),
@@ -270,17 +319,26 @@ def decode_send_task_reply(
 def build_send_batch_call(task: Task[Any, Any, Any], items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.SendTaskBatchReqItemsItem] = []
     for it in items:
-        try:
-            plain_input = encode_value(it._input)
-            rl = _encode_run_limit(
-                task._run_limit,
-                it._input,
-                wo.SendTaskBatchReqItemsItemRunLimitWhole,
-                wo.SendTaskBatchReqItemsItemRunLimitInputField,
-                wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
-            )
-        except (CodecError, ValueError, TypeError) as err:
-            return _input_invalid(CallName.SEND_BATCH, 'items', err)
+        plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
+        zone_refusal = _zones_missing(CallName.SEND_BATCH, it._delay, it._deadline)
+        if zone_refusal is not None:
+            return zone_refusal
+        refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
+        if refused_key is not None:
+            return refused_key
+        rl = _encode_run_limit(
+            task._run_limit,
+            it._input,
+            wo.SendTaskBatchReqItemsItemRunLimitWhole,
+            wo.SendTaskBatchReqItemsItemRunLimitInputField,
+            wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
+            CallName.SEND_BATCH,
+            'items',
+        )
+        if isinstance(rl, InvalidCall):
+            return rl
         ret = it._retention if it._retention is not None else retention_of(task)
         wire_items.append(
             wo.SendTaskBatchReqItemsItem(
@@ -325,17 +383,26 @@ def build_start_workflow_call(
     priority: int | None,
     retention: Retention | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    try:
-        plain_input = encode_value(input_val)
-        rl = _encode_run_limit(
-            workflow._run_limit,
-            input_val,
-            wo.StartWorkflowReqItemRunLimitWhole,
-            wo.StartWorkflowReqItemRunLimitInputField,
-            wo.StartWorkflowReqItemRunLimitCreatingRun,
-        )
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.START, 'input', err)
+    plain_input = _encoded(input_val, CallName.START, 'input')
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
+    zone_refusal = _zones_missing(CallName.START, delay, deadline)
+    if zone_refusal is not None:
+        return zone_refusal
+    refused_key = key_refusal(CallName.START, 'key', key)
+    if refused_key is not None:
+        return refused_key
+    rl = _encode_run_limit(
+        workflow._run_limit,
+        input_val,
+        wo.StartWorkflowReqItemRunLimitWhole,
+        wo.StartWorkflowReqItemRunLimitInputField,
+        wo.StartWorkflowReqItemRunLimitCreatingRun,
+        CallName.START,
+        'input',
+    )
+    if isinstance(rl, InvalidCall):
+        return rl
     ret = retention if retention is not None else retention_of(workflow)
     req = wo.StartWorkflowReq(
         workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
@@ -372,17 +439,26 @@ def decode_start_workflow_reply(
 def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.StartWorkflowBatchReqItemsItem] = []
     for it in items:
-        try:
-            plain_input = encode_value(it._input)
-            rl = _encode_run_limit(
-                workflow._run_limit,
-                it._input,
-                wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
-                wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
-                wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
-            )
-        except (CodecError, ValueError, TypeError) as err:
-            return _input_invalid(CallName.START_BATCH, 'items', err)
+        plain_input = _encoded(it._input, CallName.START_BATCH, 'items')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
+        zone_refusal = _zones_missing(CallName.START_BATCH, it._delay, it._deadline)
+        if zone_refusal is not None:
+            return zone_refusal
+        refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
+        if refused_key is not None:
+            return refused_key
+        rl = _encode_run_limit(
+            workflow._run_limit,
+            it._input,
+            wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
+            wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
+            wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
+            CallName.START_BATCH,
+            'items',
+        )
+        if isinstance(rl, InvalidCall):
+            return rl
         ret = it._retention if it._retention is not None else retention_of(workflow)
         wire_items.append(
             wo.StartWorkflowBatchReqItemsItem(
@@ -432,11 +508,16 @@ def build_signal_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
     if not isinstance(sig_name, str):
-        return _input_invalid(CallName.SIGNAL, 'payload', ValueError('signal payload is not decorated with @horsies.signal'))
-    try:
-        raw_payload = encode_value(payload)
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.SIGNAL, 'payload', err)
+        return _input_invalid(CallName.SIGNAL, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
+    refused_match_key = text_refusal(CallName.SIGNAL, 'match_key', match_key)
+    if refused_match_key is not None:
+        return refused_match_key
+    refused_dedup_key = text_refusal(CallName.SIGNAL, 'dedup_key', dedup_key)
+    if refused_dedup_key is not None:
+        return refused_dedup_key
+    raw_payload = _encoded(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    if isinstance(raw_payload, InvalidCall):
+        return raw_payload
     req = wo.SignalWorkflowReq(
         run=run.id._uuid,
         workflow=run.workflow_name,
@@ -489,19 +570,33 @@ def build_signal_or_start_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
     if not isinstance(sig_name, str):
-        return _input_invalid(CallName.SIGNAL_OR_START, 'payload', ValueError('signal payload is not decorated with @horsies.signal'))
-    try:
-        plain_input = encode_value(input_val)
-        raw_payload = encode_value(payload)
-        rl = _encode_run_limit(
-            workflow._run_limit,
-            input_val,
-            wo.SignalOrStartWorkflowReqItemRunLimitWhole,
-            wo.SignalOrStartWorkflowReqItemRunLimitInputField,
-            wo.SignalOrStartWorkflowReqItemRunLimitCreatingRun,
-        )
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.SIGNAL_OR_START, 'input', err)
+        return _input_invalid(CallName.SIGNAL_OR_START, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
+    plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input')
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
+    refused_key = key_refusal(CallName.SIGNAL_OR_START, 'key', key)
+    if refused_key is not None:
+        return refused_key
+    refused_match_key = text_refusal(CallName.SIGNAL_OR_START, 'match_key', match_key)
+    if refused_match_key is not None:
+        return refused_match_key
+    refused_dedup_key = text_refusal(CallName.SIGNAL_OR_START, 'dedup_key', dedup_key)
+    if refused_dedup_key is not None:
+        return refused_dedup_key
+    raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    if isinstance(raw_payload, InvalidCall):
+        return raw_payload
+    rl = _encode_run_limit(
+        workflow._run_limit,
+        input_val,
+        wo.SignalOrStartWorkflowReqItemRunLimitWhole,
+        wo.SignalOrStartWorkflowReqItemRunLimitInputField,
+        wo.SignalOrStartWorkflowReqItemRunLimitCreatingRun,
+        CallName.SIGNAL_OR_START,
+        'input',
+    )
+    if isinstance(rl, InvalidCall):
+        return rl
     req = wo.SignalOrStartWorkflowReq(
         workflow=wo.SignalOrStartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
         trace=None,
@@ -567,7 +662,10 @@ def build_rerun_call(
     *,
     reason: str,
     key: Once | None,
-) -> tuple[bytes, bytes]:
+) -> tuple[bytes, bytes] | InvalidCall:
+    refused_text = text_refusal(CallName.RERUN, 'reason', reason) or key_refusal(CallName.RERUN, 'key', key)
+    if refused_text is not None:
+        return refused_text
     if isinstance(source, TaskRunRef):
         req = wo.RerunTaskRunReq(
             source=source.id._uuid,
@@ -639,8 +737,14 @@ def decode_rerun_reply(
     return Rerun(_ref_for_rerun_wf(source, wf_ans.run), wf_ans.replayed)
 
 
-def build_run_for_key_call(definition: Task[Any, Any, Any] | WorkflowDefinition, key: str) -> tuple[bytes, bytes]:
+def build_run_for_key_call(
+    definition: Task[Any, Any, Any] | WorkflowDefinition, key: str
+) -> tuple[bytes, bytes] | InvalidCall:
     from horsies._definitions import Task
+
+    refused_key = text_refusal(CallName.RUN_FOR_KEY, 'key', key)
+    if refused_key is not None:
+        return refused_key
 
     if isinstance(definition, Task):
         return wo.encode_task_run_for_key(wo.TaskRunForKeyReq(task=definition.name, key=key))
@@ -699,17 +803,26 @@ def build_send_in_caller_call(
     retention: Retention | None,
     queue: Queue | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    try:
-        plain_input = encode_value(input_val)
-        rl = _encode_run_limit(
-            task._run_limit,
-            input_val,
-            wo.SendTaskInCallerReqCallItemRunLimitWhole,
-            wo.SendTaskInCallerReqCallItemRunLimitInputField,
-            wo.SendTaskInCallerReqCallItemRunLimitCreatingRun,
-        )
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.SEND, 'input', err)
+    plain_input = _encoded(input_val, CallName.SEND, 'input')
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
+    zone_refusal = _zones_missing(CallName.SEND, delay, deadline)
+    if zone_refusal is not None:
+        return zone_refusal
+    refused_key = key_refusal(CallName.SEND, 'key', key)
+    if refused_key is not None:
+        return refused_key
+    rl = _encode_run_limit(
+        task._run_limit,
+        input_val,
+        wo.SendTaskInCallerReqCallItemRunLimitWhole,
+        wo.SendTaskInCallerReqCallItemRunLimitInputField,
+        wo.SendTaskInCallerReqCallItemRunLimitCreatingRun,
+        CallName.SEND,
+        'input',
+    )
+    if isinstance(rl, InvalidCall):
+        return rl
     ret = retention if retention is not None else retention_of(task)
     req = wo.SendTaskInCallerReq(
         database=_encode_db(database, wo.SendTaskInCallerReqDatabaseHorsies, wo.SendTaskInCallerReqDatabaseApp),
@@ -749,17 +862,26 @@ def build_send_batch_in_caller_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.SendTaskBatchInCallerReqCallItemsItem] = []
     for it in items:
-        try:
-            plain_input = encode_value(it._input)
-            rl = _encode_run_limit(
-                task._run_limit,
-                it._input,
-                wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
-                wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
-                wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun,
-            )
-        except (CodecError, ValueError, TypeError) as err:
-            return _input_invalid(CallName.SEND_BATCH, 'items', err)
+        plain_input = _encoded(it._input, CallName.SEND_BATCH, 'items')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
+        zone_refusal = _zones_missing(CallName.SEND_BATCH, it._delay, it._deadline)
+        if zone_refusal is not None:
+            return zone_refusal
+        refused_key = key_refusal(CallName.SEND_BATCH, 'items', getattr(it, '_key', None))
+        if refused_key is not None:
+            return refused_key
+        rl = _encode_run_limit(
+            task._run_limit,
+            it._input,
+            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitWhole,
+            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitInputField,
+            wo.SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun,
+            CallName.SEND_BATCH,
+            'items',
+        )
+        if isinstance(rl, InvalidCall):
+            return rl
         ret = it._retention if it._retention is not None else retention_of(task)
         wire_items.append(
             wo.SendTaskBatchInCallerReqCallItemsItem(
@@ -808,17 +930,26 @@ def build_start_in_caller_call(
     priority: int | None,
     retention: Retention | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    try:
-        plain_input = encode_value(input_val)
-        rl = _encode_run_limit(
-            workflow._run_limit,
-            input_val,
-            wo.StartWorkflowInCallerReqCallItemRunLimitWhole,
-            wo.StartWorkflowInCallerReqCallItemRunLimitInputField,
-            wo.StartWorkflowInCallerReqCallItemRunLimitCreatingRun,
-        )
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.START, 'input', err)
+    plain_input = _encoded(input_val, CallName.START, 'input')
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
+    zone_refusal = _zones_missing(CallName.START, delay, deadline)
+    if zone_refusal is not None:
+        return zone_refusal
+    refused_key = key_refusal(CallName.START, 'key', key)
+    if refused_key is not None:
+        return refused_key
+    rl = _encode_run_limit(
+        workflow._run_limit,
+        input_val,
+        wo.StartWorkflowInCallerReqCallItemRunLimitWhole,
+        wo.StartWorkflowInCallerReqCallItemRunLimitInputField,
+        wo.StartWorkflowInCallerReqCallItemRunLimitCreatingRun,
+        CallName.START,
+        'input',
+    )
+    if isinstance(rl, InvalidCall):
+        return rl
     ret = retention if retention is not None else retention_of(workflow)
     req = wo.StartWorkflowInCallerReq(
         database=_encode_db(database, wo.StartWorkflowInCallerReqDatabaseHorsies, wo.StartWorkflowInCallerReqDatabaseApp),
@@ -853,17 +984,26 @@ def build_start_batch_in_caller_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.StartWorkflowBatchInCallerReqCallItemsItem] = []
     for it in items:
-        try:
-            plain_input = encode_value(it._input)
-            rl = _encode_run_limit(
-                workflow._run_limit,
-                it._input,
-                wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
-                wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField,
-                wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun,
-            )
-        except (CodecError, ValueError, TypeError) as err:
-            return _input_invalid(CallName.START_BATCH, 'items', err)
+        plain_input = _encoded(it._input, CallName.START_BATCH, 'items')
+        if isinstance(plain_input, InvalidCall):
+            return plain_input
+        zone_refusal = _zones_missing(CallName.START_BATCH, it._delay, it._deadline)
+        if zone_refusal is not None:
+            return zone_refusal
+        refused_key = key_refusal(CallName.START_BATCH, 'items', getattr(it, '_key', None))
+        if refused_key is not None:
+            return refused_key
+        rl = _encode_run_limit(
+            workflow._run_limit,
+            it._input,
+            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole,
+            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField,
+            wo.StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun,
+            CallName.START_BATCH,
+            'items',
+        )
+        if isinstance(rl, InvalidCall):
+            return rl
         ret = it._retention if it._retention is not None else retention_of(workflow)
         wire_items.append(
             wo.StartWorkflowBatchInCallerReqCallItemsItem(
@@ -906,11 +1046,16 @@ def build_signal_in_caller_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
     if not isinstance(sig_name, str):
-        return _input_invalid(CallName.SIGNAL, 'payload', ValueError('signal payload is not decorated with @horsies.signal'))
-    try:
-        raw_payload = encode_value(payload)
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.SIGNAL, 'payload', err)
+        return _input_invalid(CallName.SIGNAL, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
+    refused_match_key = text_refusal(CallName.SIGNAL, 'match_key', match_key)
+    if refused_match_key is not None:
+        return refused_match_key
+    refused_dedup_key = text_refusal(CallName.SIGNAL, 'dedup_key', dedup_key)
+    if refused_dedup_key is not None:
+        return refused_dedup_key
+    raw_payload = _encoded(payload, CallName.SIGNAL, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    if isinstance(raw_payload, InvalidCall):
+        return raw_payload
     req = wo.SignalWorkflowInCallerReq(
         database=_encode_db(database, wo.SignalWorkflowInCallerReqDatabaseHorsies, wo.SignalWorkflowInCallerReqDatabaseApp),
         call=wo.SignalWorkflowInCallerReqCall(
@@ -945,19 +1090,33 @@ def build_signal_or_start_in_caller_call(
 ) -> tuple[bytes, bytes] | InvalidCall:
     sig_name = getattr(type(payload), SIGNAL_NAME_ATTR, None)
     if not isinstance(sig_name, str):
-        return _input_invalid(CallName.SIGNAL_OR_START, 'payload', ValueError('signal payload is not decorated with @horsies.signal'))
-    try:
-        plain_input = encode_value(input_val)
-        raw_payload = encode_value(payload)
-        rl = _encode_run_limit(
-            workflow._run_limit,
-            input_val,
-            wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole,
-            wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitInputField,
-            wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun,
-        )
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.SIGNAL_OR_START, 'input', err)
+        return _input_invalid(CallName.SIGNAL_OR_START, 'payload', 'signal payload is not decorated with @horsies.signal', InvalidCallCode.SIGNAL_NOT_DECLARED)
+    plain_input = _encoded(input_val, CallName.SIGNAL_OR_START, 'input')
+    if isinstance(plain_input, InvalidCall):
+        return plain_input
+    refused_key = key_refusal(CallName.SIGNAL_OR_START, 'key', key)
+    if refused_key is not None:
+        return refused_key
+    refused_match_key = text_refusal(CallName.SIGNAL_OR_START, 'match_key', match_key)
+    if refused_match_key is not None:
+        return refused_match_key
+    refused_dedup_key = text_refusal(CallName.SIGNAL_OR_START, 'dedup_key', dedup_key)
+    if refused_dedup_key is not None:
+        return refused_dedup_key
+    raw_payload = _encoded(payload, CallName.SIGNAL_OR_START, 'payload', InvalidCallCode.PAYLOAD_REFUSED)
+    if isinstance(raw_payload, InvalidCall):
+        return raw_payload
+    rl = _encode_run_limit(
+        workflow._run_limit,
+        input_val,
+        wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole,
+        wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitInputField,
+        wo.SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun,
+        CallName.SIGNAL_OR_START,
+        'input',
+    )
+    if isinstance(rl, InvalidCall):
+        return rl
     req = wo.SignalOrStartWorkflowInCallerReq(
         database=_encode_db(database, wo.SignalOrStartWorkflowInCallerReqDatabaseHorsies, wo.SignalOrStartWorkflowInCallerReqDatabaseApp),
         call=wo.SignalOrStartWorkflowInCallerReqCall(
@@ -995,7 +1154,10 @@ def build_rerun_in_caller_call(
     *,
     reason: str,
     key: Once | None,
-) -> tuple[bytes, bytes]:
+) -> tuple[bytes, bytes] | InvalidCall:
+    refused_text = text_refusal(CallName.RERUN, 'reason', reason) or key_refusal(CallName.RERUN, 'key', key)
+    if refused_text is not None:
+        return refused_text
     if isinstance(source, TaskRunRef):
         req = wo.RerunTaskRunInCallerReq(
             database=_encode_db(database, wo.RerunTaskRunInCallerReqDatabaseHorsies, wo.RerunTaskRunInCallerReqDatabaseApp),
@@ -1143,10 +1305,9 @@ def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> Wir
 def build_attempt_publish_call(
     task_run_uuid: uuid.UUID, retention_class: int, published: PublishedValue[Any], value: object
 ) -> tuple[bytes, bytes] | InvalidCall:
-    try:
-        raw_val = encode_value(value)
-    except (CodecError, ValueError, TypeError) as err:
-        return _input_invalid(CallName.PUBLISH, 'value', err)
+    raw_val = _encoded(value, CallName.PUBLISH, 'value')
+    if isinstance(raw_val, InvalidCall):
+        return raw_val
     req = wo.PublishFromAttemptReq(
         run=wo.PublishFromAttemptReqRun(id=task_run_uuid, retention_class=retention_class),
         name=published.name,
@@ -1181,4 +1342,7 @@ def decode_attempt_read_published_reply(
     ans = wo.decode_read_published_from_attempt_answer(meta, values)
     if isinstance(ans, wo.ReadPublishedFromAttemptAnsNotPublishedYet):
         return NotPublishedYet()
-    return Published(decode_bytes(ans.value, published._value_type))
+    stored = decode_bytes(ans.value, published._value_type)
+    if isinstance(stored, Err):
+        return value_unreadable(CallName.READ_PUBLISHED, stored.error)
+    return Published(stored.value)

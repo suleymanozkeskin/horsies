@@ -1,515 +1,249 @@
 ---
 title: App Config
-summary: Build the app with Horsies.create from a config and its contract lists, read its refusals, and set the database, the queues, the claim mode, the schedules, recovery, retention, the payload guardrail, resilience, the schema mode and the log format.
-related: [../tasks/defining-tasks, ../workers/worker-setup, ../../configuration/broker-config, ../../configuration/recovery-config, ../../configuration/retention-config, ../../concepts/queue-modes]
-tags: [typescript, configuration, Horsies.create, HorsiesConfig, AppConfigInput, ValidationReport, HorsiesError]
+summary: Build the app with Horsies.create from definitions and settings, read its problems, and set the database, the worker, the scheduler, queues, run limits, retention, the cluster settings, telemetry and the value codec.
+related: [../tasks/defining-tasks, ../workers/worker-setup, ../scheduling/schedule-config, ../operations/send-in-your-transaction, ../../configuration/broker-config, ../../configuration/retention-config]
+tags: [typescript, configuration, Horsies.create, Database, Worker, Queue, RunLimit, Cluster, Telemetry, ValueCodec]
 ---
 
 # App Config
 
-`Horsies` is the app of a TypeScript process: its config, its task and workflow contracts, its implementations and state, and the core handle that connects at the first operation. Every process of a deployment builds the same app with `Horsies.create`.
+`Horsies` is the app of a TypeScript process. Every process of a deployment builds the same app with `Horsies.create(definitions, options)`. The settings are plain objects. `Horsies.create` checks each value and opens no connection.
 
 ## Create the App
 
-```ts
-import { defineTask, h, Horsies, OutageTolerance } from "horsies";
+`tasks.ts`:
 
-const sendReceipt = defineTask({
-  name: "send_receipt",
-  input: { orderId: h.uuid() },
-  output: h.null(),
+```ts title="tasks.ts"
+import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, type TaskResult } from "horsies";
+
+// A queue with a priority and a cap on the attempts that run at once.
+export const REPORTS = Queue("reports", { priority: 20, cap: Cap.atMost(4) });
+
+// At most 2 open runs for each customer. A run that finds the limit full is refused.
+const PER_CUSTOMER = RunLimit("report_per_customer", { initialMaxOpen: 2, whenFull: "REFUSE" }).perKey(
+  (input: { customerId: string }) => input.customerId,
+  { field: "customerId" },
+);
+
+export const buildReport = defineTask({
+  name: "build_report",
+  input: h.object({ customerId: h.string() }),
+  output: h.object({ lines: h.int() }),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  queue: REPORTS,
+  retention: Retention.days(3),
+  runLimit: PER_CUSTOMER,
 });
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [sendReceipt],
+export const buildReportBody = implement(buildReport, async (_attempt, input): Promise<TaskResult<{ lines: number }>> => {
+  return ok({ lines: input.customerId.length });
 });
 
-if (!created.ok) {
-  for (const refusal of created.error.refusals) {
-    console.error(`error[${refusal.code}]: ${refusal.message}`);
+export const definitions = Definitions({
+  tasks: [buildReportBody],
+  defaultRetention: Retention.days(14),
+});
+```
 
-    for (const line of refusal.helpText) {
-      console.error(`  = help: ${line}`);
-    }
+`app.ts`:
+
+```ts title="app.ts"
+import { gunzipSync, gzipSync } from "node:zlib";
+
+import { Cap, Duration, Horsies, type ValueCodec } from "horsies";
+import { definitions } from "./tasks.ts";
+
+// Every process of the app declares the same codec. This one compresses each stored value.
+const gzipCodec: ValueCodec = {
+  encode: (data) => new Uint8Array(gzipSync(data)),
+  decode: (data) => new Uint8Array(gunzipSync(data)),
+};
+
+const created = Horsies.create(definitions, {
+  database: {
+    url: process.env["DATABASE_URL"] ?? "",
+    poolSize: 8,
+    acquireTimeout: Duration.seconds(10),
+  },
+  giveUpAfter: Duration.seconds(8),
+  worker: {
+    name: "reports-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    beatInterval: Duration.seconds(5),
+    cluster: {
+      storedValueLimitBytes: 1_048_576,
+      repeatRecords: Duration.days(2),
+      clusterCap: Cap.atMost(64),
+    },
+  },
+  telemetry: { logs: "JSON" },
+  valueCodec: gzipCodec,
+});
+
+if (created.kind !== "OK") {
+  for (const problem of created.error.problems) {
+    console.error(`[${problem.severity}] ${problem.code} ${problem.subject.text}: ${problem.detail}`);
   }
-
   process.exit(1);
 }
 
+export { definitions };
 export const app = created.value;
 ```
 
-`Horsies.create(config: HorsiesConfig): Result<Horsies, ValidationReport>` opens no database connection:
+Run it:
 
-- It checks the config, then each contract of `tasks` and `workflows`, and returns every refusal in one `ValidationReport`. It never throws for a config or a contract.
-- On the main thread of a process, the core checks the config and each contract: the native addon loads, and the core does not start. On a `worker_threads` thread, only the checks that are TypeScript code run, and no addon loads.
-- The app connects at its first operation (a send, a read, a workflow start) and runs the schema step there. See [Broker Config](/horsies/configuration/broker-config/#schema-initialization). The `schemaMode` field sets what the schema step does.
-- A send of a contract that `tasks` does not list is refused. A start of a workflow that `workflows` does not list is refused.
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies check app.ts
+horsies worker app.ts
+```
 
-### Refusals
+```text
+horsies check passed (1 definitions, 0 builders run)
+```
 
-`ValidationReport` is `{ refusals: NonEmpty<HorsiesError> }`, in this order: the config fields, then the task contracts in list order, then the workflow contracts.
+- `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that it does not list is refused.
+- `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
+- The module exports `definitions` for `horsies check`, and `app` for `horsies worker`. See [CLI Reference](/horsies/typescript/cli/).
 
-| Field of `HorsiesError` | Type | Value |
-|--------------------|------|-------|
-| `code` | `RefusalCode` | The `HRS-nnn` code of the rule (a value of `HorsiesErrorCode`). See [Errors Reference](/horsies/tasks/errors/#config-error-codes-horsieserror) |
-| `path` | `string` | The config field (`customQueues[1].name`, `database.databaseUrl`) or the contract (`tasks[2] charge_payment`) |
-| `message` | `string` | The path, then the rule that the value breaks |
-| `helpText` | `readonly string[]` | How to fix it: zero or more lines |
+## Options
 
-## HorsiesConfig
+| Option | Meaning |
+|--------|---------|
+| `database` | The horsies database. Required. |
+| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. More than 0. The default is 5 seconds. |
+| `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/horsies/typescript/workers/worker-setup/). |
+| `scheduler` | Runs the scheduler in this worker. Absent: no scheduler. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
+| `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/). |
+| `telemetry` | Logs, the metrics port and the trace endpoint. |
+| `valueCodec` | Encodes each stored value. Absent: values are stored as they are. |
+| `refuseSendsAndStarts` | This process refuses sends, starts, signal-or-starts and reruns with `SENDS_AND_STARTS_TURNED_OFF`. For a rolling deploy. The default is `false`. |
 
-`HorsiesConfig` is `AppConfigInput` with the contract lists. Only `database.databaseUrl`, `databaseOutageTolerance`, `idempotencyKeyHorizon` and `tasks` are required. A field that the config leaves out has the core's default, which the Python and Rust clients have too. The meaning, the default and the range of each field are on the shared pages.
+## Read a Problem
 
-| Field | Type | Meaning |
-|-------|------|---------|
-| `tasks` | `readonly AnyTaskContract[]` | Every task contract of the app. See [Defining Tasks](/horsies/typescript/tasks/defining-tasks/) |
-| `workflows` | `readonly AnyWorkflowContract[]` | Every workflow contract of the app. See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/) |
-| `queueMode`, `customQueues` | `"default"`, or `"custom"` with a non-empty list of `CustomQueueInput` | [Queues](#queues), [Queue Modes](/horsies/concepts/queue-modes/) |
-| `schedule` | `ScheduleSection` | [Schedules](#schedules), [Schedule Config](/horsies/typescript/scheduling/schedule-config/) |
-| `database` | `DatabaseConfigInput` | [Database](#database), [Broker Config](/horsies/configuration/broker-config/) |
-| `databaseOutageTolerance` | `OutageTolerance`: `OutageTolerance.none()` or `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`. Required, no default | [Database Outage Tolerance](#database-outage-tolerance) |
-| `idempotencyKeyHorizon` | `Temporal.Duration`: how long an idempotency key holds its task after the end of that task, for every keyed send of the app. Days and smaller units, 1 microsecond to 1825 days. Required, no default | [The Key Horizon](/horsies/typescript/tasks/sending-tasks/#the-key-horizon) |
-| `clusterWideCap` | `ClusterCapSetting`: `{ kind: "clusterCap", tasks }` or `{ kind: "noClusterCap" }` (the default) | [Concurrency](/horsies/workers/concurrency/#cluster-level-cluster_wide_cap) |
-| `claim` | `ClaimMode` | [Claim Mode](#claim-mode) |
-| `maxClaimRenewAgeMs` | `number` | [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) |
-| `payload` | `PayloadPolicyInput` | [Payload Guardrail](#payload-guardrail) |
-| `recovery` | `RecoveryConfigInput` | [Recovery](#recovery), [Recovery Config](/horsies/configuration/recovery-config/) |
-| `retention` | `RetentionConfigInput` | [Retention](#retention), [Retention Config](/horsies/configuration/retention-config/) |
-| `resilience` | `ResilienceConfigInput` | [Resilience](#resilience) |
-| `workerProfiles` | `Readonly<Record<string, WorkerProfileInput>>` | [Worker Setup](/horsies/typescript/workers/worker-setup/) |
-| `resendOnTransientError` | `boolean` | `true`: a send that fails with a transient database error is sent again, up to 3 times. Left out: `false`, no resend. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/) |
-| `tracing` | `TracingConfigInput`: `{ kind: "noTracing" }` (the default) or `{ kind: "otelTracing", parentage?, workerEndedSpans? }` | [Tracing Setup](/horsies/typescript/observability/tracing-setup/) |
-| `schemaMode` | `SchemaMode` | [Schema Mode](#schema-mode) |
-| `logFormat` | `LogFormat` | [Log Format](#log-format) |
+An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`, a `subject` and a `detail`. `"PROBLEM"` blocks a start. `"FINDING"` does not.
 
-Every field of the config is `readonly`. A number field takes a whole number in the range of the core's field; a number outside it is refused with the code of its section.
+`bad.ts`:
 
-## Secrets
+```ts title="bad.ts"
+import { Horsies } from "horsies";
+import { definitions } from "./tasks.ts";
 
-A database URL is a `Secret`:
+const created = Horsies.create(definitions, {
+  database: { url: "not a url", poolSize: 0 },
+  worker: { name: "empty-worker" },
+});
+if (created.kind === "ERR") {
+  for (const problem of created.error.problems) {
+    console.log(`[${problem.severity}] ${problem.code} ${problem.subject.text}: ${problem.detail}`);
+  }
+}
+```
 
-| Form | Read |
-|------|------|
-| `{ kind: "fromEnv", name: "DATABASE_URL" }` | The value of the environment variable, read at `Horsies.create`. A variable that is not set is refused with `HRS-203`, and the message names the variable |
-| `{ kind: "value", value: "postgresql://..." }` | The value as given |
+```text
+[PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
+```
 
-Use `fromEnv` in code that goes into version control.
+The check runs in the core, with no I/O. `horsies check` runs the same checks without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 
-`DatabaseConfigInput` holds the database and the general pool. Only `databaseUrl` is required.
-
-| Field | Type | Core field |
-|-------|------|------------|
-| `databaseUrl` | `Secret` | `database_url` |
-| `connection` | `DatabaseConnection` | `session_database_url`, `pgbouncer_transaction_mode` |
-| `poolPrePing` | `boolean` | `pool_pre_ping` |
-| `workerPoolPrePing` | `boolean` | `worker_pool_pre_ping` |
-| `poolSize` | `number` | `pool_size` |
-| `maxOverflow` | `number` | `max_overflow` |
-| `poolTimeoutSeconds` | `number` | `pool_timeout` |
-| `poolRecycle` | `{ kind: "never" }` or `{ kind: "after", seconds }` (`0`: at every checkout) | `pool_recycle` |
-| `retainRerunInputDefault` | `"keep"` or `"drop"`: whether a send keeps the input that a rerun needs, when the send does not choose | `retain_rerun_input_default` |
-| `echo` | `boolean`: log each SQL statement | `echo` |
-| `tcpKeepalives` | `{ kind: "off" }` or `{ kind: "on", idleSeconds, intervalSeconds, probes }` | `tcp_keepalives` |
-| `tcpUserTimeout` | `{ kind: "systemDefault" }` or `{ kind: "after", milliseconds }` | `tcp_user_timeout` |
-
-The meaning and the default of each core field are on [Broker Config](/horsies/configuration/broker-config/#fields). `poolSize` and `maxOverflow` size the general pool of this process; the pools of a worker are in its profile. See [Worker Setup](/horsies/typescript/workers/worker-setup/#pools).
-
-### PgBouncer
-
-`DatabaseConnection` has two forms:
-
-| Form | `databaseUrl` | Session work (schema installs, partition maintenance, LISTEN/NOTIFY) |
-|------|---------------|-----------------------------------------------------------------------|
-| `{ kind: "direct" }` | A connection that keeps session state | On `databaseUrl` |
-| `{ kind: "direct", sessionDatabase: { kind: "separate", url } }` | A connection that keeps session state | On `url` |
-| `{ kind: "pgbouncerTransaction", sessionDatabaseUrl }` | A PgBouncer transaction-pool endpoint with prepared statement tracking on (`max_prepared_statements > 0`) | On `sessionDatabaseUrl`, which keeps session state |
-
-`pgbouncerTransaction` requires `sessionDatabaseUrl`: a config without it does not typecheck.
-
-`Horsies.create` refuses a `sessionDatabaseUrl` that names the same server as `databaseUrl`, with `HRS-203`. The check reads `postgres://` and `postgresql://` as one scheme.
-
-```ts
-import { type AppConfigInput, OutageTolerance } from "horsies";
-
-export const pooledConfig: AppConfigInput = {
-  database: {
-    databaseUrl: { kind: "fromEnv", name: "PGBOUNCER_URL" },
-    connection: {
-      kind: "pgbouncerTransaction",
-      sessionDatabaseUrl: { kind: "fromEnv", name: "DIRECT_DATABASE_URL" },
-    },
-  },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-};
-```
-
-The rules of the mode are on [Broker Config](/horsies/configuration/broker-config/#pgbouncer--transaction-pooling) and [PgBouncer Troubleshooting](/horsies/troubleshooting/pgbouncer/).
-
-## Database Outage Tolerance
-
-`databaseOutageTolerance` sets what the workers of the app do while the database is away. It is required and has no default: the right value is a choice of the workload.
-
-<!-- ts-check: alone -->
-```ts
-import { ByteSize, defineTask, h, Horsies, OutageTolerance } from "horsies";
-
-const resizeImage = defineTask({ name: "resize_image", input: { url: h.string() }, output: h.null() });
-
-export const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  // The workers ride through an outage of up to 60 s and hold up to 256 MiB of finished results.
-  databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) }),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  workerProfiles: {
-    // The workers of this profile hold up to 64 MiB of finished results.
-    images: { isolated: { kind: "isolatedChildren", count: 4 }, heldResultsBudget: ByteSize.mebibytes(64) },
-  },
-  tasks: [resizeImage],
-});
-```
-
-| Value | Meaning |
+| Field | Meaning |
 |-------|---------|
-| `OutageTolerance.none()` | The worker holds no result through an outage. No budget exists. The outage duration of every derivation is 0. |
-| `OutageTolerance.tolerate({ durationMs, heldResultsBudget })` | The worker rides through an outage of `durationMs` milliseconds and holds finished results up to `heldResultsBudget`. Both values are required. |
+| `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
+| `poolSize` | The most pooled connections. The default is 5. |
+| `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. |
+| `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
+| `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
+| `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 
-- `durationMs`: whole milliseconds, from 1 to 3,600,000. Use `none()` for no tolerance.
-- `heldResultsBudget`: a `ByteSize`, from 1 byte to 16 GiB. `ByteSize.bytes(n)`, `ByteSize.kibibytes(n)`, `ByteSize.mebibytes(n)` and `ByteSize.gibibytes(n)` build it; each unit is a power of 1,024. A `ByteSize` is the frozen value `{ sizeBytes }`. The bound refuses a value in the wrong unit.
-- `heldResultsBudget` of a worker profile replaces the budget for the workers of that profile. See [Worker Setup](/horsies/typescript/workers/worker-setup/#held-results-budget).
-- The constructors do not refuse a value. `Horsies.create` refuses a duration or a budget outside its bound with `HRS-230` (`OUTAGE_TOLERANCE_INVALID`) and the path of the field (`databaseOutageTolerance.durationMs`, `databaseOutageTolerance.heldResultsBudget`, `workerProfiles["images"].heldResultsBudget`). A duration or a budget that is not a whole number is refused too. When both values are outside their bounds, only the duration is refused.
-- A profile `heldResultsBudget` while the app declares `none()` is refused at `Horsies.create` with `HRS-231` (`HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE`), and the message names the profile.
-
-The duration sets the regain bound of each worker: the outage duration plus the regain overhead of its session connection. With `recovery.failStaleRunning` on, the regain bound must fit in the fail-closed window (half of `recovery.runningStaleThresholdMs`). A worker checks this when it starts, against its own session URL:
-
-- A window below the regain overhead admits no value, `none()` included: the worker refuses to start with `HRS-229` (`WINDOW_BELOW_REGAIN_FLOOR`). The message gives the smallest `runningStaleThresholdMs`.
-- A duration above the maximum of the worker: the worker refuses to start with `HRS-228` (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`). The message gives the maximum.
-
-Both refusals end the run of `worker` with the boot cause `CONFIG_REFUSED`; the worker starts nothing. The terms, the derivation and the values at the default settings are on [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance).
+A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 
 ## Queues
 
-| `queueMode` | `customQueues` | A task contract |
-|-------------|----------------|-----------------|
-| Left out, or `"default"` | None | Names no queue. A contract that names a queue is refused with `HRS-200` |
-| `"custom"` | A non-empty list of `CustomQueueInput` | Names one of the custom queues. A contract that names no queue is refused with `HRS-200`; a queue that is not in the list is refused with `HRS-103` |
+`Queue(name, { priority, cap })` names where runs wait to be claimed. `priority` is 1 to 100, and 1 is the highest. `cap` is the most attempts and wake-ups of the queue that are claimed or running at once. The default is `Cap.UNLIMITED`. `Cap.atMost(limit)` takes 1 to 2,147,483,647.
 
-`CustomQueueInput`:
+A definition names its queue with `queue:`. A definition that names none uses `Queue.DEFAULT`: the name `default`, priority 50, no cap. Queues come from the definitions that name them. `Definitions` has no list of queues.
 
-| Field | Type | Meaning |
-|-------|------|---------|
-| `name` | `string` | The queue name |
-| `priority` | `number`, 1 to 100 | 1 runs first. Left out: the core's default |
-| `maxConcurrency` | `TaskCap` | The most tasks of the queue that run at once in the cluster. `{ kind: "cap", tasks: 0 }` pauses the queue. Left out: the core's default |
+## Run Limits
 
-<!-- ts-check: alone -->
-```ts
-import { defineTask, h, Horsies, OutageTolerance } from "horsies";
+`RunLimit(name, { initialMaxOpen, whenFull })` bounds the open runs that name it. `perKey(key, { field })` applies it for each key that `key` computes from the input. `field` names the top-level input field that `key` reads. `perCreatingRun()` applies it for each run that creates the run.
 
-const chargeCard = defineTask({
-  name: "charge_card",
-  queue: "critical",
-  input: { orderId: h.uuid(), cents: h.int() },
-  output: h.null(),
-});
+- `whenFull: "REFUSE"`: a send or start gives `NOT_SENT` with `RUN_LIMIT_FULL`.
+- `whenFull: "WAIT"`: the run waits for a place, bounded by its deadline. A workflow with a `WAIT` limit declares a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
+- `initialMaxOpen` (1 to 10,000) is the first value only. The live value is in the database. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/).
+- `placeReuseDelay` keeps a place taken until that long after the run ends.
 
-const buildReport = defineTask({
-  name: "build_report",
-  queue: "standard",
-  input: { day: h.plainDate() },
-  output: h.string(),
-});
+`limit.ts` sends three runs for one customer and one run for another, with no worker. The limit is 2 for each customer:
 
-export const queued = Horsies.create({
-  queueMode: "custom",
-  customQueues: [
-    { name: "critical", priority: 1 },
-    { name: "standard", priority: 50, maxConcurrency: { kind: "cap", tasks: 10 } },
-  ],
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [chargeCard, buildReport],
-});
+```ts title="limit.ts"
+import { app } from "./app.ts";
+import { buildReport } from "./tasks.ts";
+
+// No worker runs, so every run stays open and holds its place.
+try {
+  for (const customerId of ["globex", "globex", "globex", "initech"]) {
+    const sent = await app.send(buildReport, { customerId });
+    switch (sent.kind) {
+      case "SENT":
+        console.log(`${customerId}: sent`);
+        break;
+      case "NOT_SENT":
+        console.log(`${customerId}: not sent (${sent.reason.code}, retry=${sent.reason.retry})`);
+        break;
+      case "MAYBE_SENT":
+        console.log(`${customerId}: maybe sent`);
+        break;
+      default:
+        sent satisfies never;
+    }
+  }
+} finally {
+  await app.close();
+}
 ```
 
-What a priority and a cap do is on [Queue Modes](/horsies/concepts/queue-modes/).
-
-## Claim Mode
-
-`claim` sets how a worker claims tasks:
-
-| Form | A worker claims |
-|------|-----------------|
-| Left out | The core's default: the hard cap mode |
-| `{ kind: "hardCap" }`, `{ kind: "hardCap", leaseMs }` | No task past its free seats. `leaseMs`: how long a claim holds before it expires; left out, the core's default |
-| `{ kind: "softCap", prefetchBuffer, leaseMs }` | Up to `prefetchBuffer` tasks (1 or more) past its free seats; each claim holds for `leaseMs` milliseconds. `leaseMs` is required: a soft cap without it does not typecheck |
-
-A `prefetchBuffer` of 0 is refused with `HRS-202`: the hard cap mode has its own form. See [Hard Cap vs Soft Cap](/horsies/workers/concurrency/#hard-cap-vs-soft-cap).
-
-## Payload Guardrail
-
-`payload` sets the input sizes at which a send warns and at which a send is refused:
-
-| Field | Type | Effect |
-|-------|------|--------|
-| `warnBytes` | `{ kind: "bytes", bytes }` or `{ kind: "noBound" }` | A send above the size logs a warning, once per task name |
-| `rejectBytes` | `{ kind: "bytes", bytes }` or `{ kind: "noBound" }` | A send above the size is refused with `PAYLOAD_TOO_LARGE` |
-
-A left-out field has the core's default. A refused payload field has the code `HRS-227`.
-
-## Recovery
-
-`RecoveryConfigInput` has the fields of the core's recovery config in camelCase, each optional:
-
-| Field | Core field |
-|-------|------------|
-| `requeueStaleClaimed` | `auto_requeue_stale_claimed` |
-| `claimedStaleThresholdMs` | `claimed_stale_threshold_ms` |
-| `failStaleRunning` | `auto_fail_stale_running` |
-| `terminateOrphanedWorkflowTasks` | `auto_terminate_orphaned_workflow_tasks` |
-| `orphanTaskAuditIntervalMs` | `orphan_task_audit_interval_ms` |
-| `runningStaleThresholdMs` | `running_stale_threshold_ms` |
-| `finalizingStaleThresholdMs` | `finalizing_stale_threshold_ms` |
-| `crashedWorkerRecoveryGraceMs` | `crashed_worker_recovery_grace_ms` |
-| `finalizationQuarantineAfterAttempts` | `phase2_quarantine_after_attempts` |
-| `workflowRecoveryFailureLimit` | `workflow_recovery_failure_limit` |
-| `noCapableWorkerGraceMs` | `no_capable_worker_grace_ms` |
-| `checkIntervalMs` | `check_interval_ms` |
-| `runnerHeartbeatIntervalMs` | `runner_heartbeat_interval_ms` |
-| `claimerHeartbeatIntervalMs` | `claimer_heartbeat_interval_ms` |
-| `workerStateSnapshotIntervalMs` | `worker_state_snapshot_interval_ms` |
-
-The meaning, the default and the range of each field are on [Recovery Config](/horsies/configuration/recovery-config/). The core checks each range; a refusal has the code `HRS-204`.
+```text
+globex: sent
+globex: sent
+globex: not sent (RUN_LIMIT_FULL, retry=AFTER_TARGET_STATE_CHANGE)
+initech: sent
+```
 
 ## Retention
 
-| Field | Type | Core field |
-|-------|------|------------|
-| `workerStateRetention` | `{ kind: "hours", hours }` or `{ kind: "noPruning" }` | `worker_state_retention_hours` |
-| `terminalRecordRetention` | `{ kind: "hours", hours }` or `{ kind: "noPruning" }` | `terminal_record_retention_hours` |
-| `pausedWorkflowCancelAfter` | `{ kind: "never" }` or `{ kind: "after", age: Temporal.Duration }` | `paused_workflow_auto_cancel_after` |
-| `historyLeafHorizonDays` | `number` | `history_leaf_horizon_days` |
-| `heartbeatLeafHorizonHours` | `number` | `heartbeat_leaf_horizon_hours` |
-| `retentionPeriods` | `readonly { days: number }[]`: the periods that a send may choose besides the 30-day default and the periods of `queueRetention` | `retention_periods` |
-| `queueRetention` | `Readonly<Record<string, QueueRetention>>`: `{ kind: "days", days }` or `{ kind: "forever" }` per queue | `queue_retention` |
-| `partitionMaintenanceIntervalSeconds` | `number` | `partition_maintenance_interval_s` |
-| `retentionSweepIntervalSeconds` | `number` | `retention_sweep_interval_s` |
-| `retentionDeleteBatchSize` | `number` | `retention_delete_batch_size` |
+`Retention.days(count)` keeps the record of an ended run for 1 to 18,250 whole days. `Retention.forever()` keeps it for ever. A definition names its own with `retention:`. `Definitions({ defaultRetention })` sets the value for a definition that names none. The default is 7 days.
 
-- The age of `pausedWorkflowCancelAfter` is in whole microseconds and has no years or months: their length is not fixed. Another age is refused with `HRS-216`.
-- A retention period is whole days. A send chooses one with its `retention` option. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/).
-- `Horsies.create` checks these bounds. A value outside a bound is refused with `HRS-216`, and the message names the field path:
+## Cluster Settings
 
-| Field | Bound |
-|-------|-------|
-| `retentionPeriods[].days`, `queueRetention.<queue>.days` | A whole number from 1 to 1,825 |
-| `historyLeafHorizonDays` | 2 to 14 |
-| `heartbeatLeafHorizonHours` | 2 to 48 |
-| Each other count | A whole number from 0 to 4,294,967,295 |
+`worker.cluster` holds the settings that every process of the cluster shares. Each worker registers them.
 
-The meaning and the default of each field are on [Retention Config](/horsies/configuration/retention-config/).
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `storedValueLimitBytes` | 8,388,608 | The largest encoded size of one stored input, output, payload or published value (1 KiB to 256 MiB). |
+| `repeatRecords` | 1 day | How long the records of lost-reply repairs are kept (whole days, 1 to 1,825). |
+| `workerSnapshots` | 7 days | How long worker health snapshots are kept (whole days, 1 to 1,825). |
+| `incidentRecords` | 30 days | How long records of child process crashes are kept (whole days, 1 to 1,825). |
+| `batchesAtOnce` | 4 | The expected count of large batches at once. It sizes the lock-table live check (0 to 10,000). |
+| `lockEntriesForOtherApps` | 1,000 | The lock-table room kept for other queries in live checks. |
+| `clusterCap` | `Cap.UNLIMITED` | The most task attempts claimed or running in the whole cluster. |
 
-```ts
-import type { RetentionConfigInput } from "horsies";
+## Telemetry
 
-export const retention: RetentionConfigInput = {
-  retentionPeriods: [{ days: 7 }, { days: 365 }],
-  queueRetention: { critical: { kind: "days", days: 90 } },
-  pausedWorkflowCancelAfter: { kind: "after", age: Temporal.Duration.from({ days: 14 }) },
-};
-```
+`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"`. `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
 
-## Resilience
+## Value Codec
 
-`ResilienceConfigInput` sets the retry of transient database errors in a worker and the poll interval of the notification listener:
+A `ValueCodec` has two functions: `encode(data, context)` and `decode(data, context)`. Each takes and returns a `Uint8Array`. The codec runs on every stored value. `context.role` says what the value is (`"INPUT"`, `"OUTPUT"`, `"SIGNAL_PAYLOAD"` and others). `context.root` names the run, schedule or held call that owns the value, so a codec can use one key for each tree.
 
-| Field | Type | Core field |
-|-------|------|------------|
-| `databaseRetryInitialMs` | `number` | `db_retry_initial_ms` |
-| `databaseRetryMaxMs` | `number` | `db_retry_max_ms` |
-| `databaseRetryMaxAttempts` | `{ kind: "attempts", attempts }` (1 or more) or `{ kind: "noLimit" }` | `db_retry_max_attempts` |
-| `notifyPollIntervalMs` | `number` | `notify_poll_interval_ms` |
-
-An attempt count of 0 is refused with `HRS-208`: no limit has its own form. See [Worker Architecture](/horsies/workers/worker-architecture/#resilience).
-
-## Schedules
-
-The `schedule` section holds the schedules of the app. Each entry comes from `taskSchedule`, which checks the input against the input type of the task contract of the entry. A plain object is not an entry: it does not compile.
-
-| Field of `ScheduleSection` | Type | Meaning |
-|-------|------|---------|
-| `schedules` | `readonly TaskSchedule[]` | The entries, each from `taskSchedule` |
-| `enabled` | `boolean` | `false` on the section: the `scheduler` command stops at its start. On an entry: the entry keeps its name and sends nothing |
-| `checkIntervalSeconds` | `number`, 1 to 60 | How often the scheduler checks for due entries. Default 1 |
-
-<!-- ts-check: alone -->
-```ts
-import { defineTask, h, Horsies, OutageTolerance, taskSchedule } from "horsies";
-
-const buildReport = defineTask({ name: "build_report", input: { format: h.string() }, output: h.null() });
-
-export const scheduled = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [buildReport],
-  schedule: {
-    schedules: [
-      taskSchedule({
-        name: "daily-report",
-        task: buildReport,
-        input: { format: "pdf" },
-        pattern: { kind: "daily", time: Temporal.PlainTime.from("09:00") },
-        timezone: "Europe/Berlin",
-      }),
-    ],
-    checkIntervalSeconds: 5,
-  },
-});
-```
-
-- `Horsies.create` records the section once. These cases go to the report of `check` and of the scheduler start: a contract that the app does not list, a queue that the app does not admit, an input that does not fit or is over the payload bound, an unknown time zone, a pattern that breaks a rule, a repeated name, and a bad check interval. `Horsies.create` is not refused for them. The worker start skips them.
-- Run the schedules with the `scheduler` command. See [CLI Reference](/horsies/typescript/cli/#scheduler).
-- The fields of each entry, the patterns, the defaults and the bounds are on [Schedule Config](/horsies/typescript/scheduling/schedule-config/). The meaning of each pattern is on [Schedule Patterns](/horsies/scheduling/schedule-patterns/).
-
-## Schema Mode
-
-`schemaMode` is the schema mode of the core handle of the app. The producer, the scheduler, `web` and the task sends of each worker child use it.
-
-<!-- members: SchemaMode -->
-
-| Value | Does |
-|-------|------|
-| `"MIGRATE_AND_VALIDATE"` | The default. Installs the schema at `app.installSchema()` or at the first operation, or checks it |
-| `"OBSERVE_ONLY"` | Runs no schema statement |
-| `"ASSUME_INITIALIZED"` | Runs no schema statement and uses no listener |
-
-The connection of the worker itself always migrates and validates. `check --live` reads through a connection of its own with `"OBSERVE_ONLY"`.
-
-### Install at Startup
-
-`await app.installSchema()` runs the schema step of the app's handle now, the step that the first send runs otherwise. Call it once when the process starts, before the first send: a refusal then shows at start, and the first send in your transaction does not install the schema while your transaction is open.
-
-<!-- ts-check: alone -->
-```ts
-import type { Horsies, InstallSchemaError } from "horsies";
-
-function nextStep(error: InstallSchemaError): string {
-  switch (error.kind) {
-    case "releaseLineNotYetAdvanced":
-      return "run `upgrade` with this build";
-    case "releaseLineMigrationFailed":
-      return "fix the failed migration, then run `upgrade` with a build of `toLine`";
-    case "releaseLineNewer":
-    case "releaseLineSuperseded":
-      return "run a build of the database's release line";
-    case "schemaInitFailed":
-    case "seatRelayFull":
-      return "read the code and the cause";
-  }
-}
-
-async function installAtStartup(app: Horsies): Promise<void> {
-  const installed = await app.installSchema();
-
-  if (!installed.ok) {
-    console.error(`${installed.error.code}: ${nextStep(installed.error)}: ${installed.error.message}`);
-
-    return;
-  }
-
-  switch (installed.value.kind) {
-    case "installed":
-      console.log(`schema version ${String(installed.value.version)}`);
-
-      return;
-    case "notRun":
-      console.log("the schema mode runs no install");
-  }
-}
-```
-
-| Answer | When | After it |
-|--------|------|----------|
-| `ok`: `{ kind: "installed", version }` (`SchemaInstalled`) | `"MIGRATE_AND_VALIDATE"`: the stored release line admits this build; the pending migrations of this build are applied, the client family is recorded or checked, and the coverage pass ran. An empty database gets the whole chain and this build's release line | The database is at `version` (a `bigint`), the schema version of this build |
-| `ok`: `{ kind: "notRun" }` (`SchemaInstallNotRun`) | `"OBSERVE_ONLY"`, `"ASSUME_INITIALIZED"`: the stored release line admits this build. No schema statement ran | Nothing was written |
-| `releaseLineNotYetAdvanced` (`RELEASE_LINE_NOT_YET_ADVANCED`; `stored`, `ownLine`) | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `"OBSERVE_ONLY"` and `"ASSUME_INITIALIZED"`, also a database with no horsies schema. Retryable | Nothing was written. Run `upgrade` with this build |
-| `releaseLineNewer` (`RELEASE_LINE_NEWER`; `stored`, `ownLine`) | The database is at a newer release line. Not retryable | Nothing was written. Run a build of the database's line |
-| `releaseLineSuperseded` (`RELEASE_LINE_SUPERSEDED`; `ownLine`, `toLine`) | An advance away from this build's line runs. Not retryable | Nothing was written. Run a build of `toLine` |
-| `releaseLineMigrationFailed` (`RELEASE_LINE_MIGRATION_FAILED`; `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt`) | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Not retryable (`retryable: false`) | Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`. |
-| `schemaInitFailed` (`SCHEMA_INIT_FAILED`; `cause`) | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. The retry rule is the cause's | Migrations that committed before the failure stay committed |
-| `seatRelayFull` (`SEAT_RELAY_FULL`) | In a `SHARED_THREAD` body: the seat relay held its bound. Retryable | Nothing was sent |
-
-The union of the failures is `InstallSchemaError`. `ownLine` and `toLine` are release lines (`number`, 1 to 65535); `stored` is the stored line as text.
-
-- The call never advances the release line. Only `upgrade` does.
-- A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
-- In a worker child the call runs on the child's producer handle, as a send does. In a `SHARED_THREAD` body it goes through the seat relay. A call in another `worker_threads` thread throws `AddonOutsideMainThread`.
-- `app.pingDatabase()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
-
-## Log Format
-
-`logFormat` sets the format of the stderr lines of the worker, the scheduler, `check` and each worker child:
-
-| Value | Format |
-|-------|--------|
-| `{ kind: "textLogs" }` | The default. One text line per record |
-| `{ kind: "jsonLogs" }` | One JSON object per line. Each record has the keys `ts`, `level`, `logger`, `message`, `process`, `task_id`, `task_name`, `attempt`, `trace_id`, `span_id` and `exc`. A key with no value is `null` |
-
-A log sink function gets the records, so the format does not apply to it.
-
-## Refusal Codes
-
-<!-- members: HorsiesErrorCode subset -->
-
-| Code | Refused |
-|------|---------|
-| `HRS-102` | A task name that cannot be stored |
-| `HRS-103` | A task queue that is not a custom queue |
-| `HRS-105` | A parameter name or a schema that has no stored form |
-| `HRS-200` | A queue field, or a task queue that the queue mode does not take |
-| `HRS-201` | `clusterWideCap` |
-| `HRS-202` | A `claim` field, or `maxClaimRenewAgeMs` |
-| `HRS-203` | A database URL, or an environment variable of a `fromEnv` secret that is not set |
-| `HRS-204` | A `recovery` field |
-| `HRS-208` | A `resilience` field |
-| `HRS-213` | A database pool field |
-| `HRS-215` | A `tcpKeepalives` or `tcpUserTimeout` field |
-| `HRS-216` | A `retention` field |
-| `HRS-218` | A worker profile field |
-| `HRS-227` | A `payload` field |
-| `HRS-228` | `databaseOutageTolerance.durationMs` above the maximum of a worker (at the worker start) |
-| `HRS-229` | A fail-closed window below the regain overhead of a worker (at the worker start) |
-| `HRS-230` | `databaseOutageTolerance.durationMs`, `databaseOutageTolerance.heldResultsBudget` or a profile `heldResultsBudget` outside its bound |
-| `HRS-231` | A profile `heldResultsBudget` while the app declares `OutageTolerance.none()` |
-| `HRS-233` | `idempotencyKeyHorizon` of the config or of a task outside 1 microsecond to 1825 days, or not a `Temporal.Duration` in days and smaller units |
-| `HRS-234` | The key horizon of a task (its own, else the app's) above the retention period of its queue's history class |
-| `HRS-301` | A task contract listed twice, or two contracts with one task name |
-
-The full list of codes is on [Errors Reference](/horsies/tasks/errors/).
+- Every process of an app declares the same codec.
+- `decode` returns `undefined` for a destroyed key. A typed read then gives `VALUE_ERASED`.
+- A codec that throws refuses the call with `VALUE_CODEC_REFUSED`.
 
 ## Things to Avoid
 
-**Do not write a database URL into code.** Use `{ kind: "fromEnv", name }`.
-
-**Do not ignore the refusals.** `Horsies.create` returns them; it does not throw them.
-
-<!-- ts-check: skip elided -- a Wrong / Correct pair of statements -->
-```ts
-// Wrong: created can be a refusal, so created.value does not typecheck
-const app = Horsies.create(config).value;
-
-// Correct
-const created = Horsies.create(config);
-if (!created.ok) {
-  process.exit(1);
-}
-const app = created.value;
-```
+- Do not build the app inside a task body. A task body uses `attempt.app`.
+- Do not give two processes of one deployment different `Cluster` settings or different codecs.
+- Do not put the database URL in a source file. Read it from the environment.

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from horsies._catalog.catalog import CheckProblemCode
+from horsies._reasons import HorsiesDefect
 
 __all__ = ['BodyScanFloors', 'CHECK_RULES', 'CheckRule', 'FloorEntry', 'LanguageFloor', 'rule_of']
 
@@ -233,8 +234,8 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
 
 
 def rule_of(code: CheckProblemCode) -> CheckRule:
-    """The rule of a client check code. Raises `KeyError` for a code that no client produces."""
+    """The rule of a client check code. A code that no client produces is a `HorsiesDefect`."""
     for rule in CHECK_RULES:
         if rule.code is code:
             return rule
-    raise KeyError(code)
+    raise HorsiesDefect('check rules', f'no client check rule has the code {code.value}')

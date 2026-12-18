@@ -5,6 +5,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { check } from "../v9/app.ts";
+import { childFlagIndex } from "../v9/child_flag.ts";
 import { checkChildMode, serveChildProcess } from "../v9/child_host.ts";
 import type { Definitions, Horsies } from "../v9/types.ts";
 
@@ -12,7 +13,7 @@ function printUsage(): void {
   process.stderr.write(
     [
       "Usage:",
-      "  horsies check <module-path>   Check definitions exported by <module-path>",
+      "  horsies check <module-path> [--live]  Check definitions exported by <module-path>; --live also checks the database",
       "  horsies worker <module-path>  Run app.serve() on the Horsies app exported by <module-path>",
       "",
     ].join("\n"),
@@ -38,12 +39,104 @@ function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): 
   return undefined;
 }
 
+/** The exit status of a command that was called wrong. */
+const USAGE_EXIT_STATUS = 2;
+
+/** The exit status of a check that found problems, and of a `horsies worker` refused for its configuration. */
+const CONFIG_INVALID_EXIT_STATUS = 1;
+
+/** The exit statuses of `WorkerExitCode`, by its names. */
+const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;
+const DEPLOYMENT_PROBLEM_EXIT_STATUS = 3;
+const DATABASE_UNREACHABLE_EXIT_STATUS = 4;
+
+/** The exit status of a live check that did not run for a transient cause (as the Python command). */
+const LIVE_CHECK_TRANSIENT_EXIT_STATUS = 3;
+
+type CommandArguments =
+  | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
+  | { readonly kind: "UNKNOWN_FLAG"; readonly flag: string };
+
+/** Splits the arguments after the command into the module path and the flags; a flag outside `knownFlags` is refused. Pure. */
+function parseCommandArguments(rest: readonly string[], knownFlags: readonly string[]): CommandArguments {
+  const flags: string[] = [];
+  let modulePath: string | undefined;
+
+  for (const argument of rest) {
+    if (!argument.startsWith("-")) {
+      modulePath ??= argument;
+
+      continue;
+    }
+
+    if (!knownFlags.includes(argument)) {
+      return { kind: "UNKNOWN_FLAG", flag: argument };
+    }
+
+    flags.push(argument);
+  }
+
+  return { kind: "PARSED", modulePath, flags };
+}
+
+/** The exit status of `horsies worker` for the refusal of `serve`, by `WorkerExitCode`. Pure. */
+function workerExitStatusOf(refusal: { readonly kind: string; readonly code: string }): number {
+  switch (refusal.kind) {
+    case "TRANSIENT_ERROR":
+      return DATABASE_UNREACHABLE_EXIT_STATUS;
+    case "DEPLOY_ERROR":
+      return DEPLOYMENT_PROBLEM_EXIT_STATUS;
+    case "INVALID_CALL":
+      return refusal.code === "WORKER_CONFIG_MISSING" ? WORKER_CONFIG_MISSING_EXIT_STATUS : CONFIG_INVALID_EXIT_STATUS;
+    default:
+      return CONFIG_INVALID_EXIT_STATUS;
+  }
+}
+
+/** Runs `ops.checkLive` on the `app` export of the module and writes its answer; the exit status says it. */
+async function runLiveCheck(mod: Record<string, unknown>, modulePath: string): Promise<number> {
+  const app = findExport<Horsies>(mod, ["app", "default"]);
+
+  if (app === undefined || typeof app.ops?.checkLive !== "function") {
+    process.stderr.write(`horsies check --live: no Horsies 'app' export found in ${modulePath}\n`);
+
+    return USAGE_EXIT_STATUS;
+  }
+
+  try {
+    const outcome = await app.ops.checkLive();
+
+    switch (outcome.kind) {
+      case "LIVE_CHECK_PASSED":
+        process.stdout.write("horsies live check passed\n");
+
+        return 0;
+      case "LIVE_CHECK_FOUND_PROBLEMS":
+        for (const problem of outcome.problems) {
+          process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject}: ${problem.detail}\n`);
+        }
+
+        return outcome.problems.some((problem) => problem.severity === "PROBLEM") ? CONFIG_INVALID_EXIT_STATUS : 0;
+      case "NOT_CHECKED":
+        process.stderr.write(`horsies live check did not run [${outcome.reason.code}]: ${outcome.reason.detail}\n`);
+
+        return outcome.reason.kind === "TRANSIENT_ERROR" ? LIVE_CHECK_TRANSIENT_EXIT_STATUS : CONFIG_INVALID_EXIT_STATUS;
+      default:
+        return outcome satisfies never;
+    }
+  } finally {
+    await app.close();
+  }
+}
+
 async function run(): Promise<number> {
   const args = process.argv.slice(2);
   const childMode = checkChildMode(process.argv);
 
   if (childMode.mode === "CHILD") {
-    const modulePath = args.find((a) => !a.startsWith("-"));
+    const flagIndex = childFlagIndex(process.argv) ?? process.argv.length;
+    // The arguments before the flag are the ones of the worker command: `worker <module>`.
+    const modulePath = process.argv.slice(2, flagIndex).filter((a) => !a.startsWith("-"))[1];
 
     if (modulePath === undefined || childMode.socketFd === undefined || childMode.workerPid === undefined) {
       process.stderr.write("horsies child process: missing module path, socket fd, or worker pid\n");
@@ -68,7 +161,17 @@ async function run(): Promise<number> {
   }
 
   const command = args[0];
-  const modulePath = args[1];
+  const parsed = parseCommandArguments(args.slice(1), command === "check" ? ["--live"] : []);
+
+  if (parsed.kind === "UNKNOWN_FLAG") {
+    process.stderr.write(`horsies ${command ?? ""}: unknown option ${parsed.flag}\n`);
+    printUsage();
+
+    return USAGE_EXIT_STATUS;
+  }
+
+  const modulePath = parsed.modulePath;
+  const live = parsed.flags.includes("--live");
 
   if (command === undefined || command === "--help" || command === "-h") {
     printUsage();
@@ -107,7 +210,7 @@ async function run(): Promise<number> {
           `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
         );
 
-        return 0;
+        return live ? await runLiveCheck(mod, modulePath) : 0;
       default:
         return result satisfies never;
     }
@@ -128,7 +231,7 @@ async function run(): Promise<number> {
       case "ERR":
         process.stderr.write(`horsies worker refused [${result.error.code}]: ${result.error.detail}\n`);
 
-        return 1;
+        return workerExitStatusOf(result.error);
       case "OK":
         return 0;
       default:

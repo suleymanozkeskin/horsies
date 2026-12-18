@@ -24,6 +24,7 @@ pub mod context_calls;
 pub mod context_handle;
 pub mod hosted_steps;
 pub mod step_statements;
+pub mod task_body_built_in_end;
 pub mod unhandled_failed_outcome;
 pub mod unhandled_maybe_outcome;
 
@@ -63,6 +64,7 @@ pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
 };
+pub use task_body_built_in_end::task_body_built_in_end;
 pub use unhandled_failed_outcome::{
     ReturnedFailedOutcome, UnhandledFailedOutcome, UnhandledFailedOutcomeName,
     UnhandledFailedOutcomeRefused,

@@ -12,6 +12,7 @@ import { h } from "../../horsies/src/v9/schema.ts";
 import { Duration, DurationNotWholeMicroseconds, durationToMicros } from "../../horsies/src/v9/units.ts";
 import type { DefinitionsInternal } from "../../horsies/src/v9/definitions.ts";
 import { lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } from "../../horsies/src/v9/results.ts";
+import type { SchemaResult } from "../../horsies/src/v9/schema.ts";
 import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../horsies/src/v9/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
 import type { RefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
@@ -30,6 +31,12 @@ function record(overrides: Partial<RefusalRecord> & { readonly code: string }): 
 }
 
 const RUN_TEXT_PATTERN = /^tr_/;
+
+function unwrapStep(result: SchemaResult<unknown>): unknown {
+  assert.ok(result.ok, "the step revives");
+
+  return result.value;
+}
 
 describe("outcomes and the looked-at ledger", () => {
   it("reading kind marks a failed outcome as looked at", () => {
@@ -71,7 +78,7 @@ describe("outcomes and the looked-at ledger", () => {
   });
 
   it("an outcome field named kind is refused", () => {
-    assert.throws(() => makeOutcome("SENT", { kind: "x" }, undefined, "app.send"), TypeError);
+    assert.throws(() => makeOutcome("SENT", { kind: "x" }, undefined, "app.send"), HorsiesDefect);
   });
 });
 
@@ -297,14 +304,14 @@ describe("run ends", () => {
   });
 
   it("a failed step with an undeclared code is NOT_COMPLETED with a SYSTEM_FAILURE reason", () => {
-    const step = reviveFailedStep("test", "TASK_TIMEOUT", "late", undefined, [], facts);
+    const step = unwrapStep(reviveFailedStep("test", "TASK_TIMEOUT", "late", undefined, [], facts));
 
     assert.equal((step as { kind: string }).kind, "NOT_COMPLETED");
   });
 
   it("a failed step with a declared code is the declared error, flat", () => {
     const declared = defineError("OUT_OF_STOCK");
-    const step = reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts);
+    const step = unwrapStep(reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts));
 
     assert.deepEqual(step, { kind: "OUT_OF_STOCK" });
   });
@@ -312,7 +319,7 @@ describe("run ends", () => {
   it("a declared error that a body got is unlooked until its kind is read, like a built-in failed kind", () => {
     const declared = defineError("OUT_OF_STOCK");
     const ledger = new OutcomeLedger();
-    const step = reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts, ledger);
+    const step = unwrapStep(reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts, ledger));
 
     assert.equal(ledger.unlooked().length, 1);
     assert.equal(ledger.unlooked()[0]?.kind, "OUT_OF_STOCK");
@@ -322,7 +329,7 @@ describe("run ends", () => {
 
   it("a declared error outside a body is a plain frozen object with no ledger", () => {
     const declared = defineError("OUT_OF_STOCK");
-    const step = reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts);
+    const step = unwrapStep(reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts));
 
     assert.equal(Object.isFrozen(step), true);
   });

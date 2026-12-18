@@ -3,6 +3,7 @@
 
 import manifest from "../package.json" with { type: "json" };
 import { noDroppedResult } from "./no-dropped-result.ts";
+import { onlyDefectsThrown } from "./only-defects-thrown.ts";
 
 /**
  * The published type of the plugin object: its `meta` only, as typescript-eslint types its own plugin
@@ -18,7 +19,7 @@ export interface HorsiesPlugin {
 
 const pluginObject = {
   meta: { name: manifest.name, version: manifest.version, namespace: "horsies" },
-  rules: { "no-dropped-result": noDroppedResult },
+  rules: { "no-dropped-result": noDroppedResult, "only-defects-thrown": onlyDefectsThrown },
 };
 
 const plugin: HorsiesPlugin = pluginObject;

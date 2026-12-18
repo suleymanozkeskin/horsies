@@ -1,210 +1,225 @@
 ---
 title: Event Handlers
-summary: Register typed handlers of the worker's lifecycle events with app.onEvent and start hooks of the handler child with app.onHandlerChildStart; all handlers of the handler child share one event loop.
-related: [../workers/worker-setup, ../observability/tracing-setup, ../cli, ../../observability/events, ../../workers/worker-architecture]
-tags: [typescript, events, onEvent, onHandlerChildStart, AttemptEnded, EventHandler, handler child]
+summary: React to the lifecycle events of runs, workflows, child processes and schedules with a feed reader - register a durable reader, read events in order, save the position, and match each event kind.
+related: [monitoring-queries, health-reads, ../workers/worker-setup, ../observability/tracing-setup, ../../observability/events, ../../workers/worker-architecture]
+tags: [typescript, events, feed, feed.read, feed.register, FeedEvent, TASK_RUN_ENDED_EVENT, reader]
 ---
 
 # Event Handlers
 
-The worker emits one event at each step of a task and of its children. A handler takes the events of one event type. The handlers run in the handler child of the worker: the app's entry file again in child mode, as for the task children. A handler never runs in the worker process, so a handler that fails or blocks does not change a task outcome and does not delay a claim. The event contract and the behaviour of the handler child are on [Events](/horsies/observability/events/).
+Every change of a run writes an event in the same transaction as the change. The events form the feed, in the order of the transactions. An event handler is a process that reads the feed and acts on the events that it knows.
 
-## Register a Handler
+A feed reader has a name and a saved position. The feed keeps the unread events of a registered reader for up to its `maxLag`. A handler that stops and starts again reads on from its position. It loses no event and sees none twice.
 
-<!-- ts-check: alone -->
-```ts
-import { type AttemptEnded, cli, Horsies, OutageTolerance, type TaskClaimed } from "horsies";
+## The Program
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
-  tasks: [],
+`tasks.ts` has one task. It fails with a declared error when its input says so, and the retry policy repeats it once:
+
+```ts title="tasks.ts"
+import { defineTask, Definitions, Duration, err, h, implement, ok, Retention, Retry, defineError, type TaskResult } from "horsies";
+
+export const OutOfPaper = defineError("OUT_OF_PAPER", h.object({ printer: h.string() }));
+export type OutOfPaper = h.infer<typeof OutOfPaper>;
+
+export const printLabel = defineTask({
+  name: "print_label",
+  input: h.object({ text: h.string(), fail: h.bool() }),
+  output: h.string(),
+  errors: [OutOfPaper],
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+  retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(1), on: [OutOfPaper] }),
 });
 
-if (!created.ok) {
-  process.exit(1);
-}
+export const printLabelBody = implement(
+  printLabel,
+  async (_attempt, input): Promise<TaskResult<string, OutOfPaper>> => {
+    if (input.fail) return err(OutOfPaper({ printer: "lab-1" }));
+    return ok(`printed ${input.text}`);
+  },
+);
 
+export const definitions = Definitions({ tasks: [printLabelBody] });
+```
+
+`app.ts` is the module that `horsies worker` loads:
+
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./tasks.ts";
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "event-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(30) },
+  },
+});
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+
+export { definitions };
+export const app = created.value;
+```
+
+`reader.ts` is the handler. It registers a reader, reads for 12 seconds, and prints one line for the three event kinds that it acts on:
+
+```ts title="reader.ts"
+import { Duration, Horsies, type FeedEvent, type FeedPosition } from "horsies";
+
+import { definitions } from "./tasks.ts";
+
+const READER = "label-events";
+const RUN_FOR = Duration.seconds(12);
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
-function howItEnded(event: AttemptEnded): string {
-  switch (event.end.kind) {
-    case "reportedByChild":
-      return event.end.result.kind;
-    case "decidedByWorker":
-      return event.end.reason;
-    case "notKnown":
-      return `not known (child ${String(event.end.childPid)})`;
-    case "claimLost":
-      return `claim lost (${event.end.end.kind})`;
+/** One line for the events that this reader acts on. The other events are skipped. */
+function lineOf(event: FeedEvent): string | undefined {
+  switch (event.kind) {
+    case "TASK_RUN_SENT_EVENT":
+      return `sent ${event.taskName}`;
+    case "ATTEMPT_SUPERSEDED_EVENT":
+      return `attempt ${event.attempt} superseded: ${typeof event.code === "string" ? event.code : event.code.code}`;
+    case "TASK_RUN_ENDED_EVENT":
+      return `ended ${event.ended.end}`;
+    default:
+      return undefined;
   }
 }
 
-app.onEvent("AttemptEnded", { name: "audit.attempt_ended" }, (event) => {
-  console.log(`task ${event.taskId} attempt ${String(event.attempt)} ${howItEnded(event)} after ${event.runDuration.toString()}`);
-});
+try {
+  const registered = await app.feed.register(READER, { start: "NOW", maxLag: Duration.hours(1) });
+  if (registered.kind !== "READER_REGISTERED" && registered.kind !== "READER_ALREADY_REGISTERED") {
+    throw new Error(`register: ${registered.kind}`);
+  }
+  console.log("reader ready");
 
-app.onEvent("TaskClaimed", { name: "audit.task_claimed" }, async (event: TaskClaimed) => {
-  await fetch("https://audit.internal/claims", {
-    method: "POST",
-    body: JSON.stringify({ taskId: event.taskId, queueWaitMs: event.queueWait.total("milliseconds") }),
-    signal: AbortSignal.timeout(2_000),
-  });
-});
-
-process.exitCode = await cli.run(app);
+  let position: FeedPosition = registered.position;
+  const stopAt = Date.now() + RUN_FOR.microseconds / 1000;
+  while (Date.now() < stopAt) {
+    const read = await app.feed.read(READER, { after: position, maxWait: Duration.seconds(1) });
+    switch (read.kind) {
+      case "FEED_WINDOW":
+        for (const item of read.events) {
+          const line = lineOf(item.event);
+          if (line !== undefined) console.log(`event: ${line}`);
+        }
+        // Save the position of the last event. The next read acknowledges everything up to it.
+        position = read.lastPosition;
+        break;
+      case "FEED_EMPTY":
+        position = read.position;
+        break;
+      case "MAYBE_READ":
+        break;
+      case "NOT_READ":
+        throw new Error(`feed read refused: ${read.reason.code}`);
+      default:
+        read satisfies never;
+    }
+  }
+  await app.feed.unregister(READER);
+} finally {
+  await app.close();
+}
 ```
 
-Register every handler before `cli.run(app)`. The worker reads the handlers from the app to start its handler child, and the handler child runs the same entry file.
+`producer.ts` sends one run that completes and one run that fails:
 
-| Item | Does |
-|------|------|
-| `app.onEvent<T extends EventTypeName>(eventType: T, options: EventHandlerOptions, handler: EventHandler<T>): void` | Adds the handler of the events of `eventType`. Calls nothing |
-| `EventHandlerOptions` | `{ name: string }` |
-| `EventHandler<T>` | `(event: EventOf<T>) => void \| Promise<void>`: sync or async |
-| `EventOf<T>` | The member of `AnyEvent` whose `kind` is `T` |
+```ts title="producer.ts"
+import { Duration, Horsies } from "horsies";
 
-- The handler takes the events of its type only. The type of `event` comes from `eventType`, so a later event type changes no handler.
-- `name` names the handler in the logs, and is the `handler` label of its metrics.
-- `app.onEvent` never throws. A refused registration is recorded: `check` reports it, and a worker refuses to start while the app holds one.
-- A call of `app.onEvent` after `cli.run` serves the handler child is a defect (`ClientDefect`).
+import { definitions, printLabel } from "./tasks.ts";
 
-<!-- members: HorsiesErrorCode subset -->
-
-| Code | Refused |
-|------|---------|
-| `HRS-222` | The event type is not an event type of the contract. TypeScript refuses it at typecheck |
-| `HRS-223` | The handler is not a function |
-| `HRS-225` | The name is not a text, is empty, has more than 255 characters, or is `(unknown)` |
-| `HRS-224` | An earlier handler has the name |
-| `HRS-226` | The app has 32 handlers, the most |
-
-## Event Types
-
-`EventTypeName` holds 11 names. Each event has `kind` (its type name) and `at`, the wall-clock time of the worker at the step, as a `Temporal.Instant`.
-
-| `kind` | Emitted when |
-|--------|--------------|
-| `"TaskClaimed"` | The worker claimed a task |
-| `"ClaimReleased"` | A claimed task went back to the queue before it reached a child |
-| `"AttemptPlaced"` | A task reached a child |
-| `"AttemptNotStarted"` | The child stopped before it set the task `RUNNING`; no task code ran |
-| `"AttemptEnded"` | An attempt ended: the child reported its end, the worker ended it, or the worker did not see how it ended (`end: AttemptEnd`) |
-| `"AttemptRecorded"` | The worker recorded the end of an attempt (`record: AttemptRecord`) |
-| `"TaskRecovered"` | A recovery pass of the worker changed a task |
-| `"ChildStarted"` | A child of a slot sent its ready frame |
-| `"ChildReplaced"` | A slot replaced its child |
-| `"SlotDown"` | A slot is down after a boot failure that can clear |
-| `"SlotRecovered"` | A slot that was down serves again |
-
-An event holds ids, names, codes, numbers and times. It never holds a task input, a result or an error message. The types are generated from the core's event catalog, so the Python and Rust clients read the same events.
-
-### AttemptEnded
-
-| Field | Type |
-|-------|------|
-| `kind` | `"AttemptEnded"` |
-| `at` | `Temporal.Instant` |
-| `taskId`, `taskName`, `queue` | `string` |
-| `attempt` | `number`, from 1 |
-| `execution` | `Execution`: the class of the child that ran the attempt |
-| `runDuration` | `Temporal.Duration` |
-| `end` | `AttemptEnd` |
-
-`AttemptEnd` is told apart by `kind`:
-
-| `kind` | Fields | Means |
-|--------|--------|-------|
-| `"reportedByChild"` | `result: ChildResult`, `start: AttemptStart` | The child reported the end of the attempt |
-| `"decidedByWorker"` | `reason: WorkerDecision` | The worker ended the attempt itself: its child is gone |
-| `"notKnown"` | `childPid`, `value` | The worker did not see how the attempt ended |
-| `"claimLost"` | `end: LostClaimEnd` | The claim of the run was lost, and the worker stopped the run. The worker wrote nothing for the attempt. `end.kind` is `"reportedByChild"` (with `start: AttemptStart`), `"childKilled"` or `"childLost"` |
-
-| `ChildResult` `kind` | Fields |
-|----------------------|--------|
-| `"completed"` | none |
-| `"failed"` | `errorCode: AttemptErrorCode`: `{ kind: "builtIn", code }`, `{ kind: "custom", code }` or `{ kind: "customOverBound" }` |
-| `"workerFailure"` | none |
-| `"timedOut"` | none |
-| `"cancelled"` | `end: OperatorCancelEnd`: `"RETURNED_AFTER_SIGNAL"`, `"DROPPED_AFTER_GRACE"` or `"BEFORE_BODY"` |
-
-`WorkerDecision` is `"TIMED_OUT"`, `"TASK_BLOCKED_LOOP"`, `"NEIGHBOUR_BLOCKED_LOOP"`, `"CHILD_LOST"`, `"KILLED_AFTER_CANCEL"` or `"LOST_AFTER_CANCEL"`. The meaning of each end is on [The End of an Attempt](/horsies/observability/events/#the-end-of-an-attempt). With tracing on, the handler child makes the span of each `decidedByWorker` attempt: see [Tracing Setup](/horsies/typescript/observability/tracing-setup/#spans-of-the-attempts-that-the-worker-ended).
-
-## Delivery
-
-- The core gives each handler a queue of 10,000 events. When the queue is full, the next event drops for that handler only and counts in `horsies.telemetry.handler.dropped{handler}`.
-- A handler takes one event at a time, in the order of the worker. The core waits for the handler to return, or for its Promise to settle, before it gives the next event.
-- A throw or a rejection counts in `horsies.telemetry.handler.errors{handler}` and is logged with the handler's name and the error type and message. The handler takes its next event.
-- Delivery is at most once: an event that drops is not sent again. The history tables are the record of each task.
-- A handler may send tasks and start workflows. The handler child holds no task capacity, so a handler may also wait for a result.
-
-### One Event Loop
-
-All event handlers of a handler child share one JavaScript event loop. The worker-ended spans of the child run on it too.
-
-- A handler that holds the loop with sync work delays every other handler and the spans. The queue bound of each handler still holds, and no task is affected.
-- While one handler awaits I/O, the other handlers run.
-- Give each call to another system a timeout (`AbortSignal.timeout`). A Promise that never settles stops its handler: its queue fills and its events drop.
-
-## Handler Child Start Hooks
-
-<!-- ts-check: alone -->
-```ts
-import { cli, Horsies, OutageTolerance } from "horsies";
-import pg from "pg";
-
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
-  tasks: [],
-});
-
-if (!created.ok) {
-  process.exit(1);
-}
-
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
-const audit = new pg.Pool({ connectionString: process.env["AUDIT_DATABASE_URL"], max: 2 });
-
-app.onHandlerChildStart(async () => {
-  await audit.query("SELECT 1");
-});
-
-app.onEvent("TaskRecovered", { name: "audit.task_recovered" }, async (event) => {
-  await audit.query("INSERT INTO recovered_tasks (task_id, recovered_at) VALUES ($1, $2)", [event.taskId, event.at.toString()]);
-});
-
-process.exitCode = await cli.run(app);
+try {
+  for (const fail of [false, true]) {
+    const sent = await app.send(printLabel, { text: "box 7", fail });
+    if (sent.kind !== "SENT") throw new Error(`send did not commit: ${sent.kind}`);
+    const waited = await app.wait(sent.run, { maxWait: Duration.seconds(20) });
+    console.log(`producer: ${waited.kind}`);
+  }
+} finally {
+  await app.close();
+}
 ```
 
-| Item | Does |
-|------|------|
-| `app.onHandlerChildStart(hook: HandlerChildStartHook): void` | Adds a start hook of the handler child. Calls nothing |
-| `HandlerChildStartHook` | `() => void \| Promise<void>`: sync or async |
+Start the worker and the reader in two terminals, then run the producer:
 
-- A hook runs once in each handler child, a replacement child included, before the handlers start.
-- The hooks run in registration order. The first failure ends the rest.
-- Each hook runs for at most 10 s.
-- A hook that throws, rejects or runs past its bound ends the handler child with exit code 173. The worker keeps the handler child down until the worker restarts, and runs its tasks: the handler child never stops the worker. The logged cause names the hook by its position and its function name: `onHandlerChildStart #1 (anonymous)`.
-- A hook that is not a function is refused with `HRS-214`. A call after `cli.run` serves the handler child is a defect (`ClientDefect`).
-- The handler child runs only these hooks. A task child runs the hooks of `app.onChildStart`: see [Worker Setup](/horsies/typescript/workers/worker-setup/#child-start-hooks).
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies worker app.ts
+```
 
-## The Handler Child
+```bash
+bun reader.ts
+```
 
-The worker starts its handler child when the app has a handler, a handler child start hook, or `workerEndedSpans: "makeSpans"` with tracing on. With none, it starts no handler child. The start, the boot failures, the stop and the state of the child in `horsies_worker_states.telemetry` are on [The Handler Child](/horsies/observability/events/#the-handler-child).
+```bash
+bun producer.ts
+```
 
-- The handler child runs the entry file from its first line, as a task child does. Every line before `cli.run` runs there too.
-- It starts on the runtime of the worker: Node or Bun.
+The producer prints:
 
-## Things to Avoid
+```text
+producer: COMPLETED
+producer: OUT_OF_PAPER
+```
 
-**Do not use a handler as the record of a task.** An event can drop. Read the outcome of a task from a result read or from the monitoring reads.
+The reader prints:
 
-**Do not run long sync work in a handler.** All handlers share one event loop: the sync work of one handler delays the events of every handler.
+```text
+reader ready
+event: sent print_label
+event: ended COMPLETED
+event: sent print_label
+event: attempt 1 superseded: OUT_OF_PAPER
+event: ended FAILED
+```
 
-**Do not await a call with no timeout.** A Promise that never settles stops its handler, and its events drop once 10,000 wait.
+## How the Reader Works
+
+- `feed.register(name, { start, maxLag })` creates the reader. `start: "NOW"` reads the events after the call. `start: "OLDEST"` reads from the oldest kept event. `maxLag` is at least 1 minute. A reader of the same name that exists keeps its position and the call answers `READER_ALREADY_REGISTERED`.
+- `feed.read(name, { after, maxWait })` returns up to 1,000 events after `after`, or waits up to `maxWait` for the first one. The call acknowledges every event up to `after`.
+- A `FEED_WINDOW` holds `events` and `lastPosition`. Each item has `event`, `position` and `at`. Save `lastPosition` or the `position` of an item, and pass it as `after` in the next read.
+- A `FEED_EMPTY` holds the `position` to pass in the next read.
+- A `MAYBE_READ` means that the acknowledgment may have happened and no events came back. The same call again is safe.
+- A `NOT_READ` has a `reason`. The reason `FEED_GAP` means that the reader was behind by more than its `maxLag` and the feed dropped events. The reason `FEED_READER_NOT_REGISTERED` means that the reader was removed.
+- `feed.unregister(name)` removes the reader. Remove a reader that is not in use: the feed keeps the events of every registered reader up to its `maxLag`.
+
+The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader reaches its `maxLag`. See [Health Reads](/horsies/typescript/monitoring/health-reads/).
+
+## Event Kinds
+
+`FeedEvent` is a closed union. Switch on `kind` and keep a default arm for the kinds that the handler does not use.
+
+| Kind | Written when |
+|------|--------------|
+| `TASK_RUN_SENT_EVENT` | A task run is sent. Has `run`, `taskName`, `origin`. |
+| `ATTEMPT_SUPERSEDED_EVENT` | An attempt failed with a retryable code and a retry attempt follows. Has `attempt` (from 1) and `code`. |
+| `TASK_RUN_ENDED_EVENT` | A task run ends. `ended.end` is `COMPLETED`, `FAILED`, `CANCELLED` or `DEADLINE_PASSED`; the last three have a `cause`. The event holds the code of a declared error, not its data. |
+| `WORKFLOW_RUN_STARTED_EVENT` | A graph run or a durable run starts. |
+| `WORKFLOW_RUN_ENDED_EVENT` | A workflow run ends. |
+| `WORKFLOW_RUN_STATE_CHANGED_EVENT` | A workflow run changes state, with the `cause`: for example `PAUSED_BY_OPERATOR`, `ENDING_BY_END_WINDOW`. |
+| `WORKFLOW_RUN_QUARANTINED_EVENT` | A workflow run is quarantined. Has `quarantineId` and `reason`. Read the state of the run for the detail. |
+| `WAKE_UP_ENDED_EVENT` | A wake-up of a durable run ends, with `endedHow`. |
+| `STEP_RECORDED_EVENT` | A step of a workflow run is recorded, with `stepKind` and `state`. |
+| `CHILD_STEP_RELEASED_EVENT` | A parent ended and released a child step that keeps running. |
+| `SIGNAL_ACCEPTED_EVENT`, `SIGNAL_CONSUMED_EVENT`, `SIGNAL_NOT_CONSUMED_AT_END_EVENT` | A signal was accepted (`delivery`: `DELIVERED`, `BUFFERED`, `DUPLICATE`), taken by a wait, or still unread when the run ended. |
+| `COMMAND_APPLIED_EVENT`, `END_REQUESTED_EVENT` | An operator command changed no state, or an end request was recorded. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). |
+| `END_HOOK_NOT_STARTED_EVENT` | An end hook did not start: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`. |
+| `VERSION_MOVED_EVENT`, `VERSION_MOVE_REFUSED_EVENT` | A version move was applied or refused. |
+| `DUPLICATE_INBOX_ITEM_DROPPED_EVENT` | A duplicate delivery to a workflow run was dropped. |
+| `CHILD_PROCESS_INCIDENT_EVENT` | A shared child process died with no known culprit. Has the exit facts and the suspects. |
+| `SCHEDULE_FIRE_REFUSED_EVENT` | A schedule fire was refused. |
+
+## At Least Once
+
+A reader that crashes after it handled an event and before its next `read` sees the event again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.

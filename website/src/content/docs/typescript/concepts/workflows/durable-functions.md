@@ -1,0 +1,445 @@
+---
+title: Durable Functions
+summary: A workflow that you write as an async function. The body runs tasks, waits for signals and time, and branches with ordinary code. The run survives crashes and deployments because every call is recorded and replayed.
+related: [signals, workflow-api, subworkflows, ../../quick-start/getting-started, ../../../concepts/workflows/workflow-semantics]
+tags: [typescript, durable function, defineDurableFunction, replay, steps, signals, versions]
+---
+
+# Durable Functions
+
+A durable function is one of the two forms of a workflow. The other form is a [graph](/horsies/typescript/concepts/workflows/workflow-api/). Both forms run on the same engine. They have the same run states, the same commands, the same deadlines, the same signals and the same child runs.
+
+A durable function is an async function. The body runs steps (tasks), waits for signals and time, and decides with `if` and `switch`. The run can wait for days. While it waits it holds no worker seat and no process.
+
+## An Example
+
+The program has four files. `tasks.ts` defines two tasks. `workflow.ts` defines a checkout. The function prices an item and checks the stock at the same time, waits for an approval signal, sleeps, and returns a receipt. `app.ts` is the app of the worker. `producer.ts` starts two runs. The first run is approved. The second run asks for an item that is out of stock.
+
+`tasks.ts`:
+
+```ts title="tasks.ts"
+import { defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+
+export const priceItem = defineTask({
+  name: "price_item",
+  input: h.string(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+});
+
+export const priceItemBody = implement(priceItem, async (_attempt, sku): Promise<TaskResult<number>> => {
+  return ok(sku.length * 100);
+});
+
+export const checkStock = defineTask({
+  name: "check_stock",
+  input: h.string(),
+  output: h.bool(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: Retention.days(1),
+});
+
+export const checkStockBody = implement(checkStock, async (_attempt, sku): Promise<TaskResult<boolean>> => {
+  return ok(!sku.startsWith("x"));
+});
+```
+
+`workflow.ts`:
+
+```ts title="workflow.ts"
+import {
+  defineDurableFunction,
+  defineError,
+  definePublishedValue,
+  defineSignal,
+  Duration,
+  err,
+  h,
+  implement,
+  ok,
+  Retention,
+  type WorkflowResult,
+} from "horsies";
+
+import { checkStock, priceItem } from "./tasks.ts";
+
+export interface CheckoutInput {
+  readonly orderId: string;
+  readonly sku: string;
+}
+
+export interface Receipt {
+  readonly receiptId: string;
+  readonly totalCents: number;
+  readonly startedAt: Date;
+  readonly approvedBy: string;
+}
+
+export const OutOfStock = defineError("OUT_OF_STOCK", h.object({ sku: h.string() }));
+export const NotApproved = defineError("NOT_APPROVED", h.object({ orderId: h.string() }));
+export const PricingTimedOut = defineError("PRICING_TIMED_OUT", h.object({ orderId: h.string() }));
+const CHECKOUT_ERRORS = [OutOfStock, NotApproved, PricingTimedOut] as const;
+export type CheckoutError = h.infer<(typeof CHECKOUT_ERRORS)[number]>;
+
+export const STAGE = definePublishedValue({ name: "stage", value: h.string() });
+
+export const approved = defineSignal({
+  name: "approved",
+  payload: h.object({ by: h.string() }),
+  bufferLimit: 5,
+});
+
+export const checkout = defineDurableFunction({
+  name: "checkout",
+  version: 1,
+  input: h.object({ orderId: h.string(), sku: h.string() }),
+  output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.date(), approvedBy: h.string() }),
+  errors: CHECKOUT_ERRORS,
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: Retention.days(1),
+  signals: [approved],
+  published: [STAGE],
+});
+
+type CheckoutResult = WorkflowResult<Receipt, CheckoutError>;
+
+export const checkoutBody = implement(checkout, async (ctx, input): Promise<CheckoutResult> => {
+  const startedAt = await ctx.now();
+  const receiptId = await ctx.newId();
+  await ctx.publish(STAGE, "pricing");
+
+  const price = await ctx.startStep(priceItem, input.sku);
+  const stock = await ctx.startStep(checkStock, input.sku);
+  const both = await ctx.waitAll([price, stock], { until: Duration.minutes(1) });
+  if ("kind" in both) return err(PricingTimedOut({ orderId: input.orderId }));
+  const [priced, stocked] = both;
+  if (priced.kind !== "COMPLETED") return priced;
+  if (stocked.kind !== "COMPLETED") return stocked;
+  if (!stocked.value) return err(OutOfStock({ sku: input.sku }));
+
+  await ctx.publish(STAGE, "waiting for approval");
+  const approval = await ctx.waitFirst([approved.arrival({ matchKey: input.orderId })], { until: Duration.minutes(10) });
+  if (approval.kind === "TIME_REACHED") return err(NotApproved({ orderId: input.orderId }));
+
+  await ctx.sleep(Duration.seconds(1));
+  await ctx.publish(STAGE, "done");
+  return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
+});
+```
+
+`app.ts` builds the app. It exports `definitions` and `app`, the two names that `horsies check` and `horsies worker` load:
+
+```ts title="app.ts"
+import { Definitions, Duration, Horsies } from "horsies";
+
+import { checkStockBody, priceItemBody } from "./tasks.ts";
+import { checkoutBody } from "./workflow.ts";
+
+export const definitions = Definitions({
+  tasks: [priceItemBody, checkStockBody],
+  workflows: [checkoutBody],
+});
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 3 },
+  },
+});
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+
+export const app = created.value;
+```
+
+`producer.ts`:
+
+```ts title="producer.ts"
+import { Duration, Horsies, type ChangeToken } from "horsies";
+
+import { definitions } from "./app.ts";
+import { approved, checkout, STAGE } from "./workflow.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+
+try {
+  const started = await app.start(checkout, { orderId: "o-1", sku: "widget" });
+  if (started.kind !== "STARTED") throw new Error(`start refused: ${started.kind}`);
+  const run = started.run;
+
+  // Wait until the run publishes that it waits for the approval.
+  let token: ChangeToken | undefined;
+  for (;;) {
+    const seen = token === undefined
+      ? await app.waitPublished(run, STAGE, { maxWait: Duration.seconds(10) })
+      : await app.waitPublished(run, STAGE, { after: token, maxWait: Duration.seconds(10) });
+    if (seen.kind !== "SEEN") throw new Error("the run did not reach the approval");
+    if (seen.value === "waiting for approval") break;
+    token = seen.token;
+  }
+
+  const signaled = await app.signal(run, approved, { by: "ada" }, { matchKey: "o-1" });
+  if (signaled.kind !== "SIGNALED") throw new Error(`signal: ${signaled.kind}`);
+
+  const first = await app.wait(run, { maxWait: Duration.seconds(30) });
+  if (first.kind !== "COMPLETED") throw new Error(`checkout: ${first.kind}`);
+  console.log("receipt total:", first.value.totalCents, "approved by:", first.value.approvedBy);
+
+  const second = await app.start(checkout, { orderId: "o-2", sku: "xylophone" });
+  if (second.kind !== "STARTED") throw new Error(`start refused: ${second.kind}`);
+  const ended = await app.wait(second.run, { maxWait: Duration.seconds(30) });
+  switch (ended.kind) {
+    case "OUT_OF_STOCK":
+      console.log("declared error OUT_OF_STOCK for", ended.sku);
+      break;
+    default:
+      throw new Error(`checkout: ${ended.kind}`);
+  }
+} finally {
+  await app.close();
+}
+```
+
+```bash
+horsies check app.ts
+horsies worker app.ts
+bun producer.ts
+```
+
+```text
+horsies check passed (3 definitions, 0 builders run)
+receipt total: 600 approved by: ada
+declared error OUT_OF_STOCK for xylophone
+```
+
+- `defineDurableFunction` takes `name`, `version`, `input`, `output`, `execution` and `deadline` as required fields. `deadline: null` is the written choice for no deadline.
+- `errors` lists the declared errors of the function. The body returns one as `err(OutOfStock({ sku }))`. The caller of `app.wait` gets it as a value with `kind: "OUT_OF_STOCK"`.
+- `implement(definition, body)` gives the body. The `Definitions` of a process lists the implementations.
+- `app.wait(run, ...)` answers `COMPLETED`, a declared error of the function, `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/).
+
+## How a Run Executes
+
+A run of a durable function is a record of calls. The worker runs the body in a **wake-up**:
+
+1. The wake-up starts the body from its first line, with the recorded input.
+2. A call on the context that the record already holds is not run again. It returns the recorded answer. This is the **replay**.
+3. The first call that the record does not hold runs for real, and its answer is recorded.
+4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. The wake-up ends, and the run holds no seat.
+5. When the wait is over (a step ended, a signal arrived, the time passed), a new wake-up replays the record up to the wait and goes on.
+
+A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process. A run that waits for a signal goes on after every worker stopped. A signal that is sent while no worker runs is stored until a worker starts. See [a signal across a worker restart](/horsies/typescript/concepts/workflows/signals/#a-signal-across-a-worker-restart).
+
+A run whose wake-ups crash `workflows.wakeUpCrashLimit` times (a field of the `Worker`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
+
+A step that the record holds is not run again. A step that started before a crash and has not ended is claimed by a worker like any task run. The retry policy of the task applies.
+
+## The Rules of the Body
+
+Replay needs a body that makes the same calls in the same order, given the same recorded answers. The body therefore:
+
+- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.newId()`, and puts every other effect in a task. `await ctx.record(schema, compute)` runs a pure function once and records its value.
+- does not catch the suspend of a `ctx` call and go on. A `try` around a `ctx` call that swallows the suspend quarantines the run with `DURABLE_SUSPEND_SWALLOWED`: the state of the run is `QUARANTINED` and the quarantine reason names the code.
+- makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
+
+`Horsies.create` and `horsies check` scan the body for direct reads of a clock, randomness, files, the network and the database. A body that calls `Date.now()` is refused with the problem `DURABLE_BODY_READS_CLOCK`. The other codes are `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `DURABLE_BODY_READS_ENVIRONMENT` and `DURABLE_BODY_READS_FILE`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
+
+## The Calls of the Context
+
+| Call | What it does |
+|------|--------------|
+| `ctx.runStep(task, input)` | Sends a task run as a step and waits for its end. The answer is `COMPLETED` with a `value`, a declared error of the task as itself, or `NOT_COMPLETED` with a `reason`. |
+| `ctx.startStep(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `waitFirst`, `waitAll` or `stopSteps`. |
+| `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. |
+| `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task in the transaction of the wake-up, once. |
+| `ctx.runChild(workflow, input)`, `ctx.startChild(workflow, input, { whenParentEnds })` | Starts a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
+| `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. |
+| `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. |
+| `ctx.publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. |
+| `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`). |
+| `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
+| `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
+| `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
+| `ctx.sleep(until)` | Suspends for a `Duration` or until a `Date`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
+| `ctx.now()`, `ctx.newId()`, `ctx.record(schema, compute)` | Recorded values. |
+| `ctx.patchApplies(patch)` | Recorded: true in runs that reached this point after the patch was deployed. |
+| `ctx.newSegment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
+| `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `requestEnd`, `moveToVersion` | The commands of an app, recorded. A body cannot command its own run. |
+| `ctx.segmentStepsLeft()`, `ctx.origin()`, `ctx.rootOrigin()` | Facts of the run. |
+
+## Steps and Their Failure
+
+A step that ends with a declared error of its task comes back as that error. The author decides what a declared error means for the run: return an error of the function, compensate, or go on.
+
+A step that fails, is cancelled or misses its deadline comes back as `NOT_COMPLETED` with a `reason`. A body that returns that answer ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). The example does this with `return priced;`. A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
+
+## Segments
+
+A run record holds up to `maxStepsPerSegment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.newSegment(workflow, input)` makes a `NewSegment` value that the body returns. The run goes on from the first line of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
+
+## Versions and Patches
+
+A durable function has a `version` from 1 to 32,767. Several versions of one name can be registered in one `Definitions`. `app.start(definition, input)` starts the version of the definition object that the call names. A run that is open stays on its version. The `Definitions` of a worker must therefore hold every version that has open runs.
+
+A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in runs that reached that line after the patch was deployed, and false in older runs, so one body serves both. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
+
+`workflow_v2.ts` declares the second version of `checkout` with a patch:
+
+```ts title="workflow_v2.ts"
+import { defineDurableFunction, Duration, err, h, implement, ok, Patch, Retention, type WorkflowResult } from "horsies";
+
+import { checkStock, priceItem } from "./tasks.ts";
+import {
+  approved,
+  checkout,
+  NotApproved,
+  OutOfStock,
+  PricingTimedOut,
+  STAGE,
+  type CheckoutError,
+  type CheckoutInput,
+  type Receipt,
+} from "./workflow.ts";
+
+export const FINAL_STAGE = Patch("final-stage");
+
+// The second version of `checkout`: the same name, the version 2, and one patch.
+export const checkoutV2 = defineDurableFunction({
+  name: "checkout",
+  version: 2,
+  input: h.object({ orderId: h.string(), sku: h.string() }),
+  output: h.object({ receiptId: h.string(), totalCents: h.int(), startedAt: h.date(), approvedBy: h.string() }),
+  errors: [OutOfStock, NotApproved, PricingTimedOut],
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: Retention.days(1),
+  signals: [approved],
+  published: [STAGE],
+  patches: [FINAL_STAGE],
+});
+
+export const checkoutV2Body = implement(
+  checkoutV2,
+  async (ctx, input: CheckoutInput): Promise<WorkflowResult<Receipt, CheckoutError>> => {
+    const startedAt = await ctx.now();
+    const receiptId = await ctx.newId();
+    await ctx.publish(STAGE, "pricing");
+
+    const price = await ctx.startStep(priceItem, input.sku);
+    const stock = await ctx.startStep(checkStock, input.sku);
+    const both = await ctx.waitAll([price, stock], { until: Duration.minutes(1) });
+    if ("kind" in both) return err(PricingTimedOut({ orderId: input.orderId }));
+    const [priced, stocked] = both;
+    if (priced.kind !== "COMPLETED") return priced;
+    if (stocked.kind !== "COMPLETED") return stocked;
+    if (!stocked.value) return err(OutOfStock({ sku: input.sku }));
+
+    await ctx.publish(STAGE, "waiting for approval");
+    const approval = await ctx.waitFirst([approved.arrival({ matchKey: input.orderId })], { until: Duration.minutes(10) });
+    if (approval.kind === "TIME_REACHED") return err(NotApproved({ orderId: input.orderId }));
+
+    await ctx.sleep(Duration.seconds(1));
+    // Runs that reach this line after the patch was deployed publish the new text. Older runs keep the old one.
+    await ctx.publish(STAGE, (await ctx.patchApplies(FINAL_STAGE)) ? "done (version 2)" : "done");
+    return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
+  },
+);
+```
+
+`app_v2.ts` of this worker registers both versions:
+
+```ts title="app_v2.ts"
+import { Definitions, Duration, Horsies } from "horsies";
+
+import { checkStockBody, priceItemBody } from "./tasks.ts";
+import { checkoutBody } from "./workflow.ts";
+import { checkoutV2Body } from "./workflow_v2.ts";
+
+// The worker holds both versions: every version with an open run stays registered.
+export const definitions = Definitions({
+  tasks: [priceItemBody, checkStockBody],
+  workflows: [checkoutBody, checkoutV2Body],
+});
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 3 },
+  },
+});
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+
+export const app = created.value;
+```
+
+`producer_v2.ts` starts a run of version 1, waits until it waits for the approval, moves it to version 2, approves it, and reads the last published stage:
+
+```ts title="producer_v2.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./app_v2.ts";
+import { approved, checkout, STAGE } from "./workflow.ts";
+import { checkoutV2 } from "./workflow_v2.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
+const app = created.value;
+const WAIT = Duration.seconds(30);
+
+try {
+  // A run of version 1 waits for its approval.
+  const started = await app.start(checkout, { orderId: "o-7", sku: "widget" });
+  if (started.kind !== "STARTED") throw new Error(`start refused: ${started.kind}`);
+  const waiting = await app.waitPublished(started.run, STAGE, { maxWait: WAIT });
+  if (waiting.kind !== "SEEN") throw new Error("the run did not publish");
+  const atApproval = waiting.value === "waiting for approval" ? waiting : await app.waitPublished(started.run, STAGE, { after: waiting.token, maxWait: WAIT });
+  if (atApproval.kind !== "SEEN") throw new Error("the run did not reach the approval");
+
+  // Move the open run to version 2. The next wake-up replays the record with the body of version 2.
+  const moved = await app.moveToVersion(started.run, { version: 2, reason: "docs example" });
+  if (moved.kind !== "VERSION_MOVE_RECORDED") throw new Error(`moveToVersion: ${moved.kind}`);
+  console.log("moved to version 2");
+
+  const signaled = await app.signal(started.run, approved, { by: "ada" }, { matchKey: "o-7" });
+  if (signaled.kind !== "SIGNALED") throw new Error(`signal: ${signaled.kind}`);
+  const ended = await app.wait(checkoutV2.ref(started.run.id), { maxWait: WAIT });
+  if (ended.kind !== "COMPLETED") throw new Error(`checkout: ${ended.kind}`);
+  const last = await app.published(started.run, STAGE);
+  console.log("stage:", last.kind === "PUBLISHED" ? last.value : last.kind);
+} finally {
+  await app.close();
+}
+```
+
+```text
+moved to version 2
+stage: done (version 2)
+```
+
+After a move, make the typed ref from the definition of the target version: `checkoutV2.ref(run.id)`.
+
+## Limits
+
+| Limit | Value |
+|-------|-------|
+| Nesting depth of child runs | 32 (`CHILD_DEPTH_LIMIT_REACHED`) |
+| Members of one `waitFirst` or `waitAll` | 1 to 8 |
+| Members of `waitAllList` | 1 to 10,000 |
+| Calls in one segment | `maxStepsPerSegment`, 1 to 10,000, default 1,000 |
+| `endHooks` of a definition | 0 to 8 |
+| `deadline` | A `Duration`, or `null` as a written choice for no deadline. A definition with a `WAIT` run limit needs a finite deadline. |
+
+## Next Steps
+
+- [Signals](/horsies/typescript/concepts/workflows/signals/)
+- [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/)
+- [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/)
+- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)

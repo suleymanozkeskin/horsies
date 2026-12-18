@@ -1,6 +1,7 @@
 // Graph workflow builder (`AllOf`, `AnyOf`, `QuorumOf`, `outcomesOf`, `valuesOf`,
 // and `GraphBuilder`) emitting `GRAPH_BLUEPRINT_DATA_VERSION = 2` JSON.
 
+import { HorsiesDefect } from "../defect.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
 import { durationToMicros } from "./units.ts";
 import { brand } from "./types.ts";
@@ -49,11 +50,11 @@ interface JoinTreeJson {
 export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
-export class GraphBuildMistake extends Error {
+export class GraphBuildMistake extends HorsiesDefect {
   readonly code: GraphBuildMistakeCode;
 
   constructor(code: GraphBuildMistakeCode, detail: string) {
-    super(`${code}: ${detail}`);
+    super("GraphBuilder", `${code}: ${detail}`);
     this.name = "GraphBuildMistake";
     this.code = code;
   }
@@ -155,7 +156,7 @@ function sameBuilderOf(nodes: readonly NodeInternal[], call: string): BuilderIde
   const first = nodes[0];
 
   if (first === undefined) {
-    throw new TypeError(`${call} needs at least one node`);
+    throw new HorsiesDefect("GraphBuilder", `${call} needs at least one node`);
   }
 
   for (const node of nodes) {
@@ -235,7 +236,7 @@ function encodeJoinTree(join: Join, builder: BuilderIdentity): JoinTreeJson {
       return { STEP: { from_step_seq: tagged._stepSeq, allow_failure: false } };
     }
 
-    throw new TypeError("invalid JoinMember passed to AllOf / AnyOf / QuorumOf");
+    throw new HorsiesDefect("GraphBuilder", "invalid JoinMember passed to AllOf / AnyOf / QuorumOf");
   });
 
   return { rule: internal._rule, members };
@@ -262,7 +263,7 @@ function encodeWaitsFor(waitsFor: Node | Join | undefined, builder: BuilderIdent
     };
   }
 
-  throw new TypeError("waitsFor must be a Node or a Join");
+  throw new HorsiesDefect("GraphBuilder", "waitsFor must be a Node or a Join");
 }
 
 interface BindingDataJson {

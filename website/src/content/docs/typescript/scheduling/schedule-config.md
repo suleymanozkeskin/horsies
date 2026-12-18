@@ -1,246 +1,390 @@
 ---
 title: Schedule Config
-summary: Define the schedules of a TypeScript app in the schedule section of Horsies.create with taskSchedule and the typed patterns, read the defaults and the bounds, and run the scheduler command.
-related: [../configuration/app-config, ../cli, ../../scheduling/scheduler-overview, ../../scheduling/schedule-patterns]
-tags: [typescript, scheduling, schedule, taskSchedule, ScheduleSection, SchedulePattern, CronSchedule, DaySelector, scheduler]
+summary: Declare a code schedule with Schedule and a scheduler, read its state and fires, and create, change, pause, fire and remove a data schedule.
+related: [../configuration/app-config, ../workers/worker-setup, ../monitoring/health-reads, ../../scheduling/scheduler-overview, ../../scheduling/schedule-patterns]
+tags: [typescript, scheduling, Schedule, SchedulePattern, scheduler, schedules]
 ---
 
 # Schedule Config
 
-The `schedule` section of `Horsies.create` holds the schedules that the scheduler sends. How the scheduler fires a slot, keeps its state rows, reads the database clock and catches up is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
+A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for the rules of a fire. The rules are the same in every client.
 
-## Define Schedules
+## A Program with Two Code Schedules
 
-<!-- ts-check: alone -->
-```ts
-import { cli, defineTask, h, Horsies, OutageTolerance, taskSchedule } from "horsies";
+The target of a schedule is a task, a durable function or a graph. This program has one schedule for a task and one for a graph.
 
-const buildReport = defineTask({ name: "build_report", input: { region: h.string() }, output: h.string() });
+`tasks.ts`:
 
-const cleanCache = defineTask({ name: "clean_cache", input: {}, output: h.int() });
+```ts title="tasks.ts"
+import { AllOf, defineGraph, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [buildReport, cleanCache],
-  schedule: {
-    schedules: [
-      taskSchedule({
-        name: "nightly-eu-report",
-        task: buildReport,
-        input: { region: "eu" },
-        pattern: { kind: "daily", time: Temporal.PlainTime.from("03:00") },
-        timezone: "Europe/Berlin",
-      }),
-      taskSchedule({
-        name: "cache-cleanup",
-        task: cleanCache,
-        input: {},
-        pattern: { kind: "interval", every: Temporal.Duration.from({ minutes: 15 }) },
-        catchUpMissed: true,
-        maxCatchUpRuns: 4,
-      }),
-    ],
-  },
+export const sendDigest = defineTask({
+  name: "send_digest",
+  input: h.object({ audience: h.string() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
 });
 
-if (!created.ok) {
-  process.exit(1);
+export const rollupStep = defineTask({
+  name: "rollup_step",
+  input: h.object({ dayOffset: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+});
+
+export const nightlyRollup = defineGraph({
+  name: "nightly_rollup",
+  version: 1,
+  input: h.object({ dayOffset: h.int() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+  retention: Retention.days(1),
+});
+
+export const sendDigestBody = implement(sendDigest, async (_attempt, input): Promise<TaskResult<string>> => {
+  return ok(`digest for ${input.audience}`);
+});
+
+export const rollupStepBody = implement(rollupStep, async (_attempt, input): Promise<TaskResult<number>> => {
+  return ok(input.dayOffset);
+});
+
+export const nightlyRollupBody = implement(nightlyRollup, {
+  checkInputs: [{ dayOffset: 0 }],
+  build(g, input) {
+    const step = g.task("step", rollupStep, { dayOffset: input.dayOffset });
+    return g.end({ output: step, completesWhen: AllOf([step]) });
+  },
+});
+```
+
+`app.ts`:
+
+```ts title="app.ts"
+import { Definitions, Duration, Horsies, Schedule, SchedulePattern } from "horsies";
+import { nightlyRollup, nightlyRollupBody, rollupStepBody, sendDigest, sendDigestBody } from "./tasks.ts";
+
+export const definitions = Definitions({
+  tasks: [sendDigestBody, rollupStepBody],
+  workflows: [nightlyRollupBody],
+  schedules: [
+    Schedule({
+      name: "digest_every_2s",
+      target: sendDigest,
+      input: { audience: "all" },
+      pattern: SchedulePattern.interval(Duration.seconds(2)),
+      timezone: "UTC",
+      catchUp: 1,
+    }),
+    Schedule({
+      name: "rollup_daily",
+      target: nightlyRollup,
+      input: { dayOffset: 1 },
+      pattern: SchedulePattern.daily({ hour: 2, minute: 30 }),
+      timezone: "Europe/Berlin",
+      catchUp: 3,
+    }),
+  ],
+});
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "scheduling-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    workflows: { wakeUpCrashLimit: 2 },
+  },
+  scheduler: { checkInterval: Duration.seconds(1) },
+});
+if (created.kind !== "OK") {
+  throw new Error(JSON.stringify(created.error.problems));
 }
 
-process.exitCode = await cli.run(created.value);
+export const app = created.value;
 ```
+
+Run it:
 
 ```bash
-node main.ts scheduler
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies check app.ts
+horsies worker app.ts
 ```
-
-The `scheduler` command, its flag and its exit codes are on [CLI Reference](/horsies/typescript/cli/#scheduler).
-
-## ScheduleSection
-
-| Field | Type | Default | Rule |
-|-------|------|---------|------|
-| `schedules` | `readonly TaskSchedule[]` | Required | Each entry from `taskSchedule`. Each name once |
-| `enabled` | `boolean` | `true` | `false`: the `scheduler` command stops at its start |
-| `checkIntervalSeconds` | `number` | 1 | A whole number, 1 to 60: the wait between two checks for due slots |
-
-The defaults are the core's constants: `DEFAULT_SCHEDULE_ENABLED` (`true`) and `DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS` (1). The package holds no copy of them.
-
-## taskSchedule
-
-`taskSchedule(options)` makes one entry. It is pure. The input type of `options.input` is the input type of `options.task`, so an input that does not fit fails typecheck at this call. A plain object is not a `TaskSchedule`: it does not compile.
-
-| Field of `TaskScheduleOptions` | Type | Default |
-|-------------------------------|------|---------|
-| `name` | `string`: the key of the state row and of the task ids of the slots | Required |
-| `task` | A task contract of the app's `tasks` list | Required |
-| `input` | The input that `app.send` of `task` takes | Required |
-| `pattern` | `SchedulePattern` | Required |
-| `timezone` | `string`: an IANA zone name | `"UTC"` (`DEFAULT_SCHEDULE_TIMEZONE`) |
-| `catchUpMissed` | `boolean`: send the slots that passed while no scheduler ran | `false` |
-| `maxCatchUpRuns` | `number`: 1 to 10,000, the most slots that one check sends | 100 (`DEFAULT_MAX_CATCH_UP_RUNS`) |
-| `queue` | `string`: a custom queue of the app | The queue of the task |
-| `enabled` | `boolean` | `true`. `false`: the entry keeps its name and sends nothing |
-
-- Every slot sends the same input.
-- The scheduler only sends. A process that runs the scheduler needs no implementation of the task.
-- A time of day is in the `timezone` of the entry.
-- The meaning of `catchUpMissed` and `maxCatchUpRuns` is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/#catch-up-logic).
-
-## SchedulePattern
-
-A pattern is an object told apart by `kind`. No pattern is a cron text.
-
-| `kind` | Type | Fields | Rule |
-|--------|------|--------|------|
-| `"interval"` | `IntervalSchedule` | `every: Temporal.Duration` | Days, hours, minutes and seconds only. In whole seconds, 1 second to 365 days (31,536,000 s) |
-| `"hourly"` | `HourlySchedule` | `minute: number`, `second?: number` | Each 0 to 59. `second` left out: 0 |
-| `"daily"` | `DailySchedule` | `time: Temporal.PlainTime` | A whole second |
-| `"weekly"` | `WeeklySchedule` | `weekdays`: a non-empty array of `Weekday`, `time: Temporal.PlainTime` | Each day once; `time` a whole second |
-| `"monthly"` | `MonthlySchedule` | `dayOfMonth: number`, `time: Temporal.PlainTime` | `dayOfMonth` 1 to 31. A month with no such day has no slot |
-| `"cron"` | `CronSchedule` | `minute`, `hour`, `month`, `day` | See [Typed Cron](#typed-cron) |
-
-- `Weekday` is `"monday"` to `"sunday"`. `Month` is `"january"` to `"december"`.
-- An interval with years, months or weeks is refused: these parts have no fixed length. A part below a second is refused: slots fire at whole seconds.
-- A number field must be a safe integer (a whole number from -(2^53 - 1) to 2^53 - 1). The bounds of each field are the core's rules.
-
-<!-- ts-check: alone -->
-```ts
-import type { SchedulePattern } from "horsies";
-
-export const everyNinetySeconds: SchedulePattern = { kind: "interval", every: Temporal.Duration.from({ seconds: 90 }) };
-
-export const quarterPast: SchedulePattern = { kind: "hourly", minute: 15 };
-
-export const mondayAndFriday: SchedulePattern = {
-  kind: "weekly",
-  weekdays: ["monday", "friday"],
-  time: Temporal.PlainTime.from("09:00"),
-};
-
-export const monthStart: SchedulePattern = { kind: "monthly", dayOfMonth: 1, time: Temporal.PlainTime.from("05:00") };
-```
-
-### Typed Cron
-
-`CronSchedule` holds what a `minute hour day-of-month month day-of-week` crontab line holds, in typed fields. It fires at second 0 of each matched minute.
-
-<!-- ts-check: alone -->
-```ts
-import type { CronSchedule } from "horsies";
-
-export const weekdaysAtNineThirty: CronSchedule = {
-  kind: "cron",
-  minute: [{ kind: "values", values: [30] }],
-  hour: [{ kind: "values", values: [9] }],
-  month: [{ kind: "every" }],
-  day: { kind: "byWeekday", dayOfWeek: [{ kind: "enumRange", start: "monday", end: "friday" }] },
-};
-
-export const firstOfQuarterEverySixHours: CronSchedule = {
-  kind: "cron",
-  minute: [{ kind: "values", values: [0] }],
-  hour: [{ kind: "step", step: 6 }],
-  month: [{ kind: "enumValues", values: ["january", "april", "july", "october"] }],
-  day: { kind: "byMonthDay", dayOfMonth: [{ kind: "values", values: [1] }] },
-};
-```
-
-| Field | Type | Domain |
-|-------|------|--------|
-| `minute` | A non-empty array of `CronNumericTerm` | 0 to 59 |
-| `hour` | A non-empty array of `CronNumericTerm` | 0 to 23 |
-| `month` | A non-empty array of `CronMonthTerm` (`CronEnumTerm<Month>`) | `"january"` (1) to `"december"` (12) |
-| `day` | `DaySelector` | Day of month 1 to 31; day of week `"monday"` (0) to `"sunday"` (6) |
-
-The terms of one field match the union of their values.
-
-| `CronNumericTerm` | Crontab form |
-|-------------------|--------------|
-| `{ kind: "every" }` | `*` |
-| `{ kind: "step", step }` | `*/n`, from the start of the domain |
-| `{ kind: "values", values }` | `a,b,c`: a non-empty array |
-| `{ kind: "range", start, end, step? }` | `a-b` or `a-b/n`; `step` left out: 1 |
-
-| `CronEnumTerm<T>` | Crontab form |
-|-------------------|--------------|
-| `{ kind: "every" }` | `*` |
-| `{ kind: "enumValues", values }` | `a,b,c`: a non-empty array |
-| `{ kind: "enumRange", start, end, step? }` | `a-b` or `a-b/n`, in calendar order, with no wrap-around; `step` left out: 1 |
-| `{ kind: "enumStep", step }` | `*/n`, by ordinal |
-
-`DaySelector` makes the choice between the day of the month and the day of the week explicit:
-
-| `kind` | Fields | Fires on |
-|--------|--------|----------|
-| `"everyDay"` | none | Every day |
-| `"byMonthDay"` | `dayOfMonth` | The days of the month |
-| `"byWeekday"` | `dayOfWeek` | The days of the week |
-| `"eitherDay"` | `dayOfMonth`, `dayOfWeek` | A day that matches one of the two |
-| `"bothDays"` | `dayOfMonth`, `dayOfWeek` | A day that matches both |
-
-The cron bounds:
-
-| Rule | Bound |
-|------|-------|
-| A value, and the `start` and `end` of a range | Inside the domain of its field |
-| A range | `start` at most `end` |
-| A step of a numeric field | 1 to the span of its field: minute 59, hour 23, day of month 30 |
-| A step of a named field | 1 to the span of its field: month 11, day of week 6 |
-| `month` and `day` | A combination that no date has (`"february"` with day of month 30 only) is refused |
-
-## Checks
-
-`Horsies.create` records the section once. A refusal of the section or of an entry does not refuse `Horsies.create`. It goes to the report of `check` and of the scheduler start. The worker start skips it.
-
-The check of each entry runs in config order. The first refusal of an entry is its report line:
-
-| Check | Entries | Code |
-|-------|---------|------|
-| The pattern has a stored form and keeps the core's rules | Every entry | `HRS-205` |
-| `maxCatchUpRuns` is a whole number from 1 to 10,000 | Every entry | `HRS-205` |
-| No earlier entry has the name | Every entry | `HRS-205` |
-| The core knows the time zone | Enabled entries | `HRS-205` |
-| The contract is in the app's `tasks` list | Enabled entries | `HRS-300` |
-| `queue` is a custom queue of the app. In the default queue mode, an entry names no queue | Enabled entries | `HRS-205` |
-| The task takes no upstream result: only a workflow node runs such a task | Enabled entries | `HRS-205` |
-| The input encodes and reads back with the input types of the task | Enabled entries | `HRS-205` |
-| The input is at most the payload reject bound (`payload.rejectBytes`) | Enabled entries | `HRS-205` |
-
-A `checkIntervalSeconds` outside 1 to 60 is refused with `HRS-205` at the path `schedule section`. The check needs no database.
 
 ```text
-error[HRS-205]: schedules[1] cache-cleanup: name: schedules[0] has the name "cache-cleanup"
-  = help: give each schedule its own name
+horsies check passed (5 definitions, 1 builders run)
 ```
 
-## Run the Scheduler
+The worker installs the schedules in the database. Then it fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
 
-`<entry> scheduler` runs the scheduler through `cli.run(app)`:
+## `Schedule`
 
-1. The static check of the app runs, with the schedules. A refusal writes the report on stderr and exits with code 1. Nothing starts.
-2. The scheduler connects, installs the schema once, and starts the state of each schedule.
-3. It checks the schedules at once, then every `checkIntervalSeconds`, until `SIGTERM` or `SIGINT`. A failed check is logged, and the next check runs.
+`Schedule(declaration)` takes one object.
 
-The command exits with code 1 and writes the cause on stderr when:
+| Field | Meaning |
+|-------|---------|
+| `name` | The name of the schedule. It is unique across code and data schedules. |
+| `target` | A task, a durable function or a graph definition. The `Definitions` of the app must list its body. A target that `Definitions` does not list gives the check problem `DEFINITION_REFERENCED_NOT_LISTED`. |
+| `input` | The one input value of every run. The type checker holds it to the input type of the target. It is stored once, with the schedule. |
+| `pattern` | A `SchedulePattern`. |
+| `timezone` | An IANA time zone name, such as `"UTC"` or `"Europe/Berlin"`. The pattern is read in this zone. |
+| `catchUp` | The number of the newest missed fire times that fire after downtime or a pause. At least 1, at most 2,147,483,647. |
+| `retention` | The retention of the runs. The default is the retention of the target. |
+| `priority` | The priority of the task run, 1 to 100. A task target only. |
+| `deadlineAfter` | The time from the fire time to the deadline of the run. A task target only. |
 
-| Cause | Nothing started |
-|-------|-----------------|
-| The config has no `schedule` section | Yes |
-| `schedule.enabled` is `false` | Yes |
-| The check refused the app or a schedule | Yes |
-| The start refused a schedule before any state write: a time zone that the core does not know, a send that the rules refuse, or a pattern with no slot after the database time | No state was written |
-| The connect, the schema install or the client family check failed | No state was written |
-| The core of this process refused the call | Yes |
+A workflow target takes neither `priority` nor `deadlineAfter`. The type checker refuses them.
 
-- Sends stay suppressed in this process until the scheduler starts to serve: a send at module level writes nothing.
-- Several schedulers can run against one database. Each fire locks the state row of its schedule, so a second scheduler writes nothing for a slot that the first one fired.
-- The state rows are on `app.monitoring.listSchedules()`. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/).
+A schedule has no timeout, retry or execution of its own. The run takes them from its target. `Definitions({ schedules })` takes up to 10,000 schedules.
 
-## Things to Avoid
+## `SchedulePattern`
 
-**Do not rename a task parameter that a schedule's `input` names.** The parameter name is the stored key. A slot that the scheduler already sent then fails with `WORKER_SERIALIZATION_ERROR`.
+| Constructor | Fires |
+|-------------|-------|
+| `SchedulePattern.interval(every)` | Every `every` (at least 1 second, whole seconds), counted from the first registration or the last change of the pattern. |
+| `SchedulePattern.hourly({ minute, second })` | Once an hour. `second` is optional, 0 by default. |
+| `SchedulePattern.daily({ hour, minute })` | Once a day. |
+| `SchedulePattern.weekly({ days, hour, minute })` | On each listed weekday. `days` is a non-empty list of `"MONDAY"` to `"SUNDAY"`. |
+| `SchedulePattern.monthly({ day, hour, minute })` | Once a month. A month with fewer days has no fire time for `day`. |
+| `SchedulePattern.cron(expression)` | By a five-field cron expression, at most 255 bytes. |
 
-**Do not give an entry a UTC offset as its `timezone`.** The core's zone data holds IANA zone names. The check refuses `"+05:00"`: write `"Asia/Karachi"`, so the slots follow the rules of the zone.
+`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. The answer is `OK` with a list of `Date` values, or `ERR` with an `InvalidCall` and a closed code.
+
+`preview.ts`:
+
+```ts title="preview.ts"
+import { SchedulePattern } from "horsies";
+
+const dailyBerlin = SchedulePattern.daily({ hour: 2, minute: 30 });
+
+// 02:30 does not exist on 2027-03-28 (summer time starts) and exists twice on 2027-10-31 (winter time starts).
+for (const [label, start, end] of [
+  ["summer time starts", "2027-03-27T00:00:00Z", "2027-03-30T00:00:00Z"],
+  ["winter time starts", "2027-10-30T00:00:00Z", "2027-11-02T00:00:00Z"],
+] as const) {
+  const times = dailyBerlin.fireTimes({
+    timezone: "Europe/Berlin",
+    start: new Date(start),
+    end: new Date(end),
+    limit: 10,
+  });
+  if (times.kind === "ERR") {
+    throw new Error(`${times.error.code}: ${times.error.detail}`);
+  }
+  console.log(label);
+  for (const moment of times.value) {
+    console.log("  ", moment.toISOString());
+  }
+}
+
+const weekly = SchedulePattern.weekly({ days: ["MONDAY", "FRIDAY"], hour: 9, minute: 0 }).fireTimes({
+  timezone: "UTC",
+  start: new Date("2026-12-18T00:00:00Z"),
+  end: new Date("2026-12-29T00:00:00Z"),
+  limit: 10,
+});
+console.log("weekly:", weekly.kind === "OK" ? weekly.value.map((moment) => moment.toISOString()).join(" ") : weekly.error.code);
+
+const bad = SchedulePattern.cron("0 0 31 2 *").fireTimes({
+  timezone: "UTC",
+  start: new Date("2026-01-01T00:00:00Z"),
+  end: new Date("2027-01-01T00:00:00Z"),
+  limit: 10,
+});
+console.log("cron that never fires:", bad.kind === "ERR" ? bad.error.code : bad.kind);
+const zone = SchedulePattern.daily({ hour: 1, minute: 0 }).fireTimes({
+  timezone: "Mars/Olympus",
+  start: new Date("2026-01-01T00:00:00Z"),
+  end: new Date("2026-01-02T00:00:00Z"),
+  limit: 10,
+});
+console.log("unknown zone:", zone.kind === "ERR" ? zone.error.code : zone.kind);
+```
+
+```text
+summer time starts
+   2027-03-27T01:30:00.000Z
+   2027-03-29T00:30:00.000Z
+winter time starts
+   2027-10-30T00:30:00.000Z
+   2027-10-31T00:30:00.000Z
+   2027-11-01T01:30:00.000Z
+weekly: 2026-12-18T09:00:00.000Z 2026-12-21T09:00:00.000Z 2026-12-25T09:00:00.000Z 2026-12-28T09:00:00.000Z
+cron that never fires: TEXT_FORM_MALFORMED
+```
+
+- A local time that does not exist (the hour that summer time skips) has no fire time on that day. The first block shows no fire time on 2027-03-28.
+- A local time that exists twice (the hour that winter time repeats) has one fire time, at the first occurrence.
+- A cron expression that can never fire, such as `0 0 31 2 *`, gives `TEXT_FORM_MALFORMED`.
+
+## The Scheduler
+
+Pass `scheduler: { checkInterval }` to `Horsies.create` together with a `worker`. `app.serve()` and `horsies worker` then run the scheduler loop in that worker. `checkInterval` is 1 to 60 whole seconds. The default is 1 second. `scheduler: {}` takes the default.
+
+Any number of workers can run a scheduler. Each fire time still makes one run: the run id of a fire is a function of the schedule name and the fire time.
+
+An app with a `scheduler` and no `worker` does not serve. An app with no `scheduler` fires nothing, but it can still read and change schedules.
+
+## Read a Schedule
+
+`read_schedules.ts`:
+
+```ts title="read_schedules.ts"
+import { Duration, Horsies } from "horsies";
+import { definitions } from "./app.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") {
+  throw new Error(JSON.stringify(created.error.problems));
+}
+const app = created.value;
+
+try {
+  const state = await app.schedules.state("digest_every_2s");
+  if (state.kind !== "FOUND") {
+    throw new Error(`state not read: ${state.kind}`);
+  }
+  console.log(state.value.state, state.value.owner, state.value.target, state.value.nextFireAt !== undefined);
+
+  const fires = await app.schedules.fires("digest_every_2s", { pageSize: 100 });
+  if (fires.kind !== "FOUND") {
+    throw new Error(`fires not read: ${fires.kind}`);
+  }
+  const made = fires.value.items.filter((fire) => fire.kind === "FIRED_RUN");
+  console.log("fires that made a run:", made.length > 0);
+} finally {
+  await app.close();
+}
+```
+
+```text
+FIRING CODE send_digest true
+fires that made a run: true
+```
+
+| Call | Returns |
+|------|---------|
+| `app.schedules.state(name)` | `FOUND` with `state` (`"FIRING"` or `"PAUSED"`), `owner` (`"CODE"` or `"DATA"`), `target` and `nextFireAt`. `NOT_READ` when no schedule has the name or the schedule was removed. |
+| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `run`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
+
+## Data Schedules
+
+A data schedule is a schedule that a call makes. It needs no deploy. Its target must be registered in the database by a worker that has started.
+
+`manage.ts`:
+
+```ts title="manage.ts"
+import { Duration, Horsies, SchedulePattern } from "horsies";
+import { definitions } from "./app.ts";
+import { sendDigest } from "./tasks.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+if (created.kind !== "OK") {
+  throw new Error(JSON.stringify(created.error.problems));
+}
+const app = created.value;
+
+const hourly = (minute: number, catchUp: number) => ({
+  name: "digest_hourly",
+  target: sendDigest,
+  input: { audience: "ops" },
+  pattern: SchedulePattern.hourly({ minute }),
+  timezone: "UTC",
+  catchUp,
+});
+
+try {
+  const made = await app.schedules.create({ ...hourly(15, 1), reason: "ops asked for an hourly digest" });
+  switch (made.kind) {
+    case "CREATED":
+      console.log(`created ${made.schedule.name}, first fire ${made.schedule.firstFireAt.toISOString()}`);
+      break;
+    case "SCHEDULE_NAME_TAKEN":
+      console.log("digest_hourly exists already");
+      break;
+    case "NOT_CREATED":
+    case "MAYBE_CREATED":
+      throw new Error(`create refused: ${made.kind}`);
+    default:
+      made satisfies never;
+  }
+
+  const changed = await app.schedules.change({ ...hourly(45, 2), reason: "move the digest to minute 45" });
+  console.log("change:", changed.kind);
+
+  const paused = await app.schedules.pause("digest_hourly", { reason: "holiday" });
+  console.log("pause:", paused.kind);
+
+  const resumed = await app.schedules.resume("digest_hourly", { reason: "holiday is over" });
+  console.log("resume:", resumed.kind);
+
+  const nextHour = new Date();
+  nextHour.setUTCMinutes(45, 0, 0);
+  nextHour.setUTCHours(nextHour.getUTCHours() + 1);
+  const fired = await app.schedules.fire("digest_hourly", { fireTime: nextHour, reason: "send it now" });
+  switch (fired.kind) {
+    case "FIRED":
+      console.log(`fired ${fired.fireTime.toISOString()} as ${fired.run.toText()}`);
+      break;
+    case "ALREADY_FIRED":
+      console.log(`fire time ${fired.fireTime.toISOString()} had fired already as ${fired.run.toText()}`);
+      break;
+    case "NOT_FIRED":
+    case "MAYBE_FIRED":
+      throw new Error(`fire refused: ${fired.kind}`);
+    default:
+      fired satisfies never;
+  }
+
+  const codeOwned = await app.schedules.remove("digest_every_2s", { reason: "try to remove a code schedule" });
+  if (codeOwned.kind === "NOT_APPLIED") {
+    console.log(`refused: ${codeOwned.reason.code}`);
+  }
+
+  const removed = await app.schedules.remove("digest_hourly", { reason: "done" });
+  console.log("remove:", removed.kind);
+} finally {
+  await app.close();
+}
+```
+
+```text
+created digest_hourly, first fire 2026-12-18T14:15:00.000Z
+change: APPLIED
+pause: APPLIED
+resume: APPLIED
+fired 2026-12-18T14:45:00.000Z as tr_AQEBoomdCeB5LpkpIwAH12sxxlNVGg
+refused: SCHEDULE_OWNED_BY_CODE
+remove: APPLIED
+```
+
+Each call takes a `reason` of 1 to 1,024 bytes. The name of the schedule is the key of the call. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `SAME_CALL_AGAIN`. The same call again is safe.
+
+| Call | Outcomes |
+|------|----------|
+| `schedules.create({ ...declaration, reason })` | `CREATED`, `SCHEDULE_NAME_TAKEN`, `NOT_CREATED`, `MAYBE_CREATED`. |
+| `schedules.change({ ...declaration, reason })` | `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` (`SCHEDULE_OWNED_BY_CODE`, `SCHEDULE_WAS_REMOVED`, ...), `MAYBE_APPLIED`. |
+| `schedules.remove(name, { reason })` | The same as `change`. |
+| `schedules.pause(name, { reason })`, `schedules.resume(name, { reason })` | The same. Both work on a code schedule. |
+| `schedules.fire(name, { fireTime, reason })` | `FIRED`, `ALREADY_FIRED`, `NOT_FIRED`, `MAYBE_FIRED`. |
+
+- `fireTime` must be a fire time of the pattern in the time zone of the schedule. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
+- `fire` for a fire time that the scheduler fired already gives `ALREADY_FIRED` with the same run.
+- A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`. The refusal writes no fire record, so the scheduler can still fire that fire time.
+- A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
+
+## Closed Codes
+
+| Where | Code | Cause |
+|-------|------|-------|
+| `horsies check`, `Horsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
+| `horsies check`, `Horsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
+| `Horsies.create` | `VALUE_OUT_OF_BOUND` | The time zone is not an IANA name, or the pattern does not parse. The `detail` names the cause (`TIME_ZONE_MISSING` or `TEXT_FORM_MALFORMED`) and the subject names the schedule. |
+| `horsies check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input is larger than the stored value limit of the cluster. |
+| `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
+| `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
+| `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
+| `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |
