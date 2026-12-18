@@ -794,8 +794,9 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
     let third = rerun_of(&runtime, second).await;
     idle(&runtime).await;
 
-    let seen = views.lock().unwrap_or_else(PoisonError::into_inner);
-    let origins: Vec<(Uuid, AttemptOrigin, RootOrigin, Uuid)> = seen
+    let origins: Vec<(Uuid, AttemptOrigin, RootOrigin, Uuid)> = views
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(|view| {
             (
@@ -830,6 +831,5 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
             ),
         ]
     );
-    drop(seen);
     runtime.close().await.expect("close");
 }
