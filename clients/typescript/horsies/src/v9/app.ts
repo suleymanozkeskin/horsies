@@ -214,7 +214,7 @@ import {
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
-import { firstTextNotUtf8, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
+import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
@@ -407,7 +407,6 @@ function convertNativeProblems(
 // Static check
 // =============================================================================
 
-/** Pure synchronous static check of `Definitions` with no I/O. */
 /**
  * The problems of the configuration texts that are not valid UTF-16 (a lone surrogate cannot be written as UTF-8), as a
  * non-empty list, or `undefined` when they have none. Pure.
@@ -418,7 +417,7 @@ function textProblemsOfConfig(
 ): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
   const found: ConfigProblem[] = [];
 
-  if (!databaseUrl.isWellFormed()) {
+  if (hasLoneSurrogate(databaseUrl)) {
     found.push({
       severity: "PROBLEM",
       code: "DATABASE_URL_MALFORMED",
@@ -427,7 +426,7 @@ function textProblemsOfConfig(
     });
   }
 
-  if (workerName !== undefined && !workerName.isWellFormed()) {
+  if (workerName !== undefined && hasLoneSurrogate(workerName)) {
     found.push({
       severity: "PROBLEM",
       code: "NAME_INVALID",
@@ -448,6 +447,7 @@ export function firstScheduleProblems(definitions: Definitions): readonly [Confi
   return first === undefined ? undefined : [first, ...rest];
 }
 
+/** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
   const refused = firstScheduleProblems(definitions);
 
