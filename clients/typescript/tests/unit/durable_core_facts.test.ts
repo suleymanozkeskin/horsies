@@ -50,7 +50,7 @@ describe("the facts that the core gives a durable body", () => {
       message: { kind: "not_given" },
     });
 
-    assert.equal(failureMessageText(failure.message), "");
+    assert.equal(failureMessageText(failure.message), undefined);
   });
 
   it("a failed run whose fact holds no failure is a defect", () => {

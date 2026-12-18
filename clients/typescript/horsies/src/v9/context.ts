@@ -600,11 +600,15 @@ function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
 
   const dur = k._window ?? k._keep;
 
+  if (dur === undefined || dur === null) {
+    throw new HorsiesDefect("key.window", `the key ${k._key} is not FOREVER and names no window and no keep duration`);
+  }
+
   return {
     key: k._key,
     keep: {
       kind: "after_end",
-      micros: BigInt(dur !== undefined && dur !== null ? durationToMicros(dur, "key.window") : 0),
+      micros: BigInt(durationToMicros(dur, "key.window")),
     },
   };
 }
@@ -797,14 +801,12 @@ function makeSignalSentOrAwaiting<R>(
   retention: RetentionInternal,
   replySchema: Schema<R> | undefined,
 ): SignalSent | SignalAwaitingReply<R> {
-  const bufferedPart = delivery === "BUFFERED" && buffered !== null ? { buffered } : {};
-
   if (replySchema !== undefined) {
     const awaiting: SignalAwaitingReplyInternal<R> = {
       [brand]: "SignalAwaitingReply",
       run,
       delivery,
-      ...bufferedPart,
+      ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
       _signalSeq: signalSeq,
       _dedupDigest: dedupDigest,
       _retention: retention,
@@ -817,7 +819,7 @@ function makeSignalSentOrAwaiting<R>(
   const sent: SignalSentInternal = {
     run,
     delivery,
-    ...bufferedPart,
+    ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
     _signalSeq: signalSeq,
     _dedupDigest: dedupDigest,
     _retention: retention,
@@ -924,7 +926,7 @@ export function decodeStepOutcome<O, E>(
 
       // SAFETY: declared/system error union matches the validated error payload.
       return decodedOrDefect(
-        reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? "", parsedData, declaredErrors, endedFactsOf(ans), ledger),
+        reviveFailedStep("ctx.step", ans.errorCode, ans.errorMessage ?? undefined, parsedData, declaredErrors, endedFactsOf(ans), ledger),
         "ctx.step",
         "the stored error data of a step",
       ) as StepOutcome<O, E>;
@@ -977,9 +979,9 @@ export function requireEndedFailure(fact: string, failure: EndedFailure | null):
   return failure;
 }
 
-/** The public `detail` of a system failure is text: a message that the run did not give is the empty text there. */
-export function failureMessageText(message: EndedFailure["message"]): string {
-  return message.kind === "given" ? message.text : "";
+/** The public `detail` of a system failure: the message that the run gave, or absent when the run gave none. */
+export function failureMessageText(message: EndedFailure["message"]): string | undefined {
+  return message.kind === "given" ? message.text : undefined;
 }
 
 /** `NOT_READ` of a wait member: the wait could not read, for `reason`. */
@@ -1212,7 +1214,7 @@ function decodeObservedFact(
       }
 
       if (cm._isUntyped && cm._declaredErrors.length === 0) {
-        return makeEncodedError(taskFailure.errorCode, "", errorBytes);
+        return makeEncodedError(taskFailure.errorCode, errorBytes);
       }
 
       return outcomeOrUnreadable(

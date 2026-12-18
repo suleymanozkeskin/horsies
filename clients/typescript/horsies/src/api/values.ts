@@ -13,6 +13,8 @@ export type QuarantineId = T.QuarantineId;
 
 export type WorkerId = T.WorkerId;
 
+export type RanOnTestRuntime = T.RanOnTestRuntime;
+
 export type FeedPosition = T.FeedPosition;
 
 export type ChangeToken = T.ChangeToken;

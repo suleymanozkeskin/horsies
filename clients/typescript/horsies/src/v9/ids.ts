@@ -202,14 +202,22 @@ export function makeQuarantineIdFromParts(eventSeq: number | bigint, workflowRun
     getAddon().formatQuarantineId(BigInt(eventSeq), workflowRunUuid ?? null),
   );
 
-  const text = formatted.ok && typeof formatted.value === "string" ? formatted.value : String(eventSeq);
 
-  return makeQuarantineId(text);
+  if (!formatted.ok || typeof formatted.value !== "string") {
+    throw new HorsiesDefect("formatQuarantineId", `the core could not write the text form of the quarantine of event ${String(eventSeq)}`);
+  }
+
+  return makeQuarantineId(formatted.value);
 }
 
 export function makeWorkerId(workerNumber: number): WorkerIdType {
   const formatted = unwrapSync("formatWorkerId", () => getAddon().formatWorkerId(workerNumber));
-  const text = formatted.ok && typeof formatted.value === "string" ? formatted.value : String(workerNumber);
+
+  if (!formatted.ok || typeof formatted.value !== "string") {
+    throw new HorsiesDefect("formatWorkerId", `the core could not write the text form of the worker ${String(workerNumber)}`);
+  }
+
+  const text = formatted.value;
 
   return Object.freeze({
     [brand]: "WorkerId" as const,
@@ -289,11 +297,11 @@ export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
   });
 }
 
-export function makeEncodedError(code: string, _message?: string, dataBytes?: Uint8Array): EncodedError {
+export function makeEncodedError(code: string, dataBytes?: Uint8Array): EncodedError {
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    data: makeEncodedValue(dataBytes ?? new Uint8Array(0)),
+    ...(dataBytes !== undefined ? { data: makeEncodedValue(dataBytes) } : {}),
   });
 }
 

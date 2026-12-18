@@ -317,11 +317,15 @@ function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | nul
 
   const dur = k._window ?? k._keep;
 
+  if (dur === undefined || dur === null) {
+    throw new HorsiesDefect("key.window", `the key ${k._key} is not FOREVER and names no window and no keep duration`);
+  }
+
   return {
     key: k._key,
     keep: {
       kind: "window",
-      keep: dur !== undefined && dur !== null ? durationToMicros(dur, "key.window") : 0,
+      keep: durationToMicros(dur, "key.window"),
     },
   };
 }

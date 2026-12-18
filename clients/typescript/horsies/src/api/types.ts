@@ -398,6 +398,10 @@ export type QuarantineIdApi = TextIdParser<QuarantineId>;
 
 export interface WorkerId extends TextId<"WorkerId"> {}
 export type WorkerIdApi = TextIdParser<WorkerId>;
+/** The attempt ran on the test runtime: no worker process claimed it, so it has no `WorkerId`. */
+export interface RanOnTestRuntime {
+  readonly kind: "RAN_ON_TEST_RUNTIME";
+}
 
 /** The position of one event in the event feed. Save it and pass it back; never build it. */
 export interface FeedPosition extends TextId<"FeedPosition"> {}
@@ -475,7 +479,8 @@ export interface EncodedValue {
 export interface EncodedError {
   readonly kind: "ENCODED_ERROR";
   readonly code: string;
-  readonly data: EncodedValue;
+  /** The encoded data (absent: the error carries no data). */
+  readonly data?: EncodedValue | undefined;
 }
 
 // =====================================================================================================================
@@ -512,7 +517,8 @@ export interface DeployError<C extends DeployCode = DeployCode>
  * this call. */
 export interface InvalidCall<C extends InvalidCallCode = InvalidCallCode>
   extends ReasonShape<"INVALID_CALL", C, "AFTER_CALL_CHANGE"> {
-  readonly field: string;
+  /** The argument that failed (absent: a local check that names no argument). */
+  readonly field?: string | undefined;
 }
 
 // ── configuration ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -836,7 +842,9 @@ export type StepEndKind = RunEndKind | "CHILD_RELEASED";
 
 /** The run failed with a cause that horsies wrote. `C`: the codes of this end. */
 export interface SystemFailure<C extends BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause>
-  extends ReasonShape<"SYSTEM_FAILURE", C, "NEVER"> {
+  extends Omit<ReasonShape<"SYSTEM_FAILURE", C, "NEVER">, "detail"> {
+  /** Text for a log line (absent: the core gave no message). */
+  readonly detail?: string | undefined;
   readonly endedAt: Date;
 }
 /** The run ended cancelled. Work done before the stop stays done; horsies undoes nothing. */
@@ -1673,7 +1681,8 @@ export interface CommandAppliedEvent {
   readonly kind: "COMMAND_APPLIED_EVENT";
   readonly run: WorkflowRunId;
   readonly command: WorkflowCommand;
-  readonly reason: string;
+  /** The reason of the command (absent: the command gave none). */
+  readonly reason?: string | undefined;
   readonly issuedBy?: WorkflowRunId | TaskRunId | undefined;
 }
 export interface EndRequestedEvent {
@@ -3937,7 +3946,8 @@ export interface Attempt {
   readonly run: TaskRunId;
   /** 1-based attempt number (1 to 32,767). */
   readonly number: number;
-  readonly worker: WorkerId;
+  /** The worker that claimed this attempt, or `RanOnTestRuntime` when the test runtime ran it. */
+  readonly worker: WorkerId | RanOnTestRuntime;
   /** The origin of this task run. */
   readonly origin: Origin;
   /** The first origin, traced back through parent workflows, reruns and end hooks. */

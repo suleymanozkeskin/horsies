@@ -450,6 +450,7 @@ export type {
   QueueCommandFaults,
   QueueCommandInvalid,
   QueueCommandTransient,
+  RanOnTestRuntime,
   QueueReadDeploy,
   QueueReadFaults,
   QueueReadInvalid,

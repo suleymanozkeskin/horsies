@@ -30,6 +30,7 @@ const allowedReason = "A documented default of an option of the API: a call that
 ruleTester.run("no-made-up-fact", noMadeUpFact, {
   valid: [
     { name: "a typeof test that picks between two values", code: `declare const v: unknown;\ndeclare const other: string;\nexport const a = typeof v === "string" ? v : other;` },
+    { name: "a chain of presence tests that falls back to another value", code: `${header}declare const other: number;\nexport const a = raw.count !== undefined && raw.count >= 1 ? raw.count : other;` },
     { name: "a function that returns a date that is there", code: `declare const ms: number;\nexport function when(): Date {\n  return new Date(ms);\n}` },
     { name: "a value that is there, read without a default", code: `${header}export const a = raw.name;` },
     { name: "a fallback that is another value", code: `${header}declare const other: string;\nexport const a = raw.name ?? other;` },
@@ -51,6 +52,8 @@ ruleTester.run("no-made-up-fact", noMadeUpFact, {
     },
   ],
   invalid: [
+    { name: "a chain of presence tests joined by && that falls back to zero", code: `${header}export const a = raw.count !== undefined && raw.count >= 1 ? raw.count : 0;`, errors: [{ messageId: "madeUpFact" }] },
+    { name: "a chain of missing tests joined by || that takes an empty text", code: `${header}export const a = raw.name === undefined || raw.count === undefined ? "" : raw.name;`, errors: [{ messageId: "madeUpFact" }] },
     { name: "a typeof test with an empty text", code: `declare const v: unknown;\nexport const a = typeof v === "string" ? v : "";`, errors: [{ messageId: "madeUpFact" }] },
     { name: "a typeof test of the other form with zero", code: `declare const v: unknown;\nexport const a = typeof v !== "number" ? 0 : v;`, errors: [{ messageId: "madeUpFact" }] },
     { name: "a typeof undefined test with a text", code: `declare const v: string | undefined;\nexport const a = typeof v === "undefined" ? "none" : v;`, errors: [{ messageId: "madeUpFact" }] },

@@ -130,7 +130,7 @@ export function makeInvalidCall(
     retry: "AFTER_CALL_CHANGE",
     subject,
     detail,
-    field: field ?? "",
+    ...(field !== undefined ? { field } : {}),
   };
 }
 

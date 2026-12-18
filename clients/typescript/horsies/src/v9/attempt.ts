@@ -37,6 +37,7 @@ import type {
   OutputWriter,
   Published,
   PublishedValue,
+  RanOnTestRuntime,
   ReadPublishedFaults,
   StopCause,
   StopRequested,
@@ -174,6 +175,9 @@ function mapStopCause(raw: string): StopCause {
   }
 }
 
+/** The worker of an attempt that the test runtime ran: no worker process claimed it. */
+const RAN_ON_TEST_RUNTIME: RanOnTestRuntime = Object.freeze({ kind: "RAN_ON_TEST_RUNTIME" });
+
 class TaskAttemptRuntime implements Attempt {
   readonly output: OutputWriter;
   readonly operationKey: string;
@@ -181,7 +185,7 @@ class TaskAttemptRuntime implements Attempt {
   readonly app: NoWaitApp;
   readonly run: TaskRunId;
   readonly number: number;
-  readonly worker: WorkerId;
+  readonly worker: WorkerId | RanOnTestRuntime;
   readonly origin: Origin;
   readonly rootOrigin: Origin;
   /** The failures of `publish` and `output.write` of this attempt, in order. */
@@ -212,7 +216,7 @@ class TaskAttemptRuntime implements Attempt {
     this.operationKey = meta.operationKey;
     this.fencingToken = requiredFencingToken(meta.fencingToken);
     this.number = meta.attempt;
-    this.worker = makeWorkerId(meta.workerId ?? 0);
+    this.worker = meta.workerId === null || meta.workerId === undefined ? RAN_ON_TEST_RUNTIME : makeWorkerId(meta.workerId);
     this.origin = parseOriginJson(meta.originJson);
     this.rootOrigin = parseOriginJson(meta.rootOriginJson);
     this.#resolvedRetention = meta.retentionClassId >= 1 ? meta.retentionClassId : 0;

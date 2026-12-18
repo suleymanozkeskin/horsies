@@ -463,17 +463,19 @@ class Reason:
         return f'{type(self).__name__}(code={self._code!r}, detail={self._detail!r})'
 
 
-class _RetryAfterCallChange(Reason):
+class _ReasonWithDetail(Reason):
+    """A reason whose `detail` is always text. Only `SystemFailure` can lack one (the core gave no message)."""
+
     __slots__ = ()
 
-    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
-        super().__init__(code=code, retry=RetryCondition.AFTER_CALL_CHANGE, subject=subject, detail=detail)
-
     @property
-    def retry(self) -> Literal[RetryCondition.AFTER_CALL_CHANGE]:
-        return RetryCondition.AFTER_CALL_CHANGE
+    def detail(self) -> str:
+        detail = self._detail
+        if detail is None:
+            raise HorsiesDefect('reason.detail', f'the reason {type(self).__name__} was built with no detail text')
+        return detail
 
-class _RetryNever(Reason):
+class _RetryNeverNoMessage(Reason):
     __slots__ = ()
 
     def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str | None) -> None:
@@ -483,7 +485,27 @@ class _RetryNever(Reason):
     def retry(self) -> Literal[RetryCondition.NEVER]:
         return RetryCondition.NEVER
 
-class _RetryAfterDeploymentChange(Reason):
+class _RetryAfterCallChange(_ReasonWithDetail):
+    __slots__ = ()
+
+    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=code, retry=RetryCondition.AFTER_CALL_CHANGE, subject=subject, detail=detail)
+
+    @property
+    def retry(self) -> Literal[RetryCondition.AFTER_CALL_CHANGE]:
+        return RetryCondition.AFTER_CALL_CHANGE
+
+class _RetryNever(_ReasonWithDetail):
+    __slots__ = ()
+
+    def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=code, retry=RetryCondition.NEVER, subject=subject, detail=detail)
+
+    @property
+    def retry(self) -> Literal[RetryCondition.NEVER]:
+        return RetryCondition.NEVER
+
+class _RetryAfterDeploymentChange(_ReasonWithDetail):
     __slots__ = ()
 
     def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
@@ -493,7 +515,7 @@ class _RetryAfterDeploymentChange(Reason):
     def retry(self) -> Literal[RetryCondition.AFTER_DEPLOYMENT_CHANGE]:
         return RetryCondition.AFTER_DEPLOYMENT_CHANGE
 
-class _RetryLater(Reason):
+class _RetryLater(_ReasonWithDetail):
     __slots__ = ()
 
     def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
@@ -503,7 +525,7 @@ class _RetryLater(Reason):
     def retry(self) -> Literal[RetryCondition.LATER]:
         return RetryCondition.LATER
 
-class _RetryAfterTargetStateChange(Reason):
+class _RetryAfterTargetStateChange(_ReasonWithDetail):
     __slots__ = ()
 
     def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
@@ -513,7 +535,7 @@ class _RetryAfterTargetStateChange(Reason):
     def retry(self) -> Literal[RetryCondition.AFTER_TARGET_STATE_CHANGE]:
         return RetryCondition.AFTER_TARGET_STATE_CHANGE
 
-class _RetryReconcileByIds(Reason):
+class _RetryReconcileByIds(_ReasonWithDetail):
     __slots__ = ()
 
     def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
@@ -523,7 +545,7 @@ class _RetryReconcileByIds(Reason):
     def retry(self) -> Literal[RetryCondition.RECONCILE_BY_IDS]:
         return RetryCondition.RECONCILE_BY_IDS
 
-class _RetryAfterCallerTransactionRestart(Reason):
+class _RetryAfterCallerTransactionRestart(_ReasonWithDetail):
     __slots__ = ()
 
     def __init__(self, *, code: AnyCode, subject: ReasonSubject, detail: str) -> None:
@@ -577,7 +599,7 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
 
 @final
-class LostReply[Y: _LostReplyRetry = _LostReplyRetry](Reason):
+class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
     `retry` follows the key of the call: `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without one."""
 
@@ -1326,7 +1348,7 @@ class StepLimitReached(_RetryAfterCallChange):
         return self._steps
 
 @final
-class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNever):
+class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | WorkflowFailureCause](_RetryNeverNoMessage):
     """The run failed with a horsies cause (a built-in code, or a workflow failure cause)."""
 
     __slots__ = ('_ended_at',)

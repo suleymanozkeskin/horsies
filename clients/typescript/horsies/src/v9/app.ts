@@ -354,12 +354,10 @@ function makeEncodedValueV9(bytes: Uint8Array): EncodedValue {
 }
 
 function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): EncodedError {
-  const bytes = dataBytes !== null && dataBytes.byteLength > 0 ? dataBytes : UTF8_ENCODER.encode("null");
-
   return Object.freeze({
     kind: "ENCODED_ERROR" as const,
     code,
-    data: makeEncodedValueV9(bytes),
+    ...(dataBytes !== null && dataBytes.byteLength > 0 ? { data: makeEncodedValueV9(dataBytes) } : {}),
   });
 }
 
@@ -1428,12 +1426,12 @@ function decodeDeclaredOrSystemErrorOutcome(
     return schemaOk(makeEncodedErrorV9(code, dataBytes));
   }
 
-  return reviveDeclaredOrSystemError(code, message ?? "", parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
+  return reviveDeclaredOrSystemError(code, message ?? undefined, parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
 }
 
 /** `NOT_COMPLETED` of a run that ended with a reason of horsies. */
 function endedWith(
-  kind: "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED",
+  kind: "CANCELLED" | "DEADLINE_PASSED",
   code: string,
   detail: string,
   endedAt: Date,
@@ -1442,6 +1440,18 @@ function endedWith(
 ): unknown {
   // SAFETY: the codes of the core for this end are the codes of the reason of its kind.
   return notCompleted(endReason(kind, code, detail, endedAt, call) as RunEndReason, ledger);
+}
+
+/** `NOT_COMPLETED` of a run that failed with a built-in code; `detail` is the message of the core (absent: it gave none). */
+function endedWithSystemFailure(
+  code: string,
+  detail: string | undefined,
+  endedAt: Date,
+  call: CallName,
+  ledger: LedgerSlot,
+): unknown {
+  // SAFETY: the core writes only catalog codes for a failure that is not declared.
+  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, detail, endedAt, call), ledger);
 }
 
 function decodeTaskWaitEnd(
@@ -1498,7 +1508,7 @@ function decodeTaskWaitEnd(
   }
 
   if (end.cause.kind === "built_in") {
-    return endedWith("SYSTEM_FAILURE", end.cause.code, end.errorMessage ?? "", endedAt, "WAIT", ledger);
+    return endedWithSystemFailure(end.cause.code, end.errorMessage ?? undefined, endedAt, "WAIT", ledger);
   }
 
   throw new HorsiesDefect("app.wait", `core fact missing: the failed task run ${end.taskRunId} has neither a declared error nor a built-in code`);
@@ -1549,7 +1559,7 @@ function decodeWorkflowWaitEnd(
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause = end.code.kind === "built_in" ? end.code.code : end.code.cause;
 
-      return endedWith("SYSTEM_FAILURE", code, end.message ?? "", microsToDate(end.endedAt), "WAIT", ledger);
+      return endedWithSystemFailure(code, end.message ?? undefined, microsToDate(end.endedAt), "WAIT", ledger);
     }
 
     case "cancelled":
@@ -1688,7 +1698,7 @@ function decodeStepOutcome(
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause = out.code.kind === "built_in" ? out.code.code : out.code.cause;
 
-      return { erased: false, unreadable: false, outcome: endedWith("SYSTEM_FAILURE", code, out.message ?? "", endedAtOfStep(), call, undefined) };
+      return { erased: false, unreadable: false, outcome: endedWithSystemFailure(code, out.message ?? undefined, endedAtOfStep(), call, undefined) };
     }
 
     case "cancelled":

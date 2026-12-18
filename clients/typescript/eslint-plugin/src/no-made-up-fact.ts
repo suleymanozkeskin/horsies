@@ -92,8 +92,30 @@ function askedByTypeof(test: TSESTree.BinaryExpression): "missing" | "present" |
   return namesPresence ? "present" : "missing";
 }
 
+/**
+ * What a chain of tests asks. In `a !== undefined && b > 0 ? x : <literal>` the literal is taken when one test of the `&&`
+ * chain fails, so the chain asks `present` when any of its tests asks `present`. In `a === undefined || b ? <literal> : x`
+ * the literal is taken when one test of the `||` chain holds, so the chain asks `missing` when any of its tests asks
+ * `missing`. Any other chain (`??`, or tests that ask nothing about presence) asks `other`. Pure.
+ */
+function askedByLogicalChain(test: TSESTree.LogicalExpression): "missing" | "present" | "other" {
+  const wanted = test.operator === "&&" ? "present" : test.operator === "||" ? "missing" : "other";
+
+  if (wanted === "other") {
+    return "other";
+  }
+
+  const asks = (operand: TSESTree.Expression): "missing" | "present" | "other" => askedPresence(operand);
+
+  return asks(test.left) === wanted || asks(test.right) === wanted ? wanted : "other";
+}
+
 /** What a conditional test asks: whether a value is missing (`missing`), is there (`present`), or something else. Pure. */
 function askedPresence(test: TSESTree.Expression): "missing" | "present" | "other" {
+  if (test.type === AST_NODE_TYPES.LogicalExpression) {
+    return askedByLogicalChain(test);
+  }
+
   if (test.type !== AST_NODE_TYPES.BinaryExpression) {
     return "other";
   }

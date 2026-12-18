@@ -479,7 +479,7 @@ function convertTaskRunNotice(notice: TaskRunNotice): FeedEvent {
   }
 }
 
-function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
+export function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
   const run = makeWorkflowRunIdFromUuid(notice.run);
 
   switch (notice.tag) {
@@ -552,7 +552,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
         kind: "COMMAND_APPLIED_EVENT",
         run,
         command: notice.action,
-        reason: notice.reason.tag === "Present" ? notice.reason.value : "",
+        ...(notice.reason.tag === "Present" ? { reason: notice.reason.value } : {}),
         ...(issuedBy !== undefined ? { issuedBy } : {}),
       };
     }

@@ -5,17 +5,14 @@
 
 import type { AllowedMadeUpFact } from "./src/no-made-up-fact.ts";
 
-const WORKER =
-  "OPEN: an attempt of the test runtime has no worker (the core gives `workerId` null there), and the public `worker` is a number that reads as 0. The spec names no state for an attempt without a worker; proposed: `worker: WorkerId | NoWorker`. The Python client raises a defect on access.";
-
 const DEFINITION_FACT =
   "OPEN: a run reference made from an id alone (`TaskRunRef.ofId`, `DurableRunRef.ofId`) has no definition, and its name and version read as the empty text and 0. The spec names no state for a reference without a name; proposed: a variant `NameNotKnown` on the reference, as the reference of an id alone is the one state that has it.";
 
 const API_DEFAULT =
   "A documented default of an option of the API: a call that leaves the option out gets the default. The core gives no fact here.";
 
-const DETAIL_TEXT =
-  "The human text of an outcome or the name of a field. An absent message or field reads as the empty text, the public form of none; OPEN: confirm against the spec.";
+const LOCAL_DETAIL =
+  "The client's own message for an `InvalidCall` that it builds when the core gives none. The message is the client's text, not a fact of the core.";
 
 const ARRAY_INDEX =
   "The index of a fixed array of 16 bytes (a UUID being made). It is always in range; `noUncheckedIndexedAccess` types the read as `number | undefined`. No fact of the core is read.";
@@ -25,16 +22,12 @@ const NO_ERRORS =
 
 /** The allowed sites of each module, by the path under `horsies/src/`. */
 export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeUpFact[]>> = {
-  "v9/attempt.ts": [
-    { text: "meta.workerId ?? 0", reason: WORKER },
-  ],
   "v9/caller_tx.ts": [
     { text: "params ?? []", reason: API_DEFAULT },
   ],
   "v9/context.ts": [
     { text: "def?.name ?? \"\"", reason: DEFINITION_FACT },
     { text: "def?.version ?? 1", reason: DEFINITION_FACT },
-    { text: "ans.errorMessage ?? \"\"", reason: DETAIL_TEXT },
     { text: "bytes[6] ?? 0", reason: ARRAY_INDEX },
     { text: "bytes[8] ?? 0", reason: ARRAY_INDEX },
     { text: "def._signature.errors ?? []", reason: NO_ERRORS },
@@ -42,7 +35,7 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "options.runningSteps ?? \"STOP_RUNNING_STEPS\"", reason: API_DEFAULT },
     { text: "options.scope ?? \"STOP_IF_RUNNING\"", reason: API_DEFAULT },
     { text: "options?.onSignal ?? []", reason: API_DEFAULT },
-    { text: "out.errorMessage ?? \"recorded value too large\"", reason: DETAIL_TEXT },
+    { text: "out.errorMessage ?? \"recorded value too large\"", reason: LOCAL_DETAIL },
   ],
   "v9/ids.ts": [
     { text: "(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? \"\"", reason: DEFINITION_FACT },
@@ -50,7 +43,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
     { text: "defObj?.version ?? 0", reason: DEFINITION_FACT },
   ],
   "v9/results.ts": [
-    { text: "field ?? \"\"", reason: "OPEN: `makeInvalidCall` without a field gives the empty text. The spec `InvalidCall.field` names the argument and has no form for a refusal that names none." },
     { text: "options.runs ?? []", reason: API_DEFAULT },
   ],
   "v9/subsurfaces.ts": [
