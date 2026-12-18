@@ -434,3 +434,70 @@ describe("the values of an input", () => {
     });
   });
 });
+
+const KeepForever = defineTask({
+  name: "old_keep_forever",
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+  retention: Retention.forever(),
+});
+
+describe("the options of a send that are not bounds", () => {
+  async function withForever<T>(label: string, fn: (runtime: TestRuntime) => Promise<T>): Promise<T> {
+    return withTempDatabase(label, async (url) => {
+      const created = await TestRuntime.create(
+        Definitions({ tasks: [implement(KeepForever, async (_attempt, input) => ok(input))] }),
+        { url },
+      );
+
+      assert.equal(created.kind, "OK");
+
+      if (created.kind !== "OK") {
+        throw new Error("the test runtime was not created");
+      }
+
+      try {
+        return await fn(created.value);
+      } finally {
+        await created.value.close();
+      }
+    });
+  }
+
+  test("a delay of 0 and a retention of forever are sent", async () => {
+    await withForever("oldopt1", async (runtime) => {
+      const sent = await runtime.app.send(KeepForever, 1, { delay: Duration.seconds(0), retention: Retention.forever() });
+
+      assert.equal(sent.kind, "SENT");
+    });
+  });
+
+  test("the answer of a refused key holds no part of the key", async () => {
+    await withForever("oldopt2", async (runtime) => {
+      const secret = "secret-key-value-";
+      const refused = await runtime.app.sendKeyed(KeepForever, 1 as never, { key: Once(secret.repeat(20), { keep: Duration.days(1) }) } as never);
+
+      assert.equal(refused.kind, "NOT_SENT");
+      assert.equal(JSON.stringify(refused).includes("secret-key-value"), false);
+    });
+  });
+
+  test.failing("a rerun with a key that has a lone surrogate is refused as a call, not raised", async () => {
+    await withForever("oldopt3", async (runtime) => {
+      const sent = await runtime.app.send(KeepForever, 1);
+
+      assert.equal(sent.kind, "SENT");
+      assert.equal((await runtime.runUntilIdle({ maxSteps: 20 })).kind, "OK");
+
+      if (sent.kind !== "SENT") {
+        return;
+      }
+
+      const refused = await runtime.app.rerunKeyed(sent.run, { reason: "again", key: Once("\ud800", { keep: Duration.days(1) }) } as never);
+
+      assert.equal((refused as { readonly kind: string }).kind, "NOT_RERUN");
+    });
+  });
+});
