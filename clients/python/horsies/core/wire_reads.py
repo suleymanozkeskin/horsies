@@ -861,39 +861,41 @@ def _decode_task_wait_end(
     error_map: Mapping[str, type],
     return_encoded: bool,
 ) -> Any:
-    if end.outcome == 'COMPLETED':
-        if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultErased):
-            return _value_erased(CallName.WAIT)
-        raw = end.result.value if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded) else b'null'
-        if return_encoded:
-            return Completed(make_encoded_value(raw))
-        return _completed_or_unreadable(decode_bytes(raw, ok_tp, error_map=error_map), CallName.WAIT)
-    if end.outcome == 'CANCELLED':
-        if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel):
-            raise HorsiesDefect('wire.wait', f'core fact missing: the cancelled task run {end.task_run_id} has no cancel cause')
-        return cancelled_end(CancelCause(end.cause.cause), end.ended_at)
-    if end.outcome == 'DEADLINE_PASSED':
-        if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeadline):
-            raise HorsiesDefect('wire.wait', f'core fact missing: the task run {end.task_run_id} that passed its deadline has no deadline cause')
-        return deadline_passed_end(DeadlineCause(end.cause.cause), end.ended_at)
-    if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
-        return _value_erased(CallName.WAIT)
-    data_bytes = end.error_data.value if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataDecoded) else None
-    if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeclaredError):
-        return _outcome_or_unreadable(
-            decode_error_outcome(
-                end.cause.error.code,
-                end.error_message,
-                data_bytes,
-                error_map,
-                ended_at=end.ended_at,
-                return_encoded=return_encoded,
-            ),
-            CallName.WAIT,
-        )
-    if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
-        return system_failure_end(BuiltInCode(end.cause.code), end.error_message or '', end.ended_at)
-    raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
+    match end.outcome:
+        case 'COMPLETED':
+            if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultErased):
+                return _value_erased(CallName.WAIT)
+            raw = end.result.value if isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded) else b'null'
+            if return_encoded:
+                return Completed(make_encoded_value(raw))
+            return _completed_or_unreadable(decode_bytes(raw, ok_tp, error_map=error_map), CallName.WAIT)
+        case 'CANCELLED':
+            if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel):
+                raise HorsiesDefect('wire.wait', f'core fact missing: the cancelled task run {end.task_run_id} has no cancel cause')
+            return cancelled_end(CancelCause(end.cause.cause), end.ended_at)
+        case 'DEADLINE_PASSED':
+            if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeadline):
+                raise HorsiesDefect('wire.wait', f'core fact missing: the task run {end.task_run_id} that passed its deadline has no deadline cause')
+            return deadline_passed_end(DeadlineCause(end.cause.cause), end.ended_at)
+        case _:
+            if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataErased):
+                return _value_erased(CallName.WAIT)
+            data_bytes = end.error_data.value if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataDecoded) else None
+            if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeclaredError):
+                return _outcome_or_unreadable(
+                    decode_error_outcome(
+                        end.cause.error.code,
+                        end.error_message,
+                        data_bytes,
+                        error_map,
+                        ended_at=end.ended_at,
+                        return_encoded=return_encoded,
+                    ),
+                    CallName.WAIT,
+                )
+            if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
+                return system_failure_end(BuiltInCode(end.cause.code), end.error_message or '', end.ended_at)
+            raise HorsiesDefect('wire.wait', f'core fact missing: the failed task run {end.task_run_id} has neither a declared error nor a built-in code')
 
 
 def _decode_workflow_wait_end(

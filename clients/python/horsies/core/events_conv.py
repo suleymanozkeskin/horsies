@@ -106,34 +106,36 @@ def convert_state_change_cause(cause: WorkflowStateChangeCause) -> StateChangeCa
 def decode_origin_dict(raw: dict[str, object]) -> Origin:
     """Decode a bridge origin dict (`CoreAttempt` / `CoreDurableContext`) into a v9 `Origin`."""
     kind = str(raw.get('kind', 'SENT_BY_CALLER'))
-    if kind in ('SENT_BY_CALLER', 'NO_LONGER_STORED'):
-        return SentByCaller()
-    if kind == 'SCHEDULED_FIRE':
-        fire_us = raw.get('fire_time_us')
-        fire_at = _EPOCH + timedelta(microseconds=fire_us) if isinstance(fire_us, int) else _EPOCH
-        return ScheduledFire(schedule=str(raw.get('schedule', '')), fire_time=fire_at)
-    if kind == 'SENT_BY_RUN':
-        run_id_str = str(raw['run_id'])
-        run_kind = raw.get('run_kind', 'WORKFLOW')
-        uid = uuid.UUID(run_id_str)
-        run_id: WorkflowRunId | TaskRunId = (
-            TaskRunId._from_uuid(uid) if run_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
-        )
-        step = raw.get('step')
-        return SentByRun(run=run_id, step=step if isinstance(step, int) else None)
-    if kind == 'RERUN_OF':
-        src_str = str(raw['source_id'])
-        src_kind = raw.get('source_kind', 'WORKFLOW')
-        uid = uuid.UUID(src_str)
-        src_id: TaskRunId | WorkflowRunId = (
-            TaskRunId._from_uuid(uid) if src_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
-        )
-        return RerunOf(source=src_id)
-    if kind == 'END_HOOK_OF':
-        uid = uuid.UUID(str(raw['run_id']))
-        step = raw.get('step')
-        return EndHookOf(run=WorkflowRunId._from_uuid(uid), step=step if isinstance(step, int) else None)
-    raise HorsiesDefect('origin.decode', f'unknown origin kind {kind!r}')
+    match kind:
+        case 'SENT_BY_CALLER' | 'NO_LONGER_STORED':
+            return SentByCaller()
+        case 'SCHEDULED_FIRE':
+            fire_us = raw.get('fire_time_us')
+            fire_at = _EPOCH + timedelta(microseconds=fire_us) if isinstance(fire_us, int) else _EPOCH
+            return ScheduledFire(schedule=str(raw.get('schedule', '')), fire_time=fire_at)
+        case 'SENT_BY_RUN':
+            run_id_str = str(raw['run_id'])
+            run_kind = raw.get('run_kind', 'WORKFLOW')
+            uid = uuid.UUID(run_id_str)
+            run_id: WorkflowRunId | TaskRunId = (
+                TaskRunId._from_uuid(uid) if run_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
+            )
+            step = raw.get('step')
+            return SentByRun(run=run_id, step=step if isinstance(step, int) else None)
+        case 'RERUN_OF':
+            src_str = str(raw['source_id'])
+            src_kind = raw.get('source_kind', 'WORKFLOW')
+            uid = uuid.UUID(src_str)
+            src_id: TaskRunId | WorkflowRunId = (
+                TaskRunId._from_uuid(uid) if src_kind == 'TASK' else WorkflowRunId._from_uuid(uid)
+            )
+            return RerunOf(source=src_id)
+        case 'END_HOOK_OF':
+            uid = uuid.UUID(str(raw['run_id']))
+            step = raw.get('step')
+            return EndHookOf(run=WorkflowRunId._from_uuid(uid), step=step if isinstance(step, int) else None)
+        case _:
+            raise HorsiesDefect('origin.decode', f'unknown origin kind {kind!r}')
 
 
 def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
@@ -335,15 +337,17 @@ def _convert_run_ref_notice(ref: ev.RunRefNotice) -> TaskRunId | WorkflowRunId:
 
 
 def _convert_step_kind_notice(kind: ev.StepKindNotice) -> StepKind:
-    if kind == 'QUEUED_TASK':
-        return StepKind.TASK
-    if kind == 'DATABASE_TASK':
-        return StepKind.DATABASE_STEP
-    if kind == 'CHILD_WORKFLOW':
-        return StepKind.CHILD
-    if kind == 'SIGNAL_REPLY':
-        return StepKind.REPLY
-    return StepKind(kind)
+    match kind:
+        case 'QUEUED_TASK':
+            return StepKind.TASK
+        case 'DATABASE_TASK':
+            return StepKind.DATABASE_STEP
+        case 'CHILD_WORKFLOW':
+            return StepKind.CHILD
+        case 'SIGNAL_REPLY':
+            return StepKind.REPLY
+        case _:
+            return StepKind(kind)
 
 
 def _convert_origin_notice(origin: ev.OriginNotice, *, is_task: bool) -> Origin:

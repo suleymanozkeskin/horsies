@@ -95,7 +95,7 @@ def _encode_hooks(hooks: Sequence[EndHook]) -> list[dict[str, object]]:
     for hook in hooks:
         if hook._kind == 'TASK':
             if hook._deadline is None:
-                dl: object = 'NO_DEADLINE'
+                dl: str | dict[str, dict[str, int]] = 'NO_DEADLINE'
             else:
                 us = _timedelta_to_micros(hook._deadline)
                 dl = {'AFTER_END': {'micros': max(0, us)}}
@@ -253,19 +253,21 @@ class GraphBuildState:
                 GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER,
                 f'binding for field {field!r} references another GraphBuilder',
             )
-        if ph.kind == 'NODE_VALUE':
-            seq = self.step_by_node_id[ph.node_id or '']
-            return {'NODE_VALUE': {'field': field, 'source_step_seq': seq}}
-        if ph.kind == 'NODE_OUTCOME':
-            seq = self.step_by_node_id[ph.node_id or '']
-            return {'NODE_OUTCOME': {'field': field, 'source_step_seq': seq}}
-        if ph.kind == 'VALUES_OF':
-            seqs = [self.step_by_node_id[nid] for nid in ph.node_ids]
-            return {'VALUES_OF': {'field': field, 'source_step_seqs': seqs}}
-        if ph.kind == 'OUTCOMES_OF':
-            seqs = [self.step_by_node_id[nid] for nid in ph.node_ids]
-            return {'OUTCOMES_OF': {'field': field, 'source_step_seqs': seqs}}
-        raise HorsiesDefect('GraphBuilder', f'unknown placeholder kind {ph.kind!r}')
+        match ph.kind:
+            case 'NODE_VALUE':
+                seq = self.step_by_node_id[ph.node_id or '']
+                return {'NODE_VALUE': {'field': field, 'source_step_seq': seq}}
+            case 'NODE_OUTCOME':
+                seq = self.step_by_node_id[ph.node_id or '']
+                return {'NODE_OUTCOME': {'field': field, 'source_step_seq': seq}}
+            case 'VALUES_OF':
+                seqs = [self.step_by_node_id[nid] for nid in ph.node_ids]
+                return {'VALUES_OF': {'field': field, 'source_step_seqs': seqs}}
+            case 'OUTCOMES_OF':
+                seqs = [self.step_by_node_id[nid] for nid in ph.node_ids]
+                return {'OUTCOMES_OF': {'field': field, 'source_step_seqs': seqs}}
+            case _:
+                raise HorsiesDefect('GraphBuilder', f'unknown placeholder kind {ph.kind!r}')
 
     def add_task(
         self,

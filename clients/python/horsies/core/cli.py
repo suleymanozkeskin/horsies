@@ -154,20 +154,22 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
     db_cfg = compile_database_config(obj._database)
     out = _core.reset_installation_blocking(db_cfg, current_uuid, False)
     kind = str(out.get('kind', 'FAILED'))
-    if kind == 'RESET':
-        sys.stdout.write(f"installation reset: {out.get('previous')} -> {out.get('current')}\n")
-        return EXIT_OK
-    if kind == 'CURRENT_DIFFERS':
-        sys.stderr.write(f"installation id differs: stored {out.get('stored')}\n")
-        return EXIT_REFUSED
-    if kind in ('NOT_RECORDED', 'NO_INSTALLATION_TABLE'):
-        sys.stderr.write(f'installation reset refused: {kind}\n')
-        return EXIT_REFUSED
-    if kind == 'OUTCOME_UNKNOWN':
-        sys.stderr.write(f"installation reset outcome unknown: {out.get('message', '')}\n")
-        return EXIT_TRANSIENT
-    sys.stderr.write(f"installation reset failed: {out.get('message', '')}\n")
-    return EXIT_TRANSIENT
+    match kind:
+        case 'RESET':
+            sys.stdout.write(f"installation reset: {out.get('previous')} -> {out.get('current')}\n")
+            return EXIT_OK
+        case 'CURRENT_DIFFERS':
+            sys.stderr.write(f"installation id differs: stored {out.get('stored')}\n")
+            return EXIT_REFUSED
+        case 'NOT_RECORDED' | 'NO_INSTALLATION_TABLE':
+            sys.stderr.write(f'installation reset refused: {kind}\n')
+            return EXIT_REFUSED
+        case 'OUTCOME_UNKNOWN':
+            sys.stderr.write(f"installation reset outcome unknown: {out.get('message', '')}\n")
+            return EXIT_TRANSIENT
+        case _:
+            sys.stderr.write(f"installation reset failed: {out.get('message', '')}\n")
+            return EXIT_TRANSIENT
 
 
 def _build_parser() -> argparse.ArgumentParser:

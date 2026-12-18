@@ -202,35 +202,37 @@ def decode_refusal_from_record(
     detail = rec.detail
     cls_name = rec.refusal_class
 
-    if cls_name == 'Transient':
-        return TransientError(code=_code_of(TransientCode, rec.code, cls_name), subject=subject, detail=detail)
-    if cls_name == 'Deploy':
-        return DeployError(code=_code_of(DeployCode, rec.code, cls_name), subject=subject, detail=detail)
-    if cls_name == 'InvalidCall':
-        if rec.field is None:
-            raise HorsiesDefect('wire.refusal', f'core fact missing: the InvalidCall refusal {rec.code} names no field')
-        return InvalidCall(
-            code=_code_of(InvalidCallCode, rec.code, cls_name),
-            field=rec.field,
-            subject=subject,
-            detail=detail,
-        )
-    if cls_name in _NO_V10_REASON_CLASSES:
-        return NoV10ReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
-    if cls_name == 'ScheduleNameTaken':
-        return ScheduleNameTakenWire(subject=subject, detail=detail)
-    if cls_name == 'OutcomeUnknownCallAgain':
-        return LostWriteWire(
-            new_runs=(),
-            text='',
-            retry=RetryCondition.SAME_CALL_AGAIN,
-            subject=subject,
-            detail=detail,
-            decoder=None,
-        )
-    simple = _NO_PAYLOAD_CLASSES.get(cls_name)
-    if simple is not None:
-        return simple(subject, detail)
+    match cls_name:
+        case 'Transient':
+            return TransientError(code=_code_of(TransientCode, rec.code, cls_name), subject=subject, detail=detail)
+        case 'Deploy':
+            return DeployError(code=_code_of(DeployCode, rec.code, cls_name), subject=subject, detail=detail)
+        case 'InvalidCall':
+            if rec.field is None:
+                raise HorsiesDefect('wire.refusal', f'core fact missing: the InvalidCall refusal {rec.code} names no field')
+            return InvalidCall(
+                code=_code_of(InvalidCallCode, rec.code, cls_name),
+                field=rec.field,
+                subject=subject,
+                detail=detail,
+            )
+        case 'ScheduleNameTaken':
+            return ScheduleNameTakenWire(subject=subject, detail=detail)
+        case 'OutcomeUnknownCallAgain':
+            return LostWriteWire(
+                new_runs=(),
+                text='',
+                retry=RetryCondition.SAME_CALL_AGAIN,
+                subject=subject,
+                detail=detail,
+                decoder=None,
+            )
+        case _ if cls_name in _NO_V10_REASON_CLASSES:
+            return NoV10ReasonWire(refusal_class=cls_name, subject=subject, detail=detail)
+        case _:
+            simple = _NO_PAYLOAD_CLASSES.get(cls_name)
+            if simple is not None:
+                return simple(subject, detail)
     return _decode_payload_refusal(cls_name, rec.payload, subject, detail, lost_decoder=lost_decoder)
 
 
@@ -242,40 +244,42 @@ def _decode_payload_refusal(
     *,
     lost_decoder: Callable[[object, bool], Any] | None,
 ) -> WireRefusal:
-    if cls_name == 'KeyConflict':
-        return KeyConflictWire(existing=_parse_run_id(payload['existing']), subject=subject, detail=detail)
-    if cls_name == 'RunOfAnotherDefinition':
-        return RunOfAnotherDefinition(found=_parse_named_target(payload['found']), subject=subject, detail=detail)
-    if cls_name == 'TaskRunIsStepOfWorkflowRun':
-        return TaskRunIsStepOfWorkflowRun(workflow_run=_parse_wf_id(payload['workflow_run']), subject=subject, detail=detail)
-    if cls_name == 'SignalDedupKeyConflict':
-        return SignalDedupKeyConflict(first_sent_at=_parse_micros_dt(payload['first_sent_at']), subject=subject, detail=detail)
-    if cls_name == 'RunAlreadyEnded':
-        return RunAlreadyEnded(
-            end=RunEndKind(_req_str(payload['end'])),
-            ended_at=_parse_micros_dt(payload['ended_at']),
-            subject=subject,
-            detail=detail,
-        )
-    if cls_name == 'RunLimitFull':
-        return RunLimitFull(limit=_req_str(payload['limit']), max_open=_req_int(payload['max_open']), subject=subject, detail=detail)
-    if cls_name == 'CommandNotAllowedInState':
-        return CommandNotAllowedInState(state=_parse_state_code(payload['state']), subject=subject, detail=detail)
-    if cls_name == 'SignalBufferFull':
-        return SignalBufferFull(buffer_limit=_req_int(payload['buffer_limit']), subject=subject, detail=detail)
-    if cls_name == 'StepLimitReached':
-        return StepLimitReached(steps=_req_int(payload['steps']), subject=subject, detail=detail)
-    if cls_name == 'ApplyRefused':
-        return ApplyRefused(
-            cause=cast('DeployError[ApplyRefusedDeploy] | InvalidCall[ApplyRefusedInvalid]', _parse_apply_cause(payload['cause'], subject, detail)),
-            subject=subject,
-            detail=detail,
-        )
-    if cls_name == 'OutcomeUnknown':
-        return _decode_outcome_unknown(payload['lost_call'], subject, detail, lost_decoder=lost_decoder)
-    if cls_name == 'OutcomeUnknowable':
-        return OutcomeUnknowable(run_ids=_parse_runs_to_reconcile(payload['run_ids']), subject=subject, detail=detail)
-    return _decode_payload_refusal_part2(cls_name, payload, subject, detail)
+    match cls_name:
+        case 'KeyConflict':
+            return KeyConflictWire(existing=_parse_run_id(payload['existing']), subject=subject, detail=detail)
+        case 'RunOfAnotherDefinition':
+            return RunOfAnotherDefinition(found=_parse_named_target(payload['found']), subject=subject, detail=detail)
+        case 'TaskRunIsStepOfWorkflowRun':
+            return TaskRunIsStepOfWorkflowRun(workflow_run=_parse_wf_id(payload['workflow_run']), subject=subject, detail=detail)
+        case 'SignalDedupKeyConflict':
+            return SignalDedupKeyConflict(first_sent_at=_parse_micros_dt(payload['first_sent_at']), subject=subject, detail=detail)
+        case 'RunAlreadyEnded':
+            return RunAlreadyEnded(
+                end=RunEndKind(_req_str(payload['end'])),
+                ended_at=_parse_micros_dt(payload['ended_at']),
+                subject=subject,
+                detail=detail,
+            )
+        case 'RunLimitFull':
+            return RunLimitFull(limit=_req_str(payload['limit']), max_open=_req_int(payload['max_open']), subject=subject, detail=detail)
+        case 'CommandNotAllowedInState':
+            return CommandNotAllowedInState(state=_parse_state_code(payload['state']), subject=subject, detail=detail)
+        case 'SignalBufferFull':
+            return SignalBufferFull(buffer_limit=_req_int(payload['buffer_limit']), subject=subject, detail=detail)
+        case 'StepLimitReached':
+            return StepLimitReached(steps=_req_int(payload['steps']), subject=subject, detail=detail)
+        case 'ApplyRefused':
+            return ApplyRefused(
+                cause=cast('DeployError[ApplyRefusedDeploy] | InvalidCall[ApplyRefusedInvalid]', _parse_apply_cause(payload['cause'], subject, detail)),
+                subject=subject,
+                detail=detail,
+            )
+        case 'OutcomeUnknown':
+            return _decode_outcome_unknown(payload['lost_call'], subject, detail, lost_decoder=lost_decoder)
+        case 'OutcomeUnknowable':
+            return OutcomeUnknowable(run_ids=_parse_runs_to_reconcile(payload['run_ids']), subject=subject, detail=detail)
+        case _:
+            return _decode_payload_refusal_part2(cls_name, payload, subject, detail)
 
 
 def _decode_payload_refusal_part2(
@@ -284,43 +288,45 @@ def _decode_payload_refusal_part2(
     subject: ReasonSubject,
     detail: str,
 ) -> Reason:
-    if cls_name == 'CallerTransactionFailed':
-        return CallerTransactionFailed(cause=_parse_caller_cause(payload['cause']), subject=subject, detail=detail)
-    if cls_name == 'RerunSourceIsChild':
-        return RerunSourceIsChild(root=_parse_wf_id(payload['root']), subject=subject, detail=detail)
-    if cls_name == 'NewSegmentWithOpenSteps':
-        return NewSegmentWithOpenSteps(open_steps=_req_int(payload['open_steps']), subject=subject, detail=detail)
-    if cls_name == 'VersionMoveDropsBufferedSignal':
-        return VersionMoveDropsBufferedSignal(signal=_req_str(payload['signal']), subject=subject, detail=detail)
-    if cls_name == 'FireTimeTakenByAnotherRun':
-        return FireTimeTakenByAnotherRun(run=_parse_run_id(payload['run']), subject=subject, detail=detail)
-    if cls_name == 'BatchItemRefused':
-        return _parse_batch_item_refusal(_req_int(payload['item']), payload['cause'], subject, detail)
-    if cls_name == 'BatchItemRunLimitFull':
-        return BatchItemRunLimitFull(
-            item=_req_int(payload['item']),
-            limit=_req_str(payload['limit']),
-            subject=subject,
-            detail=detail,
-        )
-    if cls_name == 'QuarantineNotCurrent':
-        return QuarantineNotCurrent(current=_parse_current_quarantine(payload['current']), subject=subject, detail=detail)
-    if cls_name == 'FeedGap':
-        return FeedGap(lowest_position=_parse_feed_gap_pos(payload['lowest_position']), subject=subject, detail=detail)
-    if cls_name == 'WorkerAlreadyDeclaredDead':
-        return WorkerAlreadyDeclaredDead(dead_at=_parse_micros_dt(payload['dead_at']), subject=subject, detail=detail)
-    if cls_name == 'KeyRunEnding':
-        return KeyRunEnding(run=_parse_wf_id(payload['run']), subject=subject, detail=detail)
-    if cls_name == 'KeyRunEndedInsideWindow':
-        return KeyRunEndedInsideWindow(
-            ended_run=_parse_wf_id(payload['ended_run']),
-            window_ends_at=_parse_micros_dt(payload['window_ends_at']),
-            subject=subject,
-            detail=detail,
-        )
-    if cls_name == 'KeyRunEndedKeyKeptForever':
-        return KeyRunEndedKeyKeptForever(ended_run=_parse_wf_id(payload['ended_run']), subject=subject, detail=detail)
-    raise WireDecodeError(f'unknown refusal class {cls_name!r}')
+    match cls_name:
+        case 'CallerTransactionFailed':
+            return CallerTransactionFailed(cause=_parse_caller_cause(payload['cause']), subject=subject, detail=detail)
+        case 'RerunSourceIsChild':
+            return RerunSourceIsChild(root=_parse_wf_id(payload['root']), subject=subject, detail=detail)
+        case 'NewSegmentWithOpenSteps':
+            return NewSegmentWithOpenSteps(open_steps=_req_int(payload['open_steps']), subject=subject, detail=detail)
+        case 'VersionMoveDropsBufferedSignal':
+            return VersionMoveDropsBufferedSignal(signal=_req_str(payload['signal']), subject=subject, detail=detail)
+        case 'FireTimeTakenByAnotherRun':
+            return FireTimeTakenByAnotherRun(run=_parse_run_id(payload['run']), subject=subject, detail=detail)
+        case 'BatchItemRefused':
+            return _parse_batch_item_refusal(_req_int(payload['item']), payload['cause'], subject, detail)
+        case 'BatchItemRunLimitFull':
+            return BatchItemRunLimitFull(
+                item=_req_int(payload['item']),
+                limit=_req_str(payload['limit']),
+                subject=subject,
+                detail=detail,
+            )
+        case 'QuarantineNotCurrent':
+            return QuarantineNotCurrent(current=_parse_current_quarantine(payload['current']), subject=subject, detail=detail)
+        case 'FeedGap':
+            return FeedGap(lowest_position=_parse_feed_gap_pos(payload['lowest_position']), subject=subject, detail=detail)
+        case 'WorkerAlreadyDeclaredDead':
+            return WorkerAlreadyDeclaredDead(dead_at=_parse_micros_dt(payload['dead_at']), subject=subject, detail=detail)
+        case 'KeyRunEnding':
+            return KeyRunEnding(run=_parse_wf_id(payload['run']), subject=subject, detail=detail)
+        case 'KeyRunEndedInsideWindow':
+            return KeyRunEndedInsideWindow(
+                ended_run=_parse_wf_id(payload['ended_run']),
+                window_ends_at=_parse_micros_dt(payload['window_ends_at']),
+                subject=subject,
+                detail=detail,
+            )
+        case 'KeyRunEndedKeyKeptForever':
+            return KeyRunEndedKeyKeptForever(ended_run=_parse_wf_id(payload['ended_run']), subject=subject, detail=detail)
+        case _:
+            raise WireDecodeError(f'unknown refusal class {cls_name!r}')
 
 
 def _decode_subject(call_text: str, raw_target: dict[str, object] | None) -> ReasonSubject:
@@ -328,24 +334,28 @@ def _decode_subject(call_text: str, raw_target: dict[str, object] | None) -> Rea
     if raw_target is None:
         return ReasonSubject(call=call, target=None)
     kind = _req_str(raw_target.get('kind'))
-    if kind == 'run':
-        return ReasonSubject(call=call, target=_parse_run_id(raw_target['run']))
-    if kind == 'named':
-        return ReasonSubject(call=call, target=_parse_named_target(raw_target['named']))
-    if kind == 'schema_versions':
-        return ReasonSubject(call=call, target=_parse_schema_versions(raw_target))
-    raise WireDecodeError(f'unknown refusal subject target kind {kind!r}')
+    match kind:
+        case 'run':
+            return ReasonSubject(call=call, target=_parse_run_id(raw_target['run']))
+        case 'named':
+            return ReasonSubject(call=call, target=_parse_named_target(raw_target['named']))
+        case 'schema_versions':
+            return ReasonSubject(call=call, target=_parse_schema_versions(raw_target))
+        case _:
+            raise WireDecodeError(f'unknown refusal subject target kind {kind!r}')
 
 
 def _parse_run_id(raw: object) -> TaskRunId | WorkflowRunId:
     d = _req_dict(raw)
     kind = _req_str(d.get('kind'))
     uid = uuid.UUID(_req_str(d.get('id')))
-    if kind == 'task':
-        return TaskRunId._from_uuid(uid)
-    if kind == 'workflow':
-        return WorkflowRunId._from_uuid(uid)
-    raise WireDecodeError(f'unknown run id kind {kind!r}')
+    match kind:
+        case 'task':
+            return TaskRunId._from_uuid(uid)
+        case 'workflow':
+            return WorkflowRunId._from_uuid(uid)
+        case _:
+            raise WireDecodeError(f'unknown run id kind {kind!r}')
 
 
 def _parse_wf_id(raw: object) -> WorkflowRunId:

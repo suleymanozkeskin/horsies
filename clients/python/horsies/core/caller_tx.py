@@ -165,13 +165,15 @@ def make_async_driver_runner(conn: object) -> Callable[[dict[str, object]], Awai
         params = [_coerce_param(p) for p in raw_params]
         shape = str(stmt['shape'])
         try:
-            if kind == 'asyncpg':
-                return await _exec_asyncpg(conn, sql, params, shape)
-            if kind == 'psycopg_async':
-                return await _exec_psycopg_async(conn, sql, params, shape)
-            if kind == 'sqlalchemy_async':
-                return await _exec_sqlalchemy_async(conn, named_sql, params, shape)
-            return await _exec_generic_async(conn, sql, params, shape)
+            match kind:
+                case 'asyncpg':
+                    return await _exec_asyncpg(conn, sql, params, shape)
+                case 'psycopg_async':
+                    return await _exec_psycopg_async(conn, sql, params, shape)
+                case 'sqlalchemy_async':
+                    return await _exec_sqlalchemy_async(conn, named_sql, params, shape)
+                case _:
+                    return await _exec_generic_async(conn, sql, params, shape)
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise

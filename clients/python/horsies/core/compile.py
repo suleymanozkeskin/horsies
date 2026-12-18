@@ -748,7 +748,7 @@ def compile_client_config(
     for adb in app_databases:
         rw = adb._relay_wake
         if rw._kind == 'LISTEN_ON_DATABASE_URL':
-            rw_dict: dict[str, object] = {'kind': 'LISTEN_ON_DATABASE_URL'}
+            rw_dict: dict[str, str | int | None] = {'kind': 'LISTEN_ON_DATABASE_URL'}
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:

@@ -509,46 +509,49 @@ def _try_decode_graph_outcome_union(
     )
     if not has_outcome_member:
         return _NOT_HANDLED
-    if kind == 'not_ended' and has_not_ended_member:
-        node_name = d.get('node_id')
-        if not isinstance(node_name, str):
-            return Err(MemberMissing('graph not_ended outcome', 'node_id'))
-        return Ok(NodeNotEnded(node=node_name))
-    if kind == 'ok' and 'value' in d:
-        for m in members:
-            u = unwrap_type(m)
-            if get_origin(u) is Completed:
-                ok_args = get_args(u)
-                inner_tp = ok_args[0] if ok_args else object
-                inner = decode_parsed(d['value'], inner_tp, error_map=error_map)
-                if isinstance(inner, Err):
-                    return inner
-                return Ok(Completed(inner.value))
-    if kind == 'skipped':
-        node_name = d.get('node_id')
-        return Ok(
-            NotCompleted(
-                NodeSkipped(
-                    node=node_name if isinstance(node_name, str) else '',
-                    subject=_END_SUBJECT,
-                    detail='the node never ran: its join could no longer hold',
+    match kind:
+        case 'not_ended' if has_not_ended_member:
+            node_name = d.get('node_id')
+            if not isinstance(node_name, str):
+                return Err(MemberMissing('graph not_ended outcome', 'node_id'))
+            return Ok(NodeNotEnded(node=node_name))
+        case 'ok' if 'value' in d:
+            for m in members:
+                u = unwrap_type(m)
+                if get_origin(u) is Completed:
+                    ok_args = get_args(u)
+                    inner_tp = ok_args[0] if ok_args else object
+                    inner = decode_parsed(d['value'], inner_tp, error_map=error_map)
+                    if isinstance(inner, Err):
+                        return inner
+                    return Ok(Completed(inner.value))
+            return _NOT_HANDLED
+        case 'skipped':
+            node_name = d.get('node_id')
+            return Ok(
+                NotCompleted(
+                    NodeSkipped(
+                        node=node_name if isinstance(node_name, str) else '',
+                        subject=_END_SUBJECT,
+                        detail='the node never ran: its join could no longer hold',
+                    )
                 )
             )
-        )
-    if kind == 'cancelled':
-        return Ok(
-            cancelled_ordeadline_passed_end(
-                'graph.node_outcome',
-                ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
-                cancel_cause=_optional_text(d.get('cancel_cause')),
-                deadline_cause=_optional_text(d.get('deadline_cause')),
+        case 'cancelled':
+            return Ok(
+                cancelled_ordeadline_passed_end(
+                    'graph.node_outcome',
+                    ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+                    cancel_cause=_optional_text(d.get('cancel_cause')),
+                    deadline_cause=_optional_text(d.get('deadline_cause')),
+                )
             )
-        )
-    if kind == 'err':
-        return _decode_graph_err_object(d, members, error_map=error_map)
-    if kind == 'released':
-        return Ok(_decode_released_node_outcome(d))
-    return _NOT_HANDLED
+        case 'err':
+            return _decode_graph_err_object(d, members, error_map=error_map)
+        case 'released':
+            return Ok(_decode_released_node_outcome(d))
+        case _:
+            return _NOT_HANDLED
 
 
 def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepReleased]:
@@ -1048,17 +1051,17 @@ def _decode_step_end_hook_input(
 
 
 def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
-    if step_state == 'SUCCEEDED':
-        return StepEndKind.COMPLETED
-    if step_state == 'CANCELLED':
-        return StepEndKind.CANCELLED
-    if step_state == 'RELEASED':
-        return StepEndKind.CHILD_RELEASED
-    if isinstance(end_cause, dict):
-        c = cast('dict[str, object]', end_cause)
-        if c.get('kind') == 'DEADLINE':
-            return StepEndKind.DEADLINE_PASSED
-    return StepEndKind.FAILED
+    match step_state:
+        case 'SUCCEEDED':
+            return StepEndKind.COMPLETED
+        case 'CANCELLED':
+            return StepEndKind.CANCELLED
+        case 'RELEASED':
+            return StepEndKind.CHILD_RELEASED
+        case _:
+            if isinstance(end_cause, dict) and cast('dict[str, object]', end_cause).get('kind') == 'DEADLINE':
+                return StepEndKind.DEADLINE_PASSED
+            return StepEndKind.FAILED
 
 
 def _decode_hook_end_value(
@@ -1072,15 +1075,26 @@ def _decode_hook_end_value(
 ) -> Ok[object] | Err[DecodeFailure]:
     cause_dict = cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}
     out_dict = cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}
-    if end_kind_str == 'COMPLETED':
-        done = decode_parsed(out_dict.get('value'), out_tp)
-        if isinstance(done, Err):
-            return done
-        return Ok(Completed(done.value))
-    if end_kind_str == 'CANCELLED':
-        return Ok(cancelled_end(_parse_cancel_cause(cause_dict.get('code')), ended_at))
-    if end_kind_str == 'DEADLINE_PASSED':
-        return Ok(deadline_passed_end(_parse_deadline_cause(cause_dict.get('code')), ended_at))
+    match end_kind_str:
+        case 'COMPLETED':
+            done = decode_parsed(out_dict.get('value'), out_tp)
+            if isinstance(done, Err):
+                return done
+            return Ok(Completed(done.value))
+        case 'CANCELLED':
+            return Ok(cancelled_end(_parse_cancel_cause(cause_dict.get('code')), ended_at))
+        case 'DEADLINE_PASSED':
+            return Ok(deadline_passed_end(_parse_deadline_cause(cause_dict.get('code')), ended_at))
+        case _:
+            return _decode_failed_hook_end(cause_dict, out_dict, ended_at, err_tp)
+
+
+def _decode_failed_hook_end(
+    cause_dict: dict[str, object],
+    out_dict: dict[str, object],
+    ended_at: datetime,
+    err_tp: object,
+) -> Ok[object] | Err[DecodeFailure]:
     if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
         code_str = cause_dict.get('code')
         reason_str = cause_dict.get('reason')
