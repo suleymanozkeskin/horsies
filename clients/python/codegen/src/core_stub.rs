@@ -101,7 +101,37 @@ def parse_feed_position(text: str) -> tuple[str, int, int]: ...
 def format_feed_position(kind: str, group: int, index: int) -> str: ...
 def parse_change_token(text: str) -> str: ...
 def parse_page_cursor(text: str) -> str: ...
-def parse_deferred_call(text: str) -> str: ...
+DeferredVerbName = Literal[
+    'TASK_SEND',
+    'TASK_SEND_KEYED',
+    'TASK_SEND_BATCH',
+    'TASK_SEND_BATCH_KEYED',
+    'TASK_RERUN',
+    'TASK_RERUN_KEYED',
+    'WORKFLOW_START',
+    'WORKFLOW_START_KEYED',
+    'WORKFLOW_START_BATCH',
+    'WORKFLOW_START_BATCH_KEYED',
+    'WORKFLOW_RERUN',
+    'WORKFLOW_RERUN_KEYED',
+    'SIGNAL',
+    'SIGNAL_OR_START',
+]
+DeferredTaskFacts = TypedDict('DeferredTaskFacts', {'verb': DeferredVerbName, 'kind': Literal['TASK'], 'task_name': str})
+DeferredWorkflowFacts = TypedDict(
+    'DeferredWorkflowFacts',
+    {
+        'verb': DeferredVerbName,
+        'kind': Literal['WORKFLOW'],
+        'workflow_name': str,
+        'version': int,
+        'form': Literal['GRAPH', 'DURABLE_FUNCTION'],
+    },
+)
+DeferredSignalFacts = TypedDict('DeferredSignalFacts', {'verb': DeferredVerbName, 'kind': Literal['SIGNAL_TARGET']})
+
+
+def parse_deferred_call(text: str) -> DeferredTaskFacts | DeferredWorkflowFacts | DeferredSignalFacts: ...
 def lost_call_subtag(text: str) -> str: ...
 LostTaskRuns = TypedDict('LostTaskRuns', {'kind': Literal['TASK'], 'runs': list[uuid.UUID], 'task_name': str})
 LostWorkflowRuns = TypedDict(

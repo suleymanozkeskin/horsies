@@ -583,6 +583,27 @@ impl DeferredVerb {
         }
     }
 
+    /// The name of the verb on the wire to the clients: upper snake case, one
+    /// name for each variant. Pure.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TaskSend => "TASK_SEND",
+            Self::TaskSendKeyed => "TASK_SEND_KEYED",
+            Self::TaskSendBatch => "TASK_SEND_BATCH",
+            Self::TaskSendBatchKeyed => "TASK_SEND_BATCH_KEYED",
+            Self::TaskRerun => "TASK_RERUN",
+            Self::TaskRerunKeyed => "TASK_RERUN_KEYED",
+            Self::WorkflowStart => "WORKFLOW_START",
+            Self::WorkflowStartKeyed => "WORKFLOW_START_KEYED",
+            Self::WorkflowStartBatch => "WORKFLOW_START_BATCH",
+            Self::WorkflowStartBatchKeyed => "WORKFLOW_START_BATCH_KEYED",
+            Self::WorkflowRerun => "WORKFLOW_RERUN",
+            Self::WorkflowRerunKeyed => "WORKFLOW_RERUN_KEYED",
+            Self::Signal => "SIGNAL",
+            Self::SignalOrStart => "SIGNAL_OR_START",
+        }
+    }
+
     /// The byte of the verb in the text form of a deferred call.
     const fn to_byte(self) -> u8 {
         match self {
@@ -3081,6 +3102,20 @@ mod tests {
             run_entries: entries,
             definition: RunDefinition::SignalTarget,
         }
+    }
+
+    #[test]
+    fn each_verb_has_its_own_upper_snake_case_name() {
+        let mut names: Vec<&str> = DeferredVerb::ALL.iter().map(|verb| verb.name()).collect();
+        for name in &names {
+            assert!(
+                name.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
+                "{name}"
+            );
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), DeferredVerb::ALL.len());
     }
 
     #[test]

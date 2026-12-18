@@ -3,7 +3,7 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::operations::caller::RunDefinition;
+use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::check::{check_definitions, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
@@ -15,7 +15,7 @@ use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText,
+    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText,
     FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
     TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
@@ -105,6 +105,23 @@ pub struct NativeLostCallRunsOutcome {
     pub ok: bool,
     pub form: Option<String>,
     pub runs: Option<Vec<String>>,
+    pub task_name: Option<String>,
+    pub workflow_name: Option<String>,
+    pub workflow_version: Option<i32>,
+    pub workflow_form: Option<String>,
+    pub code: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// The facts of a held call text: its verb (for example `"TASK_SEND_KEYED"`)
+/// and what its runs are, as `NativeLostCallRunsOutcome` names it (`form`,
+/// and `task_name` or `workflow_name`, `workflow_version` and
+/// `workflow_form`), without the runs.
+#[napi(object)]
+pub struct NativeDeferredCallOutcome {
+    pub ok: bool,
+    pub verb: Option<String>,
+    pub form: Option<String>,
     pub task_name: Option<String>,
     pub workflow_name: Option<String>,
     pub workflow_version: Option<i32>,
@@ -351,13 +368,76 @@ pub fn parse_page_cursor(text: String) -> Envelope<NativeTextOutcome> {
     })
 }
 
-#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
-pub fn parse_deferred_call(text: String) -> Envelope<NativeTextOutcome> {
-    sync_call("parse_deferred_call", || {
-        match DeferredCallText::parse(&text).and_then(|p| p.to_text()) {
-            Ok(normalized) => text_ok(normalized),
-            Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+/// The fields of a run definition: `form`, and the fields of that form.
+struct DefinitionFields {
+    form: &'static str,
+    task_name: Option<String>,
+    workflow_name: Option<String>,
+    workflow_version: Option<i32>,
+    workflow_form: Option<&'static str>,
+}
+
+fn definition_fields(definition: RunDefinition) -> DefinitionFields {
+    match definition {
+        RunDefinition::Task { task_name } => DefinitionFields {
+            form: "TASK",
+            task_name: Some(task_name),
+            workflow_name: None,
+            workflow_version: None,
+            workflow_form: None,
+        },
+        RunDefinition::Workflow {
+            workflow_name,
+            version,
+            form,
+        } => DefinitionFields {
+            form: "WORKFLOW",
+            task_name: None,
+            workflow_name: Some(workflow_name),
+            workflow_version: Some(i32::from(version)),
+            workflow_form: Some(match form {
+                WorkflowForm::Graph => "GRAPH",
+                WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+            }),
+        },
+        RunDefinition::SignalTarget => DefinitionFields {
+            form: "SIGNAL_TARGET",
+            task_name: None,
+            workflow_name: None,
+            workflow_version: None,
+            workflow_form: None,
+        },
+    }
+}
+
+#[napi(ts_return_type = "NativeEnvelope<NativeDeferredCallOutcome>")]
+pub fn parse_deferred_call(text: String) -> Envelope<NativeDeferredCallOutcome> {
+    sync_call("parse_deferred_call", || match DeferredCallRecord::parse(&text) {
+        Ok(record) => {
+            let fields = definition_fields(record.definition);
+            Envelope::Value(NativeDeferredCallOutcome {
+                ok: true,
+                verb: Some(record.verb.name().to_owned()),
+                form: Some(fields.form.to_owned()),
+                task_name: fields.task_name,
+                workflow_name: fields.workflow_name,
+                workflow_version: fields.workflow_version,
+                workflow_form: fields.workflow_form.map(str::to_owned),
+                code: None,
+                detail: None,
+            })
         }
+        Err(err) => Envelope::Value(NativeDeferredCallOutcome {
+            ok: false,
+            verb: None,
+            form: None,
+            task_name: None,
+            workflow_name: None,
+            workflow_version: None,
+            workflow_form: None,
+            code: Some(err.invalid_call_code().as_str().to_owned()),
+            detail: Some(err.to_string()),
+        }),
     })
 }
 
@@ -382,56 +462,33 @@ pub fn lost_call_subtag(text: String) -> Envelope<NativeTextOutcome> {
 }
 
 fn lost_runs_outcome(found: LostCallRuns) -> Result<NativeLostCallRunsOutcome, String> {
-    let empty = NativeLostCallRunsOutcome {
+    let (runs, definition) = match found {
+        LostCallRuns::Task { runs, task_name } => (
+            runs.iter().map(|run| run.uuid().to_string()).collect(),
+            RunDefinition::Task { task_name },
+        ),
+        LostCallRuns::Workflow { runs, definition } => {
+            if matches!(definition, RunDefinition::Task { .. }) {
+                return Err("a lost workflow call names a task definition".to_owned());
+            }
+            (
+                runs.iter().map(|run| run.uuid().to_string()).collect(),
+                definition,
+            )
+        }
+    };
+    let fields = definition_fields(definition);
+    Ok(NativeLostCallRunsOutcome {
         ok: true,
-        form: None,
-        runs: None,
-        task_name: None,
-        workflow_name: None,
-        workflow_version: None,
-        workflow_form: None,
+        form: Some(fields.form.to_owned()),
+        runs: Some(runs),
+        task_name: fields.task_name,
+        workflow_name: fields.workflow_name,
+        workflow_version: fields.workflow_version,
+        workflow_form: fields.workflow_form.map(str::to_owned),
         code: None,
         detail: None,
-    };
-    match found {
-        LostCallRuns::Task { runs, task_name } => Ok(NativeLostCallRunsOutcome {
-            form: Some("TASK".to_owned()),
-            runs: Some(runs.iter().map(|run| run.uuid().to_string()).collect()),
-            task_name: Some(task_name),
-            ..empty
-        }),
-        LostCallRuns::Workflow { runs, definition } => {
-            let runs = Some(runs.iter().map(|run| run.uuid().to_string()).collect());
-            match definition {
-                RunDefinition::Workflow {
-                    workflow_name,
-                    version,
-                    form,
-                } => Ok(NativeLostCallRunsOutcome {
-                    form: Some("WORKFLOW".to_owned()),
-                    runs,
-                    workflow_name: Some(workflow_name),
-                    workflow_version: Some(i32::from(version)),
-                    workflow_form: Some(
-                        match form {
-                            WorkflowForm::Graph => "GRAPH",
-                            WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
-                        }
-                        .to_owned(),
-                    ),
-                    ..empty
-                }),
-                RunDefinition::SignalTarget => Ok(NativeLostCallRunsOutcome {
-                    form: Some("SIGNAL_TARGET".to_owned()),
-                    runs,
-                    ..empty
-                }),
-                RunDefinition::Task { .. } => {
-                    Err("a lost workflow call names a task definition".to_owned())
-                }
-            }
-        }
-    }
+    })
 }
 
 #[napi(ts_return_type = "NativeEnvelope<NativeLostCallRunsOutcome>")]
