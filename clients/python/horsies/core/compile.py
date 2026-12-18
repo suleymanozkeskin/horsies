@@ -31,13 +31,12 @@ from horsies.core.codec_failures import DecodeFailure
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
-    SIGNAL_NAME_ATTR,
     ValueCodecBridgeAdapter,
     decode_bytes,
     encode_value,
     extract_declared_error_payload,
 )
-from horsies.core.durable import workflow_hook_version, wrap_async_durable_body, wrap_blocking_durable_body
+from horsies.core.durable import _declared_signal_name, workflow_hook_version, wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
 from horsies.core.wire_fields import required_field
 
@@ -320,10 +319,9 @@ def compile_app_definitions(
         sig_entries: list[dict[str, object]] = []
         sig_names: list[str] = []
         for s in wf_impl._signals:
-            s_name = getattr(s, SIGNAL_NAME_ATTR, s.__name__)
-            s_limit = getattr(s, SIGNAL_BUFFER_LIMIT_ATTR, 1)
-            sig_entries.append({'name': str(s_name), 'buffer_limit': int(s_limit)})
-            sig_names.append(str(s_name))
+            s_name = _declared_signal_name(s, 'compile.signal')
+            sig_entries.append({'name': s_name, 'buffer_limit': _declared_buffer_limit(s)})
+            sig_names.append(s_name)
         if wf.name not in workflows_by_name:
             workflows_by_name[wf.name] = {
                 'name': wf.name,
@@ -378,6 +376,14 @@ def compile_app_definitions(
         'cluster_settings': _compile_cluster_settings(cluster),
     }
     return app_defs, task_checks
+
+
+def _declared_buffer_limit(signal_cls: type[object]) -> int:
+    """The buffer limit that `@horsies.signal` set. The spec has no default: a class without one is a defect."""
+    limit = getattr(signal_cls, SIGNAL_BUFFER_LIMIT_ATTR, None)
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        raise HorsiesDefect('compile.signal', f'signal class {signal_cls.__name__} has no buffer limit from @horsies.signal')
+    return limit
 
 
 def _compile_code_schedule(
@@ -758,7 +764,9 @@ def compile_client_config(
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:
-            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every) if rw._every is not None else 100_000}
+            if rw._every is None:
+                raise HorsiesDefect('compile.relay_wake', f'a poll relay wake of the app database {adb._name} has no interval')
+            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every)}
         app_dbs[adb._name] = {
             'kind': 'SEPARATE',
             'url': adb._url,

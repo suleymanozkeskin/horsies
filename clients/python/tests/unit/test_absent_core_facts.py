@@ -300,3 +300,11 @@ def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> 
     with pytest.raises(HorsiesDefect) as raised:
         _exec_generic_sync(connection, 'select 1', [], 'ROWS')
     assert raised.value.subject == 'caller_tx'
+
+
+def test_a_signal_class_without_a_buffer_limit_is_a_defect() -> None:
+    from horsies.core.compile import _declared_buffer_limit  # pyright: ignore[reportPrivateUsage]
+
+    with pytest.raises(HorsiesDefect) as raised:
+        _declared_buffer_limit(_UndecoratedSignal)
+    assert '_UndecoratedSignal' in raised.value.cause
