@@ -10,7 +10,9 @@ use horsies::{
     TaskRunStatus, Timestamp, WaitAnswer, WaitError,
 };
 use horsies_test_support::{poll, rows};
-use horsies_test_worker::harness::{Must, Suite, failed, succeeded, system_failure, wait_running};
+use horsies_test_worker::harness::{
+    Must, Suite, failed, succeeded, system_failure, wait_claimed, wait_running,
+};
 use horsies_test_worker::instance::{CLUSTER_WIDE_CAP, HIGH_QUEUE, Instance, LOW_QUEUE, Profile};
 use horsies_test_worker::tasks::basic::{
     DurationInput, Idempotent, Pid, PidInput, Slow, SlowIdempotent, SlowRetriedOnLoss,
@@ -177,13 +179,13 @@ async fn test_queue_priority_routing_and_caps() {
                 .run,
         );
     }
-    // The high queue is resumed first and the low queue once a high run is running: no low run can be claimed
+    // The high queue is resumed first and the low queue once a high run is claimed: no low run can be claimed
     // between the two resumes.
     queues
         .resume("high", "priority order")
         .await
         .must("resume high");
-    wait_running(&suite.app, &high_runs[0], RESULT_WAIT).await;
+    wait_claimed(&suite.app, &high_runs[0], RESULT_WAIT).await;
     queues
         .resume("low", "priority order")
         .await

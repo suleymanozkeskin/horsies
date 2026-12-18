@@ -426,3 +426,21 @@ pub async fn node_states<W: WorkflowRef>(
         .filter_map(|step| step.node().map(|node| (node.to_owned(), step.state())))
         .collect()
 }
+
+/// Wait until the task run `run` is claimed, running or ended, at most `limit`.
+pub async fn wait_claimed<In: Value, T: Value, E: HorsiesError>(
+    app: &Client,
+    run: &TaskRunRef<In, T, E>,
+    limit: Duration,
+) {
+    poll::poll_until(limit, "the task run is claimed", async || {
+        match app.state(run).await {
+            Ok(state) => match state.state {
+                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting => None,
+                TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => Some(()),
+            },
+            Err(_) => None,
+        }
+    })
+    .await;
+}
