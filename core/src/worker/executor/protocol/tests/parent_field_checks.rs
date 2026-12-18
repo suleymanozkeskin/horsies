@@ -73,7 +73,7 @@ fn shared_thread_kind_json() -> Value {
 }
 
 /// The metadata of an init frame of a Rust child of the kind `child_kind`.
-fn init_meta(child_kind: Value) -> Value {
+fn init_meta(child_kind: &Value) -> Value {
     json!({
         "kind": "init",
         "protocol": PROTOCOL_VERSION,
@@ -108,7 +108,7 @@ fn kind_with_pool(child_kind: &Value, pool: Option<Value>) -> Value {
 
 fn assert_init_refused(child_kind: &Value, expected: &MalformedFrame) {
     assert_eq!(
-        &malformed_parent_meta(&init_meta(child_kind.clone()), b""),
+        &malformed_parent_meta(&init_meta(child_kind), b""),
         expected,
         "{child_kind}"
     );
@@ -129,11 +129,11 @@ fn the_pool() -> ChildPool {
 #[test]
 fn a_complete_kind_decodes_for_each_child_kind_with_its_pool() {
     assert_eq!(
-        decoded_init(&init_meta(isolated_kind_json())).child_kind,
+        decoded_init(&init_meta(&isolated_kind_json())).child_kind,
         ChildKind::Isolated(IsolatedChild { pool: the_pool() }),
     );
     assert_eq!(
-        decoded_init(&init_meta(shared_async_kind_json())).child_kind,
+        decoded_init(&init_meta(&shared_async_kind_json())).child_kind,
         ChildKind::SharedAsync(SharedAsyncChild {
             seats: AsyncSeats::new(100).unwrap(),
             pool: the_pool(),
@@ -145,7 +145,7 @@ fn a_complete_kind_decodes_for_each_child_kind_with_its_pool() {
         }),
     );
     assert_eq!(
-        decoded_init(&init_meta(shared_thread_kind_json())).child_kind,
+        decoded_init(&init_meta(&shared_thread_kind_json())).child_kind,
         ChildKind::SharedThread(SharedThreadChild {
             seats: ThreadSeats::new(4).unwrap(),
             pool: the_pool(),
@@ -160,7 +160,7 @@ fn a_complete_kind_decodes_for_each_child_kind_with_its_pool() {
 
 #[test]
 fn a_python_init_names_its_program_and_the_pool_and_seats_of_a_shared_async_kind() {
-    let mut meta = init_meta(shared_async_kind_json());
+    let mut meta = init_meta(&shared_async_kind_json());
     meta = with_field(
         &meta,
         "program",
@@ -193,7 +193,7 @@ fn a_python_init_names_its_program_and_the_pool_and_seats_of_a_shared_async_kind
 
 #[test]
 fn the_child_kind_that_is_not_an_object_or_not_known_is_refused() {
-    let kind = |value: Value| with_field(&init_meta(Value::Null), "child_kind", Some(value));
+    let kind = |value: Value| with_field(&init_meta(&Value::Null), "child_kind", Some(value));
     for (value, expected) in [
         (Value::Null, wrong_type("child_kind", ExpectedType::Object)),
         (
@@ -321,7 +321,7 @@ fn the_pool_of_each_child_kind_is_checked() {
 fn a_pool_min_size_above_its_max_size_decodes_as_sent() {
     let kind = kind_with_pool(&isolated_kind_json(), Some(pool_json(2, 1)));
     assert_eq!(
-        decoded_init(&init_meta(kind)).child_kind,
+        decoded_init(&init_meta(&kind)).child_kind,
         ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(2).unwrap(),
@@ -368,7 +368,7 @@ fn the_least_and_the_most_executor_threads_are_accepted() {
             "executor_threads",
             Some(json!(threads)),
         );
-        let ChildKind::SharedAsync(shared) = decoded_init(&init_meta(kind)).child_kind else {
+        let ChildKind::SharedAsync(shared) = decoded_init(&init_meta(&kind)).child_kind else {
             panic!("expected a shared async kind");
         };
         assert_eq!(
@@ -425,7 +425,7 @@ fn every_program_field_is_checked() {
         ),
     ] {
         let meta = with_field(
-            &init_meta(isolated_kind_json()),
+            &init_meta(&isolated_kind_json()),
             "program",
             Some(with_field(&program, key, Some(value.clone()))),
         );
@@ -439,7 +439,7 @@ fn every_program_field_is_checked() {
 
 #[test]
 fn every_init_field_is_checked() {
-    let base = init_meta(isolated_kind_json());
+    let base = init_meta(&isolated_kind_json());
     let database = |member: &str, value: Value| {
         with_field(
             &base,
