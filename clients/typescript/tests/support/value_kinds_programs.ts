@@ -7,9 +7,11 @@ import {
   AllOf,
   Definitions,
   defineDurableFunction,
+  defineError,
   defineGraph,
   defineTask,
   Duration,
+  err,
   h,
   implement,
   Instant,
@@ -65,6 +67,31 @@ export const ECHO_ISOLATED = defineTask({
   cancelGrace: Duration.seconds(5),
   onStopRequest: "KILL_AFTER_GRACE",
   ...TASK_OPTIONS,
+});
+
+/** A declared error whose data holds kinds that no JavaScript number or object holds. */
+export const KindsFailed = defineError(
+  "KINDS_FAILED",
+  h.object({ big: h.int64(), at: h.instant(), tally: h.map(h.int64()), blob: h.bytes() }),
+);
+
+export const FAIL_TASK = defineTask({
+  name: "kinds_fail",
+  input: ALL_KINDS,
+  output: h.none(),
+  errors: [KindsFailed],
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(5),
+  ...TASK_OPTIONS,
+});
+
+export const KINDS_DURABLE_ERROR = defineDurableFunction({
+  name: "kinds_durable_error",
+  version: 1,
+  input: ALL_KINDS,
+  output: h.object({ big: h.int64(), at: h.instant(), tally: h.map(h.int64()), blob: h.bytes() }),
+  execution: "SHARED_ASYNC",
+  ...WORKFLOW_OPTIONS,
 });
 
 /** The task that a graph runs on a bound member: a graph binds a member of an input, never a whole input. */
@@ -170,6 +197,7 @@ export const VALUE_KINDS_DEFINITIONS = Definitions({
   tasks: [
     implement(ECHO_ASYNC, async (_attempt, input) => ok(change(input))),
     implement(ECHO_ISOLATED, async (_attempt, input) => ok(change(input))),
+    implement(FAIL_TASK, async (_attempt, input) => err(KindsFailed({ big: input.big, at: input.at, tally: input.tally, blob: input.blob }))),
     implement(ECHO_WRAPPED, async (_attempt, input) => ok(change(input.value))),
     implement(COMBINE, async (_attempt, input) =>
       ok({
@@ -192,6 +220,15 @@ export const VALUE_KINDS_DEFINITIONS = Definitions({
       const second = await ctx.runStep(ECHO_ISOLATED, first.value);
 
       return ok(second.kind === "COMPLETED" ? second.value : first.value);
+    }),
+    implement(KINDS_DURABLE_ERROR, async (ctx, input) => {
+      const step = await ctx.runStep(FAIL_TASK, input);
+
+      if (step.kind !== "KINDS_FAILED") {
+        throw new Error(`the step of kinds_fail ended ${step.kind}, not KINDS_FAILED`);
+      }
+
+      return ok({ big: step.big, at: step.at, tally: step.tally, blob: step.blob });
     }),
     implement(KINDS_GRAPH, {
       checkInputs: [{ seed: SEED }],
