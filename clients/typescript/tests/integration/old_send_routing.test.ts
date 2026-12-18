@@ -8,6 +8,7 @@ import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineTask, implement, Queue, Retention } from "../../horsies/src/index.ts";
+import { taskRunIdToUuid } from "../../horsies/src/v9/ids.ts";
 import { ok } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
 import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
@@ -178,6 +179,25 @@ describe("the delay of a send as a Date", () => {
 
       assert.equal(sent.kind, "SENT");
       assert.ok(Math.abs(new Date(state.value.dueAt).getTime() - due.getTime()) <= 1);
+    });
+  });
+});
+
+describe("the id of a run that a send writes", () => {
+  test("the id of a sent run is a lower-case UUID of version 7, and two sends give two ids", async () => {
+    await withRuntime("run_id", async (runtime) => {
+      const first = await runtime.app.send(Echo, "a");
+      const second = await runtime.app.send(Echo, "b");
+
+      assert.equal(first.kind, "SENT");
+      assert.equal(second.kind, "SENT");
+
+      if (first.kind === "SENT" && second.kind === "SENT") {
+        const firstId = taskRunIdToUuid(first.run.id);
+
+        assert.match(firstId, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+        assert.notEqual(firstId, taskRunIdToUuid(second.run.id));
+      }
     });
   });
 });
