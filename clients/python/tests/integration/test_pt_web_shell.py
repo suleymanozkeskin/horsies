@@ -195,10 +195,6 @@ async def test_the_base_tag_comes_before_every_reference_to_an_asset(db_url: str
 # --- how the adapter reads the path --------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='the raw, percent-encoded path of the request reaches the core: the adapter reads scope["path"], the decoded path, so /api/tasks/a%2Fb is read as /api/tasks/a/b and answers ROUTE_NOT_FOUND',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_percent_encoded_slash_stays_inside_one_path_segment(db_url: str) -> None:
@@ -210,10 +206,6 @@ async def test_a_percent_encoded_slash_stays_inside_one_path_segment(db_url: str
     assert json.loads(body)['code'] == 'INVALID_INPUT'
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a path with a space reaches the core percent-encoded (/api/tasks/a%20b is routed and its id is refused): the adapter passes the decoded path and the core refuses the request text (the request is not valid: invalid uri character)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_path_with_a_space_is_routed_and_its_id_is_refused_as_no_run_id(db_url: str) -> None:
@@ -227,10 +219,6 @@ async def test_a_path_with_a_space_is_routed_and_its_id_is_refused_as_no_run_id(
         assert 'is not a run id' in json.loads(body)['detail'], body
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a path that only starts like the mount is kept whole: /monapi/tasks with the mount /mon is cut to /api/tasks and answers the task list',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_path_that_only_starts_like_the_mount_is_not_cut(db_url: str) -> None:

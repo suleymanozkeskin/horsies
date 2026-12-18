@@ -8,10 +8,6 @@ import pytest
 from horsies.core import web as web_mod
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="a path that only starts like the mount is kept whole: _strip_root_path('/monitoring2/x', '/monitoring') gives '/2/x' (it tests startswith with no check of a segment boundary)",
-)
 def test_a_path_that_only_starts_like_the_mount_is_kept_whole() -> None:
     assert web_mod._strip_root_path('/monitoring2/x', '/monitoring') == '/monitoring2/x'
 
