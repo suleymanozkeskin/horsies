@@ -1,140 +1,195 @@
 ---
 title: Getting Started
-summary: Install the horsies package, define a task contract, build the app in one entry file that is the worker and the producer, run a worker, and send the task.
-related: [../installation, ../tasks/defining-tasks, ../configuration/app-config, ../workers/worker-setup, ../cli, ../tasks/sending-tasks]
-tags: [typescript, quick start, install, first task, worker]
+summary: Install horsies, define one task, run a worker, and send the task from a producer.
+related: [running-a-worker, first-graph, first-durable-function, ../installation, ../cli]
+tags: [typescript, quick start, install, first task, worker, producer]
 ---
 
 # Getting Started
 
-One entry file of a TypeScript app is the producer, the worker and each child of the worker. The entry builds the app, implements the tasks, and hands the command line to `cli.run`, which runs the worker, the check, the web UI or the metrics server. This page builds an app with one task, runs a worker, and sends the task.
+This page builds a program with one task. The program has three files. `tasks.ts` defines the task. `app.ts` builds the app of the worker. `producer.ts` sends the task and waits for its result.
 
 ## Prerequisites
 
+- PostgreSQL 14 or later. An empty database is enough. The first worker installs the schema.
 - Node 26 or later, or Bun 1.4 or later. See [Installation](/horsies/typescript/installation/).
-- A PostgreSQL database for the app. A database belongs to one client: the core refuses a database that another client installed.
+- A database belongs to one client. The core refuses a database that another client installed.
 
-## Install the Package
-
-```bash
-npm install horsies
-```
+## Install
 
 ```bash
 bun add horsies
 ```
 
-The package is an ES module. Set `"type": "module"` in the `package.json` of the project.
+```bash
+npm install horsies
+```
 
-## Write the App
+The package is an ES module. Set `"type": "module"` in the `package.json` of the project. Importing `horsies` starts no thread and opens no database connection.
 
-`main.ts`:
+## 1. Define the Task
 
-```ts
-import { cli, defineTask, h, Horsies, OutageTolerance } from "horsies";
+`tasks.ts`:
 
-const greet = defineTask({
+```ts title="tasks.ts"
+import { defineTask, Definitions, Duration, h, implement, ok, type TaskResult } from "horsies";
+
+export const greet = defineTask({
   name: "greet",
-  input: { name: h.string() },
+  input: h.object({ name: h.string() }),
   output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
 });
 
-// Every process builds the same app: the producer, the worker and each child.
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
-  tasks: [greet],
+export const greetBody = implement(greet, async (_attempt, input): Promise<TaskResult<string>> => {
+  return ok(`hello, ${input.name}`);
 });
 
-if (!created.ok) {
-  for (const refusal of created.error.refusals) {
-    console.error(`error[${refusal.code}]: ${refusal.message}`);
-  }
+export const definitions = Definitions({ tasks: [greetBody] });
+```
 
-  process.exit(1);
+- `defineTask` takes five required fields: `name`, `input`, `output`, `execution` and `timeout`. The name `greet` is the name that the database stores.
+- `input` and `output` are schemas. The `h.*` schemas hold the type of the input and the type of the result. horsies holds every value to them. See [Wire Types](/horsies/typescript/tasks/wire-types/).
+- `"SHARED_ASYNC"` runs the task on an async seat in a shared child process. `"SHARED_THREAD"` runs it on a thread seat. `"ISOLATED"` runs it alone in its own child process. See [Running a Worker](/horsies/typescript/quick-start/running-a-worker/).
+- `timeout` is from 1 second to 49.7 days.
+- `implement(task, body)` gives the task its body. The body takes the attempt and the input. The attempt holds facts of this attempt: `attempt.number`, `attempt.fencingToken` and `attempt.operationKey`.
+- The body returns `ok(value)`. A task with declared errors returns `err(error)` as well. `TaskResult<string>` declares no error.
+- `Definitions` is the registry of the program. Each definition that a process runs or sends belongs in it. `Definitions` takes the implementations.
+
+## 2. Build the App of the Worker
+
+`app.ts`:
+
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./tasks.ts";
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+  },
+});
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+}
+
+export { definitions };
+export const app = created.value;
+```
+
+- `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. `error.problems` lists each problem with its code, its subject and its detail. The call opens no connection.
+- `worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/horsies/typescript/quick-start/running-a-worker/).
+- An app without `worker` can send and read but cannot serve.
+- The command line loads the module and reads two exports: `definitions` and `app`.
+
+## 3. Check the App
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies check app.ts
+```
+
+```text
+horsies check passed (1 definitions, 0 builders run)
+```
+
+`horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 1 for a finding, and 2 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).
+
+## 4. Run the Worker
+
+```bash
+horsies worker app.ts
+```
+
+The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It runs until it gets `SIGINT` or `SIGTERM`. Then it drains and the process exits with the code 0.
+
+## 5. Send the Task and Wait
+
+`producer.ts`:
+
+```ts title="producer.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions, greet } from "./tasks.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
 
-app.implement(greet, ({ name }, { ok }) => ok(`hello, ${name}`));
-
-async function sendGreeting(): Promise<number> {
+try {
   const sent = await app.send(greet, { name: "world" });
 
-  if (!sent.ok) {
-    console.error(`greet was not sent: ${sent.error.code}: ${sent.error.message}`);
+  switch (sent.kind) {
+    case "SENT": {
+      const result = await app.wait(sent.run, { maxWait: Duration.seconds(30) });
 
-    return 1;
+      switch (result.kind) {
+        case "COMPLETED":
+          console.log(result.value);
+          break;
+        case "NOT_COMPLETED":
+          throw new Error(`greet did not complete (${result.reason.code}): ${result.reason.detail}`);
+        case "STILL_OPEN":
+          throw new Error(`greet is still open: ${result.state}`);
+        case "NOT_READ":
+          throw new Error(`wait refused (${result.reason.code}): ${result.reason.detail}`);
+        default:
+          result satisfies never;
+      }
+
+      break;
+    }
+    case "NOT_SENT":
+      throw new Error(`send refused (${sent.reason.code}): ${sent.reason.detail}`);
+    case "MAYBE_SENT":
+      throw new Error(`send outcome unknown (${sent.reason.code}): run ${sent.run.id.toText()} may exist`);
+    default:
+      sent satisfies never;
   }
-
-  const read = await sent.value.get({ waitMs: 30_000 });
-
-  if (!read.ok) {
-    console.error(`greet has no outcome: ${read.error.kind}`);
-
-    return 1;
-  }
-
-  const outcome = read.value;
-
-  switch (outcome.kind) {
-    case "succeeded":
-      console.log(outcome.value);
-
-      return 0;
-    case "failed":
-      console.error(`greet failed: ${outcome.error.code}`);
-
-      return 1;
-  }
+} finally {
+  await app.close();
 }
-
-process.exitCode = process.argv[2] === "send" ? await sendGreeting() : await cli.run(app);
 ```
 
-- `defineTask` defines the contract of the task `greet`: its name, its input and its output. The parameter `name` is stored under its name: the input `{"name": "world"}`. See [Defining Tasks](/horsies/typescript/tasks/defining-tasks/).
-- `Horsies.create` checks the config and each contract of `tasks`, and gives the app or every refusal. It opens no database connection: the app connects at its first operation and runs the schema step there. The database URL is read from the environment variable `DATABASE_URL` at `Horsies.create`. See [App Config](/horsies/typescript/configuration/app-config/).
-- `app.implement` gives the contract its body. The body returns `ok(value)` for a success. `ok` comes from the second argument of the body. See [Defining Tasks](/horsies/typescript/tasks/defining-tasks/).
-- The worker profile `default` has two isolated children. See [Worker Setup](/horsies/typescript/workers/worker-setup/).
-- `app.send` gives a handle or the send error. `get` waits for the outcome. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/) and [Retrieving Results](/horsies/typescript/tasks/retrieving-results/).
-- The worker starts this entry file again for each child, with arguments of its own. `cli.run` serves them. Every line before `cli.run` runs in each child too: build the app there and start nothing else.
-
-## Run It
-
-Start a worker of the profile `default`:
+In a second terminal, with the same `DATABASE_URL`:
 
 ```bash
-export DATABASE_URL=postgresql://app:secret@localhost:5432/horsies
-node main.ts worker --profile default
-```
-
-With Bun:
-
-```bash
-bun main.ts worker --profile default
-```
-
-In a second terminal, with the same `DATABASE_URL`, send the task:
-
-```bash
-node main.ts send
+bun producer.ts
 ```
 
 ```text
 hello, world
 ```
 
-`node main.ts check` checks the app without a database. The commands, their flags and their exit codes are on [CLI Reference](/horsies/typescript/cli/).
+Each call returns an outcome. It does not throw for an expected failure. The `kind` field names the outcome, and a `switch` that ends in `satisfies never` fails to compile when a case is missing.
+
+| Call | Outcome | Meaning |
+|------|---------|---------|
+| `app.send` | `SENT` | The send committed. `run` names the task run. |
+| `app.send` | `NOT_SENT` | Nothing was sent, and nothing will be. |
+| `app.send` | `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat` when it has none. |
+| `app.wait` | `COMPLETED` | The task returned `ok(value)`. |
+| `app.wait` | `NOT_COMPLETED` | The run ended with no value and no declared error: a system failure, a cancel or a deadline. |
+| `app.wait` | `STILL_OPEN` | `maxWait` passed and the run is still open. |
+| `app.wait` | `NOT_READ` | The wait could not read. |
+
+## The Same Task in Other Clients
+
+- Python: [Getting Started (Python)](/horsies/quick-start/getting-started/).
+- Rust: [Getting Started (Rust)](/horsies/rust/quick-start/getting-started/).
 
 ## Next Steps
 
-| Topic | Page |
-|-------|------|
-| The `h.*` wire types and the zod adapter | [Wire Types](/horsies/typescript/tasks/wire-types/) |
-| Contracts, execution classes, retries, the task runtime | [Defining Tasks](/horsies/typescript/tasks/defining-tasks/) |
-| Errors of a task and their codes | [Task Errors](/horsies/typescript/tasks/errors/) |
-| Workflows | [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/) |
-| An API server that sends tasks | [Frameworks](/horsies/typescript/guides/frameworks/) |
-| Tests of task bodies | [Testing](/horsies/typescript/operations/testing/) |
+- [Running a Worker](/horsies/typescript/quick-start/running-a-worker/): the child processes of a worker and the command line.
+- [First Graph](/horsies/typescript/quick-start/first-graph/): tasks wired into a graph.
+- [First Durable Function](/horsies/typescript/quick-start/first-durable-function/): a function that waits for a signal.
+- [Task Lifecycle](/horsies/concepts/task-lifecycle/): the states of a task run.
