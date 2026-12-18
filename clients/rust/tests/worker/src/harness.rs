@@ -5,12 +5,22 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use horsies::{BlockingTask, Client, HorsiesError, Task, TaskRunRef, TaskWaitError, Value};
+use std::fmt::Debug;
+
+use horsies::{
+    BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet, FireOutcome,
+    GraphRunEndReason, KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest,
+    Rerun, RerunOutcome, RunRef, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
+    StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
+    TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunStatus, WaitAnswer, WaitError,
+    WorkflowRef,
+};
 use horsies_test_support::database::{TestDatabase, Topology};
+use horsies_test_support::poll;
 use horsies_test_support::process::TestProcess;
 
-use crate::instance::{Connection, Instance, Profile, ReadyClass, INSTANCE_ENV};
-use crate::markers::{MarkerDir, MARKER_DIR_ENV};
+use crate::instance::{Connection, INSTANCE_ENV, Instance, Profile, ReadyClass};
+use crate::markers::{MARKER_DIR_ENV, MarkerDir};
 use crate::tasks::{basic, classes, custom, recovery};
 
 /// Longest wait for a spawned worker to install schema, start children, and
@@ -119,12 +129,12 @@ impl Suite {
                         (_, ReadyClass::SharedAsync) => classes::SharedHealthcheck::call(()),
                         (_, ReadyClass::SharedThread) => classes::ThreadHealthcheck::call(()),
                     };
-                    match self.app.send(ready_call).await {
-                        Ok(sent) => {
-                            sent_run = Some(sent.run);
+                    match ready_call_send(&self.app, ready_call).await {
+                        Some(run) => {
+                            sent_run = Some(run);
                             true
                         }
-                        Err(_) => false,
+                        None => false,
                     }
                 },
             )
@@ -135,8 +145,8 @@ impl Suite {
                 READY_LIMIT,
                 "worker runs its readiness task",
                 async || match self.app.wait(&run, READY_PROBE).await {
-                    Ok(ref s) if s == "ready" => true,
-                    Err(TaskWaitError::WaitTimedOut(_)) => false,
+                    Ok(WaitAnswer::Completed(ref answer)) if answer == "ready" => true,
+                    Ok(WaitAnswer::StillOpen(_)) => false,
                     other => panic!("readiness task {} ended unexpectedly: {other:?}", run.id()),
                 },
             )
@@ -164,32 +174,238 @@ impl Suite {
     }
 }
 
-/// Wait for `run` to succeed within `limit`. Panics on failure or timeout.
-pub async fn succeeded<In, T, E>(app: &Client, run: &TaskRunRef<In, T, E>, limit: Duration) -> T
-where
-    In: Value,
-    T: Value,
-    E: HorsiesError + std::fmt::Debug,
-{
-    match app.wait(run, limit).await {
-        Ok(value) => value,
-        Err(other) => panic!("task {} did not succeed: {other:?}", run.id()),
+/// Send the readiness call. `None` when the send did not commit yet (the worker has not installed the schema).
+async fn ready_call_send(
+    app: &Client,
+    call: TaskCall<(), String, NoError>,
+) -> Option<TaskRunRef<(), String, NoError>> {
+    match app.send(call).await {
+        SendOutcome::Sent(sent) => Some(sent.run),
+        SendOutcome::NotSent(_) | SendOutcome::MaybeSent(_) => None,
     }
 }
 
-/// Wait for `run` to fail (declared error or system failure) within `limit`.
-pub async fn failed<In, T, E>(
-    app: &Client,
-    run: &TaskRunRef<In, T, E>,
-    limit: Duration,
-) -> TaskWaitError<E>
+/// An expected success: the call or read gives its value, or the test fails with the answer.
+pub trait Must {
+    type Value;
+    fn must(self, what: &str) -> Self::Value;
+}
+
+impl<T, E: Debug> Must for Result<T, E> {
+    type Value = T;
+    fn must(self, what: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("{what}: {error:?}"),
+        }
+    }
+}
+
+impl<T> Must for Option<T> {
+    type Value = T;
+    fn must(self, what: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("{what}: no value"),
+        }
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for SendOutcome<R, N, M> {
+    type Value = Sent<R>;
+    fn must(self, what: &str) -> Sent<R> {
+        match self {
+            SendOutcome::Sent(sent) => sent,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for KeyedSendOutcome<R, N, M> {
+    type Value = Sent<R>;
+    fn must(self, what: &str) -> Sent<R> {
+        match self {
+            KeyedSendOutcome::Sent(sent) => sent,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for StartOutcome<R, N, M> {
+    type Value = Started<R>;
+    fn must(self, what: &str) -> Started<R> {
+        match self {
+            StartOutcome::Started(started) => started,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for KeyedStartOutcome<R, N, M> {
+    type Value = Started<R>;
+    fn must(self, what: &str) -> Started<R> {
+        match self {
+            KeyedStartOutcome::Started(started) => started,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for BatchSendOutcome<R, N, M> {
+    type Value = BatchSent<R>;
+    fn must(self, what: &str) -> BatchSent<R> {
+        match self {
+            BatchSendOutcome::BatchSent(sent) => sent,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for RerunOutcome<R, N, M> {
+    type Value = Rerun<R>;
+    fn must(self, what: &str) -> Rerun<R> {
+        match self {
+            RerunOutcome::Rerun(rerun) => rerun,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+impl<N: Debug> Must for CommandOutcome<N> {
+    type Value = ();
+    fn must(self, what: &str) {
+        match self {
+            CommandOutcome::Applied { .. } => {}
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+/// Wait for `run` to complete within `limit`. Panics on any other answer.
+pub async fn succeeded<R>(app: &Client, run: &R, limit: Duration) -> R::Output
 where
-    In: Value,
-    T: Value + std::fmt::Debug,
-    E: HorsiesError,
+    R: RunRef,
+    R::Output: Debug,
+    R::StateCode: Debug,
+    R::Error: Debug,
+    R::EndReason: Debug,
 {
     match app.wait(run, limit).await {
-        Err(err) => err,
-        Ok(value) => panic!("task {} unexpectedly succeeded with {value:?}", run.id()),
+        Ok(WaitAnswer::Completed(value)) => value,
+        other => panic!("run {} did not complete: {other:?}", run.id()),
     }
+}
+
+/// Wait for `run` to end without a value within `limit`: a declared error or a run end. Panics on any other answer.
+pub async fn failed<R>(app: &Client, run: &R, limit: Duration) -> WaitError<R::Error, R::EndReason>
+where
+    R: RunRef,
+    R::Output: Debug,
+    R::StateCode: Debug,
+{
+    match app.wait(run, limit).await {
+        Err(error) => error,
+        Ok(answer) => panic!("run {} did not end without a value: {answer:?}", run.id()),
+    }
+}
+
+/// The system failure code of a task run that horsies ended with a failure of its own.
+pub fn system_failure<E: Debug>(error: &WaitError<E, TaskRunEndReason>) -> TaskRunEndFailure {
+    match error {
+        WaitError::NotCompleted(NotCompleted {
+            reason: TaskRunEndReason::SystemFailure(failure),
+            ..
+        }) => failure.code,
+        other => panic!("expected a system failure, got {other:?}"),
+    }
+}
+
+/// The deadline code of a task run that ended with its deadline passed.
+pub fn deadline_passed<E: Debug>(error: &WaitError<E, TaskRunEndReason>) -> TaskRunEndDeadline {
+    match error {
+        WaitError::NotCompleted(NotCompleted {
+            reason: TaskRunEndReason::DeadlinePassed(passed),
+            ..
+        }) => passed.code,
+        other => panic!("expected a deadline end, got {other:?}"),
+    }
+}
+
+/// The cancel code of a task run that ended cancelled.
+pub fn cancelled<E: Debug>(error: &WaitError<E, TaskRunEndReason>) -> TaskRunEndCancel {
+    match error {
+        WaitError::NotCompleted(NotCompleted {
+            reason: TaskRunEndReason::Cancelled(cancelled),
+            ..
+        }) => cancelled.code,
+        other => panic!("expected a cancelled end, got {other:?}"),
+    }
+}
+
+/// The declared error of a task run that failed with one.
+pub fn declared<E: Debug, N: Debug>(error: WaitError<E, N>) -> E {
+    match error {
+        WaitError::Failed(declared) => declared,
+        other => panic!("expected a declared error, got {other:?}"),
+    }
+}
+
+impl Must for FireOutcome {
+    type Value = ();
+    fn must(self, what: &str) {
+        match self {
+            FireOutcome::Fired { .. } => {}
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+/// The end join refusal of a graph run that ended because its end join was not met.
+pub fn end_join_not_met<E: Debug>(error: &WaitError<E, GraphRunEndReason>) -> &EndJoinNotMet {
+    match error {
+        WaitError::NotCompleted(NotCompleted {
+            reason: GraphRunEndReason::EndJoinNotMet(not_met),
+            ..
+        }) => not_met,
+        other => panic!("expected EndJoinNotMet, got {other:?}"),
+    }
+}
+
+impl<R: Debug, N: Debug, M: Debug> Must for SignalOutcome<R, N, M> {
+    type Value = Signaled<R>;
+    fn must(self, what: &str) -> Signaled<R> {
+        match self {
+            SignalOutcome::Signaled(signaled) => signaled,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+/// Wait until the task run `run` is running, at most `limit`.
+pub async fn wait_running<In, T, E>(app: &Client, run: &TaskRunRef<In, T, E>, limit: Duration) {
+    poll::poll_until(limit, "the task run is running", async || {
+        match app.state(run).await {
+            Ok(state) => match state.state {
+                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running => Some(()),
+                TaskRunStatus::Open(_) | TaskRunStatus::Ended(_) => None,
+            },
+            Err(_) => None,
+        }
+    })
+    .await;
+}
+
+/// The state of every node of a graph run, by node id.
+pub async fn node_states<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+) -> std::collections::BTreeMap<String, StepStateCode> {
+    let page = app
+        .steps(run, PageRequest::first(100))
+        .await
+        .unwrap_or_else(|reason| panic!("read the steps of run {}: {reason:?}", run.id()));
+    page.items
+        .iter()
+        .filter_map(|step| step.node().map(|node| (node.to_owned(), step.state())))
+        .collect()
 }

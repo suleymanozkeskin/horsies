@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use horsies::{
-    blocking, Attempt, BlockingTask, Execution, HorsiesError, OnStopRequest, Retention, Retry,
-    Task, TaskDefinitionSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, Retention,
+    Retry, Task, TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,14 +34,6 @@ pub struct FenceRun {
     pub counted_run: u32,
 }
 
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        DEFAULT_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
-}
-
 fn fence_from_async(attempt: &Attempt) -> Fence {
     Fence {
         task_id: attempt.run().to_string(),
@@ -64,15 +56,13 @@ impl Task for FenceIsolatedAsync {
     type Input = ();
     type Output = Fence;
     type Error = FenceCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, _input: ()) -> Result<Fence, FenceCode> {
+    async fn run(attempt: Attempt, _input: ()) -> Result<Fence, AttemptStop<FenceCode>> {
         Ok(fence_from_async(&attempt))
     }
 }
@@ -83,15 +73,13 @@ impl BlockingTask for FenceIsolatedBlocking {
     type Input = ();
     type Output = Fence;
     type Error = FenceCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(attempt: blocking::Attempt, _input: ()) -> Result<Fence, FenceCode> {
+    fn run(attempt: blocking::Attempt, _input: ()) -> Result<Fence, AttemptStop<FenceCode>> {
         Ok(fence_from_blocking(&attempt))
     }
 }
@@ -102,15 +90,13 @@ impl Task for FenceSharedAsync {
     type Input = ();
     type Output = Fence;
     type Error = FenceCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(DEFAULT_QUEUE, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, _input: ()) -> Result<Fence, FenceCode> {
+    async fn run(attempt: Attempt, _input: ()) -> Result<Fence, AttemptStop<FenceCode>> {
         Ok(fence_from_async(&attempt))
     }
 }
@@ -121,15 +107,12 @@ impl BlockingTask for FenceSharedThread {
     type Input = ();
     type Output = Fence;
     type Error = FenceCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            Execution::shared_thread(DEFAULT_QUEUE),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
     }
-    fn run(attempt: blocking::Attempt, _input: ()) -> Result<Fence, FenceCode> {
+    fn run(attempt: blocking::Attempt, _input: ()) -> Result<Fence, AttemptStop<FenceCode>> {
         Ok(fence_from_blocking(&attempt))
     }
 }
@@ -140,15 +123,14 @@ impl Task for FenceRetry {
     type Input = TokenInput;
     type Output = FenceRun;
     type Error = FenceCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::fixed(2, Duration::from_secs(1)).on_error(FenceCode::TRANSIENT),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(2, Duration::from_secs(1)).on(FenceCode::TRANSIENT))
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, input: TokenInput) -> Result<FenceRun, FenceCode> {
+    async fn run(attempt: Attempt, input: TokenInput) -> Result<FenceRun, AttemptStop<FenceCode>> {
         let fence = fence_from_async(&attempt);
         let counted_run =
             markers::next_attempt(&input.token).map_err(|e| FenceCode::MarkerFailed {
@@ -157,7 +139,8 @@ impl Task for FenceRetry {
         if counted_run == 1 {
             Err(FenceCode::Transient {
                 detail: format!("run 1 fence {}", fence.value),
-            })
+            }
+            .into())
         } else {
             Ok(FenceRun { fence, counted_run })
         }

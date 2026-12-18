@@ -26,7 +26,9 @@ pub const SOFT_CAP_PREFETCH: u32 = 2;
 pub const SOFT_CAP_CLAIM_LEASE: Duration = Duration::from_secs(2);
 
 /// Queues shared across instances.
-pub const DEFAULT_QUEUE: Queue = Queue::new("default", 1);
+/// The priority of the default queue of the test app.
+pub const DEFAULT_QUEUE_PRIORITY: u8 = 1;
+pub const DEFAULT_QUEUE: Queue = Queue::new("default", DEFAULT_QUEUE_PRIORITY);
 pub const HIGH_QUEUE: Queue = Queue::new("high", 1).cap(Cap::at_most(5));
 pub const NORMAL_QUEUE: Queue = Queue::new("normal", 50).cap(Cap::at_most(10));
 pub const LOW_QUEUE: Queue = Queue::new("low", 100).cap(Cap::at_most(20));

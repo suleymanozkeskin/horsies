@@ -6,21 +6,22 @@
 use std::time::Duration;
 
 use horsies::{
-    BatchItem, BlockingTask, BuiltInCode, CancelScope, FailureCode, KeyedSendError, Once,
-    OutputRead, Task, TaskWaitError,
+    BlockingTask, CancelScope, KeyedSendOutcome, Once, OutputWaitAnswer, PublishedAnswer, Task,
+    TaskRunEndCancel, TaskRunEndFailure, WaitError,
 };
-use horsies_test_worker::harness::{failed, succeeded, Suite};
+use horsies_test_worker::harness::{Must, Suite, cancelled, failed, succeeded, system_failure};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::basic::{
     AsyncSends, AsyncTimeoutSleeper, BasicCode, ComplexResultTask, DeliberateErrorTask,
-    DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, Panics, Simple, SimpleInput,
-    TimeoutRetrySleeper, TimeoutSleeper, TokenInput, PROGRESS_VALUE,
+    DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, PROGRESS_VALUE, Panics, Simple,
+    SimpleInput, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
 };
 use horsies_test_worker::tasks::fencing::{
     FenceIsolatedAsync, FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread,
 };
 use horsies_test_worker::tasks::retry::{
-    Exponential, RetryCode, RetryErrorCode, RetryExhausted, RetryOtherCode, RetrySuccess,
+    Exponential, RetryCode, RetryErrorCode, RetryExhausted, RetryLongInterval, RetryOtherCode,
+    RetrySuccess,
 };
 use serial_test::serial;
 use uuid::Uuid;
@@ -38,22 +39,27 @@ async fn test_basic_execution_kwargs_complex_output_published_and_chunks() {
         .app
         .send(Simple::call(SimpleInput { x: 21 }))
         .await
-        .expect("send simple");
+        .must("send simple");
     assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 42);
     let published = suite
         .app
         .published(&sent.run, PROGRESS_VALUE)
         .await
-        .expect("read published");
-    assert_eq!(published.as_deref(), Some("x=21"));
+        .must("read published");
+    assert!(
+        matches!(&published, PublishedAnswer::Published(text) if text == "x=21"),
+        "published value: {published:?}"
+    );
     let output = suite
         .app
         .wait_output(&sent.run, None, RESULT_WAIT)
         .await
-        .expect("read output chunks");
+        .must("read output chunks");
     let joined: Vec<u8> = match output {
-        OutputRead::Chunks { chunks, .. } => chunks.into_iter().flat_map(|c| c.data).collect(),
-        OutputRead::Done { .. } => Vec::new(),
+        OutputWaitAnswer::OutputRead { chunks, .. } => {
+            chunks.into_iter().flat_map(|c| c.data).collect()
+        }
+        other => panic!("expected output chunks, got {other:?}"),
     };
     assert_eq!(joined, b"simple:21");
 
@@ -65,7 +71,7 @@ async fn test_basic_execution_kwargs_complex_output_published_and_chunks() {
             multiplier: Some(3),
         }))
         .await
-        .expect("send kwargs");
+        .must("send kwargs");
     assert_eq!(succeeded(&suite.app, &kw.run, RESULT_WAIT).await, "21_hi");
 
     let kw_def = suite
@@ -76,7 +82,7 @@ async fn test_basic_execution_kwargs_complex_output_published_and_chunks() {
             multiplier: None,
         }))
         .await
-        .expect("send kwargs defaults");
+        .must("send kwargs defaults");
     assert_eq!(
         succeeded(&suite.app, &kw_def.run, RESULT_WAIT).await,
         "5_default"
@@ -86,7 +92,7 @@ async fn test_basic_execution_kwargs_complex_output_published_and_chunks() {
         .app
         .send(ComplexResultTask::call(()))
         .await
-        .expect("send complex");
+        .must("send complex");
     let val = succeeded(&suite.app, &complex.run, RESULT_WAIT).await;
     assert_eq!(val.value, 42);
     assert_eq!(val.nested.get("a"), Some(&vec![1, 2, 3]));
@@ -102,9 +108,9 @@ async fn test_declared_errors_panics_and_reruns() {
         .app
         .send(DeliberateErrorTask::call(()))
         .await
-        .expect("send error");
+        .must("send error");
     match failed(&suite.app, &err_run.run, RESULT_WAIT).await {
-        TaskWaitError::Failed(BasicCode::DeliberateError { detail }) => {
+        WaitError::Failed(BasicCode::DeliberateError { detail }) => {
             assert_eq!(detail, "This is intentional");
         }
         other => panic!("expected DeliberateError, got {other:?}"),
@@ -114,35 +120,31 @@ async fn test_declared_errors_panics_and_reruns() {
         .app
         .rerun(&err_run.run, "layer1 rerun")
         .await
-        .expect("rerun failed task");
+        .must("rerun failed task");
+    assert!(!rerun.already_rerun);
     assert_ne!(rerun.run.id().to_string(), err_run.run.id().to_string());
     assert!(matches!(
         failed(&suite.app, &rerun.run, RESULT_WAIT).await,
-        TaskWaitError::Failed(BasicCode::DeliberateError { .. })
+        WaitError::Failed(BasicCode::DeliberateError { .. })
     ));
 
     let no_retry = suite
         .app
         .send(NoRetryTask::call(()))
         .await
-        .expect("send no_retry");
+        .must("send no_retry");
     assert!(matches!(
         failed(&suite.app, &no_retry.run, RESULT_WAIT).await,
-        TaskWaitError::Failed(BasicCode::Permanent { .. })
+        WaitError::Failed(BasicCode::Permanent { .. })
     ));
-    let attempts = suite.app.attempts(&no_retry.run).await.expect("attempts");
+    let attempts = suite.app.attempts(&no_retry.run).await.must("attempts");
     assert_eq!(attempts.len(), 1);
 
-    let panicked = suite.app.send(Panics::call(())).await.expect("send panic");
-    match failed(&suite.app, &panicked.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(sf) => {
-            assert_eq!(
-                sf.code,
-                FailureCode::BuiltIn(BuiltInCode::UnhandledException)
-            );
-        }
-        other => panic!("expected UnhandledException, got {other:?}"),
-    }
+    let panicked = suite.app.send(Panics::call(())).await.must("send panic");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &panicked.run, RESULT_WAIT).await),
+        TaskRunEndFailure::UnhandledException
+    );
 }
 
 #[tokio::test]
@@ -157,13 +159,11 @@ async fn test_timeouts_and_retries() {
             duration_ms: 10_000,
         }))
         .await
-        .expect("send blocking timeout");
-    match failed(&suite.app, &blocking_to.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(sf) => {
-            assert_eq!(sf.code, FailureCode::BuiltIn(BuiltInCode::TaskTimeout));
-        }
-        other => panic!("expected TaskTimeout, got {other:?}"),
-    }
+        .must("send blocking timeout");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &blocking_to.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
 
     let async_to = suite
         .app
@@ -171,13 +171,11 @@ async fn test_timeouts_and_retries() {
             duration_ms: 10_000,
         }))
         .await
-        .expect("send async timeout");
-    match failed(&suite.app, &async_to.run, RESULT_WAIT).await {
-        TaskWaitError::SystemFailure(sf) => {
-            assert_eq!(sf.code, FailureCode::BuiltIn(BuiltInCode::TaskTimeout));
-        }
-        other => panic!("expected TaskTimeout, got {other:?}"),
-    }
+        .must("send async timeout");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &async_to.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
 
     let retry_to = suite
         .app
@@ -185,12 +183,12 @@ async fn test_timeouts_and_retries() {
             duration_ms: 10_000,
         }))
         .await
-        .expect("send timeout retry");
-    assert!(matches!(
-        failed(&suite.app, &retry_to.run, RESULT_WAIT).await,
-        TaskWaitError::SystemFailure(_)
-    ));
-    let to_attempts = suite.app.attempts(&retry_to.run).await.expect("attempts");
+        .must("send timeout retry");
+    assert_eq!(
+        system_failure(&failed(&suite.app, &retry_to.run, RESULT_WAIT).await),
+        TaskRunEndFailure::TaskTimeout
+    );
+    let to_attempts = suite.app.attempts(&retry_to.run).await.must("attempts");
     assert_eq!(to_attempts.len(), 2, "retried once on TaskTimeout");
 
     let token = format!("retry-ok-{}", Uuid::new_v4().simple());
@@ -198,7 +196,7 @@ async fn test_timeouts_and_retries() {
         .app
         .send(RetrySuccess::call(TokenInput { token }))
         .await
-        .expect("send retry_success");
+        .must("send retry_success");
     assert_eq!(
         succeeded(&suite.app, &ok_on_3.run, RESULT_WAIT).await,
         "succeeded_on_attempt_3"
@@ -208,17 +206,17 @@ async fn test_timeouts_and_retries() {
         .app
         .send(RetryExhausted::call(()))
         .await
-        .expect("send retry_exhausted");
+        .must("send retry_exhausted");
     assert!(matches!(
         failed(&suite.app, &exhausted.run, RESULT_WAIT).await,
-        TaskWaitError::Failed(RetryCode::Transient { .. })
+        WaitError::Failed(RetryCode::Transient { .. })
     ));
     assert_eq!(
         suite
             .app
             .attempts(&exhausted.run)
             .await
-            .expect("attempts")
+            .must("attempts")
             .len(),
         4
     );
@@ -227,31 +225,28 @@ async fn test_timeouts_and_retries() {
         .app
         .send(Exponential::call(()))
         .await
-        .expect("send exponential");
+        .must("send exponential");
     assert!(matches!(
         failed(&suite.app, &exp.run, RESULT_WAIT).await,
-        TaskWaitError::Failed(RetryCode::Transient { .. })
+        WaitError::Failed(RetryCode::Transient { .. })
     ));
-    assert_eq!(
-        suite.app.attempts(&exp.run).await.expect("attempts").len(),
-        4
-    );
+    assert_eq!(suite.app.attempts(&exp.run).await.must("attempts").len(), 4);
 
     let code_retried = suite
         .app
         .send(RetryErrorCode::call(()))
         .await
-        .expect("send retry_error_code");
+        .must("send retry_error_code");
     assert!(matches!(
         failed(&suite.app, &code_retried.run, RESULT_WAIT).await,
-        TaskWaitError::Failed(RetryCode::RetryableError { .. })
+        WaitError::Failed(RetryCode::RetryableError { .. })
     ));
     assert_eq!(
         suite
             .app
             .attempts(&code_retried.run)
             .await
-            .expect("attempts")
+            .must("attempts")
             .len(),
         2
     );
@@ -260,17 +255,17 @@ async fn test_timeouts_and_retries() {
         .app
         .send(RetryOtherCode::call(()))
         .await
-        .expect("send retry_other_code");
+        .must("send retry_other_code");
     assert!(matches!(
         failed(&suite.app, &code_not_retried.run, RESULT_WAIT).await,
-        TaskWaitError::Failed(RetryCode::RetryableError { .. })
+        WaitError::Failed(RetryCode::RetryableError { .. })
     ));
     assert_eq!(
         suite
             .app
             .attempts(&code_not_retried.run)
             .await
-            .expect("attempts")
+            .must("attempts")
             .len(),
         1
     );
@@ -283,7 +278,7 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
     let _worker = suite.worker(Profile::Isolated1).await;
 
     let token = format!("idem-{}", Uuid::new_v4().simple());
-    let key = Once::new(format!("key-{token}"), Duration::from_secs(3600));
+    let key = Once::keep(format!("key-{token}"), Duration::from_secs(3600));
     let first = suite
         .app
         .send_keyed(
@@ -293,7 +288,8 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
             key.clone(),
         )
         .await
-        .expect("first keyed send");
+        .must("first keyed send");
+    assert!(!first.already_sent);
     let dup = suite
         .app
         .send_keyed(
@@ -303,7 +299,8 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
             key.clone(),
         )
         .await
-        .expect("duplicate keyed send replays");
+        .must("duplicate keyed send replays");
+    assert!(dup.already_sent);
     assert_eq!(first.run.id().to_string(), dup.run.id().to_string());
     assert_eq!(
         succeeded(&suite.app, &first.run, RESULT_WAIT).await,
@@ -318,18 +315,20 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
             }),
             key,
         )
-        .await
-        .expect_err("different input under same key must conflict");
-    assert!(matches!(conflict, KeyedSendError::KeyConflict(_)));
+        .await;
+    assert!(
+        matches!(&conflict, KeyedSendOutcome::KeyConflict(named) if named.run.id() == first.run.id()),
+        "different input under the same key must conflict with the first run: {conflict:?}"
+    );
 
     // Task sending another task via attempt.app().send(...)
     let parent_send = suite
         .app
         .send(AsyncSends::call(SimpleInput { x: 15 }))
         .await
-        .expect("send async_sends");
+        .must("send async_sends");
     let child_id_text = succeeded(&suite.app, &parent_send.run, RESULT_WAIT).await;
-    let child_id: horsies::TaskRunId = child_id_text.parse().expect("valid child task id");
+    let child_id: horsies::TaskRunId = child_id_text.parse().must("valid child task id");
     let child_ref = Simple::ref_of(child_id);
     assert_eq!(succeeded(&suite.app, &child_ref, RESULT_WAIT).await, 30);
 
@@ -338,7 +337,7 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
         .app
         .send(Simple::call(SimpleInput { x: 99 }).delay(Duration::from_secs(60)))
         .await
-        .expect("send delayed");
+        .must("send delayed");
     suite
         .app
         .cancel(
@@ -347,22 +346,22 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
             "cancel delayed",
         )
         .await
-        .expect("cancel delayed task");
-    assert!(matches!(
-        suite.app.wait(&delayed.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
+        .must("cancel delayed task");
+    assert_eq!(
+        cancelled(&failed(&suite.app, &delayed.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
 
     // Batch send
     let batch = suite
         .app
         .send_batch(vec![
-            BatchItem::new(Simple::call(SimpleInput { x: 1 })),
-            BatchItem::new(Simple::call(SimpleInput { x: 2 })),
-            BatchItem::new(Simple::call(SimpleInput { x: 3 })),
+            Simple::call(SimpleInput { x: 1 }),
+            Simple::call(SimpleInput { x: 2 }),
+            Simple::call(SimpleInput { x: 3 }),
         ])
         .await
-        .expect("send batch");
+        .must("send batch");
     assert_eq!(batch.answers.len(), 3);
     let mut results = Vec::new();
     for item in &batch.answers {
@@ -382,7 +381,7 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
         .app
         .send(FenceIsolatedAsync::call(()))
         .await
-        .expect("send fence_isolated_async");
+        .must("send fence_isolated_async");
     let f1 = succeeded(&suite.app, &iso_a.run, RESULT_WAIT).await;
     assert_eq!(f1.task_id, iso_a.run.id().to_string());
     assert!(f1.value >= 1);
@@ -392,7 +391,7 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
         .app
         .send(FenceIsolatedBlocking::call(()))
         .await
-        .expect("send fence_isolated_blocking");
+        .must("send fence_isolated_blocking");
     let f2 = succeeded(&suite.app, &iso_b.run, RESULT_WAIT).await;
     assert_eq!(f2.attempt, 1);
     assert!(f2.value >= 1);
@@ -401,7 +400,7 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
         .app
         .send(FenceSharedAsync::call(()))
         .await
-        .expect("send fence_shared_async");
+        .must("send fence_shared_async");
     let f3 = succeeded(&suite.app, &sh_a.run, RESULT_WAIT).await;
     assert_eq!(f3.attempt, 1);
 
@@ -409,7 +408,7 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
         .app
         .send(FenceSharedThread::call(()))
         .await
-        .expect("send fence_shared_thread");
+        .must("send fence_shared_thread");
     let f4 = succeeded(&suite.app, &sh_t.run, RESULT_WAIT).await;
     assert_eq!(f4.attempt, 1);
 
@@ -418,9 +417,275 @@ async fn test_fencing_tokens_across_execution_modes_and_retry() {
         .app
         .send(FenceRetry::call(TokenInput { token }))
         .await
-        .expect("send fence_retry");
+        .must("send fence_retry");
     let fr = succeeded(&suite.app, &retry_run.run, RESULT_WAIT).await;
     assert_eq!(fr.counted_run, 2);
     assert_eq!(fr.fence.attempt, 2);
     assert!(fr.fence.value >= 2);
+}
+
+fn ended_attempt(facts: &AttemptFacts) -> &AttemptEnded {
+    match facts {
+        AttemptFacts::Ended(ended) => ended,
+        other => panic!("expected an ended attempt, got {other:?}"),
+    }
+}
+
+fn failed_code(attempt: &AttemptEnded) -> &str {
+    match &attempt.end {
+        AttemptEnd::Failed { error, .. } => error.code.as_str(),
+        other => panic!("expected a failed attempt, got {other:?}"),
+    }
+}
+
+fn attempt_ended_at(attempt: &AttemptEnded) -> Timestamp {
+    match &attempt.end {
+        AttemptEnd::Completed { ended_at }
+        | AttemptEnd::Failed { ended_at, .. }
+        | AttemptEnd::EndedByHorsies { ended_at, .. }
+        | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn test_run_reads_and_attempt_records() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated1).await;
+
+    // (a) a completed run has one attempt with its instants in order and the worker that ran it.
+    let simple = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 4 }))
+        .await
+        .must("send simple");
+    assert_eq!(succeeded(&suite.app, &simple.run, RESULT_WAIT).await, 8);
+    let attempts = suite
+        .app
+        .attempts(&simple.run)
+        .await
+        .must("attempts of simple");
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let only = ended_attempt(&attempts[0]);
+    assert!(matches!(only.end, AttemptEnd::Completed { .. }));
+    let began = only.began_at.must("a completed attempt began");
+    assert!(
+        only.claimed_at <= began && began <= attempt_ended_at(only),
+        "{only:?}"
+    );
+    assert!(!only.worker.to_string().is_empty(), "{only:?}");
+
+    // (b) an exhausted retry policy: every attempt is numbered, failed with its code, and ordered in time.
+    let exhausted = suite
+        .app
+        .send(RetryExhausted::call(()))
+        .await
+        .must("send retry_exhausted");
+    assert!(matches!(
+        failed(&suite.app, &exhausted.run, RESULT_WAIT).await,
+        WaitError::Failed(RetryCode::Transient { .. })
+    ));
+    let attempts = suite.app.attempts(&exhausted.run).await.must("attempts");
+    assert_eq!(attempts.len(), 4, "{attempts:?}");
+    let mut previous_end: Option<Timestamp> = None;
+    for (index, facts) in attempts.iter().enumerate() {
+        let attempt = ended_attempt(facts);
+        assert_eq!(attempt.number as usize, index + 1);
+        assert_eq!(failed_code(attempt), "TRANSIENT");
+        let began = attempt.began_at.must("a failed attempt began");
+        if let Some(earlier) = previous_end {
+            assert!(
+                earlier <= began,
+                "attempt {} began before the one before it ended",
+                attempt.number
+            );
+        }
+        previous_end = Some(attempt_ended_at(attempt));
+    }
+
+    // (c) a declared error with no retry: one attempt with its code.
+    let deliberate = suite
+        .app
+        .send(DeliberateErrorTask::call(()))
+        .await
+        .must("send error");
+    assert!(matches!(
+        failed(&suite.app, &deliberate.run, RESULT_WAIT).await,
+        WaitError::Failed(BasicCode::DeliberateError { .. })
+    ));
+    let attempts = suite.app.attempts(&deliberate.run).await.must("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(failed_code(ended_attempt(&attempts[0])), "DELIBERATE_ERROR");
+
+    // (d) two failures and then a success: the first two attempts failed, the last completed.
+    let token = format!("attempts-{}", Uuid::new_v4().simple());
+    let recovering = suite
+        .app
+        .send(RetrySuccess::call(TokenInput { token }))
+        .await
+        .must("send retry_success");
+    assert_eq!(
+        succeeded(&suite.app, &recovering.run, RESULT_WAIT).await,
+        "succeeded_on_attempt_3"
+    );
+    let attempts = suite.app.attempts(&recovering.run).await.must("attempts");
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(failed_code(ended_attempt(&attempts[0])), "TRANSIENT");
+    assert_eq!(failed_code(ended_attempt(&attempts[1])), "TRANSIENT");
+    assert!(matches!(
+        ended_attempt(&attempts[2]).end,
+        AttemptEnd::Completed { .. }
+    ));
+
+    // (e) a delayed run cancelled before it is due reads as ended and cancelled.
+    let delayed = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 1 }).delay(Duration::from_secs(60)))
+        .await
+        .must("send delayed");
+    // (g) a wait shorter than the delay is no error: the run is still open.
+    assert!(matches!(
+        suite
+            .app
+            .wait(&delayed.run, Duration::from_millis(300))
+            .await,
+        Ok(WaitAnswer::StillOpen(_))
+    ));
+    // (h) the open run names its task, its queue and the priority of that queue.
+    let open = suite
+        .app
+        .state(&delayed.run)
+        .await
+        .must("state of the delayed run");
+    assert_eq!(open.task_name, Simple::NAME);
+    assert!(
+        matches!(&open.queue, TaskRunQueue::OnQueue(on) if on.name == DEFAULT_QUEUE.name()),
+        "{open:?}"
+    );
+    assert_eq!(open.priority, DEFAULT_QUEUE_PRIORITY);
+    assert!(matches!(open.state, TaskRunStatus::Open(_)), "{open:?}");
+    suite
+        .app
+        .cancel(
+            &delayed.run,
+            CancelScope::OnlyIfNotRunning,
+            "attempt records",
+        )
+        .await
+        .must("cancel delayed");
+    let closed = suite
+        .app
+        .state(&delayed.run)
+        .await
+        .must("state after the cancel");
+    assert!(
+        matches!(&closed.state, TaskRunStatus::Ended(ended) if ended.end == RunEndKind::Cancelled),
+        "{closed:?}"
+    );
+
+    // (f) a run id that no row holds is `RunNotFound`.
+    let missing_id: TaskRunId = "00000000-0000-4000-8000-000000000001"
+        .parse()
+        .must("a fixed run id");
+    let missing = Simple::ref_of(missing_id);
+    assert!(matches!(
+        suite.app.state(&missing).await,
+        Err(ReadReason::RunNotFound(_))
+    ));
+}
+
+#[tokio::test]
+#[serial]
+async fn test_start_deadlines() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated2).await;
+    let past = chrono::Utc::now() - chrono::Duration::seconds(10);
+
+    // (a) a first attempt that had to start in the past never starts: the body does not run.
+    let token = format!("late-{}", Uuid::new_v4().simple());
+    let late = suite
+        .app
+        .send(
+            MarkTask::call(MarkInput {
+                token: token.clone(),
+                label: "ran".to_owned(),
+            })
+            .deadline(Deadline::first_attempt_start_by(past)),
+        )
+        .await
+        .must("send a run whose start-by is in the past");
+    assert_eq!(
+        deadline_passed(&failed(&suite.app, &late.run, RESULT_WAIT).await),
+        TaskRunEndDeadline::DeadlinePassedBeforeAttempt
+    );
+    assert!(
+        suite.markers.read(&token).is_none(),
+        "the body of a late run must not run"
+    );
+    assert!(
+        suite
+            .app
+            .attempts(&late.run)
+            .await
+            .must("attempts")
+            .is_empty()
+    );
+
+    // (b) a start-by one minute after the due time is met by a free worker.
+    let timely = suite
+        .app
+        .send(
+            Simple::call(SimpleInput { x: 6 })
+                .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60))),
+        )
+        .await
+        .must("send a timely run");
+    assert_eq!(succeeded(&suite.app, &timely.run, RESULT_WAIT).await, 12);
+
+    // (c) a retry whose delay (60 s) is past the start-by of every attempt is not made.
+    let no_room = suite
+        .app
+        .send(
+            RetryLongInterval::call(())
+                .deadline(Deadline::every_attempt_start_by(Duration::from_secs(10))),
+        )
+        .await
+        .must("send a run with no room to retry");
+    let end = failed(&suite.app, &no_room.run, RESULT_WAIT).await;
+    assert!(
+        matches!(
+            end,
+            WaitError::Failed(RetryCode::Transient { .. }) | WaitError::NotCompleted(_)
+        ),
+        "{end:?}"
+    );
+    assert_eq!(
+        suite
+            .app
+            .attempts(&no_room.run)
+            .await
+            .must("attempts")
+            .len(),
+        1,
+        "the retry after 60 s is past the start-by of 10 s"
+    );
+
+    // (d) a start-by with room for the retries lets every attempt run.
+    let token = format!("room-{}", Uuid::new_v4().simple());
+    let room = suite
+        .app
+        .send(
+            RetrySuccess::call(TokenInput { token })
+                .deadline(Deadline::every_attempt_start_by(Duration::from_secs(60))),
+        )
+        .await
+        .must("send a run with room to retry");
+    assert_eq!(
+        succeeded(&suite.app, &room.run, RESULT_WAIT).await,
+        "succeeded_on_attempt_3"
+    );
+    assert_eq!(
+        suite.app.attempts(&room.run).await.must("attempts").len(),
+        3
+    );
 }

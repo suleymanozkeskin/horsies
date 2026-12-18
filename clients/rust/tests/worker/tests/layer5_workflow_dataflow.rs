@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use horsies::Graph;
-use horsies_test_worker::harness::Suite;
+use horsies_test_worker::harness::{Must, Suite, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::workflow::{
     DictDataflowGraph, FanOutInput, FanOutQuorumGraph, MaybeFailInput,
@@ -24,15 +24,8 @@ async fn test_dict_and_mixed_fanout_dataflow() {
         .app
         .start(DictDataflowGraph::call(()))
         .await
-        .expect("start dict dataflow graph");
-    assert_eq!(
-        suite
-            .app
-            .wait(&dict_run.run, RESULT_WAIT)
-            .await
-            .expect("dict dataflow should complete"),
-        35
-    );
+        .must("start dict dataflow graph");
+    assert_eq!(succeeded(&suite.app, &dict_run.run, RESULT_WAIT).await, 35);
 
     let fanout = suite
         .app
@@ -54,12 +47,8 @@ async fn test_dict_and_mixed_fanout_dataflow() {
             quorum: 3,
         }))
         .await
-        .expect("start fanout dataflow");
-    let summary = suite
-        .app
-        .wait(&fanout.run, RESULT_WAIT)
-        .await
-        .expect("fanout dataflow should complete");
+        .must("start fanout dataflow");
+    let summary = succeeded(&suite.app, &fanout.run, RESULT_WAIT).await;
     assert_eq!(summary.failed, 0);
     assert_eq!(summary.succeeded, vec![5, 15, 25]);
     assert_eq!(summary.sum, 45);

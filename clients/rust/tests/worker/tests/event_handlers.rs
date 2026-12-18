@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use horsies::Task;
 use horsies_test_support::poll;
-use horsies_test_worker::handlers::{task_ended_line, TASK_ENDED_MARKER};
-use horsies_test_worker::harness::{succeeded, Suite};
+use horsies_test_worker::handlers::{TASK_ENDED_MARKER, task_ended_line};
+use horsies_test_worker::harness::{Must, Suite, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
@@ -25,7 +25,7 @@ async fn test_a_handler_receives_the_task_ended_notice_of_a_task() {
         .app
         .send(Simple::call(SimpleInput { x: 21 }))
         .await
-        .expect("send e2e_simple");
+        .must("send e2e_simple");
     assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 42);
     let expected = task_ended_line(&sent.run.id().to_string());
     poll::poll_until(

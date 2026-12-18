@@ -1,9 +1,13 @@
 [package]
 name = "horsies-test-worker"
 version = "0.9.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.91"
 description = "The app of the Rust end-to-end tests: its tasks, its instances and the binary that serves as its worker, its children and its scheduler"
 publish = false
+
+# An empty workspace table keeps this crate out of any enclosing workspace.
+[workspace]
 
 [[bin]]
 name = "horsies-test-worker"
@@ -22,5 +26,5 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [dev-dependencies]
 serial_test = "3"
 
-[lints]
-workspace = true
+[lints.rust]
+unused_must_use = "deny"

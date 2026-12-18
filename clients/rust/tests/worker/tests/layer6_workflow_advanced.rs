@@ -3,12 +3,15 @@
 
 use std::time::Duration;
 
-use horsies::{DurableFunction, RunningSteps, WorkflowRunStateCode, WorkflowWaitError};
+use horsies::{
+    DurableFunction, DurableRunEndReason, NotCompleted, PublishedAnswer, ReplyWaitAnswer,
+    RunningSteps, WaitError, WorkflowRunStatus,
+};
 use horsies_test_support::poll;
-use horsies_test_worker::harness::Suite;
+use horsies_test_worker::harness::{Must, Suite, failed, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::workflow::{
-    ApprovalMsg, DurableApprovalInput, DurableApprovalWf, WfCode, WF_APPROVAL, WF_STAGE,
+    ApprovalMsg, DurableApprovalInput, DurableApprovalWf, WF_APPROVAL, WF_STAGE, WfCode,
 };
 use serial_test::serial;
 use uuid::Uuid;
@@ -30,15 +33,15 @@ async fn test_durable_function_signal_reply_publish_and_end_hook() {
             value: 7,
         }))
         .await
-        .expect("start durable approval");
+        .must("start durable approval");
 
     // Wait until workflow publishes "awaiting_approval"
     poll::poll_until(
         RESULT_WAIT,
         "durable workflow reaches awaiting_approval",
-        async || {
-            let stage = suite.app.published(&started.run, WF_STAGE).await.ok()??;
-            (stage == "awaiting_approval").then_some(())
+        async || match suite.app.published(&started.run, WF_STAGE).await {
+            Ok(PublishedAnswer::Published(stage)) if stage == "awaiting_approval" => Some(()),
+            _ => None,
         },
     )
     .await;
@@ -48,16 +51,17 @@ async fn test_durable_function_signal_reply_publish_and_end_hook() {
         .app
         .pause(&started.run, "layer6 pause")
         .await
-        .expect("pause workflow");
-    assert_eq!(
-        suite.app.state(&started.run).await.expect("state").state,
-        WorkflowRunStateCode::Paused
+        .must("pause workflow");
+    let paused = suite.app.state(&started.run).await.must("state");
+    assert!(
+        matches!(paused.state, WorkflowRunStatus::Paused(_)),
+        "a paused run reads as paused: {paused:?}"
     );
     suite
         .app
         .resume(&started.run, "layer6 resume")
         .await
-        .expect("resume workflow");
+        .must("resume workflow");
 
     // Send approval signal and wait for reply + completion
     let sent_sig = suite
@@ -70,19 +74,18 @@ async fn test_durable_function_signal_reply_publish_and_end_hook() {
             }),
         )
         .await
-        .expect("send approval signal");
-    let reply = suite
+        .must("send approval signal");
+    match suite
         .app
         .wait_reply(&sent_sig, RESULT_WAIT)
         .await
-        .expect("wait approval reply");
-    assert!(reply.accepted);
+        .must("wait approval reply")
+    {
+        ReplyWaitAnswer::Replied(reply) => assert!(reply.accepted),
+        other => panic!("expected a reply, got {other:?}"),
+    }
 
-    let out = suite
-        .app
-        .wait(&started.run, RESULT_WAIT)
-        .await
-        .expect("durable workflow completes");
+    let out = succeeded(&suite.app, &started.run, RESULT_WAIT).await;
     assert_eq!(out, "approved:7:lgtm");
 
     // Verify end hook ran and wrote its marker
@@ -111,7 +114,7 @@ async fn test_durable_function_rejection_and_cancel() {
             value: 3,
         }))
         .await
-        .expect("start rejection wf");
+        .must("start rejection wf");
     let sent_rej = suite
         .app
         .signal(
@@ -122,15 +125,18 @@ async fn test_durable_function_rejection_and_cancel() {
             }),
         )
         .await
-        .expect("send rejection signal");
-    let reply = suite
+        .must("send rejection signal");
+    match suite
         .app
         .wait_reply(&sent_rej, RESULT_WAIT)
         .await
-        .expect("wait rejection reply");
-    assert!(!reply.accepted);
-    match suite.app.wait(&rej.run, RESULT_WAIT).await {
-        Err(WorkflowWaitError::Failed(WfCode::Rejected { reason })) => {
+        .must("wait rejection reply")
+    {
+        ReplyWaitAnswer::Replied(reply) => assert!(!reply.accepted),
+        other => panic!("expected a reply, got {other:?}"),
+    }
+    match failed(&suite.app, &rej.run, RESULT_WAIT).await {
+        WaitError::Failed(WfCode::Rejected { reason }) => {
             assert_eq!(reason, "nope");
         }
         other => panic!("expected Rejected, got {other:?}"),
@@ -145,14 +151,17 @@ async fn test_durable_function_rejection_and_cancel() {
             value: 9,
         }))
         .await
-        .expect("start cancel wf");
+        .must("start cancel wf");
     suite
         .app
         .cancel(&cxl.run, RunningSteps::StopRunningSteps, "layer6 cancel")
         .await
-        .expect("cancel workflow");
+        .must("cancel workflow");
     assert!(matches!(
-        suite.app.wait(&cxl.run, RESULT_WAIT).await,
-        Err(WorkflowWaitError::Cancelled(_))
+        failed(&suite.app, &cxl.run, RESULT_WAIT).await,
+        WaitError::NotCompleted(NotCompleted {
+            reason: DurableRunEndReason::Cancelled(_),
+            ..
+        })
     ));
 }

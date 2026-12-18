@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    blocking, Attempt, BlockingTask, BuiltInCode, Execution, HorsiesError, NoError, OnStopRequest,
-    PublishedValue, Retention, Retry, Task, TaskDefinitionSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Execution, HorsiesError,
+    NoError, PROCESS_LOSS_CODES, PublishedValue, Retention, Retry, SendOutcome, Task, TaskSpec,
+    blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,14 +27,6 @@ pub enum BasicCode {
     MarkerFailed { detail: String },
     #[horsies(code = "SEND_FAILED")]
     SendFailed { detail: String },
-}
-
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        DEFAULT_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,15 +74,13 @@ impl Task for Healthcheck {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("ready".to_owned())
     }
 }
@@ -100,20 +91,18 @@ impl Task for Simple {
     type Input = SimpleInput;
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
-        .publish(PROGRESS_VALUE)
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
+            .publish(PROGRESS_VALUE)
     }
-    async fn run(attempt: Attempt, input: SimpleInput) -> Result<i64, NoError> {
+    async fn run(attempt: Attempt, input: SimpleInput) -> Result<i64, AttemptStop<NoError>> {
         let _ = attempt
             .publish(PROGRESS_VALUE, format!("x={}", input.x))
             .await;
-        let _ = attempt
+        attempt
             .output()
             .write(format!("simple:{}", input.x).as_bytes())
             .await;
@@ -127,15 +116,13 @@ impl Task for Kwargs {
     type Input = KwargsInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: KwargsInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: KwargsInput) -> Result<String, AttemptStop<NoError>> {
         let product = input.required * input.multiplier.unwrap_or(1);
         let opt = input.optional.unwrap_or_else(|| "default".to_owned());
         Ok(format!("{product}_{opt}"))
@@ -148,18 +135,17 @@ impl Task for DeliberateErrorTask {
     type Input = ();
     type Output = i64;
     type Error = BasicCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<i64, BasicCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<i64, AttemptStop<BasicCode>> {
         Err(BasicCode::DeliberateError {
             detail: "This is intentional".to_owned(),
-        })
+        }
+        .into())
     }
 }
 
@@ -169,18 +155,17 @@ impl Task for NoRetryTask {
     type Input = ();
     type Output = String;
     type Error = BasicCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, BasicCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<BasicCode>> {
         Err(BasicCode::Permanent {
             detail: "not retryable".to_owned(),
-        })
+        }
+        .into())
     }
 }
 
@@ -190,15 +175,13 @@ impl Task for ComplexResultTask {
     type Input = ();
     type Output = ComplexOutput;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<ComplexOutput, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<ComplexOutput, AttemptStop<NoError>> {
         Ok(ComplexOutput {
             value: 42,
             nested: BTreeMap::from([
@@ -215,15 +198,16 @@ impl BlockingTask for Slow {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: DurationInput) -> Result<String, NoError> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.duration_ms));
         Ok(format!("slept_{}", input.duration_ms))
     }
@@ -235,15 +219,16 @@ impl BlockingTask for TimeoutSleeper {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(2),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(2))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: DurationInput) -> Result<String, NoError> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.duration_ms));
         Ok(format!("slept_{}", input.duration_ms))
     }
@@ -255,15 +240,13 @@ impl Task for AsyncTimeoutSleeper {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(2),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(2))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DurationInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: DurationInput) -> Result<String, AttemptStop<NoError>> {
         tokio::time::sleep(Duration::from_millis(input.duration_ms)).await;
         Ok(format!("slept_{}", input.duration_ms))
     }
@@ -275,15 +258,14 @@ impl Task for TimeoutRetrySleeper {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(1),
-            Retry::fixed(2, Duration::from_secs(1)).on_built_in(&[BuiltInCode::TaskTimeout]),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(1))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(2, Duration::from_secs(1)).on_built_in(&[BuiltInCode::TaskTimeout]))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DurationInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: DurationInput) -> Result<String, AttemptStop<NoError>> {
         tokio::time::sleep(Duration::from_millis(input.duration_ms)).await;
         Ok(format!("slept_{}", input.duration_ms))
     }
@@ -295,15 +277,13 @@ impl Task for Pid {
     type Input = PidInput;
     type Output = u32;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: PidInput) -> Result<u32, NoError> {
+    async fn run(_attempt: Attempt, input: PidInput) -> Result<u32, AttemptStop<NoError>> {
         if input.sleep_ms > 0 {
             tokio::time::sleep(Duration::from_millis(input.sleep_ms)).await;
         }
@@ -317,15 +297,13 @@ impl Task for Panics {
     type Input = ();
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<i64, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<i64, AttemptStop<NoError>> {
         panic!("Deliberate exception");
     }
 }
@@ -336,15 +314,13 @@ impl BlockingTask for Abort {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, NoError> {
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         std::process::abort();
     }
 }
@@ -355,15 +331,16 @@ impl BlockingTask for CrashMidBody {
     type Input = TokenInput;
     type Output = String;
     type Error = BasicCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: TokenInput) -> Result<String, BasicCode> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: TokenInput,
+    ) -> Result<String, AttemptStop<BasicCode>> {
         let line = format!("{} {}", std::process::id(), markers::unix_millis());
         markers::append_line(&format!("{}-body", input.token), &line).map_err(|e| {
             BasicCode::MarkerFailed {
@@ -380,15 +357,13 @@ impl Task for Idempotent {
     type Input = TokenInput;
     type Output = String;
     type Error = BasicCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: TokenInput) -> Result<String, BasicCode> {
+    async fn run(_attempt: Attempt, input: TokenInput) -> Result<String, AttemptStop<BasicCode>> {
         let created =
             markers::create_once(&format!("idempotent-{}", input.token), "ran").map_err(|e| {
                 BasicCode::MarkerFailed {
@@ -396,7 +371,7 @@ impl Task for Idempotent {
                 }
             })?;
         if !created {
-            return Err(BasicCode::DoubleExecution { token: input.token });
+            return Err(BasicCode::DoubleExecution { token: input.token }.into());
         }
         Ok(format!("done_{}", input.token))
     }
@@ -408,15 +383,16 @@ impl BlockingTask for SlowIdempotent {
     type Input = SlowTokenInput;
     type Output = String;
     type Error = BasicCode;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_exec(),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: SlowTokenInput) -> Result<String, BasicCode> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: SlowTokenInput,
+    ) -> Result<String, AttemptStop<BasicCode>> {
         let line = format!("{} {}", std::process::id(), markers::unix_millis());
         markers::append_line(&format!("{}-started", input.token), &line).map_err(|e| {
             BasicCode::MarkerFailed {
@@ -434,23 +410,24 @@ impl Task for AsyncSends {
     type Input = SimpleInput;
     type Output = String;
     type Error = BasicCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(attempt: Attempt, input: SimpleInput) -> Result<String, BasicCode> {
-        let sent = attempt
+    async fn run(attempt: Attempt, input: SimpleInput) -> Result<String, AttemptStop<BasicCode>> {
+        match attempt
             .app()
             .send(Simple::call(SimpleInput { x: input.x }))
             .await
-            .map_err(|e| BasicCode::SendFailed {
-                detail: e.to_string(),
-            })?;
-        Ok(sent.run.id().to_string())
+        {
+            SendOutcome::Sent(sent) => Ok(sent.run.id().to_string()),
+            other => Err(BasicCode::SendFailed {
+                detail: format!("{other:?}"),
+            }
+            .into()),
+        }
     }
 }
 
@@ -460,18 +437,46 @@ impl Task for Stamp {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DurationInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: DurationInput) -> Result<String, AttemptStop<NoError>> {
         let start = markers::unix_millis();
         tokio::time::sleep(Duration::from_millis(input.duration_ms)).await;
         let end = markers::unix_millis();
         Ok(format!("{}:{start}:{end}", std::process::id()))
+    }
+}
+
+/// A slow blocking task whose retry policy lists every process loss: a worker that dies with its child makes the
+/// next attempt run. Each start of the body appends a line to the marker `<token>-started`.
+pub struct SlowRetriedOnLoss;
+impl BlockingTask for SlowRetriedOnLoss {
+    const NAME: &'static str = "e2e_slow_retried_on_loss";
+    type Input = SlowTokenInput;
+    type Output = String;
+    type Error = BasicCode;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(2, Duration::from_secs(1)).on_built_in(PROCESS_LOSS_CODES))
+            .retention(Retention::days(7))
+    }
+    fn run(
+        _attempt: blocking::Attempt,
+        input: SlowTokenInput,
+    ) -> Result<String, AttemptStop<BasicCode>> {
+        let line = format!("{} {}", std::process::id(), markers::unix_millis());
+        markers::append_line(&format!("{}-started", input.token), &line).map_err(|e| {
+            BasicCode::MarkerFailed {
+                detail: e.to_string(),
+            }
+        })?;
+        std::thread::sleep(Duration::from_millis(input.duration_ms));
+        Ok(format!("done_{}", input.token))
     }
 }

@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
-use horsies::{Graph, WorkflowWaitError};
-use horsies_test_worker::harness::Suite;
+use horsies::{Graph, StepStateCode};
+use horsies_test_worker::harness::{Must, Suite, end_join_not_met, failed, node_states, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::tasks::workflow::{
-    AnyOfGraph, DiamondGraph, FanOutInput, FanOutQuorumGraph, MaybeFailInput,
+    AnyOfGraph, DiamondGraph, FanOutAllGraph, FanOutInput, FanOutQuorumGraph, LinearGraph,
+    MaybeFailInput,
 };
 use serial_test::serial;
 
@@ -28,12 +29,8 @@ async fn test_diamond_graph_completes_and_propagates_root_failure() {
             should_fail: false,
         }))
         .await
-        .expect("start diamond graph");
-    let out = suite
-        .app
-        .wait(&ok_run.run, RESULT_WAIT)
-        .await
-        .expect("diamond should complete");
+        .must("start diamond graph");
+    let out = succeeded(&suite.app, &ok_run.run, RESULT_WAIT).await;
     assert_eq!(out, 20);
 
     // root fails -> downstream skipped -> EndJoinNotMet
@@ -44,11 +41,8 @@ async fn test_diamond_graph_completes_and_propagates_root_failure() {
             should_fail: true,
         }))
         .await
-        .expect("start failing diamond");
-    assert!(matches!(
-        suite.app.wait(&fail_run.run, RESULT_WAIT).await,
-        Err(WorkflowWaitError::EndJoinNotMet(_))
-    ));
+        .must("start failing diamond");
+    end_join_not_met(&failed(&suite.app, &fail_run.run, RESULT_WAIT).await);
 }
 
 #[tokio::test]
@@ -78,12 +72,8 @@ async fn test_quorum_and_anyof_joins() {
             quorum: 2,
         }))
         .await
-        .expect("start quorum met");
-    let summary = suite
-        .app
-        .wait(&met.run, RESULT_WAIT)
-        .await
-        .expect("quorum met should complete");
+        .must("start quorum met");
+    let summary = succeeded(&suite.app, &met.run, RESULT_WAIT).await;
     assert_eq!(summary.failed, 1);
     assert_eq!(summary.sum, 40);
 
@@ -108,11 +98,8 @@ async fn test_quorum_and_anyof_joins() {
             quorum: 3,
         }))
         .await
-        .expect("start quorum unmet");
-    assert!(matches!(
-        suite.app.wait(&unmet.run, RESULT_WAIT).await,
-        Err(WorkflowWaitError::EndJoinNotMet(_))
-    ));
+        .must("start quorum unmet");
+    end_join_not_met(&failed(&suite.app, &unmet.run, RESULT_WAIT).await);
 
     // AnyOf: 1 succeeds, 1 fails -> succeeds
     let any_ok = suite
@@ -128,12 +115,138 @@ async fn test_quorum_and_anyof_joins() {
             },
         )))
         .await
-        .expect("start anyof");
-    let any_summary = suite
-        .app
-        .wait(&any_ok.run, RESULT_WAIT)
-        .await
-        .expect("anyof should succeed");
+        .must("start anyof");
+    let any_summary = succeeded(&suite.app, &any_ok.run, RESULT_WAIT).await;
     assert_eq!(any_summary.sum, 9);
     assert_eq!(any_summary.failed, 1);
+}
+
+fn item(value: i64, should_fail: bool) -> MaybeFailInput {
+    MaybeFailInput { value, should_fail }
+}
+
+fn states_of(
+    states: &std::collections::BTreeMap<String, StepStateCode>,
+    nodes: &[&str],
+) -> Vec<StepStateCode> {
+    nodes
+        .iter()
+        .map(|node| {
+            *states
+                .get(*node)
+                .unwrap_or_else(|| panic!("no node {node} in {states:?}"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[serial]
+async fn test_graph_node_states_and_skip_cascade() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let _worker = suite.worker(Profile::Isolated2).await;
+    let wait = RESULT_WAIT;
+
+    // (a) a linear graph completes with the output of its last node; every node succeeded.
+    let linear = suite
+        .app
+        .start(LinearGraph::call(item(5, false)))
+        .await
+        .must("start linear");
+    assert_eq!(succeeded(&suite.app, &linear.run, wait).await, 20);
+    let states = node_states(&suite.app, &linear.run).await;
+    assert_eq!(
+        states_of(&states, &["a", "b", "c"]),
+        vec![StepStateCode::Succeeded; 3]
+    );
+
+    // (d) the first node fails: it is failed, the nodes after it are skipped, and the end join is not met.
+    let broken = suite
+        .app
+        .start(LinearGraph::call(item(5, true)))
+        .await
+        .must("start broken linear");
+    let end = failed(&suite.app, &broken.run, wait).await;
+    let not_met = end_join_not_met(&end);
+    assert!(
+        not_met.not_completed.iter().any(|node| node == "c"),
+        "{not_met:?}"
+    );
+    let states = node_states(&suite.app, &broken.run).await;
+    assert_eq!(
+        states_of(&states, &["a", "b", "c"]),
+        vec![
+            StepStateCode::Failed,
+            StepStateCode::Skipped,
+            StepStateCode::Skipped
+        ]
+    );
+
+    // (b) a diamond: every node succeeded, the sink after both branches.
+    let diamond = suite
+        .app
+        .start(DiamondGraph::call(item(5, false)))
+        .await
+        .must("start diamond");
+    assert_eq!(succeeded(&suite.app, &diamond.run, wait).await, 20);
+    let states = node_states(&suite.app, &diamond.run).await;
+    assert_eq!(
+        states_of(&states, &["root", "left", "right", "sum"]),
+        vec![StepStateCode::Succeeded; 4]
+    );
+
+    // (e) a fan-out with one failed branch: that branch failed, the others succeeded, and the aggregator that
+    // needs every branch is skipped and never started.
+    let fan = suite
+        .app
+        .start(FanOutAllGraph::call(FanOutInput {
+            items: vec![item(1, false), item(2, true), item(3, false)],
+            quorum: 3,
+        }))
+        .await
+        .must("start fan-out");
+    let end = failed(&suite.app, &fan.run, wait).await;
+    end_join_not_met(&end);
+    let states = node_states(&suite.app, &fan.run).await;
+    assert_eq!(
+        states_of(&states, &["item_0", "item_1", "item_2", "aggregate"]),
+        vec![
+            StepStateCode::Succeeded,
+            StepStateCode::Failed,
+            StepStateCode::Succeeded,
+            StepStateCode::Skipped
+        ]
+    );
+
+    // (f) an any-of join with both members failed: both failed, the node after the join is skipped.
+    let any = suite
+        .app
+        .start(AnyOfGraph::call((item(1, true), item(2, true))))
+        .await
+        .must("start any-of");
+    end_join_not_met(&failed(&suite.app, &any.run, wait).await);
+    let states = node_states(&suite.app, &any.run).await;
+    assert_eq!(
+        states_of(&states, &["a", "b", "summary"]),
+        vec![
+            StepStateCode::Failed,
+            StepStateCode::Failed,
+            StepStateCode::Skipped
+        ]
+    );
+
+    // (g) a quorum that can no longer be met: the node after the quorum is skipped.
+    let quorum = suite
+        .app
+        .start(FanOutQuorumGraph::call(FanOutInput {
+            items: vec![item(1, false), item(2, true), item(3, false)],
+            quorum: 3,
+        }))
+        .await
+        .must("start quorum");
+    end_join_not_met(&failed(&suite.app, &quorum.run, wait).await);
+    let states = node_states(&suite.app, &quorum.run).await;
+    assert_eq!(
+        states_of(&states, &["summary"]),
+        vec![StepStateCode::Skipped]
+    );
 }

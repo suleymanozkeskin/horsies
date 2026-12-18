@@ -3,8 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use horsies::{BlockingTask, CancelScope, Task, TaskRunStateCode, TaskWaitError};
-use horsies_test_worker::harness::{succeeded, Suite};
+use horsies::{BlockingTask, CancelScope, Task, TaskRunEndCancel, TaskRunStatus};
+use horsies_test_worker::harness::{Must, Suite, cancelled, failed, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::markers;
 use horsies_test_worker::tasks::basic::{Pid, PidInput, TokenInput};
@@ -54,7 +54,7 @@ async fn assert_seen_in_time(suite: &Suite, token: &str, cancel_at: u128) {
         panic!("expected `<cause>|<ms>`, got {saw:?}");
     };
     assert_eq!(cause, "TaskRunCancel");
-    let at: u128 = at.parse().expect("ms timestamp");
+    let at: u128 = at.parse().must("ms timestamp");
     assert!(
         at.saturating_sub(cancel_at) <= SEEN_BOUND_MS,
         "code saw cancel {} ms after request",
@@ -67,7 +67,7 @@ async fn isolated_pid(suite: &Suite) -> String {
         .app
         .send(Pid::call(PidInput { sleep_ms: 0 }))
         .await
-        .expect("send e2e_pid");
+        .must("send e2e_pid");
     succeeded(&suite.app, &sent.run, RESULT_WAIT)
         .await
         .to_string()
@@ -85,22 +85,23 @@ async fn an_isolated_async_body_sees_the_cancel() {
             token: token.clone(),
         }))
         .await
-        .expect("send cancel_isolated_async");
+        .must("send cancel_isolated_async");
     let _pid = started_pid(&suite, &token).await;
     let cancel_at = markers::unix_millis();
     suite
         .app
         .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
         .await
-        .expect("cancel running task");
+        .must("cancel running task");
     assert_seen_in_time(&suite, &token, cancel_at).await;
-    assert!(matches!(
-        suite.app.wait(&sent.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
     assert_eq!(
-        suite.app.state(&sent.run).await.expect("state").state,
-        TaskRunStateCode::Ended
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
+    let state = suite.app.state(&sent.run).await.must("state");
+    assert!(
+        matches!(state.state, TaskRunStatus::Ended(_)),
+        "a cancelled run is ended: {state:?}"
     );
 }
 
@@ -116,19 +117,19 @@ async fn an_isolated_blocking_body_sees_the_cancel() {
             token: token.clone(),
         }))
         .await
-        .expect("send cancel_isolated_blocking");
+        .must("send cancel_isolated_blocking");
     let _pid = started_pid(&suite, &token).await;
     let cancel_at = markers::unix_millis();
     suite
         .app
         .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
         .await
-        .expect("cancel running task");
+        .must("cancel running task");
     assert_seen_in_time(&suite, &token, cancel_at).await;
-    assert!(matches!(
-        suite.app.wait(&sent.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
+    assert_eq!(
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
 }
 
 #[tokio::test]
@@ -143,19 +144,19 @@ async fn a_shared_async_body_sees_the_cancel() {
             token: token.clone(),
         }))
         .await
-        .expect("send cancel_shared_async");
+        .must("send cancel_shared_async");
     let _pid = started_pid(&suite, &token).await;
     let cancel_at = markers::unix_millis();
     suite
         .app
         .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
         .await
-        .expect("cancel running task");
+        .must("cancel running task");
     assert_seen_in_time(&suite, &token, cancel_at).await;
-    assert!(matches!(
-        suite.app.wait(&sent.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
+    assert_eq!(
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
 }
 
 #[tokio::test]
@@ -170,19 +171,19 @@ async fn a_shared_thread_body_sees_the_cancel() {
             token: token.clone(),
         }))
         .await
-        .expect("send cancel_shared_thread");
+        .must("send cancel_shared_thread");
     let _pid = started_pid(&suite, &token).await;
     let cancel_at = markers::unix_millis();
     suite
         .app
         .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
         .await
-        .expect("cancel running task");
+        .must("cancel running task");
     assert_seen_in_time(&suite, &token, cancel_at).await;
-    assert!(matches!(
-        suite.app.wait(&sent.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
+    assert_eq!(
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
 }
 
 #[tokio::test]
@@ -197,17 +198,17 @@ async fn an_isolated_body_with_kill_after_grace_is_killed_when_ignoring_cancel()
             token: token.clone(),
         }))
         .await
-        .expect("send cancel_ignored_with_grace");
+        .must("send cancel_ignored_with_grace");
     let pid = started_pid(&suite, &token).await;
     suite
         .app
         .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
         .await
-        .expect("cancel running task");
-    assert!(matches!(
-        suite.app.wait(&sent.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
+        .must("cancel running task");
+    assert_eq!(
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
     assert!(
         suite.markers.read(&format!("{token}-ended")).is_none(),
         "killed child must not finish writing ended marker"
@@ -228,19 +229,19 @@ async fn an_isolated_body_with_leave_to_body_runs_to_completion_in_same_child() 
             token: token.clone(),
         }))
         .await
-        .expect("send cancel_ignored_no_grace");
+        .must("send cancel_ignored_no_grace");
     let pid = started_pid(&suite, &token).await;
     suite
         .app
         .cancel(&sent.run, CancelScope::StopIfRunning, "operator test")
         .await
-        .expect("cancel running task");
-    assert!(matches!(
-        suite.app.wait(&sent.run, RESULT_WAIT).await,
-        Err(TaskWaitError::Cancelled(_))
-    ));
+        .must("cancel running task");
+    assert_eq!(
+        cancelled(&failed(&suite.app, &sent.run, RESULT_WAIT).await),
+        TaskRunEndCancel::TaskRunCancelledByOperator
+    );
     let ended_pid = marker_within(&suite, &format!("{token}-ended"), MARKER_WAIT)
         .await
-        .expect("LeaveToBody task must run to its end");
+        .must("LeaveToBody task must run to its end");
     assert_eq!(ended_pid, pid);
 }

@@ -3,16 +3,12 @@
 use std::time::Duration;
 
 use horsies::{
-    blocking, Attempt, BlockingTask, Execution, NoError, OnStopRequest, Queue, Retention, Retry,
-    Task, TaskDefinitionSpec,
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention, Task,
+    TaskSpec, blocking,
 };
 
 use crate::instance::{HIGH_QUEUE, LOW_QUEUE, NORMAL_QUEUE};
 use crate::tasks::basic::DurationInput;
-
-fn isolated_on(queue: Queue) -> Execution<horsies::AnyBody> {
-    Execution::isolated(queue, Duration::from_secs(2), OnStopRequest::KillAfterGrace)
-}
 
 pub struct CustomHealthcheck;
 impl Task for CustomHealthcheck {
@@ -20,15 +16,13 @@ impl Task for CustomHealthcheck {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_on(HIGH_QUEUE),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(HIGH_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("ready".to_owned())
     }
 }
@@ -39,15 +33,13 @@ impl Task for HighTask {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_on(HIGH_QUEUE),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(HIGH_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("high".to_owned())
     }
 }
@@ -58,15 +50,13 @@ impl Task for NormalTask {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_on(NORMAL_QUEUE),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(NORMAL_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("normal".to_owned())
     }
 }
@@ -77,15 +67,13 @@ impl Task for LowTask {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_on(LOW_QUEUE),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(LOW_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("low".to_owned())
     }
 }
@@ -96,15 +84,16 @@ impl BlockingTask for SlowHighTask {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_on(HIGH_QUEUE),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(HIGH_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: DurationInput) -> Result<String, NoError> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.duration_ms));
         Ok(format!("slept_{}", input.duration_ms))
     }
@@ -116,15 +105,16 @@ impl BlockingTask for SlowNormalTask {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_on(NORMAL_QUEUE),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(NORMAL_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: DurationInput) -> Result<String, NoError> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.duration_ms));
         Ok(format!("slept_{}", input.duration_ms))
     }
@@ -136,15 +126,16 @@ impl BlockingTask for SlowLowTask {
     type Input = DurationInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
-        TaskDefinitionSpec::new_blocking(
-            isolated_on(LOW_QUEUE),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(LOW_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    fn run(_attempt: blocking::Attempt, input: DurationInput) -> Result<String, NoError> {
+    fn run(
+        _attempt: blocking::Attempt,
+        input: DurationInput,
+    ) -> Result<String, AttemptStop<NoError>> {
         std::thread::sleep(Duration::from_millis(input.duration_ms));
         Ok(format!("slept_{}", input.duration_ms))
     }

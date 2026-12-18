@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    outcomes_of, AllOf, AnyOf, Attempt, DurableFunction, DurableFunctionDefinitionSpec, EndHook,
-    EndRequest, Execution, FirstOf2, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd,
-    HorsiesError, NoError, NodeOutcome, OnStopRequest, PublishedValue, QuorumOf, Retention, Retry,
-    RunEndHookInput, Signal, Task, TaskDefinitionSpec, WorkflowContext, WorkflowExecution,
-    WorkflowResult,
+    AllOf, AnyOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, EndHook, EndRequest,
+    Execution, FirstOf2, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
+    NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline, RunEndHookInput, RunStop,
+    Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,14 +40,6 @@ pub struct ApprovalReply {
     pub accepted: bool,
 }
 
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        DEFAULT_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepInput {
     pub step: String,
@@ -67,18 +58,18 @@ pub struct IntInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoubleNodeInput {
-    pub upstream: NodeOutcome<i64, WfCode>,
+    pub upstream: NodeOutcomeValue<i64, WfCode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SumTwoInput {
-    pub a: NodeOutcome<i64, WfCode>,
-    pub b: NodeOutcome<i64, WfCode>,
+    pub a: NodeOutcomeValue<i64, WfCode>,
+    pub b: NodeOutcomeValue<i64, WfCode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FanInSummaryInput {
-    pub outcomes: Vec<NodeOutcome<i64, WfCode>>,
+    pub outcomes: Vec<NodeOutcomeValue<i64, WfCode>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,7 +86,7 @@ pub struct DictPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiveDictInput {
-    pub upstream: NodeOutcome<DictPayload, NoError>,
+    pub upstream: NodeOutcomeValue<DictPayload, NoError>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,15 +107,13 @@ impl Task for StepTask {
     type Input = StepInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: StepInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: StepInput) -> Result<String, AttemptStop<NoError>> {
         Ok(format!("completed_{}", input.step))
     }
 }
@@ -135,15 +124,13 @@ impl Task for SlowStepTask {
     type Input = SlowStepInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(60),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: SlowStepInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: SlowStepInput) -> Result<String, AttemptStop<NoError>> {
         tokio::time::sleep(Duration::from_millis(input.sleep_ms)).await;
         Ok(format!("completed_{}", input.step))
     }
@@ -155,19 +142,18 @@ impl Task for ProduceIntTask {
     type Input = MaybeFailInput;
     type Output = i64;
     type Error = WfCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: MaybeFailInput) -> Result<i64, WfCode> {
+    async fn run(_attempt: Attempt, input: MaybeFailInput) -> Result<i64, AttemptStop<WfCode>> {
         if input.should_fail {
             return Err(WfCode::DeliberateFail {
                 detail: format!("failed_{}", input.value),
-            });
+            }
+            .into());
         }
         Ok(input.value)
     }
@@ -179,20 +165,19 @@ impl Task for DoubleNodeTask {
     type Input = DoubleNodeInput;
     type Output = i64;
     type Error = WfCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: DoubleNodeInput) -> Result<i64, WfCode> {
-        match input.upstream {
-            NodeOutcome::Completed(v) => Ok(v * 2),
-            other => Err(WfCode::UpstreamNotOk {
+    async fn run(_attempt: Attempt, input: DoubleNodeInput) -> Result<i64, AttemptStop<WfCode>> {
+        match input.upstream.into_inner() {
+            Ok(v) => Ok(v * 2),
+            Err(other) => Err(WfCode::UpstreamNotOk {
                 detail: format!("{other:?}"),
-            }),
+            }
+            .into()),
         }
     }
 }
@@ -203,29 +188,29 @@ impl Task for SumTwoTask {
     type Input = SumTwoInput;
     type Output = i64;
     type Error = WfCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: SumTwoInput) -> Result<i64, WfCode> {
-        let a = match input.a {
-            NodeOutcome::Completed(v) => v,
-            other => {
+    async fn run(_attempt: Attempt, input: SumTwoInput) -> Result<i64, AttemptStop<WfCode>> {
+        let a = match input.a.into_inner() {
+            Ok(v) => v,
+            Err(other) => {
                 return Err(WfCode::UpstreamNotOk {
                     detail: format!("a={other:?}"),
-                })
+                }
+                .into());
             }
         };
-        let b = match input.b {
-            NodeOutcome::Completed(v) => v,
-            other => {
+        let b = match input.b.into_inner() {
+            Ok(v) => v,
+            Err(other) => {
                 return Err(WfCode::UpstreamNotOk {
                     detail: format!("b={other:?}"),
-                })
+                }
+                .into());
             }
         };
         Ok(a + b)
@@ -238,21 +223,22 @@ impl Task for FanInSummaryTask {
     type Input = FanInSummaryInput;
     type Output = FanInSummary;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: FanInSummaryInput) -> Result<FanInSummary, NoError> {
+    async fn run(
+        _attempt: Attempt,
+        input: FanInSummaryInput,
+    ) -> Result<FanInSummary, AttemptStop<NoError>> {
         let mut succeeded = Vec::new();
         let mut failed = 0usize;
         for outcome in input.outcomes {
-            match outcome {
-                NodeOutcome::Completed(v) => succeeded.push(v),
-                _ => failed += 1,
+            match outcome.into_inner() {
+                Ok(v) => succeeded.push(v),
+                Err(_) => failed += 1,
             }
         }
         let sum = succeeded.iter().sum();
@@ -270,15 +256,13 @@ impl Task for ProduceDictTask {
     type Input = ();
     type Output = DictPayload;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<DictPayload, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<DictPayload, AttemptStop<NoError>> {
         Ok(DictPayload {
             entries: BTreeMap::from([("alpha".to_owned(), 10), ("beta".to_owned(), 25)]),
         })
@@ -291,18 +275,16 @@ impl Task for ReceiveDictTask {
     type Input = ReceiveDictInput;
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ReceiveDictInput) -> Result<i64, NoError> {
-        match input.upstream {
-            NodeOutcome::Completed(dict) => Ok(dict.entries.values().sum()),
-            _ => Ok(-1),
+    async fn run(_attempt: Attempt, input: ReceiveDictInput) -> Result<i64, AttemptStop<NoError>> {
+        match input.upstream.into_inner() {
+            Ok(dict) => Ok(dict.entries.values().sum()),
+            Err(_) => Ok(-1),
         }
     }
 }
@@ -313,15 +295,13 @@ impl Task for MarkTask {
     type Input = MarkInput;
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: MarkInput) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, input: MarkInput) -> Result<String, AttemptStop<NoError>> {
         let _ = markers::append_line(&input.token, &input.label);
         Ok(input.label)
     }
@@ -333,18 +313,16 @@ impl Task for RecordHookTask {
     type Input = RunEndHookInput<DurableApprovalInput, String, WfCode>;
     type Output = ();
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
     async fn run(
         _attempt: Attempt,
         input: RunEndHookInput<DurableApprovalInput, String, WfCode>,
-    ) -> Result<(), NoError> {
+    ) -> Result<(), AttemptStop<NoError>> {
         let _ = markers::append_line(&format!("hook-{}", input.input.token), "hook_ran");
         Ok(())
     }
@@ -354,24 +332,23 @@ impl Task for RecordHookTask {
 
 /// Linear + diamond graph: produce(base) -> left(double), right(double) -> sum.
 pub struct DiamondGraph;
+#[horsies::workflow]
 impl Graph for DiamondGraph {
     const NAME: &'static str = "e2e_diamond_graph";
     const VERSION: u16 = 1;
     type Input = MaybeFailInput;
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            (
-                MaybeFailInput {
-                    value: 5,
-                    should_fail: false,
-                },
-                Vec::new(),
-            ),
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::NoDeadline,
+            MaybeFailInput {
+                value: 5,
+                should_fail: false,
+            },
         )
+        .queue(DEFAULT_QUEUE)
+        .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
         let root = g.task("root", ProduceIntTask::call(input));
@@ -409,12 +386,13 @@ pub struct FanOutInput {
 
 /// Fan-out with QuorumOf + FanInSummary reading all ended outcomes.
 pub struct FanOutQuorumGraph;
+#[horsies::workflow]
 impl Graph for FanOutQuorumGraph {
     const NAME: &'static str = "e2e_fanout_quorum_graph";
     const VERSION: u16 = 1;
     type Input = FanOutInput;
     type Output = FanInSummary;
-    fn spec() -> GraphDefinitionSpec<Self> {
+    fn spec() -> GraphSpec<Self> {
         let check_in = FanOutInput {
             items: vec![
                 MaybeFailInput {
@@ -428,12 +406,9 @@ impl Graph for FanOutQuorumGraph {
             ],
             quorum: 1,
         };
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            (check_in, Vec::new()),
-        )
+        GraphSpec::new(Execution::Isolated, RunDeadline::NoDeadline, check_in)
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: FanOutInput) -> GraphEnd<FanInSummary> {
         let nodes: Vec<_> = input
@@ -456,18 +431,16 @@ impl Graph for FanOutQuorumGraph {
 
 /// Dict dataflow graph: ProduceDict -> ReceiveDict.
 pub struct DictDataflowGraph;
+#[horsies::workflow]
 impl Graph for DictDataflowGraph {
     const NAME: &'static str = "e2e_dict_dataflow_graph";
     const VERSION: u16 = 1;
     type Input = ();
     type Output = i64;
-    fn spec() -> GraphDefinitionSpec<Self> {
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            ((), Vec::new()),
-        )
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Isolated, RunDeadline::NoDeadline, ())
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
         let p = g.task("produce", ProduceDictTask::call(()));
@@ -484,12 +457,13 @@ impl Graph for DictDataflowGraph {
 
 /// AnyOf join graph: two branches, proceeds when either succeeds.
 pub struct AnyOfGraph;
+#[horsies::workflow]
 impl Graph for AnyOfGraph {
     const NAME: &'static str = "e2e_anyof_graph";
     const VERSION: u16 = 1;
     type Input = (MaybeFailInput, MaybeFailInput);
     type Output = FanInSummary;
-    fn spec() -> GraphDefinitionSpec<Self> {
+    fn spec() -> GraphSpec<Self> {
         let check_in = (
             MaybeFailInput {
                 value: 1,
@@ -500,12 +474,9 @@ impl Graph for AnyOfGraph {
                 should_fail: false,
             },
         );
-        GraphDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            None,
-            Retention::days(7),
-            (check_in, Vec::new()),
-        )
+        GraphSpec::new(Execution::Isolated, RunDeadline::NoDeadline, check_in)
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
     }
     fn build(
         g: &mut GraphBuilder,
@@ -536,42 +507,41 @@ pub struct DurableApprovalInput {
 /// Durable function: runs a step, publishes stage, waits for approval signal
 /// with reply, then completes or fails, with an end hook.
 pub struct DurableApprovalWf;
+#[horsies::workflow]
 impl DurableFunction for DurableApprovalWf {
     const NAME: &'static str = "e2e_durable_approval";
     const VERSION: u16 = 1;
     type Input = DurableApprovalInput;
     type Output = String;
     type Error = WfCode;
-    fn spec() -> DurableFunctionDefinitionSpec<Self> {
-        DurableFunctionDefinitionSpec::new(
-            WorkflowExecution::isolated(DEFAULT_QUEUE),
-            Some(Duration::from_secs(300)),
-            Retention::days(7),
-        )
-        .signal(WF_APPROVAL)
-        .publish(WF_STAGE)
-        .end_hook(EndHook::task(
-            RecordHookTask::definition(),
-            Some(Duration::from_secs(30)),
-        ))
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Isolated, Duration::from_secs(300))
+            .queue(DEFAULT_QUEUE)
+            .retention(Retention::days(7))
+            .signal(WF_APPROVAL)
+            .publish(WF_STAGE)
+            .end_hook(EndHook::task(
+                RecordHookTask::definition(),
+                Some(Duration::from_secs(30)),
+            ))
     }
     async fn run(
         ctx: WorkflowContext,
         input: DurableApprovalInput,
-    ) -> WorkflowResult<String, WfCode> {
-        let _ = ctx.publish(WF_STAGE, "step_started".to_owned()).await;
-        let Ok(step_val) = ctx
+    ) -> Result<String, RunStop<WfCode>> {
+        ctx.publish(WF_STAGE, "step_started".to_owned()).await;
+        let step_val = match ctx
             .run_step(ProduceIntTask::call(MaybeFailInput {
                 value: input.value,
                 should_fail: false,
             }))
             .await
-        else {
-            return WorkflowResult::Failed(WfCode::DeliberateFail {
-                detail: "step failed".to_owned(),
-            });
+        {
+            Ok(value) => value,
+            Err(StepError::Failed(error)) => return Err(error.into()),
+            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
         };
-        let _ = ctx.publish(WF_STAGE, "awaiting_approval".to_owned()).await;
+        ctx.publish(WF_STAGE, "awaiting_approval".to_owned()).await;
         match ctx
             .wait_first(
                 (WF_APPROVAL.arrival(), EndRequest::arrival()),
@@ -581,22 +551,102 @@ impl DurableFunction for DurableApprovalWf {
         {
             FirstOf2::First(arrival) => {
                 if arrival.payload.approved {
-                    let _ = ctx.reply(&arrival, ApprovalReply { accepted: true }).await;
-                    WorkflowResult::Completed(format!(
-                        "approved:{step_val}:{}",
-                        arrival.payload.note
-                    ))
+                    ctx.reply(&arrival, ApprovalReply { accepted: true }).await;
+                    Ok(format!("approved:{step_val}:{}", arrival.payload.note))
                 } else {
-                    let _ = ctx.reply(&arrival, ApprovalReply { accepted: false }).await;
-                    WorkflowResult::Failed(WfCode::Rejected {
+                    ctx.reply(&arrival, ApprovalReply { accepted: false }).await;
+                    Err(WfCode::Rejected {
                         reason: arrival.payload.note,
-                    })
+                    }
+                    .into())
                 }
             }
-            FirstOf2::Second(req) => req.end_run_cancelled(),
-            FirstOf2::TimeReached(_) => WorkflowResult::Failed(WfCode::Rejected {
+            FirstOf2::Second(request) => Err(request.end_run_cancelled()),
+            FirstOf2::TimeReached(_) => Err(WfCode::Rejected {
                 reason: "approval timed out".to_owned(),
-            }),
+            }
+            .into()),
         }
+    }
+}
+
+/// Linear graph: a -> b -> c, each node doubles the value of the node before it.
+pub struct LinearGraph;
+#[horsies::workflow]
+impl Graph for LinearGraph {
+    const NAME: &'static str = "e2e_linear_graph";
+    const VERSION: u16 = 1;
+    type Input = MaybeFailInput;
+    type Output = i64;
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::NoDeadline,
+            MaybeFailInput {
+                value: 5,
+                should_fail: false,
+            },
+        )
+        .queue(DEFAULT_QUEUE)
+        .retention(Retention::days(7))
+    }
+    fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
+        let a = g.task("a", ProduceIntTask::call(input));
+        let b = g.task_after(
+            "b",
+            DoubleNodeTask::call(DoubleNodeInput {
+                upstream: a.outcome(),
+            }),
+            AllOf::new().completed(&a),
+        );
+        let c = g.task_after(
+            "c",
+            DoubleNodeTask::call(DoubleNodeInput {
+                upstream: b.outcome(),
+            }),
+            AllOf::new().completed(&b),
+        );
+        g.end(&c, AllOf::new().completed(&c))
+    }
+}
+
+/// Fan-out whose aggregator waits for every branch to complete: one failed branch skips it.
+pub struct FanOutAllGraph;
+#[horsies::workflow]
+impl Graph for FanOutAllGraph {
+    const NAME: &'static str = "e2e_fanout_all_graph";
+    const VERSION: u16 = 1;
+    type Input = FanOutInput;
+    type Output = FanInSummary;
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(
+            Execution::Isolated,
+            RunDeadline::NoDeadline,
+            FanOutInput {
+                items: vec![MaybeFailInput {
+                    value: 1,
+                    should_fail: false,
+                }],
+                quorum: 1,
+            },
+        )
+        .queue(DEFAULT_QUEUE)
+        .retention(Retention::days(7))
+    }
+    fn build(g: &mut GraphBuilder, input: FanOutInput) -> GraphEnd<FanInSummary> {
+        let nodes: Vec<_> = input
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| g.task(format!("item_{i}"), ProduceIntTask::call(item)))
+            .collect();
+        let aggregate = g.task_after(
+            "aggregate",
+            FanInSummaryTask::call(FanInSummaryInput {
+                outcomes: outcomes_of(&nodes),
+            }),
+            AllOf::new().all_completed(&nodes),
+        );
+        g.end(&aggregate, AllOf::new().completed(&aggregate))
     }
 }

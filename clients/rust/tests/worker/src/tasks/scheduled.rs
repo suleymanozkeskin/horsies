@@ -2,20 +2,10 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Attempt, Execution, NoError, OnStopRequest, Retention, Retry, Task, TaskDefinitionSpec,
-};
+use horsies::{Attempt, AttemptStop, Execution, NoError, Retention, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::instance::DEFAULT_QUEUE;
-
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        DEFAULT_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduledArgsInput {
@@ -28,15 +18,13 @@ impl Task for ScheduledSimple {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("scheduled".to_owned())
     }
 }
@@ -47,15 +35,16 @@ impl Task for ScheduledWithArgs {
     type Input = ScheduledArgsInput;
     type Output = i64;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ScheduledArgsInput) -> Result<i64, NoError> {
+    async fn run(
+        _attempt: Attempt,
+        input: ScheduledArgsInput,
+    ) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.value * 2)
     }
 }
@@ -66,15 +55,13 @@ impl Task for CatchUpTask {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("caught_up".to_owned())
     }
 }
@@ -85,15 +72,13 @@ impl Task for CronTask {
     type Input = ();
     type Output = String;
     type Error = NoError;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
         Ok("cron".to_owned())
     }
 }

@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Attempt, Execution, HorsiesError, OnStopRequest, Retention, Retry, Task, TaskDefinitionSpec,
-};
+use horsies::{Attempt, AttemptStop, Execution, HorsiesError, Retention, Retry, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::instance::DEFAULT_QUEUE;
@@ -21,32 +19,24 @@ pub enum RetryCode {
     MarkerFailed { detail: String },
 }
 
-fn isolated_exec() -> Execution<horsies::AnyBody> {
-    Execution::isolated(
-        DEFAULT_QUEUE,
-        Duration::from_secs(2),
-        OnStopRequest::KillAfterGrace,
-    )
-}
-
 pub struct RetryExhausted;
 impl Task for RetryExhausted {
     const NAME: &'static str = "e2e_retry_exhausted";
     type Input = ();
     type Output = String;
     type Error = RetryCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::fixed(4, Duration::from_secs(1)).on_error(RetryCode::TRANSIENT),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(4, Duration::from_secs(1)).on(RetryCode::TRANSIENT))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, RetryCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<RetryCode>> {
         Err(RetryCode::Transient {
             detail: "always fails".to_owned(),
-        })
+        }
+        .into())
     }
 }
 
@@ -56,22 +46,22 @@ impl Task for RetrySuccess {
     type Input = TokenInput;
     type Output = String;
     type Error = RetryCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::fixed(4, Duration::from_secs(1)).on_error(RetryCode::TRANSIENT),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(4, Duration::from_secs(1)).on(RetryCode::TRANSIENT))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: TokenInput) -> Result<String, RetryCode> {
+    async fn run(_attempt: Attempt, input: TokenInput) -> Result<String, AttemptStop<RetryCode>> {
         let attempt = markers::next_attempt(&input.token).map_err(|e| RetryCode::MarkerFailed {
             detail: e.to_string(),
         })?;
         if attempt < 3 {
             Err(RetryCode::Transient {
                 detail: format!("attempt {attempt}"),
-            })
+            }
+            .into())
         } else {
             Ok(format!("succeeded_on_attempt_{attempt}"))
         }
@@ -84,19 +74,21 @@ impl Task for Exponential {
     type Input = ();
     type Output = String;
     type Error = RetryCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::exponential(4, Duration::from_secs(1), Duration::from_secs(10), 0)
-                .on_error(RetryCode::TRANSIENT),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(
+                Retry::exponential(4, Duration::from_secs(1), Duration::from_secs(10))
+                    .on(RetryCode::TRANSIENT),
+            )
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, RetryCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<RetryCode>> {
         Err(RetryCode::Transient {
             detail: "fail".to_owned(),
-        })
+        }
+        .into())
     }
 }
 
@@ -106,18 +98,18 @@ impl Task for RetryErrorCode {
     type Input = ();
     type Output = String;
     type Error = RetryCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::fixed(2, Duration::from_secs(1)).on_error(RetryCode::RETRYABLE_ERROR),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(2, Duration::from_secs(1)).on(RetryCode::RETRYABLE_ERROR))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, RetryCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<RetryCode>> {
         Err(RetryCode::RetryableError {
             detail: "Retryable error".to_owned(),
-        })
+        }
+        .into())
     }
 }
 
@@ -127,18 +119,18 @@ impl Task for RetryOtherCode {
     type Input = ();
     type Output = String;
     type Error = RetryCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::fixed(3, Duration::from_secs(1)).on_error(RetryCode::TRANSIENT),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(3, Duration::from_secs(1)).on(RetryCode::TRANSIENT))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, RetryCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<RetryCode>> {
         Err(RetryCode::RetryableError {
             detail: "not in retry_for".to_owned(),
-        })
+        }
+        .into())
     }
 }
 
@@ -148,17 +140,17 @@ impl Task for RetryLongInterval {
     type Input = ();
     type Output = String;
     type Error = RetryCode;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            isolated_exec(),
-            Duration::from_secs(30),
-            Retry::fixed(4, Duration::from_secs(60)).on_error(RetryCode::TRANSIENT),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(4, Duration::from_secs(60)).on(RetryCode::TRANSIENT))
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, _input: ()) -> Result<String, RetryCode> {
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<RetryCode>> {
         Err(RetryCode::Transient {
             detail: "always fails".to_owned(),
-        })
+        }
+        .into())
     }
 }
