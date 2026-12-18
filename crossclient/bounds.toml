@@ -470,6 +470,7 @@ question = "How long one git command, or the tarball download, of `horsies get-d
 uses = [
   { language = "python", file = "clients/python/horsies/core/docs_fetcher.py", name = "_GIT_TIMEOUT_SECONDS", expr = "60" },
   { language = "python", file = "clients/python/horsies/core/docs_fetcher.py", name = "_TARBALL_TIMEOUT_SECONDS", expr = "60" },
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs.ts", name = "TOOL_RUN_BOUND_MS", expr = "60_000", unit = "milliseconds" },
 ]
 
 [[bound]]
@@ -492,6 +493,7 @@ status = "open"
 question = "How deep the folders of the packaged skill may nest when `horsies skills install` collects them. No reason for 4 is written. Past it the install is refused with the depth named. Give a reason, or derive it from the packaged skill."
 uses = [
   { language = "python", file = "clients/python/horsies/core/skills_installer.py", name = "MAX_SKILL_DIRECTORY_DEPTH", expr = "4" },
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/skills.ts", name = "MAX_SKILL_DIRECTORY_DEPTH", expr = "4" },
 ]
 
 [[bound]]
@@ -503,6 +505,106 @@ status = "open"
 question = "How many files the packaged skill may hold when `horsies skills install` collects them. No reason for 64 is written. Past it the install is refused with the count named. Give a reason, or derive it from the packaged skill."
 uses = [
   { language = "python", file = "clients/python/horsies/core/skills_installer.py", name = "MAX_SKILL_FILE_COUNT", expr = "64" },
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/skills.ts", name = "MAX_SKILL_FILE_COUNT", expr = "64" },
+]
+
+[[bound]]
+name = "DOCS_TREE_DEPTH_MAXIMUM"
+value = 8
+unit = "depth"
+kind = "RESOURCE"
+status = "open"
+question = "The deepest folder nesting of the docs tree that `get-docs` of the TypeScript client walks. No reason for 8 is written. Past it the copy fails with the bound named. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs-tree.ts", name = "MAX_DOCS_DEPTH", expr = "8" },
+]
+
+[[bound]]
+name = "DOCS_TREE_FILE_COUNT_MAXIMUM"
+value = 2000
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most files of the docs tree that `get-docs` of the TypeScript client reads. No reason for 2000 is written. Past it the copy fails with the count named. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs-tree.ts", name = "MAX_DOCS_FILES", expr = "2000" },
+]
+
+[[bound]]
+name = "DOCS_PAGE_BYTES_MAXIMUM"
+value = 2097152
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The largest docs page that `get-docs` of the TypeScript client reads. No reason for 2 MiB is written. Past it the copy fails with the page named. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs-tree.ts", name = "MAX_PAGE_BYTES", expr = "2 * 1024 * 1024" },
+]
+
+[[bound]]
+name = "DOCS_FRONTMATTER_LINES_MAXIMUM"
+value = 64
+unit = "count"
+kind = "RESOURCE"
+status = "open"
+question = "The most frontmatter lines that the section read of `get-docs` looks at. No reason for 64 is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs-tree.ts", name = "MAX_FRONTMATTER_LINES", expr = "64" },
+]
+
+[[bound]]
+name = "TOOL_STDERR_KEPT_BYTES_MAXIMUM"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The most stderr bytes of an external tool run (git, curl, tar) that the TypeScript tools keep; a run that writes more is killed. No reason for 1 MiB is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs.ts", name = "MAX_TOOL_STDERR_BYTES", expr = "1024 * 1024" },
+]
+
+[[bound]]
+name = "TOOL_STDERR_QUOTE_BYTES_MAXIMUM"
+value = 4096
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The most stderr bytes of a failed tool run that an error of the TypeScript tools quotes. No reason for 4096 is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs.ts", name = "MAX_STDERR_QUOTE_BYTES", expr = "4096" },
+]
+
+[[bound]]
+name = "TOOL_MANIFEST_BYTES_MAXIMUM"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The largest `package.json` that the version read of the TypeScript tools takes. No reason for 1 MiB is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/docs.ts", name = "MAX_MANIFEST_BYTES", expr = "1024 * 1024" },
+]
+
+[[bound]]
+name = "SKILL_FILE_BYTES_MAXIMUM"
+value = 1048576
+unit = "bytes"
+kind = "RESOURCE"
+status = "open"
+question = "The largest skill file that the read of an installed copy takes in the TypeScript tools. No reason for 1 MiB is written. Give a reason."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/skills.ts", name = "MAX_SKILL_FILE_BYTES", expr = "1024 * 1024" },
+]
+
+[[bound]]
+name = "FILE_READ_CHUNK_BYTES"
+value = 65536
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "open"
+question = "The size of one read call of the bounded file read of the TypeScript tools. No reason for 64 KiB is written. It changes the number of calls, not a result. Give a reason or state that it is free."
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/tools/files.ts", name = "READ_CHUNK_BYTES", expr = "65_536" },
 ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -834,3 +936,24 @@ file = "clients/typescript/horsies/src/v9/units.ts"
 scopes = ["WHOLE_MICROS_TOLERANCE"]
 values = [0.000001]
 reason = "The part below one microsecond that a floating-point product may carry (`0.1 * 1000` is `100.00000000000001`): the rounding error of a double at these magnitudes, not a choice."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/command-line.ts"
+scopes = ["TOOL_USAGE"]
+values = [2]
+reason = "The exit code 2 of the command line: usage."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/result.ts"
+scopes = ["<module>"]
+values = [2]
+reason = "The member 2 of the closed exit-code type `CommandExitCode` (0 passed, 1 failed, 2 usage)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/docs.ts"
+scopes = ["toolFailureText", "tarballCheckout"]
+values = [1000]
+reason = "Unit factor: milliseconds per second."
