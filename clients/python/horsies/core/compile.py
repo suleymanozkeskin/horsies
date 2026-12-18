@@ -22,7 +22,7 @@ from horsies._outcome_support import (
     end_ledger,
     judge_body_end,
 )
-from horsies._reasons import BuiltInCode, CallName, CheckProblemCode
+from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_client_checks
@@ -35,7 +35,7 @@ from horsies.core.codec import (
     encode_value,
     extract_declared_error_payload,
 )
-from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
+from horsies.core.durable import workflow_hook_version, wrap_async_durable_body, wrap_blocking_durable_body
 from horsies.core.graph import GraphBuildState
 from horsies.core.wire_fields import required_field
 
@@ -88,7 +88,9 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
     codes = _retry_code_strings(retry)
     max_retries = max(1, retry._max_attempts - 1)
     if retry._kind == 'FIXED':
-        delay_us = _td_us(retry._delay) if retry._delay is not None else 1_000_000
+        if retry._delay is None:
+            raise HorsiesDefect('compile.retry', 'a FIXED retry policy has no delay; Retry.fixed always sets it')
+        delay_us = _td_us(retry._delay)
         return {
             'kind': 'FIXED',
             'intervals_us': [delay_us],
@@ -96,7 +98,9 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
             'jitter_pct': retry._jitter_pct,
             'retry_for': codes,
         }
-    base_us = _td_us(retry._base) if retry._base is not None else 1_000_000
+    if retry._base is None:
+        raise HorsiesDefect('compile.retry', 'an EXPONENTIAL retry policy has no base delay; Retry.exponential always sets it')
+    base_us = _td_us(retry._base)
     max_delay_us = _td_us(retry._max_delay) if retry._max_delay is not None else None
     return {
         'kind': 'EXPONENTIAL',
@@ -155,7 +159,7 @@ def _hook_target_dict(hook: EndHook) -> dict[str, object]:
     return {
         'kind': 'WORKFLOW_VERSION',
         'workflow_name': hook._target.name,
-        'version': getattr(hook._target, 'version', 1),
+        'version': workflow_hook_version(hook),
     }
 
 

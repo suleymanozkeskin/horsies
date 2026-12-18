@@ -952,25 +952,25 @@ def _decode_hook_end_value(
     if end_kind_str == 'COMPLETED':
         return Completed(decode_parsed(out_dict.get('value'), out_tp))
     if end_kind_str == 'CANCELLED':
-        return cancelled_end(_parse_cancel_cause(cause_dict.get('code')), ended_at)
+        return cancelled_end(_parse_cancel_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at)
     if end_kind_str == 'DEADLINE_PASSED':
-        return deadline_passed_end(_parse_deadline_cause(cause_dict.get('code')), ended_at)
+        return deadline_passed_end(_parse_deadline_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at)
     if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
-        code_str = cause_dict.get('code')
-        reason_str = cause_dict.get('reason')
+        code_str = _hook_text_fact(cause_dict, 'code', 'end_cause')
+        reason_str = _hook_text_fact(cause_dict, 'reason', 'end_cause')
         wf_code: BuiltInCode | WorkflowFailureCause = (
             WorkflowFailureCause(code_str)
-            if isinstance(code_str, str) and code_str in _WORKFLOW_FAILURE_VALUES
-            else _parse_builtin_code(code_str, fallback=BuiltInCode.UNHANDLED_EXCEPTION)
+            if code_str in _WORKFLOW_FAILURE_VALUES
+            else _parse_builtin_code(code_str)
         )
-        return system_failure_end(wf_code, reason_str if isinstance(reason_str, str) else '', ended_at)
-    err_code = out_dict.get('code')
+        return system_failure_end(wf_code, reason_str, ended_at)
+    err_code = _hook_text_fact(out_dict, 'code', 'outcome')
     err_msg = out_dict.get('message')
     err_data = out_dict.get('data')
     data_bytes = None if err_data is None else encode_value(err_data)
     error_map = extract_error_classes(err_tp)
     return decode_error_outcome(
-        err_code if isinstance(err_code, str) else BuiltInCode.UNHANDLED_EXCEPTION.value,
+        err_code,
         err_msg if isinstance(err_msg, str) else None,
         data_bytes,
         error_map,
@@ -1156,22 +1156,31 @@ def decode_error_outcome(
     )
 
 
-def _parse_cancel_cause(raw: object) -> CancelCause:
-    if isinstance(raw, str) and raw in _CANCEL_CAUSE_VALUES:
-        return CancelCause(raw)
-    return CancelCause.CANCELLED_BY_OPERATOR
+def _hook_text_fact(member: Mapping[str, object], key: str, part: str) -> str:
+    """The text `key` of the `part` member of a hook input. The core writes it for every end kind that reads it
+    (`core/src/workflow_engine/hooks/input_text.rs`); a missing or non-text value is a defect."""
+    value = member.get(key)
+    if not isinstance(value, str):
+        raise HorsiesDefect('hook input', f'core fact missing: the {part} member of the hook input has no text {key!r} (found {value!r})')
+    return value
 
 
-def _parse_deadline_cause(raw: object) -> DeadlineCause:
-    if isinstance(raw, str) and raw in _DEADLINE_CAUSE_VALUES:
-        return DeadlineCause(raw)
-    return DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT
+def _parse_cancel_cause(raw: str) -> CancelCause:
+    if raw not in _CANCEL_CAUSE_VALUES:
+        raise HorsiesDefect('hook input', f'core fact unknown: the cancel cause {raw!r} is not in the catalog')
+    return CancelCause(raw)
 
 
-def _parse_builtin_code(raw: object, *, fallback: BuiltInCode) -> BuiltInCode:
-    if isinstance(raw, str) and raw in _BUILTIN_CODE_VALUES:
-        return BuiltInCode(raw)
-    return fallback
+def _parse_deadline_cause(raw: str) -> DeadlineCause:
+    if raw not in _DEADLINE_CAUSE_VALUES:
+        raise HorsiesDefect('hook input', f'core fact unknown: the deadline cause {raw!r} is not in the catalog')
+    return DeadlineCause(raw)
+
+
+def _parse_builtin_code(raw: str) -> BuiltInCode:
+    if raw not in _BUILTIN_CODE_VALUES:
+        raise HorsiesDefect('hook input', f'core fact unknown: the failure code {raw!r} is not in the catalog')
+    return BuiltInCode(raw)
 
 
 def _flatten_union(tp: object) -> list[object]:
