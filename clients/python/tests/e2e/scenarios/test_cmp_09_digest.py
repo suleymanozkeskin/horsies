@@ -1,0 +1,162 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CMP-09 (composition): runs that runs make and never wait for. A durable run sends and starts, a task body
+sends and starts, and none of them waits; a worker kill replays the durable run and makes no second run of any of them."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys, wait_effect_keys
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.digest import (
+    DIGEST_GATE,
+    EMAILS,
+    CleanedUp,
+    DigestIn,
+    Digested,
+    Emailed,
+    Program,
+    program,
+)
+
+MODES: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
+DAY: Final = 'd1'
+END_BOUND: Final = RECOVERY_BOUND + timedelta(seconds=30)
+"""From the kill to the end of the digest: recovery of the lost wake-up and the retry of the step."""
+EMAIL_KEYS: Final = {f'{DAY}:{number}' for number in range(1, EMAILS + 1)}
+"""The business keys of the three emails (the specification: three sends, numbered from 1)."""
+SEND_STEPS: Final = tuple(range(1, EMAILS + 1))
+ROLLUP_STEP: Final = EMAILS + 1
+MARK_STEP: Final = EMAILS + 2
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog: Program = program(mode)
+    locator = f'tests.e2e.scenarios.programs.digest:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+        started = await when_range_open(lambda: app.start(prog.nightly_digest, DigestIn(day=DAY)))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+
+        # Kill place: the three emails, the archive and the cleanup are done, the rollup ended, and the inline step
+        # stands at its gate in the wake-up of the digest (which never waited for any of them).
+        await wait_effect_keys(scenario.url, 'email', EMAIL_KEYS)
+        await wait_effect_keys(scenario.url, 'archive', {DAY})
+        await wait_effect_keys(scenario.url, 'cleanup', {DAY})
+        await wait_body_keys(scenario.url, 'mark_sent', {DAY})
+        rollup = await child_run(app, root, ROLLUP_STEP, prog.rollup, what='the run of the keyed rollup')
+
+        async def rollup_ended() -> object | None:
+            waited = await app.wait(rollup, max_wait=timedelta(0))
+            return None if isinstance(waited, horsies.StillOpen) else waited
+
+        rollup_end = await wait_until(rollup_ended, bound=STEP_BOUND, what='the rollup ended')
+        assert isinstance(await app.wait(root, max_wait=timedelta(0)), horsies.StillOpen)
+        first.kill_tree()
+
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        ledger.open_gate(scenario.url, DIGEST_GATE)
+        end = await app.wait(root, max_wait=END_BOUND)
+        assert end == horsies.Completed(Digested(day=DAY)), end
+        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+
+        # The replay made no second run: three sends and one keyed start stand in the journal, and one run per key exists.
+        steps = await inv.steps(app, root)
+        assert [(s.number, s.kind) for s in steps] == [
+            (1, horsies.StepKind.SEND), (2, horsies.StepKind.SEND), (3, horsies.StepKind.SEND),
+            (ROLLUP_STEP, horsies.StepKind.START), (MARK_STEP, horsies.StepKind.TASK),
+        ], steps
+        rollups = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.rollup), page_size=inv.PAGE_SIZE)
+        assert isinstance(rollups, horsies.Found) and [r.run for r in rollups.value.items] == [rollup.id], rollups
+
+        # The three emails ended COMPLETED, each read through the step of the digest; the rollup failed by its node.
+        emails: dict[int, Any] = {}
+        reads: list[tuple[Any, object]] = [(root, end)]
+        for number in SEND_STEPS:
+            email = child_run_ref(await inv.step_run_id(app, root, number, prog.send_email), prog.send_email)
+            emails[number] = email
+            done = await app.wait(email, max_wait=timedelta(0))
+            assert done == horsies.Completed(Emailed(day=DAY, number=number)), f'email {number}: {done}'
+            await inv.check_origin(app, email, horsies.SentByRun(run=root.id, step=number))
+            reads.append((email, done))
+        assert isinstance(rollup_end, horsies.NotCompleted) and isinstance(rollup_end.reason, horsies.EndJoinNotMet), rollup_end
+        await inv.check_end_reads(
+            app, rollup, horsies.RunEndKind.FAILED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet), subject='rollup',
+        )
+        await inv.check_origin(app, rollup, horsies.SentByRun(run=root.id, step=ROLLUP_STEP))
+        await inv.check_origin(app, root, horsies.SentByCaller())
+        await check_fresh_app_reads(prog.definitions, scenario.url, reads)
+
+        # The defect of the aggregate body: a wait through an app that it kept is refused, and the attempt ends with the
+        # unhandled exception that names the defect; the sends and starts that came before it stand.
+        aggregate_run = await child_run(app, rollup, 'aggregate', prog.aggregate_task, what='the run of aggregate')
+        aggregate_attempts = await inv.attempts(app, aggregate_run)
+        assert len(aggregate_attempts) == 1, aggregate_attempts
+        attempt = aggregate_attempts[0]
+        assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptEndedByHorsies), attempt
+        assert attempt.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, attempt
+        node = await app.step(rollup, 'aggregate', prog.aggregate_task)
+        assert isinstance(node, horsies.Found), node
+        failure = node.value.outcome
+        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.SystemFailure), failure
+        assert 'HorsiesDefect' in failure.reason.detail, failure.reason.detail
+
+        # Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
+        # root origin is the caller that started the digest.
+        cleanups = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.cleanup), page_size=inv.PAGE_SIZE)
+        assert isinstance(cleanups, horsies.Found) and len(cleanups.value.items) == 1, cleanups
+        cleanup = prog.cleanup.ref(cleanups.value.items[0].run)
+        assert await app.wait(cleanup, max_wait=timedelta(0)) == horsies.Completed(CleanedUp(day=DAY))
+        await inv.check_origin(app, cleanup, horsies.SentByRun(run=aggregate_run.id, step=None))
+        origin = repr(horsies.SentByRun(run=aggregate_run.id, step=None))
+        # A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the root
+        # origin of the archive is its own origin, and the root origin of the aggregate node is the origin of its rollup.
+        node_origin = repr(horsies.SentByRun(run=rollup.id, step=1))
+        rollup_origin = repr(horsies.SentByRun(run=root.id, step=ROLLUP_STEP))
+
+        # effects_once and bodies_bounded: one apply of each effect; the step of mark_sent started twice (the kill ended its
+        # first attempt) and applied once; no email, archive or cleanup ran a second time.
+        inv.check_effects_once(
+            scenario.url,
+            {
+                'email': EMAIL_KEYS, 'archive': {DAY}, 'cleanup': {DAY}, 'mark_sent': {DAY},
+                'archive_origin': {f'{DAY}|{origin}'}, 'archive_root_origin': {f'{DAY}|{origin}'},
+                'aggregate_origin': {f'{DAY}|{node_origin}'}, 'aggregate_root_origin': {f'{DAY}|{rollup_origin}'},
+            },
+        )
+        starts: dict[tuple[str, str], int] = {('email', key): 1 for key in EMAIL_KEYS}
+        starts.update({('aggregate', DAY): 1, ('archive', DAY): 1, ('cleanup', DAY): 1, ('mark_sent', DAY): 2})
+        inv.check_body_starts(scenario.url, starts)
+        inv.check_tokens_grow(scenario.url, 'mark_sent')
+
+        # crash_traceable: the wake-up that the kill ended reads WORKER_LOST on the killed worker; the step lost
+        # one attempt on it and completed on the retry.
+        mark_run = child_run_ref(await inv.step_run_id(app, root, MARK_STEP, prog.mark_sent), prog.mark_sent)
+        lost = inv.check_lost_then_retried(await inv.attempts(app, mark_run), worker=killed_worker, subject='mark_sent')
+        assert lost == 1, f'mark_sent lost {lost} attempts'
+        await inv.check_lost_wake_ups(app, root, killed_worker)
+        await inv.check_no_stuck_run(app)
+
+
+def child_run_ref(run_id: Any, definition: Any) -> Any:
+    """The ref of the run that a step made (the step must have made it)."""
+    assert run_id is not None, f'the step of {definition} made no run'
+    return definition.ref(run_id)
