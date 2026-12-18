@@ -26,6 +26,7 @@ from tests.e2e.scenarios.programs.common import (
     RETRY_DELAY,
     Mode,
     facts_of,
+    blocking_worker_app,
     mixed_worker,
     worker_app,
 )
@@ -432,13 +433,17 @@ def _app(mode: Mode) -> horsies.AsyncHorsies:
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
-    match name:
-        case 'app_isolated':
-            return _app(Mode.ISOLATED)
-        case 'app_shared_async':
-            return _app(Mode.SHARED_ASYNC)
-        case 'app_shared_thread':
-            return _app(Mode.SHARED_THREAD)
-        case _:
-            raise AttributeError(name)
+def _blocking_app(mode: Mode) -> horsies.Horsies:
+    worker = mixed_worker(f'cmp01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return blocking_worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies | horsies.Horsies:
+    """`app_<mode>`: the async worker app (the command and serve_async entries); `blocking_app_<mode>`: the blocking
+    worker app (the serve_blocking entry)."""
+    for mode in Mode:
+        if name == f'app_{mode.value}':
+            return _app(mode)
+        if name == f'blocking_app_{mode.value}':
+            return _blocking_app(mode)
+    raise AttributeError(name)

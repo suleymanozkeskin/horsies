@@ -96,6 +96,15 @@ def worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> hors
     return created.value
 
 
+def blocking_worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.Horsies:
+    """The blocking app of a worker, for the `serve_blocking` entry (Horsies.serve())."""
+    created = horsies.Horsies.create(
+        definitions, database=horsies.Database(url=os.environ[ledger.DATABASE_URL_VARIABLE]), worker=worker
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
 def facts_of(attempt: horsies.AsyncAttempt | horsies.Attempt) -> ledger.AttemptFacts:
     return ledger.AttemptFacts(
         operation_key=attempt.operation_key, attempt=attempt.number, fencing_token=attempt.fencing_token

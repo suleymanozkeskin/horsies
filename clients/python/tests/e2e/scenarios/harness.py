@@ -19,6 +19,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import Enum
 from typing import Any, Final
 
 import psutil
@@ -27,6 +28,30 @@ import horsies
 
 PYTHON_ROOT: Final = pathlib.Path(__file__).resolve().parents[3]
 """`clients/python`: the working folder and the import root of every worker process."""
+
+SERVE_ENTRY: Final = pathlib.Path(__file__).resolve().parent / 'serve_entry.py'
+"""The user program that serves an app with app.serve() (the `serve_async` and `serve_blocking` entries)."""
+
+
+class Entry(Enum):
+    """How a worker starts (catalog dimension `entry`)."""
+
+    CLI = 'cli'
+    """The command `horsies worker <module:app>`; the locator names an AsyncHorsies app."""
+    SERVE_ASYNC = 'serve_async'
+    """A user program that awaits app.serve(); the locator names an AsyncHorsies app."""
+    SERVE_BLOCKING = 'serve_blocking'
+    """A user program that calls Horsies.serve(); the locator names a blocking Horsies app."""
+
+    def command(self, locator: str, interpreter_options: tuple[str, ...]) -> list[str]:
+        match self:
+            case Entry.CLI:
+                return [sys.executable, *interpreter_options, '-m', 'horsies.core.cli', 'worker', locator]
+            case Entry.SERVE_ASYNC:
+                return [sys.executable, *interpreter_options, str(SERVE_ENTRY), 'async', locator]
+            case Entry.SERVE_BLOCKING:
+                return [sys.executable, *interpreter_options, str(SERVE_ENTRY), 'blocking', locator]
+
 
 WORKER_BOOT_BOUND: Final = timedelta(seconds=60)
 """How long a fresh worker may take to appear in `ops.health()`: the boot of its child processes on a loaded machine
@@ -136,7 +161,11 @@ class Workers:
         self.extra_env = extra_env
         self.started: list[WorkerProcess] = []
 
-    def start(self, locator: str, *, name: str, env: dict[str, str] | None = None) -> WorkerProcess:
+    def start(
+        self, locator: str, *, name: str, entry: Entry = Entry.CLI, interpreter_options: tuple[str, ...] = (),
+        env: dict[str, str] | None = None,
+    ) -> WorkerProcess:
+        """Start one worker by `entry`, under `interpreter_options` (for example ('-X', 'dev'))."""
         environment = dict(os.environ)
         environment['DATABASE_URL'] = self.database_url
         environment['HORSIES_APP_LOCATOR'] = locator
@@ -146,7 +175,7 @@ class Workers:
         environment.update(env or {})
         handle, path = tempfile.mkstemp(prefix=f'{name}-', suffix='.log', dir=self.log_folder)
         process = subprocess.Popen(
-            [sys.executable, '-m', 'horsies.core.cli', 'worker', locator],
+            entry.command(locator, interpreter_options),
             cwd=str(PYTHON_ROOT),
             env=environment,
             stdout=handle,
