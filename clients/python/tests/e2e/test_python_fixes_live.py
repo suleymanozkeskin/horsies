@@ -11,7 +11,7 @@ import pathlib
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
-from typing import Any
+from typing import Any, cast
 
 import psycopg
 import pytest
@@ -230,6 +230,35 @@ async def test_a_hand_fire_or_a_fire_history_window_with_no_time_zone_is_refused
         assert refused.reason.code is horsies.InvalidCallCode.TIME_ZONE_MISSING, refused.reason
     assert isinstance(before, horsies.Found) and before.value.items == (), before
     assert isinstance(after, horsies.Found) and len(after.value.items) == 1, after
+
+
+TICKET_TASKS = [
+    pytest.param(apps.ticket_async, id='shared-async'),
+    pytest.param(apps.ticket_thread, id='shared-thread'),
+    pytest.param(apps.ticket_isolated, id='isolated'),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('task', TICKET_TASKS)
+async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refused_with_the_path_and_writes_nothing(
+    db_url: str, task: Any
+) -> None:
+    extra = cast('Any', {'seat': 3, 'note': 'extra'})
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            refused = await app.send(task, extra)
+            listed = await app.ops.list_runs(horsies.RunFilter.task_runs(), page_size=10)
+            sent = await _send_ready(app, task, apps.ticket_of(4))
+            assert isinstance(sent, horsies.Sent), sent
+            ended = await app.wait(sent.run, max_wait=WAIT)
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
+    assert 'note' in refused.reason.detail, refused.reason.detail
+    assert isinstance(listed, horsies.Found) and listed.value.items == (), listed
+    assert ended == horsies.Completed('seat:4'), ended
 
 
 @pytest.mark.e2e

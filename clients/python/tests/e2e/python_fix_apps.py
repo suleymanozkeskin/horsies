@@ -13,7 +13,7 @@ import enum
 import os
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal, TypedDict, cast
 
 import pydantic
 
@@ -43,6 +43,14 @@ class Order:
 
 def order_of(count: int | None) -> Order:
     return Order(mode='a', count=count, day=datetime.date(2026, 1, 1), color=Color.RED, line=Line(quantity=2))
+
+
+class Ticket(TypedDict):
+    seat: int
+
+
+def ticket_of(seat: int) -> Ticket:
+    return {'seat': seat}
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,21 @@ def order_thread(attempt: horsies.Attempt, order: Order) -> horsies.TaskResult[s
 @horsies.task('fix_order_isolated', **_options(horsies.Execution.ISOLATED))
 def order_isolated(attempt: horsies.Attempt, order: Order) -> horsies.TaskResult[str]:
     return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+
+
+@horsies.task('fix_ticket_async', **_options(horsies.Execution.SHARED))
+async def ticket_async(attempt: horsies.AsyncAttempt, ticket: Ticket) -> horsies.TaskResult[str]:
+    return horsies.Ok(f'seat:{ticket["seat"]}')
+
+
+@horsies.task('fix_ticket_thread', **_options(horsies.Execution.SHARED))
+def ticket_thread(attempt: horsies.Attempt, ticket: Ticket) -> horsies.TaskResult[str]:
+    return horsies.Ok(f'seat:{ticket["seat"]}')
+
+
+@horsies.task('fix_ticket_isolated', **_options(horsies.Execution.ISOLATED))
+def ticket_isolated(attempt: horsies.Attempt, ticket: Ticket) -> horsies.TaskResult[str]:
+    return horsies.Ok(f'seat:{ticket["seat"]}')
 
 
 @horsies.task('fix_echo', **_options(horsies.Execution.SHARED))
@@ -140,6 +163,9 @@ DEFINITIONS = horsies.Definitions(
         order_async,
         order_thread,
         order_isolated,
+        ticket_async,
+        ticket_thread,
+        ticket_isolated,
         echo,
         slow_async,
         wrong_type_async,
