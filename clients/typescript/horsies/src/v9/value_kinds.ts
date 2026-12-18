@@ -214,6 +214,10 @@ class InstantValue implements InstantType {
   toDate(): Date {
     return new Date(Number(floorDivide(this.epochMicroseconds, 1000n)));
   }
+
+  toJSON(): string {
+    return instantText(this);
+  }
 }
 
 function makeInstant(micros: bigint): InstantType {

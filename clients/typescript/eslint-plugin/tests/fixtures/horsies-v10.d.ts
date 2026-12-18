@@ -3098,6 +3098,8 @@ export interface Instant {
   readonly epochMicroseconds: bigint;
   /** The `Date` of the instant: the microseconds below one millisecond are dropped (rounded down). */
   toDate(): Date;
+  /** The stored text form (`2026-08-12T09:10:12.654321Z`), so that `JSON.stringify` of a value writes the instant as text. */
+  toJSON(): string;
 }
 export declare const Instant: {
   /** Throws `HorsiesDefect` for a count outside the years 1 to 9999. */
