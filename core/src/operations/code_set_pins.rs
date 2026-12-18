@@ -223,12 +223,12 @@ fn pinned_operations() -> Vec<PinnedOperation> {
         pin(
             "caller_transaction.send",
             caller_refusals::<SendTaskInCaller>(),
-            [15, 37, 31],
+            [16, 38, 31],
         ),
         pin(
             "caller_transaction.send_batch",
             caller_refusals::<SendTaskBatchInCaller>(),
-            [15, 36, 29],
+            [16, 37, 29],
         ),
     ]
 }
