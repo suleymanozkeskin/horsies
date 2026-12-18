@@ -431,12 +431,12 @@ def deferred_call_of(verb: HeldVerb, text: str, apply: HeldApply) -> Any:
 # --- DeferredCall.parse
 
 
-def _task_ref_made(run: uuid.UUID, task_name: str, definition: object) -> TaskRunRef[Any, Any, Any]:
+def _task_ref_made(run: uuid.UUID, task_name: str, definition: Task[Any, Any, Any] | None) -> TaskRunRef[Any, Any, Any]:
     return TaskRunRef[Any, Any, Any](TaskRunId._from_uuid(run), task_name, definition)
 
 
 def _workflow_ref_made(
-    run: uuid.UUID, name: str, version: int, form: Literal['GRAPH', 'DURABLE_FUNCTION'], definition: object
+    run: uuid.UUID, name: str, version: int, form: Literal['GRAPH', 'DURABLE_FUNCTION'], definition: WorkflowDefinition | None
 ) -> DurableRunRef[Any, Any, Any] | GraphRunRef[Any, Any]:
     run_id = WorkflowRunId._from_uuid(run)
     if form == 'GRAPH':

@@ -8,11 +8,11 @@ import dataclasses
 import inspect
 import textwrap
 from collections.abc import Callable
-from typing import Any, Final
+from typing import Final
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._catalog.defaults import BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES
-from horsies.core.client_checks.subject import HostSubject, host_problem
+from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -51,7 +51,7 @@ def _tree_depth_above(tree: ast.AST, limit: int) -> bool:
     return False
 
 
-def read_body(fn: Callable[..., Any]) -> BodyRead:
+def read_body(fn: Callable[..., object]) -> BodyRead:
     """Reads the source of `fn` and parses it. Does not scan it. Pure."""
     try:
         src = inspect.getsource(fn)
@@ -76,7 +76,7 @@ def read_body(fn: Callable[..., Any]) -> BodyRead:
     return BodySourceNotAvailable(cause='the source holds no function definition')
 
 
-def parse_function_tree(fn: Callable[..., Any]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+def parse_function_tree(fn: Callable[..., object]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     match read_body(fn):
         case BodyParsed(tree=tree):
             return tree
@@ -87,7 +87,7 @@ def parse_function_tree(fn: Callable[..., Any]) -> ast.FunctionDef | ast.AsyncFu
 # --- Body that the scan cannot read: a host problem that the core knows (`BODY_SOURCE_NOT_AVAILABLE`, `BODY_SCAN_BOUND_REACHED`)
 
 
-def body_unreadable_problems(function: Callable[..., Any], subject: HostSubject) -> list[dict[str, object]]:
+def body_unreadable_problems(function: Callable[..., object], subject: HostSubject) -> list[HostProblem]:
     """A body (or a graph builder) that the check cannot read is a host problem. The core gives it the severity
     `FINDING`: `create` goes on, `check` lists what it did not scan."""
     match read_body(function):

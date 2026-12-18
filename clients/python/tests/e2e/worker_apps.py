@@ -9,9 +9,9 @@ import pathlib
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
 
 import horsies
+from tests import environment
 from tests.v10_programs_support import install_all_fake_clients
 
 _CTX_TAG: contextvars.ContextVar[str] = contextvars.ContextVar('horsies_e2e_ctx_tag', default='unset')
@@ -90,7 +90,7 @@ async def isolated_sleep_task(attempt: horsies.AsyncAttempt, marker_path: str) -
     return horsies.Ok(f'finished:{os.getpid()}')
 
 
-_REPAIR_FIXED: bool = os.environ.get('HORSIES_REPAIR_FIXED') == '1'
+_REPAIR_FIXED: bool = environment.repair_fixed()
 
 
 @horsies.durable_function(
@@ -108,9 +108,14 @@ async def repair_live_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies
     return horsies.Ok(x * 3)
 
 
+def _append_text(path: str, text: str) -> None:
+    with pathlib.Path(path).open('a', encoding='utf-8') as fh:
+        fh.write(text)
+
+
 def _child_start_hook() -> None:
-    marker = os.environ.get('HORSIES_HOOK_MARKER_FILE', '')
-    if marker:
+    marker = environment.hook_marker_file()
+    if marker is not None:
         p = pathlib.Path(marker)
         with p.open('a', encoding='utf-8') as fh:
             fh.write(f'pid={os.getpid()}\n')
@@ -125,13 +130,13 @@ REPAIR_DEFS = horsies.Definitions(
 )
 
 
-def _unwrap_app(res: Any) -> horsies.AsyncHorsies:
+def _unwrap_app(res: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]) -> horsies.AsyncHorsies:
     assert isinstance(res, horsies.Ok), f'AsyncHorsies.create failed: {res}'
     return res.value
 
 
 def _db() -> horsies.Database:
-    return horsies.Database(url=os.environ['DATABASE_URL'])
+    return horsies.Database(url=environment.app_database_url())
 
 
 def _build_runtime_modes_app(*, with_hook: bool = False) -> horsies.AsyncHorsies:
@@ -175,92 +180,94 @@ def _build_repair_app() -> horsies.AsyncHorsies:
 
 
 def _build_v10_program_app(name: str) -> horsies.AsyncHorsies:
-    db_url = os.environ['DATABASE_URL']
+    db_url = environment.app_database_url()
     install_all_fake_clients(database_url=db_url)
-    if name == 'quick_start_app':
-        from quick_start.app import DEFINITIONS  # type: ignore[import-not-found]
+    match name:
+        case 'quick_start_app':
+            from quick_start.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-        return _unwrap_app(
-            horsies.AsyncHorsies.create(
-                DEFINITIONS,
-                database=_db(),
-                worker=horsies.Worker(
-                    'qs-live',
-                    shared_async=horsies.SharedAsyncProcesses(
-                        count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+            return _unwrap_app(
+                horsies.AsyncHorsies.create(
+                    DEFINITIONS,
+                    database=_db(),
+                    worker=horsies.Worker(
+                        'qs-live',
+                        shared_async=horsies.SharedAsyncProcesses(
+                            count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+                        ),
+                        shutdown_wait_limit=timedelta(seconds=10),
                     ),
-                    shutdown_wait_limit=timedelta(seconds=10),
-                ),
+                )
             )
-        )
-    if name == 'keyed_send_app':
-        from keyed_send.app import DEFINITIONS  # type: ignore[import-not-found]
+        case 'keyed_send_app':
+            from keyed_send.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-        return _unwrap_app(
-            horsies.AsyncHorsies.create(
-                DEFINITIONS,
-                database=_db(),
-                worker=horsies.Worker(
-                    'ks-live',
-                    shared_async=horsies.SharedAsyncProcesses(
-                        count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+            return _unwrap_app(
+                horsies.AsyncHorsies.create(
+                    DEFINITIONS,
+                    database=_db(),
+                    worker=horsies.Worker(
+                        'ks-live',
+                        shared_async=horsies.SharedAsyncProcesses(
+                            count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+                        ),
+                        shutdown_wait_limit=timedelta(seconds=10),
                     ),
-                    shutdown_wait_limit=timedelta(seconds=10),
-                ),
+                )
             )
-        )
-    if name == 'durable_order_app':
-        from durable_order.app import DEFINITIONS  # type: ignore[import-not-found]
+        case 'durable_order_app':
+            from durable_order.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-        return _unwrap_app(
-            horsies.AsyncHorsies.create(
-                DEFINITIONS,
-                database=_db(),
-                worker=horsies.Worker(
-                    'do-live',
-                    shared_async=horsies.SharedAsyncProcesses(
-                        count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+            return _unwrap_app(
+                horsies.AsyncHorsies.create(
+                    DEFINITIONS,
+                    database=_db(),
+                    worker=horsies.Worker(
+                        'do-live',
+                        shared_async=horsies.SharedAsyncProcesses(
+                            count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+                        ),
+                        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
+                        shutdown_wait_limit=timedelta(seconds=10),
                     ),
-                    workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
-                    shutdown_wait_limit=timedelta(seconds=10),
-                ),
+                )
             )
-        )
-    if name == 'graph_fanout_app':
-        from graph_fanout.app import DEFINITIONS  # type: ignore[import-not-found]
+        case 'graph_fanout_app':
+            from graph_fanout.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-        return _unwrap_app(
-            horsies.AsyncHorsies.create(
-                DEFINITIONS,
-                database=_db(),
-                worker=horsies.Worker(
-                    'gf-live',
-                    shared_async=horsies.SharedAsyncProcesses(
-                        count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+            return _unwrap_app(
+                horsies.AsyncHorsies.create(
+                    DEFINITIONS,
+                    database=_db(),
+                    worker=horsies.Worker(
+                        'gf-live',
+                        shared_async=horsies.SharedAsyncProcesses(
+                            count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)
+                        ),
+                        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
+                        shutdown_wait_limit=timedelta(seconds=10),
                     ),
-                    workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
-                    shutdown_wait_limit=timedelta(seconds=10),
-                ),
+                )
             )
-        )
-    if name == 'acme_billing_app':
-        from billing.app import DEFINITIONS  # type: ignore[import-not-found]
+        case 'acme_billing_app':
+            from billing.app import DEFINITIONS  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-        return _unwrap_app(
-            horsies.AsyncHorsies.create(
-                DEFINITIONS,
-                database=_db(),
-                worker=horsies.Worker(
-                    'ab-live',
-                    shared_async=horsies.SharedAsyncProcesses(
-                        count=1, seats_per_process=8, max_drain_time=timedelta(seconds=5)
+            return _unwrap_app(
+                horsies.AsyncHorsies.create(
+                    DEFINITIONS,
+                    database=_db(),
+                    worker=horsies.Worker(
+                        'ab-live',
+                        shared_async=horsies.SharedAsyncProcesses(
+                            count=1, seats_per_process=8, max_drain_time=timedelta(seconds=5)
+                        ),
+                        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
+                        shutdown_wait_limit=timedelta(seconds=10),
                     ),
-                    workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
-                    shutdown_wait_limit=timedelta(seconds=10),
-                ),
+                )
             )
-        )
-    raise AttributeError(name)
+        case _:
+            raise AttributeError(name)
 
 
 class E2eRetryableErr(horsies.Error, code='E2E_RETRYABLE'):
@@ -285,8 +292,7 @@ async def fencing_retry_task(attempt: horsies.AsyncAttempt, log_path: str) -> ho
     tok_b = attempt.fencing_token
     assert tok_a == tok_b and tok_a is not None
     if log_path:
-        with pathlib.Path(log_path).open('a', encoding='utf-8') as fh:
-            fh.write(f'{attempt.number}:{tok_a}\n')
+        _append_text(log_path, f'{attempt.number}:{tok_a}\n')
     if attempt.number == 1:
         return horsies.Err(E2eRetryableErr(attempt=1))
     return horsies.Ok({'attempt': attempt.number, 'token': tok_a})
@@ -330,7 +336,7 @@ async def e2e_db_target_task(attempt: horsies.AsyncAttempt, val: int) -> horsies
 async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[dict[str, object]]:
     rows = await tx.connection.execute('SELECT $1::int + 7', (x,))
     assert isinstance(rows, list) and len(rows) == 1
-    computed = int(rows[0][0])  # type: ignore[arg-type]
+    computed = int(rows[0][0])  # type: ignore[arg-type]  # SAFETY: the one row of `SELECT $1::int + 7` holds one int column
     sent = await tx.send(e2e_db_target_task, computed)
     assert isinstance(sent, horsies.SentOnCommit), sent
     sent_text = sent.run.id.to_text()
@@ -371,10 +377,10 @@ def _build_extra_runtime_app(*, with_notice_file: bool = False) -> horsies.Async
     )
     app = _unwrap_app(horsies.AsyncHorsies.create(EXTRA_RUNTIME_DEFS, database=_db(), worker=worker))
     if with_notice_file:
-        notice_path = os.environ.get('HORSIES_NOTICE_MARKER_FILE', '')
+        notice_path = environment.notice_marker_file()
 
         def _on_notice(ev: horsies.FeedEvent) -> None:
-            if notice_path:
+            if notice_path is not None:
                 with pathlib.Path(notice_path).open('a', encoding='utf-8') as fh:
                     fh.write(f'{type(ev).__name__}\n')
 
@@ -382,23 +388,19 @@ def _build_extra_runtime_app(*, with_notice_file: bool = False) -> horsies.Async
     return app
 
 
-def __getattr__(name: str) -> Any:
-    if name == 'runtime_modes_app':
-        return _build_runtime_modes_app(with_hook=False)
-    if name == 'hook_app':
-        return _build_runtime_modes_app(with_hook=True)
-    if name == 'repair_app':
-        return _build_repair_app()
-    if name == 'extra_runtime_app':
-        return _build_extra_runtime_app(with_notice_file=False)
-    if name == 'notice_app':
-        return _build_extra_runtime_app(with_notice_file=True)
-    if name in (
-        'quick_start_app',
-        'keyed_send_app',
-        'durable_order_app',
-        'graph_fanout_app',
-        'acme_billing_app',
-    ):
-        return _build_v10_program_app(name)
-    raise AttributeError(name)
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    match name:
+        case 'runtime_modes_app':
+            return _build_runtime_modes_app(with_hook=False)
+        case 'hook_app':
+            return _build_runtime_modes_app(with_hook=True)
+        case 'repair_app':
+            return _build_repair_app()
+        case 'extra_runtime_app':
+            return _build_extra_runtime_app(with_notice_file=False)
+        case 'notice_app':
+            return _build_extra_runtime_app(with_notice_file=True)
+        case 'quick_start_app' | 'keyed_send_app' | 'durable_order_app' | 'graph_fanout_app' | 'acme_billing_app':
+            return _build_v10_program_app(name)
+        case _:
+            raise AttributeError(name)

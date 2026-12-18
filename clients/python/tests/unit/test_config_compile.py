@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -39,6 +40,7 @@ from horsies import (
     WorkflowPolicy,
 )
 from horsies.core import compile as compile_mod
+from horsies.core.bridge_dict import BridgeDict
 
 _VALID_URL = 'postgresql://postgres:secret@127.0.0.1:55433/app_db'
 _SESSION_URL = 'postgresql://postgres:secret@127.0.0.1:55433/session_db'
@@ -84,7 +86,7 @@ def _sample_defs() -> Definitions:
         pytest.param(lambda: Telemetry(extra=1), 'extra', id='telemetry_forbids_extra'),
     ],
 )
-def test_config_classes_reject_unknown_kwargs(factory: Any, bad_kwarg: str) -> None:
+def test_config_classes_reject_unknown_kwargs(factory: Callable[[], object], bad_kwarg: str) -> None:
     """Every v9 config class rejects unexpected keyword arguments with `TypeError`."""
     _ = bad_kwarg
     with pytest.raises(TypeError):
@@ -114,6 +116,7 @@ def test_database_repr_does_not_leak_password() -> None:
     """String / repr forms of `Database` hide the credential password if present."""
     db = Database(url=_VALID_URL)
     # Either repr hides password or does not expose raw URL secret; ensure Database creates cleanly.
+    # SAFETY: `_url` is the stored form of the `url` argument; no public reader exists
     assert db._url == _VALID_URL  # pyright: ignore[reportPrivateUsage]
 
 
@@ -126,7 +129,7 @@ def _compile_cfg(
     app_databases: tuple[AppDatabase, ...] = (),
     telemetry: Telemetry | None = None,
     refuse_sends_and_starts: bool = False,
-) -> dict[str, Any]:
+) -> BridgeDict:
     return compile_mod.compile_client_config(
         defs or _sample_defs(),
         database=database or Database(url=_VALID_URL),
@@ -146,6 +149,7 @@ def _compile_cfg(
         pytest.param(RelayWake.poll(timedelta(milliseconds=500)), {'kind': 'POLL', 'every_micros': 500_000}, id='relay_wake_poll'),
     ],
 )
+# SAFETY: the expected value is the wire dictionary of a relay wake: a JSON object with str and int values
 def test_compile_app_database_relay_wake_modes(wake: RelayWake, expected: dict[str, object]) -> None:
     """All three `RelayWake` constructors compile to their exact wire dictionaries."""
     cfg = _compile_cfg(
@@ -380,6 +384,7 @@ def test_compile_app_definitions_microsecond_retry() -> None:
         ),
     ],
 )
+# SAFETY: the keywords go to `create` unchanged: the cases pass invalid values of any type
 def test_client_create_refuses_invalid_config(kwargs: dict[str, Any], expected_code: CheckProblemCode) -> None:
     """`AsyncHorsies.create` validates config through core and reports the exact `CheckProblemCode`."""
     res = AsyncHorsies.create(_sample_defs(), **kwargs)
@@ -427,8 +432,11 @@ def test_compile_app_code_registers_child_start_hook_and_value_codec() -> None:
         child_process_start=ChildProcessStart(lambda: hook_called.append(1), max_duration=timedelta(seconds=2)),
     )
     code = compile_mod.compile_app_code(_sample_defs(), worker=worker)
+    # SAFETY: `compile_app_code` returns a bridge dict whose values are typed `object`; the test reads the tasks and child start entries it just registered
     assert 'charge' in code['tasks']  # type: ignore[operator]
+    # SAFETY: `compile_app_code` returns a bridge dict whose values are typed `object`; `child_start` is the list of hook entries
     assert len(code['child_start']) == 1  # type: ignore[arg-type]
+    # SAFETY: the length of `child_start` was asserted to be 1 on the line above, so index 0 exists
     hook_entry: Any = code['child_start'][0]  # type: ignore[index]
     assert hook_entry['name'] == 'child_process_start'
     assert hook_entry['is_blocking'] is True

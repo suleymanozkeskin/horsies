@@ -96,6 +96,7 @@ def _first[T](values: tuple[T, ...], verb: WriteVerb) -> T:
     return values[0]
 
 
+# The return type is `Any`: `verb` picks the `Not...` outcome type at run time, and each caller passes the verb that builds the outcome type it returns, so no static type links the verb to the type.
 def not_written(verb: WriteVerb, reason: Reason) -> Any:
     """The `Not...` outcome of `verb` for `reason`."""
     match verb:
@@ -124,6 +125,7 @@ def not_written(verb: WriteVerb, reason: Reason) -> Any:
 
 
 def maybe_written(
+    # SAFETY: `verb` picks the `Maybe...` outcome type at run time, and the caller passes the reason, the refs and the decoder of that type; no static type links the verb to the type.
     verb: WriteVerb, reason: Any, *, runs: tuple[Any, ...], text: str, decoder: Callable[[object, bool], Any] | None
 ) -> Any:
     """The `Maybe...` outcome of `verb`. `runs` are the typed refs of the runs that the write would have made."""
@@ -161,6 +163,7 @@ def failed_write(
     verb: WriteVerb,
     *,
     refs_of: RefsOf | None = None,
+    # SAFETY: the callback gives the run ref type of the calling verb (task or workflow), which `failed_write` does not name.
     conflict_ref_of: Callable[[TaskRunId | WorkflowRunId], Any] | None = None,
 ) -> Any:
     """The failed outcome of a write that the core refused or whose reply was lost.
@@ -199,6 +202,7 @@ def reason_of(refusal: WireRefusal, call: CallName) -> Reason:
             raise HorsiesDefect(call.value, f'the call met a wire answer that is no reason: {refusal!r}')
 
 
+# The return type is `Any`: each caller returns this `NotRead` as the not-read variant of its own outcome type, and the reasons that variant allows differ per call.
 def not_read(refusal: WireRefusal, call: CallName) -> Any:
     """`NotRead(reason)` for a read or a wait that the core refused."""
     return NotRead(reason_of(refusal, call))

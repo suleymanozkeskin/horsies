@@ -55,7 +55,7 @@ async def _task_run_count(db_url: str) -> int:
         return int(row[0])
 
 
-def _refused(result: object) -> None:
+def _refused(result: horsies.TxSendOutcome[horsies.AnyTaskRunRef]) -> None:
     assert isinstance(result, horsies.NotSent), result
     assert isinstance(result.reason, horsies.InvalidCall), result
     assert result.reason.code is horsies.InvalidCallCode.CALLER_TRANSACTION_NOT_OPEN
@@ -107,10 +107,10 @@ async def test_a_send_on_an_asyncpg_connection_outside_a_transaction_block_is_re
     async with await _open(db_url) as rt:
         conn = await asyncpg.connect(db_url)
         try:
-            _refused(await rt.app.transaction(conn).send(_task, 1))  # pyright: ignore[reportArgumentType]
+            _refused(await rt.app.transaction(conn).send(_task, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
             assert await _task_run_count(db_url) == 0
             async with conn.transaction():
-                sent = await rt.app.transaction(conn).send(_task, 1)  # pyright: ignore[reportArgumentType]
+                sent = await rt.app.transaction(conn).send(_task, 1)  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
             assert isinstance(sent, horsies.SentOnCommit), sent
         finally:
             await conn.close()

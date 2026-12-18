@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Final, cast, final
+from typing import Any, Final, Literal, Protocol, cast, final
 
 import horsies._core as _core
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
@@ -25,10 +25,12 @@ def _translate_dollar_to_psycopg(sql: str) -> str:
     return _DOLLAR_PARAM_RE.sub(r'%(p\1)s', escaped)
 
 
+# SAFETY: a database cell has the type that the driver gives; only the types that `isinstance` checks below are converted, every other value is returned unchanged.
 def _normalize_cell(val: object) -> object:
     if isinstance(val, datetime) and val.tzinfo is not None:
         return val.astimezone(timezone.utc)
     if isinstance(val, list):
+        # SAFETY: `isinstance(val, list)` above; each element goes to `_normalize_cell`, which accepts any object.
         return [_normalize_cell(item) for item in cast('list[object]', val)]
     return val
 
@@ -39,8 +41,7 @@ def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
 
 def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
     """Extract PostgreSQL SQLSTATE and connection-loss hint from a driver exception."""
-    for attr in ('sqlstate', 'pgcode'):
-        val = getattr(exc, attr, None)
+    for val in (getattr(exc, 'sqlstate', None), getattr(exc, 'pgcode', None)):
         if isinstance(val, str) and len(val) == 5:
             return val, val.startswith('08')
     orig = getattr(exc, 'orig', None)
@@ -57,6 +58,7 @@ def _coerce_param(param: tuple[str, object]) -> object:
     return val
 
 
+# SAFETY: a driver status has the type that the driver gives; the function reads it only through `isinstance` checks for `int` and `str` and returns 0 for any other value.
 def _extract_affected_from_status(status: object) -> int:
     if isinstance(status, int):
         return max(0, status)
@@ -67,7 +69,30 @@ def _extract_affected_from_status(status: object) -> int:
     return 0
 
 
-def _driver_kind(conn: object) -> str:
+class _HasExecute(Protocol):
+    execute: Callable[..., object]
+
+
+class _PsycopgConnection(Protocol):
+    autocommit: bool
+
+    @property
+    def info(self) -> _PsycopgInfo: ...
+
+
+class _PsycopgInfo(Protocol):
+    transaction_status: int
+
+
+class _AsyncpgConnection(Protocol):
+    def is_in_transaction(self) -> bool: ...
+
+
+type DriverKind = Literal['asyncpg', 'psycopg_sync', 'psycopg_async', 'sqlalchemy_sync', 'sqlalchemy_async', 'generic']
+
+
+# SAFETY: a caller connection is a connection object of any driver; the driver family is read from the class module and name, and no attribute is used before that.
+def _driver_kind(conn: object) -> DriverKind:
     """Identify the database driver family of `conn` without importing optional drivers eagerly."""
     mod = type(conn).__module__
     name = type(conn).__name__
@@ -82,7 +107,8 @@ def _driver_kind(conn: object) -> str:
             return 'sqlalchemy_async'
         return 'sqlalchemy_sync'
     if hasattr(conn, 'fetch') and hasattr(conn, 'execute'):
-        if inspect.iscoroutinefunction(getattr(conn, 'execute')):
+        # SAFETY: `hasattr` above proved that `execute` exists; the cast only gives its name a type.
+        if inspect.iscoroutinefunction(cast('_HasExecute', conn).execute):
             return 'asyncpg'
     return 'generic'
 
@@ -115,6 +141,7 @@ _PSYCOPG_IDLE_STATUS: Final[int] = 0
 """`psycopg.pq.TransactionStatus.IDLE`: no transaction is open on the connection."""
 
 
+# SAFETY: a caller connection is a connection object of any driver; the driver family is read first, and a connection of an unknown family gets `TransactionStateUnknown`.
 def transaction_state_of(conn: object) -> TransactionState:
     """The transaction state of a caller connection, asked of the driver. Does no I/O and changes nothing.
 
@@ -127,18 +154,22 @@ def transaction_state_of(conn: object) -> TransactionState:
     """
     kind = _driver_kind(conn)
     if kind in ('psycopg_sync', 'psycopg_async'):
-        autocommit = bool(getattr(conn, 'autocommit'))
-        status = int(getattr(getattr(conn, 'info'), 'transaction_status'))
+        # SAFETY: the driver kind says the module of the connection class is psycopg: its connection has `autocommit` and `info.transaction_status`.
+        psycopg_conn = cast('_PsycopgConnection', conn)
+        autocommit = psycopg_conn.autocommit
+        status = int(psycopg_conn.info.transaction_status)
         if autocommit and status == _PSYCOPG_IDLE_STATUS:
             return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
         return TransactionOpen()
     if kind == 'asyncpg':
-        if getattr(conn, 'is_in_transaction')():
+        # SAFETY: the driver kind says the module of the connection class is asyncpg: its connection has `is_in_transaction()`.
+        if cast('_AsyncpgConnection', conn).is_in_transaction():
             return TransactionOpen()
         return TransactionNotOpen('the asyncpg connection has no open transaction block')
     return TransactionStateUnknown(kind)
 
 
+# SAFETY: a caller connection is a connection object of any driver; it is passed on to `transaction_state_of`, which reads the driver family first.
 def refusal_if_transaction_not_open(conn: object, call: CallName) -> InvalidCall[Any] | None:
     """`InvalidCall(CALLER_TRANSACTION_NOT_OPEN)` for a connection that would commit the horsies write at once, else
     `None`. Nothing is written when it answers: the check is made before the first statement."""
@@ -155,171 +186,269 @@ def refusal_if_transaction_not_open(conn: object, call: CallName) -> InvalidCall
             return None
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class _Statement:
+    """One caller statement, read from the bridge dict. `params` are the raw Python values, without type names."""
+
+    sql: str
+    named_sql: str
+    params: list[object]
+    shape: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _AffectedRows:
+    """A statement of shape `NO_ROWS` ran and changed `affected` rows."""
+
+    affected: int
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _ReturnedRows:
+    """A statement that returns rows ran and gave `rows`, with every timezone-aware datetime in UTC."""
+
+    rows: list[list[object]]
+
+
+type _StatementOutcome = _AffectedRows | _ReturnedRows
+
+
+class _AsyncpgDriver(Protocol):
+    execute: Callable[..., Awaitable[object]]
+    fetch: Callable[..., Awaitable[Sequence[Sequence[object]]]]
+
+
+class _SyncRowSource(Protocol):
+    fetchall: Callable[[], Sequence[Sequence[object]]]
+
+
+class _AsyncRowSource(Protocol):
+    fetchall: Callable[[], Awaitable[Sequence[Sequence[object]]]]
+
+
+class _PsycopgAsyncDriver(Protocol):
+    execute: Callable[..., Awaitable[_AsyncRowSource]]
+
+
+class _PsycopgSyncDriver(Protocol):
+    execute: Callable[..., _SyncRowSource]
+
+
+class _SqlAlchemyAsyncDriver(Protocol):
+    execute: Callable[..., Awaitable[_SyncRowSource]]
+
+
+class _SqlAlchemySyncDriver(Protocol):
+    execute: Callable[..., _SyncRowSource]
+
+
+class _GenericAsyncDriver(Protocol):
+    execute: Callable[..., Awaitable[object]]
+
+
+class _GenericSyncDriver(Protocol):
+    execute: Callable[..., object]
+
+
+class _MaybeAwaitableRowSource(Protocol):
+    fetchall: Callable[[], Sequence[Sequence[object]] | Awaitable[Sequence[Sequence[object]]]]
+
+
+# SAFETY: the generated stub of `horsies._core` types a bridge statement as `dict[str, object]`; the function reads only the keys `sql`, `named_sql`, `parameters` and `shape`, which `statement_to_py_dict` in bridge/src/caller_tx.rs always sets.
+def _read_statement(stmt: dict[str, object]) -> _Statement:
+    # SAFETY: `statement_to_py_dict` in bridge/src/caller_tx.rs sets `parameters` to a list of `(type_name, value)` tuples.
+    raw_params = cast('list[tuple[str, object]]', stmt['parameters'])
+    return _Statement(
+        sql=str(stmt['sql']),
+        named_sql=str(stmt['named_sql']),
+        params=[_coerce_param(p) for p in raw_params],
+        shape=str(stmt['shape']),
+    )
+
+
+# SAFETY: the generated stub of `horsies._core` types the driver answer as `dict[str, object]`; the answer has the fixed keys `ok` and `affected` or `rows`.
+def _outcome_to_bridge(outcome: _StatementOutcome) -> dict[str, object]:
+    match outcome:
+        case _AffectedRows(affected=affected):
+            return {'ok': True, 'affected': affected}
+        case _ReturnedRows(rows=rows):
+            return {'ok': True, 'rows': rows}
+
+
+# SAFETY: the generated stub of `horsies._core` types the driver answer as `dict[str, object]`; the answer has the fixed keys `ok`, `sqlstate`, `lost_connection` and `message`.
+def _failure_to_bridge(exc: BaseException) -> dict[str, object]:
+    sqlstate, lost = _extract_sqlstate(exc)
+    return {
+        'ok': False,
+        'sqlstate': sqlstate,
+        'lost_connection': lost,
+        'message': f'{type(exc).__name__}: {exc}',
+    }
+
+
+# SAFETY: the generated stub of `horsies._core` types the driver runner as `Callable[[dict[str, object]], Awaitable[dict[str, object]]]`; `_read_statement` parses the statement dict and the answer is built by `_outcome_to_bridge` and `_failure_to_bridge`.
 def make_async_driver_runner(conn: object) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
     """Build an async statement runner matching `bridge/src/caller_tx.rs` for `conn`."""
     kind = _driver_kind(conn)
 
+    # SAFETY: same bridge signature as `make_async_driver_runner`.
     async def _run(stmt: dict[str, object]) -> dict[str, object]:
-        sql = str(stmt['sql'])
-        named_sql = str(stmt['named_sql'])
-        raw_params = cast('list[tuple[str, object]]', stmt['parameters'])
-        params = [_coerce_param(p) for p in raw_params]
-        shape = str(stmt['shape'])
+        statement = _read_statement(stmt)
         try:
-            if kind == 'asyncpg':
-                return await _exec_asyncpg(conn, sql, params, shape)
-            if kind == 'psycopg_async':
-                return await _exec_psycopg_async(conn, sql, params, shape)
-            if kind == 'sqlalchemy_async':
-                return await _exec_sqlalchemy_async(conn, named_sql, params, shape)
-            return await _exec_generic_async(conn, sql, params, shape)
+            return _outcome_to_bridge(await _run_async_statement(conn, kind, statement))
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit, HorsiesDefect)):
                 raise
-            sqlstate, lost = _extract_sqlstate(exc)
-            return {
-                'ok': False,
-                'sqlstate': sqlstate,
-                'lost_connection': lost,
-                'message': f'{type(exc).__name__}: {exc}',
-            }
+            return _failure_to_bridge(exc)
 
     return _run
 
 
+# SAFETY: `conn` is the caller connection of any driver; `kind` is `_driver_kind(conn)`, and each arm casts `conn` to the protocol of that driver family.
+async def _run_async_statement(conn: object, kind: DriverKind, statement: _Statement) -> _StatementOutcome:
+    match kind:
+        case 'asyncpg':
+            # SAFETY: `kind` is `asyncpg`: `_driver_kind` read the asyncpg module (or `fetch` and a coroutine `execute`) from `conn`.
+            return await _exec_asyncpg(cast('_AsyncpgDriver', conn), statement)
+        case 'psycopg_async':
+            # SAFETY: `kind` is `psycopg_async`: `_driver_kind` read the psycopg module and an `Async` class name from `conn`.
+            return await _exec_psycopg_async(cast('_PsycopgAsyncDriver', conn), statement)
+        case 'sqlalchemy_async':
+            # SAFETY: `kind` is `sqlalchemy_async`: `_driver_kind` read the sqlalchemy module and an `Async` class name from `conn`.
+            return await _exec_sqlalchemy_async(cast('_SqlAlchemyAsyncDriver', conn), statement)
+        case 'psycopg_sync' | 'sqlalchemy_sync' | 'generic':
+            # SAFETY: the runner is for an async caller; a connection without a known async family has an `execute(sql, *params)` that is awaited, as the generic path always did.
+            return await _exec_generic_async(cast('_GenericAsyncDriver', conn), statement)
+
+
+# SAFETY: the generated stub of `horsies._core` types the driver runner as `Callable[[dict[str, object]], dict[str, object]]`; `_read_statement` parses the statement dict and the answer is built by `_outcome_to_bridge` and `_failure_to_bridge`.
 def make_blocking_driver_runner(conn: object) -> Callable[[dict[str, object]], dict[str, object]]:
     """Build a synchronous statement runner matching `bridge/src/caller_tx.rs` for `conn`."""
     kind = _driver_kind(conn)
 
+    # SAFETY: same bridge signature as `make_blocking_driver_runner`.
     def _run(stmt: dict[str, object]) -> dict[str, object]:
-        sql = str(stmt['sql'])
-        named_sql = str(stmt['named_sql'])
-        raw_params = cast('list[tuple[str, object]]', stmt['parameters'])
-        params = [_coerce_param(p) for p in raw_params]
-        shape = str(stmt['shape'])
+        statement = _read_statement(stmt)
         try:
-            if kind == 'psycopg_sync':
-                return _exec_psycopg_sync(conn, sql, params, shape)
-            if kind == 'sqlalchemy_sync':
-                return _exec_sqlalchemy_sync(conn, named_sql, params, shape)
-            return _exec_generic_sync(conn, sql, params, shape)
+            return _outcome_to_bridge(_run_blocking_statement(conn, kind, statement))
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit, HorsiesDefect)):
                 raise
-            sqlstate, lost = _extract_sqlstate(exc)
-            return {
-                'ok': False,
-                'sqlstate': sqlstate,
-                'lost_connection': lost,
-                'message': f'{type(exc).__name__}: {exc}',
-            }
+            return _failure_to_bridge(exc)
 
     return _run
 
 
-async def _exec_asyncpg(
-    conn: Any, sql: str, params: list[object], shape: str
-) -> dict[str, object]:
-    if shape == 'NO_ROWS':
-        status = await conn.execute(sql, *params)
-        return {'ok': True, 'affected': _extract_affected_from_status(status)}
-    records = await conn.fetch(sql, *params)
-    return {'ok': True, 'rows': _normalize_rows(records)}
+# SAFETY: `conn` is the caller connection of any driver; `kind` is `_driver_kind(conn)`, and each arm casts `conn` to the protocol of that driver family.
+def _run_blocking_statement(conn: object, kind: DriverKind, statement: _Statement) -> _StatementOutcome:
+    match kind:
+        case 'psycopg_sync':
+            # SAFETY: `kind` is `psycopg_sync`: `_driver_kind` read the psycopg module and a class name without `Async` from `conn`.
+            return _exec_psycopg_sync(cast('_PsycopgSyncDriver', conn), statement)
+        case 'sqlalchemy_sync':
+            # SAFETY: `kind` is `sqlalchemy_sync`: `_driver_kind` read the sqlalchemy module and a class name without `Async` from `conn`.
+            return _exec_sqlalchemy_sync(cast('_SqlAlchemySyncDriver', conn), statement)
+        case 'asyncpg' | 'psycopg_async' | 'sqlalchemy_async' | 'generic':
+            # SAFETY: the runner is for a blocking caller; any other connection has a blocking `execute(sql, *params)`, as the generic path always did.
+            return _exec_generic_sync(cast('_GenericSyncDriver', conn), statement)
 
 
-async def _exec_psycopg_async(
-    conn: Any, sql: str, params: list[object], shape: str
-) -> dict[str, object]:
-    pg_sql = _translate_dollar_to_psycopg(sql)
-    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
+# SAFETY: a driver `rowcount` has the type that the driver gives; the function counts it only when `isinstance` says it is an `int`, and uses 0 for any other value.
+async def _exec_asyncpg(conn: _AsyncpgDriver, statement: _Statement) -> _StatementOutcome:
+    if statement.shape == 'NO_ROWS':
+        status = await conn.execute(statement.sql, *statement.params)
+        return _AffectedRows(_extract_affected_from_status(status))
+    records = await conn.fetch(statement.sql, *statement.params)
+    return _ReturnedRows(_normalize_rows(records))
+
+
+async def _exec_psycopg_async(conn: _PsycopgAsyncDriver, statement: _Statement) -> _StatementOutcome:
+    pg_sql = _translate_dollar_to_psycopg(statement.sql)
+    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
     cur = await conn.execute(pg_sql, bind_map)
-    if shape == 'NO_ROWS':
-        return {'ok': True, 'affected': max(0, int(cur.rowcount))}
-    rows = await cur.fetchall()
-    return {'ok': True, 'rows': _normalize_rows(rows)}
+    if statement.shape == 'NO_ROWS':
+        return _AffectedRows(_generic_rowcount(cur))
+    return _ReturnedRows(_normalize_rows(await cur.fetchall()))
 
 
-def _exec_psycopg_sync(
-    conn: Any, sql: str, params: list[object], shape: str
-) -> dict[str, object]:
-    pg_sql = _translate_dollar_to_psycopg(sql)
-    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
+def _exec_psycopg_sync(conn: _PsycopgSyncDriver, statement: _Statement) -> _StatementOutcome:
+    pg_sql = _translate_dollar_to_psycopg(statement.sql)
+    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
     cur = conn.execute(pg_sql, bind_map)
-    if shape == 'NO_ROWS':
-        return {'ok': True, 'affected': max(0, int(cur.rowcount))}
-    rows = cur.fetchall()
-    return {'ok': True, 'rows': _normalize_rows(rows)}
+    if statement.shape == 'NO_ROWS':
+        return _AffectedRows(_generic_rowcount(cur))
+    return _ReturnedRows(_normalize_rows(cur.fetchall()))
 
 
-async def _exec_sqlalchemy_async(
-    conn: Any, named_sql: str, params: list[object], shape: str
-) -> dict[str, object]:
+async def _exec_sqlalchemy_async(conn: _SqlAlchemyAsyncDriver, statement: _Statement) -> _StatementOutcome:
     sa_mod: Any = importlib.import_module('sqlalchemy')
     sa_text: Any = sa_mod.text
-    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
-    res = await conn.execute(sa_text(named_sql), bind_map)
-    if shape == 'NO_ROWS':
-        return {'ok': True, 'affected': max(0, int(res.rowcount))}
-    return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
+    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
+    res = await conn.execute(sa_text(statement.named_sql), bind_map)
+    if statement.shape == 'NO_ROWS':
+        return _AffectedRows(_generic_rowcount(res))
+    return _ReturnedRows(_normalize_rows(res.fetchall()))
 
 
-def _exec_sqlalchemy_sync(
-    conn: Any, named_sql: str, params: list[object], shape: str
-) -> dict[str, object]:
+def _exec_sqlalchemy_sync(conn: _SqlAlchemySyncDriver, statement: _Statement) -> _StatementOutcome:
     sa_mod: Any = importlib.import_module('sqlalchemy')
     sa_text: Any = sa_mod.text
-    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
-    res = conn.execute(sa_text(named_sql), bind_map)
-    if shape == 'NO_ROWS':
-        return {'ok': True, 'affected': max(0, int(res.rowcount))}
-    return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
+    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(statement.params)}
+    res = conn.execute(sa_text(statement.named_sql), bind_map)
+    if statement.shape == 'NO_ROWS':
+        return _AffectedRows(_generic_rowcount(res))
+    return _ReturnedRows(_normalize_rows(res.fetchall()))
 
 
 def _generic_rowcount(res: object) -> int:
-    """The affected-row count of the result of a statement of an unknown driver. The DB-API `rowcount` is -1 when the
-    driver cannot tell; that reads as 0 rows. A result with no integer `rowcount` is a defect of the driver adapter."""
+    """The affected-row count of the result of a statement: its DB-API `rowcount`. The `rowcount` is -1 when the driver
+    cannot tell; that reads as 0 rows. A result with no integer `rowcount` is a defect of the driver adapter."""
     rowcount = getattr(res, 'rowcount', None)
     if not isinstance(rowcount, int) or isinstance(rowcount, bool):
         raise HorsiesDefect('caller_tx', f'driver fact missing: the result of type {type(res).__name__} has no integer rowcount')
     return max(0, rowcount)
 
 
-async def _exec_generic_async(
-    conn: Any, sql: str, params: list[object], shape: str
-) -> dict[str, object]:
-    res = await conn.execute(sql, *params)
-    if shape == 'NO_ROWS':
+async def _exec_generic_async(conn: _GenericAsyncDriver, statement: _Statement) -> _StatementOutcome:
+    res = await conn.execute(statement.sql, *statement.params)
+    if statement.shape == 'NO_ROWS':
         if isinstance(res, str):
-            return {'ok': True, 'affected': _extract_affected_from_status(res)}
-        return {'ok': True, 'affected': _generic_rowcount(res)}
+            return _AffectedRows(_extract_affected_from_status(res))
+        return _AffectedRows(_generic_rowcount(res))
     if hasattr(res, 'fetchall'):
-        fetched = res.fetchall()
+        # SAFETY: `hasattr(res, 'fetchall')` above; the result of a generic driver may give its rows directly or as an awaitable, which is handled below.
+        fetched = cast('_MaybeAwaitableRowSource', res).fetchall()
         rows = await fetched if inspect.isawaitable(fetched) else fetched
-        return {'ok': True, 'rows': _normalize_rows(rows)}
+        return _ReturnedRows(_normalize_rows(rows))
     if isinstance(res, list):
-        return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
+        # SAFETY: `isinstance(res, list)` above; a generic driver that returns a list gives one sequence per row, and `_normalize_rows` iterates each row.
+        return _ReturnedRows(_normalize_rows(cast('list[Sequence[object]]', res)))
     raise HorsiesDefect('caller_tx', f'driver fact missing: a statement result of type {type(res).__name__} has no rows, no list and no row count to read')
 
 
-def _exec_generic_sync(
-    conn: Any, sql: str, params: list[object], shape: str
-) -> dict[str, object]:
-    res = conn.execute(sql, *params)
-    if shape == 'NO_ROWS':
+def _exec_generic_sync(conn: _GenericSyncDriver, statement: _Statement) -> _StatementOutcome:
+    res = conn.execute(statement.sql, *statement.params)
+    if statement.shape == 'NO_ROWS':
         if isinstance(res, str):
-            return {'ok': True, 'affected': _extract_affected_from_status(res)}
-        return {'ok': True, 'affected': _generic_rowcount(res)}
+            return _AffectedRows(_extract_affected_from_status(res))
+        return _AffectedRows(_generic_rowcount(res))
     if hasattr(res, 'fetchall'):
-        rows = res.fetchall()
-        return {'ok': True, 'rows': _normalize_rows(rows)}
+        # SAFETY: `hasattr(res, 'fetchall')` above; the generic sync result gives its rows directly.
+        rows = cast('_SyncRowSource', res).fetchall()
+        return _ReturnedRows(_normalize_rows(rows))
     if isinstance(res, list):
-        return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
+        # SAFETY: `isinstance(res, list)` above; a generic driver that returns a list gives one sequence per row, and `_normalize_rows` iterates each row.
+        return _ReturnedRows(_normalize_rows(cast('list[Sequence[object]]', res)))
     raise HorsiesDefect('caller_tx', f'driver fact missing: a statement result of type {type(res).__name__} has no rows, no list and no row count to read')
 
 
 # --- Database-step SQL connections over CoreStepTx
 
 
+# SAFETY: a parameter of a database step is a user value of any type; the function maps it with `isinstance` checks to one wire type and raises `TypeError` for a type that has none.
 def _encode_step_param(val: object) -> tuple[str, object]:
     if val is None:
         return ('NULL', None)
@@ -344,8 +473,10 @@ def _encode_step_param(val: object) -> tuple[str, object]:
     raise TypeError(f'unsupported database step parameter type {type(val).__name__}')
 
 
+# SAFETY: a cell of a database step answer comes from the core as a decoded value of any wire type; only the `('JSON', text)` pair is decoded, every other cell is returned unchanged.
 def _decode_step_cell(cell: object) -> object:
     if isinstance(cell, tuple):
+        # SAFETY: `isinstance(cell, tuple)` above; the elements are only compared and indexed.
         tup = cast('tuple[object, ...]', cell)
         if len(tup) == 2 and tup[0] == 'JSON' and isinstance(tup[1], str):
             return json.loads(tup[1])
@@ -353,18 +484,26 @@ def _decode_step_cell(cell: object) -> object:
     return cell
 
 
+class DatabaseStepFailed(RuntimeError):
+    """A statement of a database step failed in the database. `sqlstate` is the SQLSTATE that the database gave, or
+    `None` when it gave none."""
+
+    def __init__(self, message: str, sqlstate: str | None) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+# SAFETY: the generated stub of `horsies._core` types the step outcome as `dict[str, object]`; the function reads the keys `kind`, `rows`, `sqlstate`, `message` and `refusal` and converts each with `str` or an `isinstance` check.
 def _unwrap_step_outcome(outcome: dict[str, object]) -> list[tuple[object, ...]]:
     kind = str(required_field(outcome, 'kind', 'database_step.outcome'))
     if kind == 'ROWS':
+        # SAFETY: `step_rows_to_py` in bridge/src/durable_context.rs sets `rows` to a list of cell lists when `kind` is `ROWS`.
         raw_rows = cast('list[list[object]]', required_field(outcome, 'rows', 'database_step.outcome'))
         return [tuple(_decode_step_cell(c) for c in row) for row in raw_rows]
     msg = str(required_field(outcome, 'message', 'database_step.outcome'))
     if kind == 'FAILED':
         sqlstate = outcome.get('sqlstate')
-        err = RuntimeError(f'{sqlstate}: {msg}' if sqlstate else msg)
-        if isinstance(sqlstate, str):
-            setattr(err, 'sqlstate', sqlstate)
-        raise err
+        raise DatabaseStepFailed(f'{sqlstate}: {msg}' if sqlstate else msg, sqlstate if isinstance(sqlstate, str) else None)
     refusal = required_field(outcome, 'refusal', 'database_step.outcome')
     raise RuntimeError(f'{refusal}: {msg}')
 

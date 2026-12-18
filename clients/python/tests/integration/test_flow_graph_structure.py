@@ -318,9 +318,9 @@ _GRAPHS = (
 DEFINITIONS = horsies.Definitions(tasks=FLOW_TASKS, workflows=_GRAPHS)
 
 
-async def _run(
-    db_url: str, graph: object, value: object, *, then_after: timedelta | None = None
-) -> tuple[horsies.TestRuntime, object]:
+async def _run[In, T](
+    db_url: str, graph: horsies.Graph[In, T], value: In, *, then_after: timedelta | None = None
+) -> tuple[horsies.TestRuntime, horsies.GraphRunRef[In, T]]:
     """Runs the graph until idle; with `then_after`, moves the clock by it and runs until idle again."""
     runtime = await open_runtime(DEFINITIONS, db_url)
     run = await start_graph(runtime, graph, value)

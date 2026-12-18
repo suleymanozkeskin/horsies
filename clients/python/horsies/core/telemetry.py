@@ -95,6 +95,7 @@ def context_trace_of(trace_type: type[_ContextTraceT]) -> _ContextTraceT | None:
     return trace_type(trace_id=trace_id, trace_carrier=text)
 
 
+# SAFETY: `outcome` is the result of a send, a start or a batch, in any of its variants; the match below tests each variant and the default is `INVALID_CALL`.
 def _result_label(outcome: object) -> str:
     """The metric label of the outcome of a send, a start or a batch: one value of `pm.CALL_RESULT_VALUES`.
 
@@ -185,6 +186,7 @@ class ProducerMetrics:
     def start_timer(self) -> float:
         return time.perf_counter()
 
+    # SAFETY: `outcome` is the result of a send, in any of its variants; `_result_label` tests each variant.
     def record_task_send(self, task_name: str, queue_name: str, outcome: object, started_at: float) -> None:
         if not self._enabled:
             return
@@ -197,9 +199,11 @@ class ProducerMetrics:
         try:
             self._task_sent.add(1, attrs)
             self._task_send_duration.record(elapsed, attrs)
-        except Exception:
+        # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a send; the instruments belong to the user's exporter
+        except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
 
+    # SAFETY: `outcome` is the result of a start, in any of its variants; `_result_label` tests each variant.
     def record_workflow_start(self, workflow_name: str, outcome: object, started_at: float) -> None:
         if not self._enabled:
             return
@@ -211,5 +215,6 @@ class ProducerMetrics:
         try:
             self._workflow_started.add(1, attrs)
             self._workflow_start_duration.record(elapsed, attrs)
-        except Exception:
+        # kein-slop: ignore[no-swallowed-failure] -- the OpenTelemetry SDK of the user must never fail a workflow start; the instruments belong to the user's exporter
+        except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass

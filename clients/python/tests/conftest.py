@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import urllib.parse
 import uuid
 from collections.abc import Iterator
@@ -10,15 +9,17 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
+from tests.environment import database_prefix, database_url_or_none
+
 
 def _admin_url_and_prefix() -> tuple[str, str]:
-    raw_url = os.environ.get('HORSIES_TEST_DATABASE_URL')
+    raw_url = database_url_or_none()
     if not raw_url:
         pytest.skip('HORSIES_TEST_DATABASE_URL is not set')
     parsed = urllib.parse.urlparse(raw_url)
     if parsed.port == 5432 or (parsed.port is None and parsed.hostname in {'localhost', '127.0.0.1'}):
         raise RuntimeError(f'Refusing to run tests against default port 5432 URL: {raw_url!r}')
-    prefix = os.environ.get('HORSIES_TEST_DATABASE_PREFIX', 'horsies_py_')
+    prefix = database_prefix()
     if not prefix or not all(ch.isalnum() or ch == '_' for ch in prefix):
         raise RuntimeError(f'Invalid HORSIES_TEST_DATABASE_PREFIX: {prefix!r}')
     return raw_url, prefix

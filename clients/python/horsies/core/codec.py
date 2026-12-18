@@ -15,10 +15,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, Literal, Never, Protocol, TypeIs, cast, get_args, get_origin
 
 import horsies._core as _core
-from horsies._errors import ERROR_CODE_ATTR as ERROR_CODE_ATTR
+from horsies._class_markers import error_code_mark_of, error_code_of
 from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
     BuiltInCode,
@@ -69,13 +69,13 @@ from horsies._runs import (
     WorkflowRunId,
 )
 
+if TYPE_CHECKING:
+    from horsies._app import CodecContext, ValueCodec
+
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
 MAX_ENCODE_DEPTH: Final[int] = 200
 """The most levels of arrays and objects in a value that user code builds (the outermost is level 1): `MAX_VALUE_JSON_DEPTH` of the core."""
-SIGNAL_NAME_ATTR: Final[str] = '__horsies_signal_name__'
-SIGNAL_BUFFER_LIMIT_ATTR: Final[str] = '__horsies_signal_buffer_limit__'
-SIGNAL_REPLY_TYPE_ATTR: Final[str] = '__horsies_signal_reply_type__'
 
 _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
@@ -127,6 +127,7 @@ class NodeBindingPlaceholder:
     def __iter__(self) -> Never:
         self._reject_direct_use('iteration')
 
+    # SAFETY: the operand of an operator that a graph placeholder refuses: the method never reads it and always raises through `_reject_direct_use`.
     def __getitem__(self, _key: object) -> Never:
         self._reject_direct_use('indexing')
 
@@ -135,6 +136,7 @@ class NodeBindingPlaceholder:
             raise AttributeError(name)
         self._reject_direct_use(f'attribute access .{name}')
 
+    # SAFETY: the operand of an operator that a graph placeholder refuses: the method never reads it and always raises through `_reject_direct_use`.
     def __add__(self, _other: object) -> Never:
         self._reject_direct_use('addition')
 
@@ -145,16 +147,35 @@ class NodeBindingPlaceholder:
         self._reject_direct_use('float()')
 
 
-def _is_pydantic_model_class(tp: object) -> bool:
+class _PydanticModel(Protocol):
+    """The part of a pydantic model class that the codec uses."""
+
+    # SAFETY: the codec reads only the keys of `model_fields`; it never reads the field info that pydantic stores as values.
+    model_fields: ClassVar[Mapping[str, object]]
+
+    @classmethod
+    # SAFETY: mirrors `pydantic.BaseModel.model_validate`, which takes any input and validates it itself.
+    def model_validate(cls, obj: object) -> object: ...
+
+
+class _ParsedId(Protocol):
+    """The part of an id class (`TaskRunId`, `FeedPosition`, ...) that the decoder uses."""
+
+    @staticmethod
+    def parse(text: str) -> Ok[object] | Err[object]: ...
+
+
+def _is_pydantic_model_class(tp: object) -> TypeIs[type[_PydanticModel]]:
     if not isinstance(tp, type):
         return False
     return hasattr(tp, 'model_validate') and hasattr(tp, 'model_fields')
 
 
-def _is_pydantic_model_instance(val: object) -> bool:
+def _is_pydantic_model_instance(val: object) -> TypeIs[_PydanticModel]:
     return not isinstance(val, type) and _is_pydantic_model_class(type(val))
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. `mapping` has type parameters as keys and type expressions as values.
 def _substitute_type_params(tp: object, mapping: Mapping[object, object]) -> object:
     """Substitute PEP 695 type parameters inside a type expression."""
     if tp in mapping:
@@ -181,6 +202,7 @@ def _substitute_type_params(tp: object, mapping: Mapping[object, object]) -> obj
 def _expand_generic_alias(alias: typing.TypeAliasType, args: tuple[object, ...]) -> object:
     """Expand a parameterized PEP 695 `TypeAliasType` (e.g. `TaskResult[int, MyErr]`)."""
     params = getattr(alias, '__type_params__', ())
+    # SAFETY: keys are type parameters and values are type expressions; the standard library has no type for either.
     mapping: dict[object, object] = {}
     no_default = getattr(typing, 'NoDefault', object())
     for idx, param in enumerate(params):
@@ -192,6 +214,7 @@ def _expand_generic_alias(alias: typing.TypeAliasType, args: tuple[object, ...])
     return _substitute_type_params(alias.__value__, mapping)
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def unwrap_type(tp: object) -> object:
     """Unwrap `TypeAliasType` (plain or parameterized) and `Annotated` layers until the underlying type."""
     seen: set[int] = set()
@@ -217,16 +240,19 @@ def unwrap_type(tp: object) -> object:
     return current
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def is_never_type(tp: object) -> bool:
     unwrapped = unwrap_type(tp)
     return unwrapped is Never or unwrapped is typing.NoReturn
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def is_none_type(tp: object) -> bool:
     unwrapped = unwrap_type(tp)
     return unwrapped is None or unwrapped is type(None)
 
 
+# SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """Encode a supported Python value into strict canonical UTF-8 JSON bytes.
 
@@ -244,6 +270,7 @@ def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
         return Err(CoreRefusedValue(str(err)))
 
 
+# SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeFailure]:
     """Convert a supported Python value into JSON-native objects (`None|bool|int|float|str|list|dict`)."""
     if depth > MAX_ENCODE_DEPTH:
@@ -257,7 +284,8 @@ def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeF
             return Err(NumberNotFinite('float'))
         return Ok(value)
     if isinstance(value, EncodedValue):
-        return Ok(cast('object', json.loads(value.text)))
+        native_text: object = json.loads(value.text)
+        return Ok(native_text)
     if isinstance(value, bytes):
         return Ok(base64.b64encode(value).decode('ascii'))
     if isinstance(value, uuid.UUID):
@@ -289,7 +317,9 @@ def _native_items(items: Sequence[object], *, depth: int) -> Ok[list[object]] | 
     return Ok(out)
 
 
+# SAFETY: the values are user values of any type, as in `to_json_native`, which checks each one; the result holds JSON-native values.
 def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, object]] | Err[EncodeFailure]:
+    # SAFETY: the values are JSON-native values (`None`, `bool`, `int`, `float`, `str`, `list`, `dict`) that `to_json_native` made.
     out: dict[str, object] = {}
     for name, item in fields.items():
         native = to_json_native(item, depth=depth + 1)
@@ -308,15 +338,18 @@ def _undeclared_members(declared: Sequence[str], present: Mapping[str, object]) 
     return [name for name in present if name not in declared]
 
 
+# SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
         return Ok(value.to_text())
     if depth >= MAX_ENCODE_DEPTH:
         return Err(NestingTooDeep(MAX_ENCODE_DEPTH))
     if isinstance(value, TaskRunRef):
+        # SAFETY: `isinstance(value, TaskRunRef)` above; the type arguments only exist at run time and the code reads only `id` and `task_name`.
         ref = cast('TaskRunRef[object, object, object]', value)
         return Ok({'id': ref.id.to_text(), 'task_name': ref.task_name})
     if isinstance(value, (DurableRunRef, GraphRunRef)):
+        # SAFETY: `isinstance(value, (DurableRunRef, GraphRunRef))` above; the type arguments only exist at run time and the code reads only `id`, `workflow_name` and `workflow_version`.
         wf_ref = cast('DurableRunRef[object, object, object]', value)
         return Ok(
             {
@@ -327,13 +360,17 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         )
     if isinstance(value, (list, tuple, frozenset, set)):
         seq = (
+            # SAFETY: the `isinstance(value, (list, tuple, frozenset, set))` above; a set is copied to a list first, and the elements go to `to_json_native`, which accepts any object.
             cast('Sequence[object]', list(cast('set[object] | frozenset[object]', value)))
             if isinstance(value, (frozenset, set))
+            # SAFETY: the `isinstance` check above: a `list` or `tuple` is a sequence; the elements go to `to_json_native`, which accepts any object.
             else cast('Sequence[object]', value)
         )
         return _native_items(seq, depth=depth)
     if isinstance(value, Mapping):
+        # SAFETY: `isinstance(value, Mapping)` above; every key is checked to be a `str` before use.
         mapping = cast('Mapping[object, object]', value)
+        # SAFETY: the values are user values of any type; `_native_fields` converts each one.
         text_keyed: dict[str, object] = {}
         for k, v in mapping.items():
             if not isinstance(k, str):
@@ -345,13 +382,15 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
         if extra:
             return Err(MemberNotInType(extra[0]))
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
         return _native_fields({name: getattr(value, name) for name in names}, depth=depth)
     if _is_pydantic_model_instance(value):
-        fields_dict = cast('Mapping[str, object]', getattr(type(value), 'model_fields'))
+        fields_dict = type(value).model_fields
         extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
         extra = [*extra_members, *_undeclared_members([*fields_dict, *extra_members], vars(value))]
         if extra:
             return Err(MemberNotInType(extra[0]))
+        # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
         return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
     return Err(TypeCannotCrossWire(type(value).__name__))
 
@@ -365,10 +404,12 @@ def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
         return Err(BytesNotJson(str(err)))
 
 
+# SAFETY: the function reads only the class name of the value, for an error message.
 def _found(value: object) -> str:
     return type(value).__name__
 
 
+# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. The bytes are parsed to JSON and decoded by `decode_parsed`.
 def decode_bytes(
     raw: bytes,
     target_type: object,
@@ -389,6 +430,7 @@ def decode_bytes(
     return decode_parsed(parsed.value, unwrapped, error_map=error_map)
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def decode_parsed(
     value: object,
     target_type: object,
@@ -444,6 +486,7 @@ def decode_parsed(
     if origin is GraphRunRef:
         return _decode_workflow_run_ref(value, GraphRunRef)
     if isinstance(origin, type) and dataclasses.is_dataclass(origin):
+        # SAFETY: `__parameters__` of a generic class is a tuple of its type parameters (the `typing` contract); `getattr` gives `()` when absent.
         params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
         type_map = dict(zip(params, args, strict=False))
         return _decode_dataclass(value, origin, error_map=error_map, type_map=type_map)
@@ -460,6 +503,7 @@ class _Sentinel:
 _NOT_HANDLED: Final[_Sentinel] = _Sentinel()
 
 
+# SAFETY: `value` is parsed JSON of unknown shape and `allowed` holds the Literal values: the function compares type and value and returns `Err(ValueRefused)` when none is equal.
 def _decode_literal(value: object, allowed: tuple[object, ...]) -> Ok[object] | Err[DecodeFailure]:
     for item in allowed:
         if type(value) is type(item) and value == item:
@@ -467,6 +511,7 @@ def _decode_literal(value: object, allowed: tuple[object, ...]) -> Ok[object] | 
     return Err(ValueRefused('Literal', f'a {_found(value)} does not match Literal{allowed!r}'))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `args` are type expressions of the Completed wrapper.
 def _decode_completed_wrapper(
     value: object,
     args: tuple[object, ...],
@@ -474,6 +519,7 @@ def _decode_completed_wrapper(
     error_map: Mapping[str, type] | None,
 ) -> Ok[object] | Err[DecodeFailure]:
     if isinstance(value, dict):
+        # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
         d = cast('dict[str, object]', value)
         if d.get('kind') == 'ok' and 'value' in d:
             inner_tp = args[0] if args else object
@@ -481,9 +527,11 @@ def _decode_completed_wrapper(
             if isinstance(inner, Err):
                 return inner
             return Ok(Completed(inner.value))
+    # SAFETY: the cast only gives the value the type that `_found` takes; `_found` reads only its class name.
     return Err(WrongJsonKind('graph outcome ok object', _found(cast('object', value))))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `members` are type expressions of the union; each member is tried through `decode_parsed`.
 def _decode_union(
     value: object,
     members: tuple[object, ...],
@@ -493,6 +541,7 @@ def _decode_union(
     raw_value: object = value
     # Fast-path for graph outcome / step outcome / run end JSON objects (`args_merge.rs`).
     if isinstance(value, dict):
+        # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
         d = cast('dict[str, object]', value)
         graph_res = _try_decode_graph_outcome_union(d, members, error_map=error_map)
         if not isinstance(graph_res, _Sentinel):
@@ -515,6 +564,7 @@ def _decode_union(
     return Err(NoUnionBranch(_found(raw_value), tuple(tried)))
 
 
+# SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use. `members` are type expressions of the union.
 def _try_decode_graph_outcome_union(
     d: dict[str, object],
     members: tuple[object, ...],
@@ -531,50 +581,54 @@ def _try_decode_graph_outcome_union(
     )
     if not has_outcome_member:
         return _NOT_HANDLED
-    if kind == 'not_ended' and has_not_ended_member:
-        node_name = d.get('node_id')
-        if not isinstance(node_name, str):
-            return Err(MemberMissing('graph not_ended outcome', 'node_id'))
-        return Ok(NodeNotEnded(node=node_name))
-    if kind == 'ok' and 'value' in d:
-        for m in members:
-            u = unwrap_type(m)
-            if get_origin(u) is Completed:
-                ok_args = get_args(u)
-                inner_tp = ok_args[0] if ok_args else object
-                inner = decode_parsed(d['value'], inner_tp, error_map=error_map)
-                if isinstance(inner, Err):
-                    return inner
-                return Ok(Completed(inner.value))
-    if kind == 'skipped':
-        node_name = d.get('node_id')
-        if not isinstance(node_name, str):
-            return Err(MemberMissing('graph skipped outcome', 'node_id'))
-        return Ok(
-            NotCompleted(
-                NodeSkipped(
-                    node=node_name,
-                    subject=_END_SUBJECT,
-                    detail='the node never ran: its join could no longer hold',
+    match kind:
+        case 'not_ended' if has_not_ended_member:
+            node_name = d.get('node_id')
+            if not isinstance(node_name, str):
+                return Err(MemberMissing('graph not_ended outcome', 'node_id'))
+            return Ok(NodeNotEnded(node=node_name))
+        case 'ok' if 'value' in d:
+            for m in members:
+                u = unwrap_type(m)
+                if get_origin(u) is Completed:
+                    ok_args = get_args(u)
+                    inner_tp = ok_args[0] if ok_args else object
+                    inner = decode_parsed(d['value'], inner_tp, error_map=error_map)
+                    if isinstance(inner, Err):
+                        return inner
+                    return Ok(Completed(inner.value))
+            return _NOT_HANDLED
+        case 'skipped':
+            node_name = d.get('node_id')
+            if not isinstance(node_name, str):
+                return Err(MemberMissing('graph skipped outcome', 'node_id'))
+            return Ok(
+                NotCompleted(
+                    NodeSkipped(
+                        node=node_name,
+                        subject=_END_SUBJECT,
+                        detail='the node never ran: its join could no longer hold',
+                    )
                 )
             )
-        )
-    if kind == 'cancelled':
-        return Ok(
-            cancelled_ordeadline_passed_end(
-                'graph.node_outcome',
-                ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
-                cancel_cause=_optional_text(d.get('cancel_cause')),
-                deadline_cause=_optional_text(d.get('deadline_cause')),
+        case 'cancelled':
+            return Ok(
+                cancelled_ordeadline_passed_end(
+                    'graph.node_outcome',
+                    ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+                    cancel_cause=_optional_text(d.get('cancel_cause')),
+                    deadline_cause=_optional_text(d.get('deadline_cause')),
+                )
             )
-        )
-    if kind == 'err':
-        return _decode_graph_err_object(d, members, error_map=error_map)
-    if kind == 'released':
-        return Ok(_decode_released_node_outcome(d))
-    return _NOT_HANDLED
+        case 'err':
+            return _decode_graph_err_object(d, members, error_map=error_map)
+        case 'released':
+            return Ok(_decode_released_node_outcome(d))
+        case _:
+            return _NOT_HANDLED
 
 
+# SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use.
 def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepReleased]:
     child_text = d.get('child_run')
     if not isinstance(child_text, str):
@@ -598,6 +652,7 @@ def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildSte
     )
 
 
+# SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use. `members` are type expressions of the union.
 def _decode_graph_err_object(
     d: dict[str, object],
     members: tuple[object, ...],
@@ -630,6 +685,7 @@ def _decode_graph_err_object(
     )
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `elem_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def _decode_list(
     value: object,
     elem_type: object,
@@ -638,6 +694,7 @@ def _decode_list(
 ) -> Ok[list[object]] | Err[DecodeFailure]:
     if not isinstance(value, list):
         return Err(WrongJsonKind('list', _found(value)))
+    # SAFETY: `isinstance(value, list)` above; the elements go to `decode_parsed`, which accepts any parsed JSON.
     raw_list = cast('list[object]', value)
     return _decode_items(raw_list, [elem_type] * len(raw_list), error_map=error_map)
 
@@ -657,6 +714,7 @@ def _decode_items(
     return Ok(out)
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `args` are type expressions of the tuple.
 def _decode_tuple(
     value: object,
     args: tuple[object, ...],
@@ -665,6 +723,7 @@ def _decode_tuple(
 ) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, list):
         return Err(WrongJsonKind('list for tuple', _found(value)))
+    # SAFETY: `isinstance(value, list)` above; the elements go to `decode_parsed`, which accepts any parsed JSON.
     raw_list = cast('list[object]', value)
     if not args:
         return Ok(tuple(raw_list))
@@ -681,6 +740,7 @@ def _decode_tuple(
     return Ok(tuple(each.value))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `args` are type expressions of the key and value.
 def _decode_dict(
     value: object,
     args: tuple[object, ...],
@@ -689,9 +749,11 @@ def _decode_dict(
 ) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
         return Err(WrongJsonKind('dict', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; keys and values go to `decode_parsed`, which accepts any parsed JSON.
     raw_dict = cast('dict[object, object]', value)
     key_tp = args[0] if len(args) >= 1 else str
     val_tp = args[1] if len(args) >= 2 else object
+    # SAFETY: keys and values are decoded user types: the declared dict key and value types are known only at run time.
     out: dict[object, object] = {}
     for k, v in raw_dict.items():
         dk = decode_parsed(k, key_tp, error_map=error_map)
@@ -704,6 +766,7 @@ def _decode_dict(
     return Ok(out)
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_concrete_type(
     value: object,
     tp: type[object],
@@ -734,6 +797,7 @@ def _decode_concrete_type(
     return _decode_rich_type(value, tp, error_map=error_map)
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_bytes_value(value: object) -> Ok[object] | Err[DecodeFailure]:
     if isinstance(value, str):
         try:
@@ -741,12 +805,16 @@ def _decode_bytes_value(value: object) -> Ok[object] | Err[DecodeFailure]:
         except (ValueError, UnicodeEncodeError) as err:
             return Err(ValueRefused('bytes', f'invalid base64 bytes: {err}'))
     if isinstance(value, list):
+        # SAFETY: `isinstance(value, list)` above; each element is checked below to be an `int` from 0 to 255.
         raw_ints = cast('list[object]', value)
         if all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 255 for x in raw_ints):
+            # SAFETY: the `all(...)` above proved that every element is an `int` from 0 to 255.
             return Ok(bytes(cast('list[int]', raw_ints)))
+    # SAFETY: the cast only gives the value the type that `_found` takes; `_found` reads only its class name.
     return Err(WrongJsonKind('base64 str for bytes', _found(cast('object', value))))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_rich_type(
     value: object,
     tp: type[object],
@@ -792,6 +860,7 @@ def _decode_rich_type(
     return _decode_structured_type(value, tp, error_map=error_map)
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_decimal(value: object) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, (str, int)):
         return Err(WrongJsonKind('Decimal str', _found(value)))
@@ -816,6 +885,7 @@ def model_problems(err: ValueError) -> str:
     )
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_structured_type(
     value: object,
     tp: type[object],
@@ -825,10 +895,10 @@ def _decode_structured_type(
     if tp in (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor):
         if not isinstance(value, str):
             return Err(WrongJsonKind(f'str for {tp.__name__}', _found(value)))
-        parse_fn = getattr(tp, 'parse')
-        res = parse_fn(value)
+        # SAFETY: every class of the tuple above declares a static `parse(text)` that returns `Ok` or `Err`.
+        res = cast('type[_ParsedId]', tp).parse(value)
         if isinstance(res, Ok):
-            return Ok(cast('Ok[object]', res).value)
+            return Ok(res.value)
         return Err(ValueRefused(tp.__name__, f'not the text form of a {tp.__name__}'))
     if tp is TaskRunRef:
         return _decode_task_run_ref(value)
@@ -852,17 +922,18 @@ def _decode_structured_type(
     if dataclasses.is_dataclass(tp):
         return _decode_dataclass(value, tp, error_map=error_map)
     if _is_pydantic_model_class(tp):
-        validate = getattr(tp, 'model_validate')
         try:
-            return Ok(validate(value))
-        except ValueError as err:
+            return Ok(tp.model_validate(value))
+        except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
             return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {model_problems(err)}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
         return Err(WrongJsonKind('object for TaskRunRef', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
     d = cast('dict[str, object]', value)
     raw_id = d.get('id')
     if not isinstance(raw_id, str):
@@ -873,14 +944,17 @@ def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
     name = d.get('task_name')
     if not isinstance(name, str):
         return Err(MemberMissing('TaskRunRef', 'task_name'))
+    # SAFETY: the type arguments of `TaskRunRef` only exist at run time: the ref is built with the id and the task name that the JSON gives.
     return Ok(cast('TaskRunRef[object, object, object]', TaskRunRef(parsed.value, name, None)))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_workflow_run_ref(
     value: object, ref_type: type[DurableRunRef[object, object, object]] | type[GraphRunRef[object, object]]
 ) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
         return Err(WrongJsonKind(f'object for {ref_type.__name__}', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
     d = cast('dict[str, object]', value)
     raw_id = d.get('id')
     if not isinstance(raw_id, str):
@@ -901,6 +975,7 @@ def _is_class_var(hint: object) -> bool:
     return hint is typing.ClassVar or get_origin(hint) is typing.ClassVar
 
 
+# SAFETY: the values are type expressions as `typing.get_type_hints` gives them; the standard library has no type for them.
 def _safe_type_hints(cls: type[object]) -> dict[str, object]:
     """The field hints of a record class. A `ClassVar` is no field and is left out."""
     try:
@@ -910,6 +985,7 @@ def _safe_type_hints(cls: type[object]) -> dict[str, object]:
     return {name: hint for name, hint in hints.items() if not _is_class_var(hint)}
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it.
 def _decode_typed_dict(
     value: object,
     tp: type[object],
@@ -918,9 +994,11 @@ def _decode_typed_dict(
 ) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
         return Err(WrongJsonKind(f'dict for {tp.__name__}', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value goes to `decode_parsed`.
     d = cast('dict[str, object]', value)
     hints = _safe_type_hints(tp)
     required_keys: frozenset[str] = getattr(tp, '__required_keys__', frozenset())
+    # SAFETY: the values are decoded user values: the field types of a TypedDict are known only at run time.
     out: dict[str, object] = {}
     for key in required_keys:
         if key not in d:
@@ -934,6 +1012,7 @@ def _decode_typed_dict(
     return Ok(out)
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `type_map` maps type parameters to type expressions, and `kwargs` collects decoded field values that are as varied as the dataclass fields.
 def _decode_dataclass(
     value: object,
     tp: type[object],
@@ -943,9 +1022,12 @@ def _decode_dataclass(
 ) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
         return Err(WrongJsonKind(f'object for {tp.__name__}', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; every key read is a dataclass field name and each value goes to `decode_parsed`.
     d = cast('dict[str, object]', value)
     hints = _safe_type_hints(tp)
+    # SAFETY: the values are decoded user values: the field types of a dataclass are known only at run time.
     kwargs: dict[str, object] = {}
+    # SAFETY: every caller passes a dataclass class (`dataclasses.is_dataclass` is checked first, or the class is a declared error class); `dataclasses.fields` raises `TypeError` for any other class.
     for field in dataclasses.fields(cast('Any', tp)):
         if not field.init:
             continue
@@ -966,6 +1048,7 @@ def _decode_dataclass(
     return Ok(tp(**kwargs))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `tp`, `origin` and `args` are type expressions.
 def _try_decode_hook_input(
     value: object,
     tp: object,
@@ -987,6 +1070,7 @@ def _try_decode_hook_input(
     return _NOT_HANDLED
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `in_tp`, `out_tp` and `err_tp` are type expressions.
 def _decode_run_end_hook_input(
     value: object,
     in_tp: object,
@@ -997,6 +1081,7 @@ def _decode_run_end_hook_input(
 
     if not isinstance(value, dict):
         return Err(WrongJsonKind('JSON object for RunEndHookInput', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
     d = cast('dict[str, object]', value)
     run_id_str = d.get('run_id')
     wf_name = d.get('workflow_name')
@@ -1026,6 +1111,7 @@ def _decode_run_end_hook_input(
     return Ok(RunEndHookInput(run=run_ref, input=decoded_input.value, end=end_val.value, end_kind=end_kind))
 
 
+# SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `in_tp`, `out_tp` and `err_tp` are type expressions.
 def _decode_step_end_hook_input(
     value: object,
     in_tp: object,
@@ -1036,6 +1122,7 @@ def _decode_step_end_hook_input(
 
     if not isinstance(value, dict):
         return Err(WrongJsonKind('JSON object for StepEndHookInput', _found(value)))
+    # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
     d = cast('dict[str, object]', value)
     run_id_str = d.get('run_id')
     step_seq = d.get('step_seq')
@@ -1050,8 +1137,9 @@ def _decode_step_end_hook_input(
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
     if step_state == 'RELEASED':
-        work = d.get('work')
-        child_id_str = cast('dict[str, object]', work).get('id') if isinstance(work, dict) else None
+        # SAFETY: the `isinstance(d.get('work'), dict)` of this line; the key read next is checked with `isinstance`.
+        work_dict = cast('dict[str, object]', d.get('work')) if isinstance(d.get('work'), dict) else {}
+        child_id_str = work_dict.get('id')
         if not isinstance(child_id_str, str):
             raise HorsiesDefect(
                 'StepEndHookInput',
@@ -1083,25 +1171,29 @@ def _decode_step_end_hook_input(
         end_val = decoded_end.value
     return Ok(
         StepEndHookInput[Any, Any, Any](
+            # SAFETY: the generic parameters of `StepEndHookInput` are the declared types of the step, which exist only at run time; the end value was decoded for them.
             run=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
         )
     )
 
 
+# SAFETY: `end_cause` is a part of parsed JSON: the function reads it only after `isinstance(end_cause, dict)` and falls back to `StepEndKind.FAILED`.
 def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
-    if step_state == 'SUCCEEDED':
-        return StepEndKind.COMPLETED
-    if step_state == 'CANCELLED':
-        return StepEndKind.CANCELLED
-    if step_state == 'RELEASED':
-        return StepEndKind.CHILD_RELEASED
-    if isinstance(end_cause, dict):
-        c = cast('dict[str, object]', end_cause)
-        if c.get('kind') == 'DEADLINE':
-            return StepEndKind.DEADLINE_PASSED
-    return StepEndKind.FAILED
+    match step_state:
+        case 'SUCCEEDED':
+            return StepEndKind.COMPLETED
+        case 'CANCELLED':
+            return StepEndKind.CANCELLED
+        case 'RELEASED':
+            return StepEndKind.CHILD_RELEASED
+        case _:
+            # SAFETY: `isinstance(end_cause, dict)` of this line; the only key read is `kind`.
+            if isinstance(end_cause, dict) and cast('dict[str, object]', end_cause).get('kind') == 'DEADLINE':
+                return StepEndKind.DEADLINE_PASSED
+            return StepEndKind.FAILED
 
 
+# SAFETY: `end_cause` and `outcome` are parts of parsed JSON read only after an `isinstance(..., dict)` check, and `out_tp` and `err_tp` are type expressions.
 def _decode_hook_end_value(
     *,
     end_kind_str: str,
@@ -1111,17 +1203,31 @@ def _decode_hook_end_value(
     out_tp: object,
     err_tp: object,
 ) -> Ok[object] | Err[DecodeFailure]:
+    # SAFETY: `isinstance(end_cause, dict)` of this line; every key read is checked before use.
     cause_dict = cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}
+    # SAFETY: `isinstance(outcome, dict)` of this line; every key read is checked before use.
     out_dict = cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}
-    if end_kind_str == 'COMPLETED':
-        done = decode_parsed(out_dict.get('value'), out_tp)
-        if isinstance(done, Err):
-            return done
-        return Ok(Completed(done.value))
-    if end_kind_str == 'CANCELLED':
-        return Ok(cancelled_end(_parse_cancel_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at))
-    if end_kind_str == 'DEADLINE_PASSED':
-        return Ok(deadline_passed_end(_parse_deadline_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at))
+    match end_kind_str:
+        case 'COMPLETED':
+            done = decode_parsed(out_dict.get('value'), out_tp)
+            if isinstance(done, Err):
+                return done
+            return Ok(Completed(done.value))
+        case 'CANCELLED':
+            return Ok(cancelled_end(_parse_cancel_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at))
+        case 'DEADLINE_PASSED':
+            return Ok(deadline_passed_end(_parse_deadline_cause(_hook_text_fact(cause_dict, 'code', 'end_cause')), ended_at))
+        case _:
+            return _decode_failed_hook_end(cause_dict, out_dict, ended_at, err_tp)
+
+
+# SAFETY: the dicts are JSON objects from the core read with `.get` and checked with `isinstance`, and `err_tp` is a type expression.
+def _decode_failed_hook_end(
+    cause_dict: dict[str, object],
+    out_dict: dict[str, object],
+    ended_at: datetime,
+    err_tp: object,
+) -> Ok[object] | Err[DecodeFailure]:
     if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
         code_str = _hook_text_fact(cause_dict, 'code', 'end_cause')
         reason_str = _hook_text_fact(cause_dict, 'reason', 'end_cause')
@@ -1209,10 +1315,12 @@ def cancelled_ordeadline_passed_end(
     raise HorsiesDefect(subject, 'core fact missing: a cancelled outcome carries neither cancel_cause nor deadline_cause')
 
 
+# SAFETY: `raw` is a part of parsed JSON: the function returns it only when `isinstance` says it is a `str`, else `None`.
 def _optional_text(raw: object) -> str | None:
     return raw if isinstance(raw, str) else None
 
 
+# SAFETY: `raw` is a part of parsed JSON: it is `None`, a `str` that is parsed, or else a `HorsiesDefect` that names the subject.
 def _optional_instant(raw: object, subject: str) -> datetime | None:
     """The instant the core sent, or `None` when it sent none. A text that is no instant is a core fault."""
     if raw is None:
@@ -1225,6 +1333,7 @@ def _optional_instant(raw: object, subject: str) -> datetime | None:
     return parsed.value
 
 
+# SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use.
 def _required_hook_instant(d: dict[str, object], subject: str) -> datetime:
     return require_ended_at(_optional_instant(d.get('ended_at'), subject), subject, 'of a hook input')
 
@@ -1241,6 +1350,7 @@ def parse_iso_datetime(text: str) -> Ok[datetime] | Err[ValueRefused]:
     return Ok(dt)
 
 
+# SAFETY: `error_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def declared_error_classes(error_type: object) -> list[type]:
     """The classes of a declared error type or union that carry an error code of any kind (ignoring `Never`)."""
     classes: list[type] = []
@@ -1248,22 +1358,24 @@ def declared_error_classes(error_type: object) -> list[type]:
         unwrapped = unwrap_type(member)
         if is_never_type(unwrapped) or unwrapped is object or unwrapped is Any or unwrapped is EncodedError:
             continue
-        if isinstance(unwrapped, type) and hasattr(unwrapped, ERROR_CODE_ATTR):
+        if isinstance(unwrapped, type) and error_code_mark_of(unwrapped) is not None:
             classes.append(unwrapped)
     return classes
 
 
+# SAFETY: `error_type` is a Python type expression (class, alias, generic, `Annotated`, union): the function reads it only through `declared_error_classes`.
 def extract_error_classes(error_type: object) -> dict[str, type]:
     """Extract `{code: cls}` from a declared error type or union (ignoring `Never`). A class whose code is not text
     is left out here and refused by the check of the definitions (`declared_error_code_problems`)."""
     out: dict[str, type] = {}
     for cls in declared_error_classes(error_type):
-        code = getattr(cls, ERROR_CODE_ATTR)
-        if isinstance(code, str):
+        code = error_code_of(cls)
+        if code is not None:
             out[code] = cls
     return out
 
 
+# SAFETY: `err_obj` is a user value of any type that the task body returned as `Err`; the function reads its class with `error_code_of` and raises `HorsiesDefect` when the class is not a declared error.
 def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None, bytes | None]] | Err[EncodeFailure]:
     """Extract `(code, message, data_bytes)` from a declared `@horsies.error` instance.
 
@@ -1271,8 +1383,8 @@ def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None,
     decorated with `@horsies.error` is a `HorsiesDefect`: the types make it impossible.
     """
     cls = type(err_obj)
-    code = getattr(cls, ERROR_CODE_ATTR, None)
-    if not isinstance(code, str):
+    code = error_code_of(cls)
+    if code is None:
         raise HorsiesDefect('codec.error_payload', f'Err value of type {cls.__name__} is not decorated with @horsies.error')
     data_bytes = encode_value(err_obj)
     if isinstance(data_bytes, Err):
@@ -1305,9 +1417,11 @@ def decode_error_outcome(
             parsed = parse_json_bytes(data_bytes)
             parsed_value: object = parsed.value if isinstance(parsed, Ok) else None
             if isinstance(parsed_value, dict):
+                # SAFETY: `isinstance(parsed_value, dict)` above; every key read is checked before use.
                 d = cast('dict[str, object]', parsed_value)
                 raw_nc = d.get('not_completed_node_ids')
                 if isinstance(raw_nc, list):
+                    # SAFETY: `isinstance(raw_nc, list)` above; each element is converted with `str`.
                     not_completed = tuple(str(x) for x in cast('list[object]', raw_nc))
                 raw_tot = d.get('total_not_completed')
                 if isinstance(raw_tot, int) and not isinstance(raw_tot, bool):
@@ -1381,6 +1495,7 @@ def _parse_builtin_code(raw: str) -> BuiltInCode:
     return BuiltInCode(raw)
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def _flatten_union(tp: object) -> list[object]:
     unwrapped = unwrap_type(tp)
     origin = get_origin(unwrapped)
@@ -1392,6 +1507,7 @@ def _flatten_union(tp: object) -> list[object]:
     return [unwrapped]
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. A type that cannot cross the wire is reported in the returned problem list.
 def check_wire_type(tp: object, *, subject: str) -> list[tuple[str, str]]:
     """Validate statically whether `tp` can cross the wire; returns `(subject, detail)` problem tuples."""
     problems: list[tuple[str, str]] = []
@@ -1399,6 +1515,7 @@ def check_wire_type(tp: object, *, subject: str) -> list[tuple[str, str]]:
     return problems
 
 
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. A type that cannot cross the wire is appended to `problems`.
 def _walk_wire_type(
     tp: object,
     *,
@@ -1412,42 +1529,39 @@ def _walk_wire_type(
     u = unwrap_type(tp)
     if u is Any or u is object or is_none_type(u) or is_never_type(u) or isinstance(u, typing.TypeVar):
         return
-    known_scalar_types = cast(
-        'tuple[object, ...]',
-        (
-            bool,
-            int,
-            float,
-            str,
-            bytes,
-            uuid.UUID,
-            datetime,
-            date,
-            time,
-            Decimal,
-            timedelta,
-            EncodedValue,
-            EncodedError,
-            TaskRunId,
-            WorkflowRunId,
-            QuarantineId,
-            WorkerId,
-            FeedPosition,
-            ChangeToken,
-            PageCursor,
-            TaskRunRef,
-            DurableRunRef,
-            GraphRunRef,
-            SystemFailure,
-            Cancelled,
-            DeadlinePassed,
-            EndJoinNotMet,
-            NodeSkipped,
-            NodeNotEnded,
-            ChildStepReleased,
-        ),
+    known_scalar_types: tuple[object, ...] = (
+        bool,
+        int,
+        float,
+        str,
+        bytes,
+        uuid.UUID,
+        datetime,
+        date,
+        time,
+        Decimal,
+        timedelta,
+        EncodedValue,
+        EncodedError,
+        TaskRunId,
+        WorkflowRunId,
+        QuarantineId,
+        WorkerId,
+        FeedPosition,
+        ChangeToken,
+        PageCursor,
+        TaskRunRef,
+        DurableRunRef,
+        GraphRunRef,
+        SystemFailure,
+        Cancelled,
+        DeadlinePassed,
+        EndJoinNotMet,
+        NodeSkipped,
+        NodeNotEnded,
+        ChildStepReleased,
     )
-    if u in known_scalar_types:
+    if any(u == known for known in known_scalar_types):
         return
 
     origin = get_origin(u)
@@ -1473,12 +1587,13 @@ def _walk_wire_type(
         return
     from horsies._context import RunEndHookInput, StepEndHookInput
 
-    hook_input_types = cast('tuple[object, ...]', (RunEndHookInput, StepEndHookInput))
-    if u in hook_input_types or origin in (RunEndHookInput, StepEndHookInput, TaskRunRef, DurableRunRef, GraphRunRef):
+    hook_input_types: tuple[object, ...] = (RunEndHookInput, StepEndHookInput)
+    if any(u == hook_type for hook_type in hook_input_types) or origin in (RunEndHookInput, StepEndHookInput, TaskRunRef, DurableRunRef, GraphRunRef):
         for arg in args:
             _walk_wire_type(arg, subject=subject, seen=seen, problems=problems)
         return
     if isinstance(origin, type) and dataclasses.is_dataclass(origin):
+        # SAFETY: `__parameters__` of a generic class is a tuple of its type parameters (the `typing` contract); `getattr` gives `()` when absent.
         params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
         type_map = dict(zip(params, args, strict=False))
         for field_name, field_tp in _safe_type_hints(origin).items():
@@ -1486,6 +1601,7 @@ def _walk_wire_type(
             _walk_wire_type(resolved, subject=f'{subject}.{field_name}', seen=seen, problems=problems)
         return
     if isinstance(u, type):
+        # SAFETY: `isinstance(u, type)` above.
         u_cls = cast('type[object]', u)
         if issubclass(u_cls, enum.Enum):
             return
@@ -1498,6 +1614,7 @@ def _walk_wire_type(
     problems.append((subject, f'type {u!r} cannot cross the wire'))
 
 
+# SAFETY: `fn` is a task or workflow callable of any signature: the function reads its annotations with `typing.get_type_hints` and keeps the defaults when it has none.
 def extract_callable_types(fn: object) -> tuple[object, object, object, bool]:
     """Extract `(input_type, ok_type, err_type, is_async)` from a task/workflow callable."""
     is_async = inspect.iscoroutinefunction(fn)
@@ -1509,10 +1626,12 @@ def extract_callable_types(fn: object) -> tuple[object, object, object, bool]:
     except Exception:
         hints = dict(getattr(fn, '__annotations__', {}))
     try:
+        # SAFETY: `fn` is a task or workflow callable; `inspect.signature` accepts any callable and raises `TypeError` for one without a signature, which the `except` below handles.
         sig = inspect.signature(cast('typing.Callable[..., object]', fn))
         params = list(sig.parameters.values())
         if len(params) >= 2 and params[1].name in hints:
             in_tp = hints[params[1].name]
+    # kein-slop: ignore[no-swallowed-failure] -- a callable without a readable signature (a builtin) has no second parameter: its input type stays `object`
     except (TypeError, ValueError):
         pass
     ret = hints.get('return')
@@ -1521,6 +1640,7 @@ def extract_callable_types(fn: object) -> tuple[object, object, object, bool]:
     return in_tp, ok_tp, err_tp, is_async
 
 
+# SAFETY: `ret` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def _split_result_return_type(ret: object) -> tuple[object, object]:
     """Extract `(T, E)` from `TaskResult[T, E]`, `WorkflowResult[T, E]`, `GraphEnd[T]`, or `Ok[T] | Err[E]`."""
     from horsies._context import EndRunCancelled, GraphEnd, NewSegment
@@ -1535,12 +1655,12 @@ def _split_result_return_type(ret: object) -> tuple[object, object]:
     if origin in (typing.Union, types.UnionType):
         ok_types: list[object] = []
         err_types: list[object] = []
-        non_result_members = cast('tuple[object, ...]', (EndRunCancelled, NewSegment))
+        non_result_members: tuple[object, ...] = (EndRunCancelled, NewSegment)
         for member in _flatten_union(u):
             mu = unwrap_type(member)
             mo = get_origin(mu)
             ma = get_args(mu)
-            if mu in non_result_members:
+            if any(mu == non_result for non_result in non_result_members):
                 continue
             if mo is Ok:
                 ok_types.append(ma[0] if ma else object)
@@ -1559,15 +1679,13 @@ def _join_union(items: Sequence[object]) -> object:
         return Never
     acc = items[0]
     for item in items[1:]:
+        # SAFETY: `typing.Union` is called with two type expressions that exist only at run time; the type checker accepts a type expression only in an annotation.
         acc = typing.Union[acc, item]  # pyright: ignore[reportInvalidTypeForm]
     return acc
 
 
 def extract_signal_reply_type(sig_cls: type[object]) -> object:
     """Extract `R` from `class MySignal(Signal[R])` (returns `Never` for `Signal` / `Signal[Never]`)."""
-    cached = getattr(sig_cls, SIGNAL_REPLY_TYPE_ATTR, _NOT_HANDLED)
-    if cached is not _NOT_HANDLED:
-        return cached
     from horsies._definitions import Signal
 
     for base in getattr(sig_cls, '__orig_bases__', ()):
@@ -1582,12 +1700,13 @@ class ValueCodecBridgeAdapter:
     """Adapts a v9 `ValueCodec` object to `bridge/src/value_codec.rs` (`dict` context protocol)."""
 
     __slots__ = ('_codec',)
-    _codec: object
+    _codec: ValueCodec
 
-    def __init__(self, codec: object) -> None:
+    def __init__(self, codec: ValueCodec) -> None:
         self._codec = codec
 
-    def _build_context(self, raw_ctx: dict[str, object]) -> object:
+    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; both are converted with `str` and parsed into closed types.
+    def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
         from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
 
         role = CodecRole(str(raw_ctx['role']))
@@ -1615,12 +1734,12 @@ class ValueCodecBridgeAdapter:
                 root = WorkflowRunId._from_uuid(root_uuid)
         return CodecContext(role=role, root=root)
 
+    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:
         ctx = self._build_context(raw_ctx)
-        encode_fn = cast('typing.Callable[[bytes, object], bytes]', getattr(self._codec, 'encode'))
-        return encode_fn(data, ctx)
+        return self._codec.encode(data, ctx)
 
+    # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
     def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | None:
         ctx = self._build_context(raw_ctx)
-        decode_fn = cast('typing.Callable[[bytes, object], bytes | None]', getattr(self._codec, 'decode'))
-        return decode_fn(data, ctx)
+        return self._codec.decode(data, ctx)

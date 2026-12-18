@@ -8,7 +8,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from horsies._reasons import BuiltInCode, HorsiesDefect
-from horsies._errors import ERROR_CODE_ATTR
+from horsies._class_markers import error_code_of
 
 if TYPE_CHECKING:
     from horsies._definitions import Retry
@@ -57,8 +57,8 @@ def retry_entry_code(item: object) -> str:
         case str():
             return item
         case type():
-            code = getattr(item, ERROR_CODE_ATTR, None)
-            return code if isinstance(code, str) else item.__name__
+            code = error_code_of(item)
+            return code if code is not None else item.__name__
         case _:
             raise HorsiesDefect('Retry.on', f'an entry is {item!r}; it is a built-in code, a declared error class or a code text')
 

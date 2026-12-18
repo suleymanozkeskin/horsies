@@ -210,6 +210,7 @@ def _has_running_loop() -> bool:
     """True when an event loop runs on this thread: a blocking call there would stall it."""
     try:
         asyncio.get_running_loop()
+    # kein-slop: ignore[no-swallowed-failure] -- RuntimeError is the answer of `get_running_loop` when no loop runs: the function returns that fact
     except RuntimeError:
         return False
     return True
@@ -440,10 +441,10 @@ class NoWaitApp:
         )
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalAwaitingReply[R]]: ...
@@ -469,7 +470,7 @@ class NoWaitApp:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1166,19 +1167,19 @@ class Horsies(NoWaitApp):
         def _on_stop(_signum: int, _frame: FrameType | None) -> None:
             stop_signal.trigger()
 
-        for sig_name in ('SIGINT', 'SIGTERM'):
-            sig = getattr(_signal_mod, sig_name, None)
-            if sig is not None:
-                try:
-                    previous.append((sig, _signal_mod.signal(sig, _on_stop)))
-                except (ValueError, OSError):
-                    pass
+        for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
+            try:
+                previous.append((sig, _signal_mod.signal(sig, _on_stop)))
+            # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
+            except (ValueError, OSError):
+                pass
         try:
             raw = self._core.serve_blocking(stop_signal)
         finally:
             for sig, handler in previous:
                 try:
                     _signal_mod.signal(sig, handler)
+                # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
                 except (ValueError, OSError):
                     pass
         return decode_serve_outcome(raw)
@@ -1358,7 +1359,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -1374,7 +1375,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1530,7 +1531,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
         return cast("Any", self._inner.start_batch_keyed(workflow, items))
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -1541,7 +1542,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
         return cast("Any", self._inner.signal(run, payload, match_key=match_key, dedup_key=dedup_key))
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...

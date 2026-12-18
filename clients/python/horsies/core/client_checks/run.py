@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING, Any, cast
 from horsies.core.client_checks.body_read import body_unreadable_problems
 from horsies.core.client_checks.client_only import python_language_problems
 from horsies.core.client_checks.definition_read import read_definition_problems
-from horsies.core.client_checks.durable_scan import scan_durable_body
-from horsies.core.client_checks.graph_check import check_graph_workflow
-from horsies.core.client_checks.subject import workflow_subject
+from horsies.core.client_checks.durable_scan import DurableBodyScan, scan_durable_body
+from horsies.core.client_checks.graph_check import GraphBlueprint, check_graph_workflow
+from horsies.core.client_checks.subject import HostProblem, workflow_subject
 
 if TYPE_CHECKING:
     from horsies._definitions import Definitions
@@ -22,9 +22,9 @@ class ClientCheckFindings:
     """What the host checks found, as the bridge takes it: the graphs that the builders made, the scans of the durable
     bodies, and the host problems (the core gives each its severity)."""
 
-    blueprints: list[dict[str, object]]
-    body_scans: list[dict[str, object]]
-    host_problems: list[dict[str, object]]
+    blueprints: list[GraphBlueprint]
+    body_scans: list[DurableBodyScan]
+    host_problems: list[HostProblem]
 
 
 def run_client_checks(definitions: Definitions) -> ClientCheckFindings:
@@ -35,20 +35,22 @@ def run_client_checks(definitions: Definitions) -> ClientCheckFindings:
 
     problems = read_definition_problems(definitions)
     problems.extend(python_language_problems(definitions))
-    blueprints: list[dict[str, object]] = []
-    body_scans: list[dict[str, object]] = []
+    blueprints: list[GraphBlueprint] = []
+    body_scans: list[DurableBodyScan] = []
     graphs_by_key: dict[tuple[str, int], Graph[Any, Any]] = {}
     for workflow in definitions._workflows:
         if isinstance(workflow, Graph):
             graphs_by_key[(workflow.name, workflow.version)] = workflow
     for workflow in definitions._workflows:
         if isinstance(workflow, DurableFunction):
+            # SAFETY: the isinstance above narrows to `DurableFunction` with unknown type arguments; `Any` names them, and this code reads no type argument.
             durable = cast('DurableFunction[Any, Any, Any]', workflow)
             scan, scan_problems = scan_durable_body(durable)
             body_scans.append(scan)
             problems.extend(scan_problems)
             problems.extend(body_unreadable_problems(durable._body, workflow_subject(durable.name, durable.version)))
         elif isinstance(workflow, Graph):
+            # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
             graph = cast('Graph[Any, Any]', workflow)
             graph_blueprints, graph_problems = check_graph_workflow(graph, graphs_by_key)
             blueprints.extend(graph_blueprints)

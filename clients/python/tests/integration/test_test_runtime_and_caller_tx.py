@@ -170,7 +170,7 @@ async def _sum_outcomes_task(attempt: horsies.AsyncAttempt, data: _OutcomeSumIn)
 async def _db_step_add(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[int]:
     rows = await tx.connection.execute('SELECT $1::int + 100', (x,))
     assert isinstance(rows, list) and len(rows) == 1
-    return horsies.Ok(int(rows[0][0]))  # type: ignore[arg-type]
+    return horsies.Ok(int(rows[0][0]))  # type: ignore[arg-type]  # SAFETY: the one row of `SELECT $1::int + 100` holds one int column
 
 
 @horsies.durable_function(
@@ -684,7 +684,7 @@ async def test_rerun_and_blocking_client_parity(db_url: str) -> None:
         assert isinstance(r2, horsies.Completed) and r2.value == 'recovered:t1'
 
         # Blocking `Horsies` client parity (runs in a background thread against the same PG database).
-        def _blocking_send_and_state() -> Any:
+        def _blocking_send_and_state() -> horsies.TaskRunRef[int, int, _PermErr]:
             created = horsies.Horsies.create(
                 _ALL_DEFS,
                 database=horsies.Database(url=db_url),
@@ -722,15 +722,13 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
         # 2. Rolled-back transaction: nothing committed.
         rolled_back_ref: horsies.TaskRunRef[int, int, _PermErr] | None = None
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
-            try:
+            with pytest.raises(RuntimeError, match='force rollback'):
                 async with conn.transaction():
                     tx = rt.app.transaction(conn)
                     res2 = await tx.send(_double_task, 99)
                     assert isinstance(res2, horsies.SentOnCommit)
                     rolled_back_ref = res2.run
                     raise RuntimeError('force rollback')
-            except RuntimeError:
-                pass
         assert rolled_back_ref is not None
         st = await rt.app.state(rolled_back_ref)
         assert isinstance(st, horsies.NotRead)
@@ -760,14 +758,12 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
 
         rolled_back: horsies.StartHeld[Any, Any] | None = None
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
-            try:
+            with pytest.raises(RuntimeError, match='force rollback'):
                 async with conn.transaction():
                     held2 = await rt.app.transaction(conn).start(_child_flow, 7)
                     assert isinstance(held2, horsies.StartHeld)
                     rolled_back = held2
                     raise RuntimeError('force rollback')
-            except RuntimeError:
-                pass
         assert rolled_back is not None
         await _idle(rt)
         answer2 = await rt.app.call_answer(rolled_back.call)

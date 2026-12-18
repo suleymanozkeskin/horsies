@@ -11,14 +11,18 @@ from __future__ import annotations
 import dataclasses
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Protocol, TypedDict
 from typing import cast as typing_cast
+
+from horsies._reasons import HorsiesDefect
 
 
 @dataclass(frozen=True, slots=True)
 class OpenFailedOutcome:
     """A failed outcome that no code of the body has looked at yet."""
 
+    # SAFETY: the ledger holds a failed outcome of any class; it only keeps it and compares it by identity.
     outcome: object
     call: str
 
@@ -30,17 +34,20 @@ class LookedAtLedger:
     _open: dict[int, OpenFailedOutcome] = field(default_factory=lambda: {})
     _given_by: dict[int, OpenFailedOutcome] = field(default_factory=lambda: {})
 
+    # SAFETY: a failed outcome has any class; the ledger only keys it by identity.
     def track(self, outcome: object, call: str) -> None:
         entry = OpenFailedOutcome(outcome=outcome, call=call)
         self._open[id(outcome)] = entry
         self._given_by[id(outcome)] = entry  # holds the outcome, so its id stays its own
 
+    # SAFETY: a failed outcome has any class; the ledger only keys it by identity.
     def mark_looked_at(self, outcome: object) -> None:
         _ = self._open.pop(id(outcome), None)
 
     def not_looked_at(self) -> tuple[OpenFailedOutcome, ...]:
         return tuple(self._open.values())
 
+    # SAFETY: a failed outcome has any class; the ledger only keys it by identity.
     def call_of(self, outcome: object) -> str | None:
         """The call that gave `outcome`, also after the outcome was looked at; `None` when it is not listed."""
         entry = self._given_by.get(id(outcome))
@@ -68,11 +75,18 @@ def track_failed_outcome[O](outcome: O, call: str) -> O:
     return outcome
 
 
+# SAFETY: the value of any `isinstance` check can be a failed outcome; the ledger only keys it by identity.
 def record_looked_at(outcome: object) -> None:
     """Marks `outcome` as looked at in the active ledger; does nothing outside a body."""
     ledger = _ACTIVE_LEDGER.get()
     if ledger is not None:
         ledger.mark_looked_at(outcome)
+
+
+class HiddenSubclassKeywords(TypedDict, total=False):
+    """The class keywords of a hidden subclass: the error code of a declared error; none for a failed outcome."""
+
+    code: str
 
 
 class LookedAtKind(type):
@@ -85,14 +99,17 @@ class LookedAtKind(type):
     `is_instance_of_class_without_marking` to ask for the class without marking.
     """
 
-    def hidden_subclass_keywords(cls) -> dict[str, object]:
+    def hidden_subclass_keywords(cls) -> HiddenSubclassKeywords:
         """Class keywords that the hidden subclass is made with (none, unless the base class asks for some)."""
         return {}
 
     def __call__[Instance](cls: type[Instance], *args: Any, **kwargs: Any) -> Instance:
+        # SAFETY: `__call__` is defined on the metaclass `LookedAtKind`, so `cls` is an instance of it.
         kind = typing_cast('LookedAtKind', cls)
+        # SAFETY: `type.__call__` of a subclass of `cls` makes an instance of that subclass, which is an `Instance`.
         return typing_cast('Instance', type.__call__(_looked_at_subclass(kind), *args, **kwargs))
 
+    # SAFETY: `isinstance` accepts a value of any class; the check only asks the class and keys the ledger by identity.
     def __instancecheck__(cls, instance: object) -> bool:
         matched = super().__instancecheck__(instance)
         if matched:
@@ -118,6 +135,7 @@ def _looked_at_subclass(cls: 'LookedAtKind') -> 'LookedAtKind':
         return cls
     existing = cls.__dict__.get(_SUBCLASS_ATTRIBUTE)
     if existing is not None:
+        # SAFETY: the only writer of this attribute is `_looked_at_subclass`, which stores the `LookedAtKind` it made.
         return typing_cast('LookedAtKind', existing)
     made = type.__new__(
         type(cls),
@@ -144,15 +162,23 @@ def _restore_looked_at_instance(public_class: 'LookedAtKind', state: tuple[tuple
     return restored
 
 
-def _value_methods_of_hidden_subclass(public_class: 'LookedAtKind') -> dict[str, Any]:
+class _HiddenValueMethods(TypedDict):
+    __eq__: Callable[[object, object], bool]
+    __hash__: Callable[[object], int]
+    __reduce__: Callable[[object], tuple[object, ...]]
+
+
+def _value_methods_of_hidden_subclass(public_class: 'LookedAtKind') -> _HiddenValueMethods:
     """Equality, hash and copy methods of the hidden subclass: it is the public class to every reader.
 
     An instance of the hidden subclass equals an instance of `public_class` (or of the hidden subclass) with the same
     field values, in both directions, and has the same hash. A comparison is not a look. `copy` and `pickle` give an
     instance of the hidden subclass again (pickle names the public class).
     """
+    # SAFETY: every class with a `LookedAtKind` metaclass is a dataclass (outcomes and declared errors are).
     field_names = tuple(f.name for f in dataclasses.fields(typing_cast('Any', public_class)))
 
+    # SAFETY: `==` compares with a value of any class; the check answers false for a foreign class.
     def is_value_of_public_class(other: object) -> bool:
         other_class: type = type(other)
         public: type = public_class
@@ -160,25 +186,33 @@ def _value_methods_of_hidden_subclass(public_class: 'LookedAtKind') -> dict[str,
             other_class.__dict__.get('_is_looked_at_subclass', False) and other_class.__bases__ == (public,)
         )
 
+    # SAFETY: `==` runs on the hidden subclass instance against a value of any class.
     def equal(self: object, other: object) -> bool:
         if not is_value_of_public_class(other):
             return NotImplemented
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return all(getattr(self, name) == getattr(other, name) for name in field_names)
 
+    # SAFETY: `hash` runs on the hidden subclass instance, which has every dataclass field.
     def hashed(self: object) -> int:
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return hash(tuple(getattr(self, name) for name in field_names))
 
+    # SAFETY: `pickle` runs on the hidden subclass instance, which has every dataclass field.
     def reduced(self: object) -> tuple[object, ...]:
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return (_restore_looked_at_instance, (public_class, tuple((name, getattr(self, name)) for name in field_names)))
 
     return {'__eq__': equal, '__hash__': hashed, '__reduce__': reduced}
 
 
+# SAFETY: the value has any class; the function reads only `type(value).__mro__`.
 def is_instance_of_class_without_marking(value: object, cls: type) -> bool:
     """True when `value` is an instance of `cls` (or of a subclass); the outcome is not marked as looked at."""
     return cls in type(value).__mro__
 
 
+# SAFETY: the value has any class; the function reads only `type(value)`.
 def is_failed_outcome(value: object) -> bool:
     """True when `value` is an object of a failed outcome class (`Not...`, `Maybe...`) or a declared error; the check does not mark it."""
     return isinstance(type(value), LookedAtKind)
@@ -190,8 +224,10 @@ def track_if_failed[O](value: O, call: str) -> O:
     if is_failed_outcome(value):
         return track_failed_outcome(value, call)
     if isinstance(value, tuple):
+        # SAFETY: `isinstance(value, tuple)` above holds; the members have any class.
         for member in typing_cast('tuple[object, ...]', value):
             _ = track_if_failed(member, call)
+        # SAFETY: `value` is the argument itself (narrowed by `isinstance(value, tuple)`); its static type is `O`.
         return typing_cast('O', value)
     inner = getattr(value, 'value', None)
     if inner is not None and type(value).__name__ in _NUMBERED_ANSWERS:
@@ -241,21 +277,45 @@ class BodyEndClean:
 type BodyEnd = UnhandledMaybeOutcome | UnhandledFailedOutcome | FailedOutcomeReturned | BodyEndClean
 
 
+class _ReasonCodeValue(Protocol):
+    @property
+    def value(self) -> str: ...
+
+
+class _ReasonWithCode(Protocol):
+    @property
+    def code(self) -> _ReasonCodeValue: ...
+
+
+class _FailedOutcomeWithReason(Protocol):
+    @property
+    def reason(self) -> _ReasonWithCode: ...
+
+
+# SAFETY: the caller passes a value that `is_failed_outcome` accepted; the function reads its class and `reason`.
 def reason_code_of_failed_outcome(outcome: object) -> str:
     """The code of the reason of a failed outcome, or the code of a declared error."""
-    from horsies._errors import ERROR_CODE_ATTR, _DeclaredErrorKind  # pyright: ignore[reportPrivateUsage]
+    from horsies._class_markers import error_code_of
+    # SAFETY: `_DeclaredErrorKind` is private to the package; this module is in the same package.
+    from horsies._errors import _DeclaredErrorKind  # pyright: ignore[reportPrivateUsage]
 
     if isinstance(type(outcome), _DeclaredErrorKind):
-        return str(getattr(outcome, ERROR_CODE_ATTR))
-    reason: Any = typing_cast('Any', outcome).reason
+        code = error_code_of(type(outcome))
+        if code is None:
+            raise HorsiesDefect('outcome', f'{type(outcome).__name__} has no error code mark')
+        return code
+    # SAFETY: a failed outcome that is not a declared error is a `Not...` or `Maybe...` outcome; each has a `reason`.
+    reason: _ReasonWithCode = typing_cast('_FailedOutcomeWithReason', outcome).reason
     return str(reason.code.value)
 
 
+# SAFETY: the value has any class; the function reads only `type(value)`.
 def is_maybe_outcome(value: object) -> bool:
     """True when `value` is an object of a `Maybe...` outcome class; the check does not mark it."""
     return isinstance(type(value), MaybeOutcomeKind)
 
 
+# SAFETY: a body returns a value of any class; the function compares it by identity and reads its class.
 def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
     """What the end of a body means for its run. A Maybe outcome that nobody looked at comes first (the write may
     have happened, and no retry takes this end), then a certain failure that nobody looked at, then a returned failed

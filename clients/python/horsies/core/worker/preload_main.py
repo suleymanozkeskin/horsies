@@ -11,12 +11,14 @@ import os
 import socket
 import sys
 from dataclasses import dataclass
-from typing import Any, Final, final
+from typing import Final, final
 
 import horsies._core as _core
+from horsies.core.bridge_dict import BridgeDict
 from horsies._reasons import HorsiesDefect
 from horsies.core.logging import configure_logging
 from horsies.core.worker import load_app_object
+from horsies.core.worker.arguments import BadArguments, parse_process_arguments
 from horsies.core.worker.child_main import install_child_signal_handlers, run_child_with_app
 
 _READ_CHUNK_BYTES: Final[int] = 4096
@@ -66,7 +68,7 @@ def _send_all(sock: socket.socket, data: bytes) -> None:
         sent += n
 
 
-def _read_init_frame(sock: socket.socket) -> dict[str, object] | ParentClosed | BadParentFrame:
+def _read_init_frame(sock: socket.socket) -> BridgeDict | ParentClosed | BadParentFrame:
     reader = _core.PreloadFrameReader()
     while True:
         try:
@@ -102,7 +104,8 @@ def _double_fork_child(
     preload_sock: socket.socket,
     child_fd: int,
     worker_pid: int,
-    app_obj: Any,
+    # SAFETY: `app_obj` is the object that the locator names, of any type; `run_child_with_app` refuses anything but `AsyncHorsies` or `Horsies`.
+    app_obj: object,
     reparent_failed_exit_code: int,
 ) -> int | ForkFailed:
     """Double-fork so the grandchild is reparented to the worker parent (subreaper).
@@ -131,6 +134,7 @@ def _double_fork_child(
             preload_sock.close()
             try:
                 os.setsid()
+            # kein-slop: ignore[no-swallowed-failure] -- OSError means the process already leads its session; the double fork needs no second one
             except OSError:
                 pass
             if os.getppid() != worker_pid and sys.platform == 'linux':
@@ -164,35 +168,12 @@ def _double_fork_child(
         os.close(r_fd)
         try:
             os.waitpid(mid_pid, 0)
+        # kein-slop: ignore[no-swallowed-failure] -- ChildProcessError means the intermediate process is already reaped
         except ChildProcessError:
             pass
     if not pid_bytes:
         return ForkFailed('intermediate fork failed before reporting grandchild pid')
     return int(pid_bytes.decode('ascii'))
-
-
-def _parse_args(argv: list[str]) -> tuple[str | None, int, int] | None:
-    app_locator: str | None = os.environ.get('HORSIES_APP_LOCATOR') or None
-    positional: list[str] = []
-    idx = 0
-    while idx < len(argv):
-        tok = argv[idx]
-        if tok == '--app' and idx + 1 < len(argv):
-            app_locator = argv[idx + 1]
-            idx += 2
-            continue
-        positional.append(tok)
-        idx += 1
-    if len(positional) < 2:
-        return None
-    try:
-        socket_fd = int(positional[0])
-        worker_pid = int(positional[1])
-    except ValueError:
-        return None
-    if socket_fd < 0 or worker_pid <= 0:
-        return None
-    return app_locator, socket_fd, worker_pid
 
 
 def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
@@ -253,6 +234,7 @@ def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
             except BaseException as exc:
                 try:
                     os.close(child_fd)
+                # kein-slop: ignore[no-swallowed-failure] -- OSError means the descriptor is already closed; the fork failure below is what the worker needs
                 except OSError:
                     pass
                 _send_all(sock, _core.encode_fork_failed(str(exc)))
@@ -264,11 +246,15 @@ def main(argv: list[str] | None = None) -> None:
     """CLI entry point for the Linux preload parent process."""
     install_child_signal_handlers()
     nums = _core.protocol_numbers()
-    parsed = _parse_args(sys.argv[1:] if argv is None else argv)
-    if parsed is None:
+    parsed = parse_process_arguments(sys.argv[1:] if argv is None else argv)
+    if isinstance(parsed, BadArguments):
+        sys.stderr.write(f'horsies preload: bad arguments: {parsed.cause}\n')
+        sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
-    app_locator, socket_fd, worker_pid = parsed
+    app_locator, socket_fd, worker_pid = parsed.app_locator, parsed.socket_fd, parsed.worker_pid
     if not app_locator:
+        sys.stderr.write('horsies preload: bad arguments: no app locator (--app or HORSIES_APP_LOCATOR)\n')
+        sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
     exit_code = run_preload_loop(socket_fd, worker_pid, app_locator)
     os._exit(exit_code)

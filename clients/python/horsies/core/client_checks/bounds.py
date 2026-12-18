@@ -15,8 +15,8 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, cast
 
-from horsies._errors import ERROR_CODE_ATTR
-from horsies._reasons import CheckProblemCode
+from horsies._class_markers import error_code_mark_of
+from horsies._reasons import CheckProblemCode, HorsiesDefect
 from horsies.core.codec import declared_error_classes
 
 if TYPE_CHECKING:
@@ -193,7 +193,10 @@ def definition_bounds(definitions: Definitions, *, queues_checked_by_core: bool 
 def _error_code_problems(subject: str, error_type: object) -> list[ConfigProblem]:
     problems: list[ConfigProblem] = []
     for cls in declared_error_classes(error_type):
-        code = getattr(cls, ERROR_CODE_ATTR)
+        mark = error_code_mark_of(cls)
+        if mark is None:
+            raise HorsiesDefect('check.error_code', f'{cls.__name__} is a declared error class without an error-code mark')
+        code = mark.value
         if not isinstance(code, str):
             problems.append(
                 _problem(

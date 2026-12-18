@@ -14,7 +14,7 @@ import dataclasses
 import inspect
 import types
 from collections.abc import Callable, Mapping
-from typing import Any, cast
+from typing import cast
 
 
 def dotted_name(node: ast.AST) -> str | None:
@@ -50,7 +50,7 @@ def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
     return frozenset(bound)
 
 
-def resolve_name(name: str, fn: Callable[..., Any]) -> object:
+def resolve_name(name: str, fn: Callable[..., object]) -> object:
     """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none."""
     try:
         closure = inspect.getclosurevars(fn)
@@ -60,15 +60,17 @@ def resolve_name(name: str, fn: Callable[..., Any]) -> object:
             return closure.globals[name]
         if name in closure.builtins:
             return closure.builtins[name]
+    # kein-slop: ignore[no-swallowed-failure] -- a callable whose closure cannot be read (a builtin, an extension function) is resolved through its globals below
     except (TypeError, ValueError):
         pass
     globs = getattr(fn, '__globals__', None)
     if isinstance(globs, Mapping):
+        # SAFETY: `__globals__` of a function is the dict of its module, and the keys of a module dict are `str`.
         return cast('Mapping[str, object]', globs).get(name)
     return None
 
 
-def resolve_dotted_name(dotted: str | None, fn: Callable[..., Any]) -> object | None:
+def resolve_dotted_name(dotted: str | None, fn: Callable[..., object]) -> object | None:
     """The object that a path means in `fn`, or `None`."""
     if not dotted:
         return None
@@ -77,6 +79,7 @@ def resolve_dotted_name(dotted: str | None, fn: Callable[..., Any]) -> object | 
     for part in parts[1:]:
         if obj is None:
             return None
+        # kein-slop: ignore[no-dynamic-getattr] -- the path comes from the source of the checked function: each part names an attribute to follow
         obj = getattr(obj, part, None)
     return obj
 
@@ -103,6 +106,7 @@ class UnresolvedPath:
 type CanonicalPath = LocalPath | ResolvedPath | UnresolvedPath
 
 
+# SAFETY: the value is what a name resolved to, of any kind; the isinstance checks below pick a module, a class or a routine and give `None` for the rest.
 def _qualified_head(head_object: object) -> str | None:
     if isinstance(head_object, types.ModuleType):
         return head_object.__name__
@@ -115,7 +119,7 @@ def _qualified_head(head_object: object) -> str | None:
     return None
 
 
-def canonical_path(dotted: str, function: Callable[..., Any], local_names: frozenset[str]) -> CanonicalPath:
+def canonical_path(dotted: str, function: Callable[..., object], local_names: frozenset[str]) -> CanonicalPath:
     """The path that a written `dotted` path means in `function`. `local_names` are the names that the body binds."""
     head, _, rest = dotted.partition('.')
     if head in local_names:

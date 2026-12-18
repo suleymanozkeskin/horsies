@@ -31,13 +31,13 @@ def _descendants(worker: subprocess.Popen[str]) -> list[psutil.Process]:
     return psutil.Process(worker.pid).children(recursive=True)
 
 
-async def _state_code(app: horsies.AsyncHorsies, run: Any) -> object:
+async def _state_code(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> horsies.TaskRunStatus:
     found = await app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value.state
 
 
-async def _until_running(app: horsies.AsyncHorsies, run: Any, *, seconds: float = 15) -> None:
+async def _until_running(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, seconds: float = 15) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         state = await _state_code(app, run)

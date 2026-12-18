@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
-from typing import Any
+from typing import Never
 
 import psycopg
 import pytest
@@ -20,7 +20,7 @@ def _hold(tmp_path: pathlib.Path, name: str, seconds: float) -> apps.Hold:
     return apps.Hold(seconds=seconds, path=str(tmp_path / name))
 
 
-async def _attempt_facts(app: horsies.AsyncHorsies, run: Any) -> tuple[horsies.AttemptEnded, ...]:
+async def _attempt_facts(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptEnded, ...]:
     found = await app.attempts(run)
     assert isinstance(found, horsies.Found), found
     assert all(isinstance(a, horsies.AttemptEnded) for a in found.value), found.value
@@ -123,9 +123,9 @@ async def test_a_blocked_loop_kills_the_shared_child_and_names_the_culprit(db_ur
     assert len(neighbour_attempts) == 1
 
 
-async def _send_while_paused_and_tamper(
-    app: horsies.AsyncHorsies, db_url: str, task: Any, value: object, task_name: str
-) -> Any:
+async def _send_while_paused_and_tamper[In, T, E](
+    app: horsies.AsyncHorsies, db_url: str, task: horsies.Task[In, T, E], value: In, task_name: str
+) -> horsies.TaskRunRef[In, T, E]:
     paused = await app.queues.pause('default', reason='store options before the claim')
     assert isinstance(paused, horsies.Applied), paused
     run = await _sent(app, task, value)
@@ -144,20 +144,21 @@ async def _send_while_paused_and_tamper(
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ('task_name', 'task_attr', 'value'),
+    ('task_name', 'task', 'value'),
     [
-        ('lv_shared_sleep', 'shared_sleep', apps.Hold(seconds=0, path='')),
-        ('lv_thread_sleep', 'thread_sleep', apps.Hold(seconds=0, path='')),
+        ('lv_shared_sleep', apps.shared_sleep, apps.Hold(seconds=0, path='')),
+        ('lv_thread_sleep', apps.thread_sleep, apps.Hold(seconds=0, path='')),
     ],
+    ids=['lv_shared_sleep-shared_sleep-value0', 'lv_thread_sleep-thread_sleep-value1'],
 )
 async def test_a_shared_row_whose_stored_options_have_no_timeout_fails_once_and_is_not_retried(
-    db_url: str, task_name: str, task_attr: str, value: apps.Hold, tmp_path: pathlib.Path
+    db_url: str, task_name: str, task: horsies.Task[apps.Hold, int, Never], value: apps.Hold, tmp_path: pathlib.Path
 ) -> None:
     hold = apps.Hold(seconds=0, path=str(tmp_path / 'ran'))
     async with _running_worker(_locator('live_main_app'), db_url):
         async with _producer(apps.LIVE_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
-            run = await _send_while_paused_and_tamper(app, db_url, getattr(apps, task_attr), hold, task_name)
+            run = await _send_while_paused_and_tamper(app, db_url, task, hold, task_name)
             out = await _end(app, run, seconds=30)
             attempts = await app.attempts(run)
     _ = value

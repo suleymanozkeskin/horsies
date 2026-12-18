@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import pytest
 
@@ -12,7 +12,25 @@ import horsies
 _Q = horsies.Queue('fs_main', priority=1)
 _Q_WF = horsies.Queue('fs_wf', priority=2)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_SEEN: dict[str, Any] = {}
+
+
+@dataclass
+class _Seen:
+    """What the workflow body read; each field is `None` until the body has read it."""
+
+    task_state: object | None = None
+    workflow_state: object | None = None
+    cancel: object | None = None
+    ended: object | None = None
+
+    def clear(self) -> None:
+        self.task_state = None
+        self.workflow_state = None
+        self.cancel = None
+        self.ended = None
+
+
+_SEEN = _Seen()
 
 
 @horsies.task(
@@ -55,18 +73,18 @@ async def _fs_reader(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workf
     sent = await ctx.send(_fs_task, x, delay=timedelta(hours=2))
     assert isinstance(sent, horsies.Sent), sent
     task_ref = sent.run
-    _SEEN['task_state'] = await ctx.state(task_ref)
+    _SEEN.task_state = await ctx.state(task_ref)
 
     started = await ctx.start(_fs_child, x, delay=timedelta(hours=2))
     assert isinstance(started, horsies.Started), started
-    _SEEN['workflow_state'] = await ctx.state(started.run)
+    _SEEN.workflow_state = await ctx.state(started.run)
 
-    _SEEN['cancel'] = await ctx.cancel(task_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='fs')
+    _SEEN.cancel = await ctx.cancel(task_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='fs')
     ended = await ctx.wait_first(horsies.ChangeOf.end(task_ref), until=timedelta(minutes=5))
     # A failed outcome is looked at (an `isinstance` check) before the body ends: v10 refuses a body that ends with an unlooked-at failed outcome.
     assert isinstance(ended, horsies.First), ended
     assert isinstance(ended.value, horsies.NotCompleted), ended
-    _SEEN['ended'] = ended.value
+    _SEEN.ended = ended.value
     return horsies.Ok(x)
 
 
@@ -87,9 +105,9 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
         assert isinstance(res, horsies.Ok), res
         outcome = await rt.app.state(started.run)
         assert isinstance(outcome, horsies.Found), outcome
-        assert isinstance(outcome.value.state, horsies.RunEnded), getattr(outcome.value.state, "quarantine").detail
+        assert isinstance(outcome.value.state, horsies.RunEnded), outcome.value.state
 
-    task_state = _SEEN['task_state']
+    task_state = _SEEN.task_state
     assert isinstance(task_state, horsies.Found), task_state
     assert task_state.value.task_name == 'fs_task'
     assert task_state.value.queue == horsies.OnQueue('fs_main')
@@ -98,14 +116,14 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
     assert task_state.value.due_at > task_state.value.sent_at
     assert isinstance(task_state.value.origin, horsies.SentByRun)
 
-    workflow_state = _SEEN['workflow_state']
+    workflow_state = _SEEN.workflow_state
     assert isinstance(workflow_state, horsies.Found), workflow_state
     assert workflow_state.value.workflow_name == 'fs_child'
     assert workflow_state.value.workflow_version == 1
     assert workflow_state.value.started_at > _EPOCH
     assert isinstance(workflow_state.value.origin, horsies.SentByRun)
 
-    ended = _SEEN['ended']
+    ended = _SEEN.ended
     assert isinstance(ended, horsies.NotCompleted), ended
     assert isinstance(ended.reason, horsies.Cancelled), ended
     assert ended.reason.ended_at > _EPOCH

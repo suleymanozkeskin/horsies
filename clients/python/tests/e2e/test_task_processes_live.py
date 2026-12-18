@@ -8,7 +8,7 @@ import pathlib
 import time
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, Never, overload
 
 import psutil
 import pytest
@@ -41,7 +41,7 @@ def _alive(pid: int) -> bool:
         return False
     try:
         return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
+    except psutil.NoSuchProcess:  # kein-slop: ignore[no-swallowed-failure] -- NoSuchProcess is the answer of the question: the process is gone, so it is not alive
         return False
 
 
@@ -54,22 +54,47 @@ async def _until(condition: Callable[[], bool], *, seconds: float, what: str) ->
     raise AssertionError(f'not reached within {seconds}s: {what}')
 
 
-async def _sent(app: horsies.AsyncHorsies, task: Any, value: object, **kwargs: Any) -> Any:
+async def _sent[In, T, E](
+    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In, **kwargs: Any
+) -> horsies.TaskRunRef[In, T, E]:
     sent = await _send_ready(app, task, value, **kwargs)
     assert isinstance(sent, horsies.Sent), sent
     return sent.run
 
 
-async def _end(app: horsies.AsyncHorsies, run: Any, *, seconds: float = 30) -> Any:
+@overload
+async def _end[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.TaskRunRef[In, T, E], *, seconds: float = 30
+) -> horsies.TaskWaitOutcome[T, E]: ...
+
+
+@overload
+async def _end[In, T, E](
+    app: horsies.AsyncHorsies, run: horsies.DurableRunRef[In, T, E], *, seconds: float = 30
+) -> horsies.DurableWaitOutcome[T, E]: ...
+
+
+@overload
+async def _end[In, T](
+    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[In, T], *, seconds: float = 30
+) -> horsies.GraphWaitOutcome[T]: ...
+
+
+async def _end(
+    app: horsies.AsyncHorsies,
+    run: horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef,
+    *,
+    seconds: float = 30,
+) -> horsies.TaskWaitOutcome[object, object] | horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]:
     return await app.wait(run, max_wait=timedelta(seconds=seconds))
 
 
-def _failure_code(out: object) -> horsies.BuiltInCode:
+def _failure_code(out: horsies.TaskWaitOutcome[object, object]) -> horsies.BuiltInCode:
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
     return out.reason.code
 
 
-async def _attempt_count(app: horsies.AsyncHorsies, run: Any) -> int:
+async def _attempt_count(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> int:
     found = await app.attempts(run)
     assert isinstance(found, horsies.Found), found
     return len(found.value)
@@ -99,11 +124,10 @@ async def test_async_tasks_of_one_child_share_one_loop_and_a_def_task_sees_no_lo
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('sender', ['isolated_sends', 'shared_sends'])
+@pytest.mark.parametrize('task', [apps.isolated_sends, apps.shared_sends], ids=['isolated_sends', 'shared_sends'])
 async def test_an_async_task_body_sends_a_task_and_that_task_returns_the_value_it_was_sent(
-    db_url: str, sender: str
+    db_url: str, task: horsies.Task[int, str, Never]
 ) -> None:
-    task = getattr(apps, sender)
     async with _running_worker(_locator('live_main_app'), db_url):
         async with _producer(apps.LIVE_DEFS, db_url) as app:
             await _wait_for_live_worker(app)

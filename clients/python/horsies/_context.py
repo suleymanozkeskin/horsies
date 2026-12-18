@@ -67,7 +67,20 @@ _ANSWER_BY_POSITION: tuple[type[Any], ...] = (First, Second, Third, Fourth, Fift
 """The wait_first answer class of each member position (0 to 7)."""
 
 
-def numbered_answer(index: int, answer: object) -> Any:
+type NumberedAnswer = (
+    First[object]
+    | Second[object]
+    | Third[object]
+    | Fourth[object]
+    | Fifth[object]
+    | Sixth[object]
+    | Seventh[object]
+    | Eighth[object]
+)
+
+
+# SAFETY: the answer of a wait member has the type of that member; the numbered class only holds it.
+def numbered_answer(index: int, answer: object) -> NumberedAnswer:
     """`First(answer)` for member 0, `Second(answer)` for member 1, and so on up to `Eighth`."""
     if not 0 <= index < len(_ANSWER_BY_POSITION):
         raise HorsiesDefect('ctx.wait_first', f'the core named the member {index}, and a wait has 1 to 8 members')
@@ -153,6 +166,7 @@ class _ChangeMember[A](WaitAllMember[A]):
         run_uuid: UUID,
         def_name: str = '',
         def_version: int = 1,
+        # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         value_type: object = object,
         error_map: Mapping[str, type] | None = None,
         return_encoded: bool = False,
@@ -324,6 +338,7 @@ class Pending[A](WaitAllMember[A]):
         kind: str,
         task_run_id: UUID | None,
         child_workflow_run_id: UUID | None,
+        # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
     ) -> None:
@@ -476,10 +491,12 @@ class WorkNode[T, E](Node):
 
     def value(self) -> T:
         """Placeholder for the node's output inside a downstream node's input."""
+        # SAFETY: a placeholder; the core binds the stored value of the node (type `T`) before the task runs.
         return cast('T', NodeBindingPlaceholder(kind='NODE_VALUE', builder_id=self._builder_id, node_id=self._id))
 
     def outcome(self) -> NodeOutcome[T, E]:
         """Placeholder for the node's full outcome inside a downstream node's input."""
+        # SAFETY: a placeholder; the core binds the stored outcome of the node (`NodeOutcome[T, E]`) before the task runs.
         return cast(
             'NodeOutcome[T, E]',
             NodeBindingPlaceholder(kind='NODE_OUTCOME', builder_id=self._builder_id, node_id=self._id),
@@ -494,10 +511,12 @@ class GraphChildNode[T](Node):
 
     def value(self) -> T:
         """Stands for the output of the node inside the input of a later node (it must complete; elsewhere a defect)."""
+        # SAFETY: a placeholder; the core binds the stored value of the child node (type `T`) before the task runs.
         return cast('T', NodeBindingPlaceholder(kind='NODE_VALUE', builder_id=self._builder_id, node_id=self._id))
 
     def outcome(self) -> GraphChildNodeOutcome[T]:
         """Stands for the outcome of the node inside the input of a later node."""
+        # SAFETY: a placeholder; the core binds the stored outcome of the node (`GraphChildNodeOutcome[T]`) at the run.
         return cast(
             'GraphChildNodeOutcome[T]',
             NodeBindingPlaceholder(kind='NODE_OUTCOME', builder_id=self._builder_id, node_id=self._id),
@@ -511,6 +530,7 @@ class SignalWaitNode[S](Node):
     __slots__ = ()
 
     def value(self) -> S:
+        # SAFETY: a placeholder; the core binds the stored signal payload (type `S`) before the task runs.
         return cast('S', NodeBindingPlaceholder(kind='NODE_VALUE', builder_id=self._builder_id, node_id=self._id))
 
 
@@ -579,6 +599,7 @@ def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[An
             raise GraphBuildMistake(
                 'outcomes_of', GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER, 'nodes come from different GraphBuilders'
             )
+    # SAFETY: a placeholder; the core binds a tuple of the stored outcomes of `nodes`, in order, before the task runs.
     return cast(
         'tuple[Any, ...]',
         NodeBindingPlaceholder(
@@ -602,6 +623,7 @@ def values_of(nodes: Sequence[WorkNode[Any, object]] | Sequence[GraphChildNode[A
             raise GraphBuildMistake(
                 'values_of', GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER, 'nodes come from different GraphBuilders'
             )
+    # SAFETY: a placeholder; the core binds a tuple of the stored values of `nodes`, in order, before the task runs.
     return cast(
         'tuple[Any, ...]',
         NodeBindingPlaceholder(
@@ -680,6 +702,7 @@ class GraphBuilder:
         self,
         node_id: str,
         workflow: DurableFunction[Any, Any, Any] | Graph[Any, Any],
+        # SAFETY: the two typed overloads above tie `input` to the child's input type; the build state checks it.
         input: Any,
         *,
         waits_for: Join | None = None,

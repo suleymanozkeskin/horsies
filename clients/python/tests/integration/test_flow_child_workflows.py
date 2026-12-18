@@ -7,8 +7,6 @@ A child node is a step of the parent graph. Its run is read from the step (`Step
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
-
 import pytest
 
 import horsies
@@ -129,7 +127,9 @@ def _child_of_a_failing_child(g: horsies.GraphBuilder, data: Num) -> horsies.Gra
     return g.end(output=inner, completes_when=horsies.AllOf(inner))
 
 
-def _graph(name: str, *, checks: tuple[Any, ...] = (Num(n=1),), deadline: timedelta = timedelta(minutes=30)) -> Any:
+def _graph(
+    name: str, *, checks: tuple[Num, *tuple[Num, ...]] = (Num(n=1),), deadline: timedelta = timedelta(minutes=30)
+) -> horsies.GraphDecorator[Num]:
     return horsies.graph(
         name,
         version=1,
@@ -340,42 +340,44 @@ _GRAPHS = (
 DEFINITIONS = horsies.Definitions(tasks=FLOW_TASKS, workflows=_GRAPHS)
 
 
-async def _run(db_url: str, graph: Any, value: Any) -> tuple[horsies.TestRuntime, Any]:
+async def _run[T](db_url: str, graph: horsies.Graph[Num, T], value: Num) -> tuple[horsies.TestRuntime, horsies.GraphRunRef[Num, T]]:
     runtime = await open_runtime(DEFINITIONS, db_url)
     run = await start_graph(runtime, graph, value)
     await run_idle(runtime)
     return runtime, run
 
 
-def _failed_child_end(outcome: Any) -> bool:
+def _failed_child_end(outcome: horsies.GraphWaitOutcome[int]) -> bool:
     return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet)
 
 
-def _child_run_id(facts: Any) -> horsies.WorkflowRunId:
+def _child_run_id(facts: horsies.StepFacts) -> horsies.WorkflowRunId:
     assert isinstance(facts, horsies.StepEnded), facts
     assert isinstance(facts.run, horsies.StepHasRun), facts
     assert isinstance(facts.run.run, horsies.WorkflowRunId), facts
     return facts.run.run
 
 
-def _has_no_child_run(facts: Any) -> bool:
+def _has_no_child_run(facts: horsies.StepFacts) -> bool:
     return isinstance(facts, horsies.StepSkipped)
 
 
-async def _child_end(runtime: horsies.TestRuntime, child_run: horsies.WorkflowRunId) -> Any:
+async def _child_end(runtime: horsies.TestRuntime, child_run: horsies.WorkflowRunId
+) -> horsies.GraphWaitOutcome[horsies.EncodedValue]:
     ref = await runtime.app.workflow_run(child_run)
     assert isinstance(ref, horsies.Found), ref
+    assert isinstance(ref.value, horsies.GraphRunRef), ref
     return await runtime.app.wait(ref.value, max_wait=timedelta(seconds=5))
 
 
-def _completed_text(end: Any) -> str:
+def _completed_text(end: horsies.GraphWaitOutcome[horsies.EncodedValue]) -> str:
     """The stored text of the value of a completed run that a ref made from a run id reads (values stay encoded)."""
     assert isinstance(end, horsies.Completed), end
     assert isinstance(end.value, horsies.EncodedValue), end
     return end.value.text
 
 
-def _is_failed_parent(end: Any) -> bool:
+def _is_failed_parent(end: horsies.GraphWaitOutcome[int]) -> bool:
     return isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.EndJoinNotMet)
 
 

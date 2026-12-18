@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -12,6 +11,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import horsies
+from tests import environment
 from tests.flow_support import FLOW_TASKS, FlowError, Num, Nums, ok_task, sum_task
 
 
@@ -240,7 +240,7 @@ def _build(
     )
     created = horsies.AsyncHorsies.create(
         definitions,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.app_database_url()),
         worker=worker,
         scheduler=horsies.Scheduler(check_interval=timedelta(seconds=1)) if with_scheduler else None,
     )

@@ -9,7 +9,6 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import pytest
 
@@ -61,7 +60,7 @@ async def _until_stored(app: horsies.AsyncHorsies, name: str, *, seconds: float 
     raise AssertionError(f'schedule {name} was not stored in {seconds}s')
 
 
-async def _timeline_of(db_url: str, app_name: str, graph: Any) -> apps.Timeline:
+async def _timeline_of(db_url: str, app_name: str, graph: horsies.Graph[Num, apps.Timeline]) -> apps.Timeline:
     async with _running_worker(_locator(app_name), db_url):
         async with _producer(apps.LIVE_DEFS, db_url) as app:
             await _wait_for_live_worker(app)

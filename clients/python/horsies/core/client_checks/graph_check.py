@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, TypedDict
 
 import horsies._core as _core
 from horsies._catalog.catalog import CheckProblemCode
@@ -14,7 +14,7 @@ from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
-from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
+from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 from horsies._outcomes import Err
 from horsies.core.codec import encode_value
 from horsies.core.graph import GraphBuildState
@@ -26,13 +26,22 @@ if TYPE_CHECKING:
 _MAX_NESTING_WALK_DEPTH: Final[int] = CHILD_NESTING_WALK_DEPTH_MAXIMUM
 
 
-def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[dict[str, object]]:
+class GraphBlueprint(TypedDict):
+    """The blueprint that a graph builder made on one check input, as the bridge takes it."""
+
+    workflow_name: str
+    version: int
+    check_input: bytes
+    blueprint_json: str
+
+
+def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[HostProblem]:
     """`GRAPH_BUILDER_READS_CLOCK`: a call of a clock function in the builder (found by identity of its head name)."""
     tree = parse_function_tree(wf._builder)
     if tree is None:
         return []
     local_names = names_bound_in(tree)
-    found: list[dict[str, object]] = []
+    found: list[HostProblem] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -48,13 +57,13 @@ def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[d
 def check_graph_workflow(
     wf: Graph[Any, Any],
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
-) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+) -> tuple[list[GraphBlueprint], list[HostProblem]]:
     """Run static AST scan, `check_inputs` execution, and nesting walk for one `Graph`."""
     from horsies._context import GraphBuilder
 
     subject = workflow_subject(wf.name, wf.version)
-    problems: list[dict[str, object]] = []
-    blueprints: list[dict[str, object]] = []
+    problems: list[HostProblem] = []
+    blueprints: list[GraphBlueprint] = []
 
     problems.extend(_clock_reads_in_builder(wf, subject))
 
@@ -130,7 +139,7 @@ def _walk_child_nesting(
     visited: set[tuple[str, int, bytes]],
     depth: int,
     subject: HostSubject,
-    problems: list[dict[str, object]],
+    problems: list[HostProblem],
 ) -> None:
     from horsies._context import GraphBuilder
 
@@ -160,6 +169,7 @@ def _walk_child_nesting(
         child_state = GraphBuildState()
         try:
             child_graph._builder(GraphBuilder(child_state), child_input)
+        # kein-slop: ignore[no-swallowed-failure] -- a child builder that raises on this input yields no node targets to follow; the check of the child graph itself reports that build
         except Exception:
             continue
         _walk_child_nesting(

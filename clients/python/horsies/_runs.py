@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal, cast, final
+from typing import TYPE_CHECKING, Any, Final, Literal, cast, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -43,7 +43,7 @@ from horsies._reasons import (
 )
 
 if TYPE_CHECKING:
-    from horsies._definitions import Retention
+    from horsies._definitions import Retention, Task, WorkflowDefinition
     from horsies._codes import (
         ChildEndCancel,
         ChildEndDeadline,
@@ -68,6 +68,7 @@ def _parse_refusal(err: ValueError, field: str = 'text') -> Err[InvalidCall[Pars
         code = InvalidCallCode.TEXT_FORM_MALFORMED
     return Err(
         InvalidCall(
+            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `ParseInvalid`.
             code=cast('ParseInvalid', code),
             field=field,
             subject=ReasonSubject(call=CallName.PARSE, target=None),
@@ -186,14 +187,14 @@ class TaskRunRef[In, T, E]:
     __slots__ = ('_id', '_task_name', '_definition', '_retention')
     _id: TaskRunId
     _task_name: str
-    _definition: object | None
+    _definition: Task[Any, Any, Any] | None
     _retention: Retention | None
 
     def __init__(
         self,
         run_id: TaskRunId,
         task_name: str,
-        definition: object | None = None,
+        definition: Task[Any, Any, Any] | None = None,
         retention: Retention | None = None,
     ) -> None:
         self._id = run_id
@@ -234,7 +235,7 @@ class _WorkflowRunRefBase:
     _id: WorkflowRunId
     _workflow_name: str
     _workflow_version: int
-    _definition: object | None
+    _definition: WorkflowDefinition | None
     _retention: Retention | None
 
     def __init__(
@@ -242,7 +243,7 @@ class _WorkflowRunRefBase:
         run_id: WorkflowRunId,
         workflow_name: str,
         workflow_version: int,
-        definition: object | None = None,
+        definition: WorkflowDefinition | None = None,
         retention: Retention | None = None,
     ) -> None:
         self._id = run_id
@@ -264,11 +265,12 @@ class _WorkflowRunRefBase:
         return self._workflow_version
 
     def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _WorkflowRunRefBase) or type(other) is not type(self):
+            return False
         return (
-            type(other) is type(self)
-            and self._id == cast('_WorkflowRunRefBase', other)._id
-            and self._workflow_name == cast('_WorkflowRunRefBase', other)._workflow_name
-            and self._workflow_version == cast('_WorkflowRunRefBase', other)._workflow_version
+            self._id == other._id
+            and self._workflow_name == other._workflow_name
+            and self._workflow_version == other._workflow_version
         )
 
     def __hash__(self) -> int:
@@ -690,6 +692,7 @@ class SignalAwaitingReply[R](SignalSent):
         delivery: SignalDelivery,
         buffered: int | None,
         signal_seq: int | None = None,
+        # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         reply_type_hint: object = object,
         retention_class_id: int = 1,
         dedup_digest: uuid.UUID | None = None,

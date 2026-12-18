@@ -10,21 +10,22 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from horsies._catalog.catalog import CheckProblemCode
-from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
+from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 from horsies._outcomes import Err
 from horsies.core.codec import check_wire_type, decode_bytes, encode_value, unwrap_type
 
 if TYPE_CHECKING:
-    from horsies._definitions import DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, Schedule, Task
+    from horsies._definitions import DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, KeyedRunLimit, RunLimit, Schedule, Task
 
 
-def _check_wire_types_for(subject: HostSubject, types_list: Sequence[tuple[str, object]], problems: list[dict[str, object]]) -> None:
+def _check_wire_types_for(subject: HostSubject, types_list: Sequence[tuple[str, object]], problems: list[HostProblem]) -> None:
     for label, tp in types_list:
         for sub, detail in check_wire_type(tp, subject=f'{subject}.{label}'):
             problems.append(host_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, subject, f'{sub}: {detail}'))
 
 
-def _check_run_limit_key(subject: HostSubject, run_limit: object, input_type: object, problems: list[dict[str, object]]) -> None:
+# SAFETY: `input_type` is the declared input type of a definition, in any annotation form; `unwrap_type` and the isinstance checks below read the form and ignore one they cannot read.
+def _check_run_limit_key(subject: HostSubject, run_limit: RunLimit | KeyedRunLimit | None, input_type: object, problems: list[HostProblem]) -> None:
     from horsies._definitions import KeyedRunLimit
 
     if not isinstance(run_limit, KeyedRunLimit) or run_limit._scope != 'INPUT_FIELD':
@@ -61,12 +62,13 @@ def _check_run_limit_key(subject: HostSubject, run_limit: object, input_type: ob
                             f'key function expects {fn_in.__name__}, but definition input is {u.__name__}',
                         )
                     )
-        except Exception:
+        # kein-slop: ignore[no-swallowed-failure] -- a key function whose hints cannot be resolved (a forward reference to a name that is not importable here, a callable without a signature) has no input type to compare: the check has nothing to report
+        except (NameError, AttributeError, TypeError, ValueError):
             pass
 
 
 def _check_end_hooks_host(
-    subject: HostSubject, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[dict[str, object]]
+    subject: HostSubject, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[HostProblem]
 ) -> None:
     from horsies._context import RunEndHookInput, StepEndHookInput
 
@@ -86,7 +88,7 @@ def _check_end_hooks_host(
             )
 
 
-def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, object]]) -> None:
+def _check_task_host(task: Task[Any, Any, Any], problems: list[HostProblem]) -> None:
     subject = HostSubject('TASK', name=task.name)
     _check_wire_types_for(
         subject,
@@ -101,7 +103,7 @@ def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, object]
     _check_run_limit_key(subject, task._run_limit, task._input_type, problems)
 
 
-def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[dict[str, object]]) -> None:
+def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[HostProblem]) -> None:
     subject = HostSubject('TASK', name=task.name)
     _check_wire_types_for(
         subject,
@@ -110,7 +112,7 @@ def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[di
     )
 
 
-def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[dict[str, object]]) -> None:
+def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[HostProblem]) -> None:
     subject = workflow_subject(wf.name, wf.version)
     _check_wire_types_for(
         subject,
@@ -127,7 +129,7 @@ def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[dict[
     _check_end_hooks_host(subject, wf._end_hooks, is_run_hook=True, problems=problems)
 
 
-def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, object]]) -> None:
+def _check_graph_host_types(wf: Graph[Any, Any], problems: list[HostProblem]) -> None:
     subject = workflow_subject(wf.name, wf.version)
     _check_wire_types_for(
         subject,
@@ -143,7 +145,7 @@ def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, object
     _check_end_hooks_host(subject, wf._end_hooks, is_run_hook=True, problems=problems)
 
 
-def _check_schedule_host(sched: Schedule, problems: list[dict[str, object]]) -> None:
+def _check_schedule_host(sched: Schedule, problems: list[HostProblem]) -> None:
     subject = HostSubject('SCHEDULE', name=sched._name)
     encoded = encode_value(sched._input)
     if isinstance(encoded, Err):
@@ -166,21 +168,25 @@ def _check_schedule_host(sched: Schedule, problems: list[dict[str, object]]) -> 
         )
 
 
-def read_definition_problems(definitions: Definitions) -> list[dict[str, object]]:
+def read_definition_problems(definitions: Definitions) -> list[HostProblem]:
     """The host problems that a read of the definitions finds (wire types, run limit keys, end hook inputs, schedule
     inputs). Does not run a builder and does not scan a body."""
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
-    problems: list[dict[str, object]] = []
+    problems: list[HostProblem] = []
     for task in definitions._tasks:
         if isinstance(task, Task):
+            # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             _check_task_host(cast('Task[Any, Any, Any]', task), problems)
         elif isinstance(task, DatabaseStepTask):
+            # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
             _check_db_step_host(cast('DatabaseStepTask[Any, Any, Any]', task), problems)
     for workflow in definitions._workflows:
         if isinstance(workflow, DurableFunction):
+            # SAFETY: the isinstance above narrows to `DurableFunction` with unknown type arguments; `Any` names them, and this code reads no type argument.
             _check_durable_host(cast('DurableFunction[Any, Any, Any]', workflow), problems)
         elif isinstance(workflow, Graph):
+            # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
             _check_graph_host_types(cast('Graph[Any, Any]', workflow), problems)
     for schedule in definitions._schedules:
         _check_schedule_host(schedule, problems)

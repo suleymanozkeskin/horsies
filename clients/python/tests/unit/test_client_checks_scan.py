@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import textwrap
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from types import ModuleType
@@ -134,7 +135,7 @@ async def _step(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int
     return horsies.Ok(x)
 
 
-def _graph(builder_name: str, builder: object) -> horsies.Graph[int, int]:
+def _graph(builder_name: str, builder: Callable[[GraphBuilder, int], GraphEnd[int]]) -> horsies.Graph[int, int]:
     return horsies.graph(
         builder_name,
         version=1,
@@ -143,7 +144,7 @@ def _graph(builder_name: str, builder: object) -> horsies.Graph[int, int]:
         deadline=timedelta(minutes=5),
         retention=horsies.Retention.days(1),
         check_inputs=(1,),
-    )(builder)  # type: ignore[arg-type, return-value]
+    )(builder)
 
 
 def test_a_node_of_another_builder_is_named_by_its_typed_code() -> None:

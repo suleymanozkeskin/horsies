@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Never, overload
 
 import horsies
 
@@ -121,46 +121,63 @@ async def run_idle(runtime: horsies.TestRuntime) -> int:
     return result.value
 
 
-async def start_graph(runtime: horsies.TestRuntime, graph: Any, value: Any) -> Any:
+async def start_graph[In, T](runtime: horsies.TestRuntime, graph: horsies.Graph[In, T], value: In) -> horsies.GraphRunRef[In, T]:
     started = await runtime.app.start(graph, value)
     assert isinstance(started, horsies.Started), started
     return started.run
 
 
-async def end_of(runtime: horsies.TestRuntime, run: Any) -> Any:
+async def end_of[In, T](runtime: horsies.TestRuntime, run: horsies.GraphRunRef[In, T]) -> horsies.GraphWaitOutcome[T]:
     return await runtime.app.wait(run, max_wait=timedelta(seconds=5))
 
 
-async def run_state_of(runtime: horsies.TestRuntime, run: Any) -> Any:
+async def run_state_of(runtime: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> horsies.WorkflowRunStatus:
     found = await runtime.app.state(run)
     assert isinstance(found, horsies.Found), found
     return found.value.state
 
 
-async def node_of(runtime: horsies.TestRuntime, run: Any, node: str, definition: Any) -> Any:
+@overload
+async def node_of[In, T, E](
+    runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object], node: str, definition: horsies.Task[In, T, E]
+) -> horsies.StepState[T, E]: ...
+
+
+@overload
+async def node_of[In, T](
+    runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object], node: str, definition: horsies.Graph[In, T]
+) -> horsies.StepState[T, Never, horsies.GraphStepReadEnd]: ...
+
+
+async def node_of(
+    runtime: horsies.TestRuntime,
+    run: horsies.GraphRunRef[object, object],
+    node: str,
+    definition: horsies.Task[object, object, object] | horsies.Graph[object, object],
+) -> horsies.StepState[object, object] | horsies.StepState[object, Never, horsies.GraphStepReadEnd]:
     """The facts and the outcome of one graph node."""
     found = await runtime.app.step(run, node, definition)
     assert isinstance(found, horsies.Found), found
     return found.value
 
 
-def is_completed_step(facts: object) -> bool:
+def is_completed_step(facts: horsies.StepFacts) -> bool:
     return isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.COMPLETED
 
 
-def is_failed_step(facts: object) -> bool:
+def is_failed_step(facts: horsies.StepFacts) -> bool:
     return isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.FAILED
 
 
-def is_skipped_step(facts: object) -> bool:
+def is_skipped_step(facts: horsies.StepFacts) -> bool:
     return isinstance(facts, horsies.StepSkipped)
 
 
-def is_open_step(facts: object) -> bool:
+def is_open_step(facts: horsies.StepFacts) -> bool:
     return isinstance(facts, horsies.StepOpen)
 
 
-async def attempt_times_of_step(runtime: horsies.TestRuntime, facts: Any) -> tuple[datetime, datetime]:
+async def attempt_times_of_step(runtime: horsies.TestRuntime, facts: horsies.StepFacts) -> tuple[datetime, datetime]:
     """`(began_at, ended_at)` of the one attempt of the task run that a step made."""
     assert isinstance(facts, (horsies.StepEnded, horsies.StepOpen)), facts
     assert isinstance(facts.run, horsies.StepHasRun), facts

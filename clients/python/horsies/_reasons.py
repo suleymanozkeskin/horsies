@@ -453,10 +453,13 @@ class Reason:
     def _values(self) -> tuple[object, ...]:
         names: list[str] = []
         for klass in type(self).__mro__:
+            # SAFETY: every class of this hierarchy declares `__slots__` as a tuple of attribute names (or none).
             names.extend(cast('tuple[str, ...]', getattr(klass, '__slots__', ())))
+        # kein-slop: ignore[no-dynamic-getattr] -- the names are the `__slots__` of the class and its bases
         return tuple(getattr(self, name) for name in names)
 
     def __eq__(self, other: object) -> bool:
+        # SAFETY: `type(other) is type(self)` proves that `other` is a `Reason` of the same class.
         return type(other) is type(self) and cast('Reason', other)._values() == self._values()
 
     def __hash__(self) -> int:
@@ -568,6 +571,7 @@ class TransientError[C: TransientCode = TransientCode](_RetryLater):
 
     @property
     def code(self) -> C:
+        # SAFETY: the constructor takes `code: C` and stores it in `_code`; nothing else writes it.
         return cast('C', self._code)
 
 @final
@@ -580,6 +584,7 @@ class DeployError[C: DeployCode = DeployCode](_RetryAfterDeploymentChange):
 
     @property
     def code(self) -> C:
+        # SAFETY: the constructor takes `code: C` and stores it in `_code`; nothing else writes it.
         return cast('C', self._code)
 
 @final
@@ -593,6 +598,7 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 
     @property
     def code(self) -> C:
+        # SAFETY: the constructor takes `code: C` and stores it in `_code`; nothing else writes it.
         return cast('C', self._code)
 
     @property
@@ -616,6 +622,7 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
 
     @property
     def retry(self) -> Y:
+        # SAFETY: the base class stores the `retry` that its subclass declares as `Y`; nothing else writes it.
         return cast('Y', self._retry)
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
@@ -1361,6 +1368,7 @@ class SystemFailure[C: BuiltInCode | WorkflowFailureCause = BuiltInCode | Workfl
 
     @property
     def code(self) -> C:
+        # SAFETY: the constructor takes `code: C` and stores it in `_code`; nothing else writes it.
         return cast('C', self._code)
 
     @property
@@ -1378,6 +1386,7 @@ class Cancelled[C: CancelCause = CancelCause](_RetryNever):
 
     @property
     def code(self) -> C:
+        # SAFETY: the constructor takes `code: C` and stores it in `_code`; nothing else writes it.
         return cast('C', self._code)
 
     @property
@@ -1395,6 +1404,7 @@ class DeadlinePassed[C: DeadlineCause = DeadlineCause](_RetryNever):
 
     @property
     def code(self) -> C:
+        # SAFETY: the constructor takes `code: C` and stores it in `_code`; nothing else writes it.
         return cast('C', self._code)
 
     @property

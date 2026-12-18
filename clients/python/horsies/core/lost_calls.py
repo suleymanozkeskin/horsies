@@ -46,8 +46,8 @@ from horsies.core.wire_sends import (
 )
 
 if TYPE_CHECKING:
-    from horsies._definitions import Task, WorkflowDefinition
     from horsies._codes import ParseInvalid, ParseLostInvalid
+    from horsies._definitions import AnyTask, AnyWorkflow, Task, WorkflowDefinition
 
 type _Decoder = Callable[[object, bool], Any]
 type _LostRuns = _core.LostTaskRuns | _core.LostWorkflowRuns | _core.LostSignalRuns
@@ -205,7 +205,7 @@ def parse_lost_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseInvalid]]:
             return Err(_another_kind(f'a {subtag} lost call is not one that app.repeat takes'))
 
 
-def parse_lost_send_text(task: object, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
+def parse_lost_send_text(task: AnyTask, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
     """`task.parse_lost_send`: the `MaybeSent` of a send of `task` with no key."""
     from horsies._definitions import Task as TaskDefinition
 
@@ -227,7 +227,7 @@ def parse_lost_send_text(task: object, text: str) -> Ok[Any] | Err[InvalidCall[P
     return Ok(MaybeSent(_lost_reply(CallName.SEND), run, text, decode))
 
 
-def parse_lost_start_text(workflow: object, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
+def parse_lost_start_text(workflow: AnyWorkflow, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
     """`workflow.parse_lost_start`: the `MaybeStarted` of a start of `workflow` with no key."""
     from horsies._definitions import DurableFunction, Graph
 

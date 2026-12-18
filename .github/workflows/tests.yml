@@ -111,6 +111,16 @@ jobs:
         working-directory: clients/python
         run: uv run --no-sync pyright -p pyproject.toml horsies
 
+      # kein-slop: code that leaves types, states and failures unnamed. `doctor`
+      # reports the Ruff rules that kein-slop leaves to Ruff and that the project
+      # has not turned on; the second command runs those rules.
+      - name: kein-slop
+        working-directory: clients/python
+        run: |
+          uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check horsies tests
+          uvx --python 3.13 --from kein-slop==0.2.1 --with ruff==0.17.8 kein-slop doctor
+          uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
+
       # Type-check the python blocks of the docs and the skill files with
       # pyright in standard mode. A block that is not meant to check carries a
       # marker with its reason. See clients/python/tests/docs_examples/extract.py.

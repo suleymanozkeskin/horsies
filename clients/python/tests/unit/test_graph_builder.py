@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import pytest
 
@@ -44,14 +45,28 @@ from horsies import (
 from horsies.core.graph import GraphBuildState
 
 
-def _build_graph_json(wf: Any, inp: Any) -> str:
+def _build_graph_json[In, T](wf: horsies.Graph[In, T], inp: In) -> str:
     state = GraphBuildState()
+    # SAFETY: the test runs the private `_builder` of the graph with a fresh build state to read the blueprint JSON; no public name does this
     end_obj = wf._builder(GraphBuilder(state), inp)  # pyright: ignore[reportPrivateUsage]
     return state.to_blueprint_json(end_obj)
 
 _Q = Queue('g_main', priority=1)
-_EXEC: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q, 'cancel_grace': timedelta(seconds=1)}
-_WF_EXEC: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q}
+
+
+class _TaskKeywords(TypedDict):
+    execution: Execution
+    queue: Queue
+    cancel_grace: timedelta
+
+
+class _WorkflowKeywords(TypedDict):
+    execution: Execution
+    queue: Queue
+
+
+_EXEC = _TaskKeywords(execution=Execution.SHARED, queue=_Q, cancel_grace=timedelta(seconds=1))
+_WF_EXEC = _WorkflowKeywords(execution=Execution.SHARED, queue=_Q)
 _RET = Retention.days(7)
 _PROG = PublishedValue('progress', int)
 
@@ -114,7 +129,12 @@ async def _g_child(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowResult[i
     return Ok(data.value)
 
 
-def _check_graph(wf: Any, *, extra_tasks: tuple[Any, ...] = (), extra_wfs: tuple[Any, ...] = ()) -> Any:
+def _check_graph(
+    wf: horsies.AnyWorkflow,
+    *,
+    extra_tasks: tuple[horsies.AnyTask, ...] = (),
+    extra_wfs: tuple[horsies.AnyWorkflow, ...] = (),
+) -> Ok[CheckPassed] | Err[InvalidConfig]:
     defs = Definitions(
         tasks=(_g_step, _g_sum, _g_collect, _g_step_hook, _g_run_hook, *extra_tasks),
         workflows=(_g_child, wf, *extra_wfs),
@@ -261,51 +281,68 @@ def test_graph_sleep_accepts_absolute_utc_datetime() -> None:
         pytest.param('missing_end', CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT, id='missing_graph_end'),
     ],
 )
-def test_graph_builder_static_defect_detection(kind: str, expected_code: CheckProblemCode) -> None:
+def test_graph_builder_static_defect_detection(
+    kind: Literal[
+        'dup_node',
+        'quorum_zero',
+        'quorum_too_high',
+        'value_not_dependency',
+        'value_not_required',
+        'placeholder_in_bool',
+        'placeholder_in_len',
+        'signal_undeclared',
+        'sink_not_in_end',
+        'missing_end',
+    ],
+    expected_code: CheckProblemCode,
+) -> None:
     """Every graph structural or placeholder misuse produces its exact `CheckProblemCode`."""
 
     def _build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
-        if kind == 'dup_node':
-            a = g.task('same', _g_step, data)
-            _b = g.task('same', _g_step, data)
-            return g.end(output=a, completes_when=AllOf(a))
-        if kind == 'quorum_zero':
-            a = g.task('a', _g_step, data)
-            j = g.join('j', QuorumOf(0, a))
-            b = g.task('b', _g_step, data, waits_for=AllOf(j))
-            return g.end(output=b, completes_when=AllOf(b))
-        if kind == 'quorum_too_high':
-            a = g.task('a', _g_step, data)
-            j = g.join('j', QuorumOf(3, a))
-            b = g.task('b', _g_step, data, waits_for=AllOf(j))
-            return g.end(output=b, completes_when=AllOf(b))
-        if kind == 'value_not_dependency':
-            a = g.task('a', _g_step, data)
-            b = g.task('b', _g_step, _StepIn(label='b', value=a.value()))
-            return g.end(output=b, completes_when=AllOf(a, b))
-        if kind == 'value_not_required':
-            a = g.task('a', _g_step, data)
-            other = g.task('other', _g_step, data)
-            b = g.task('b', _g_step, _StepIn(label='b', value=a.value()), waits_for=AnyOf(a, other))
-            return g.end(output=b, completes_when=AllOf(a, other, b))
-        if kind == 'placeholder_in_bool':
-            a = g.task('a', _g_step, data)
-            if a.value():
-                pass
-            return g.end(output=a, completes_when=AllOf(a))
-        if kind == 'placeholder_in_len':
-            a = g.task('a', _g_step, data)
-            _ = len(outcomes_of([a]))
-            return g.end(output=a, completes_when=AllOf(a))
-        if kind == 'signal_undeclared':
-            w = g.signal_wait('w', _GoSignal, until=timedelta(minutes=1))
-            a = g.task('a', _g_step, data, waits_for=AllOf(w))
-            return g.end(output=a, completes_when=AllOf(a))
-        if kind == 'sink_not_in_end':
-            a = g.task('a', _g_step, data)
-            _orphan = g.task('orphan', _g_step, data)
-            return g.end(output=a, completes_when=AllOf(a))
-        return None  # type: ignore[return-value]
+        match kind:
+            case 'dup_node':
+                a = g.task('same', _g_step, data)
+                _b = g.task('same', _g_step, data)
+                return g.end(output=a, completes_when=AllOf(a))
+            case 'quorum_zero':
+                a = g.task('a', _g_step, data)
+                j = g.join('j', QuorumOf(0, a))
+                b = g.task('b', _g_step, data, waits_for=AllOf(j))
+                return g.end(output=b, completes_when=AllOf(b))
+            case 'quorum_too_high':
+                a = g.task('a', _g_step, data)
+                j = g.join('j', QuorumOf(3, a))
+                b = g.task('b', _g_step, data, waits_for=AllOf(j))
+                return g.end(output=b, completes_when=AllOf(b))
+            case 'value_not_dependency':
+                a = g.task('a', _g_step, data)
+                b = g.task('b', _g_step, _StepIn(label='b', value=a.value()))
+                return g.end(output=b, completes_when=AllOf(a, b))
+            case 'value_not_required':
+                a = g.task('a', _g_step, data)
+                other = g.task('other', _g_step, data)
+                b = g.task('b', _g_step, _StepIn(label='b', value=a.value()), waits_for=AnyOf(a, other))
+                return g.end(output=b, completes_when=AllOf(a, other, b))
+            case 'placeholder_in_bool':
+                a = g.task('a', _g_step, data)
+                if a.value():
+                    pass
+                return g.end(output=a, completes_when=AllOf(a))
+            case 'placeholder_in_len':
+                a = g.task('a', _g_step, data)
+                _ = len(outcomes_of([a]))
+                return g.end(output=a, completes_when=AllOf(a))
+            case 'signal_undeclared':
+                w = g.signal_wait('w', _GoSignal, until=timedelta(minutes=1))
+                a = g.task('a', _g_step, data, waits_for=AllOf(w))
+                return g.end(output=a, completes_when=AllOf(a))
+            case 'sink_not_in_end':
+                a = g.task('a', _g_step, data)
+                _orphan = g.task('orphan', _g_step, data)
+                return g.end(output=a, completes_when=AllOf(a))
+            case 'missing_end':
+                # SAFETY: this case builds no `GraphEnd` on purpose: the check must answer `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`
+                return None  # type: ignore[return-value]
 
     _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
     wf = horsies.graph(
@@ -359,14 +396,17 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
     assert len(res.error.problems) >= 1
 
 
-def _check_graph_with_inputs(name: str, check_inputs: tuple[Any, ...], builder: Any) -> Any:
+def _check_graph_with_inputs(
+    name: str, check_inputs: tuple[object, ...], builder: Callable[[GraphBuilder, _StepIn], GraphEnd[int]]
+) -> Ok[CheckPassed] | Err[InvalidConfig]:
     wf = horsies.graph(
         name,
         version=1,
         **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
-        check_inputs=check_inputs,
+        # SAFETY: the cases pass a check input that is not a `_StepIn`; the type of `check_inputs` is `object` so that the check can refuse it
+        check_inputs=check_inputs,  # type: ignore[arg-type]
     )(builder)
     return _check_graph(wf)
 

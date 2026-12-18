@@ -8,11 +8,12 @@ import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, TypedDict, cast, final, overload
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
 from horsies._catalog.defaults import QUEUE_DEFAULT_PRIORITY
+from horsies._class_markers import mark_signal
 from horsies._catalog.catalog import (
     ExecutionKind as ExecutionKind,
     Weekday as Weekday,
@@ -39,8 +40,6 @@ from horsies._runs import (
 )
 from horsies.core.zone_key import zone_key_of
 from horsies.core.codec import (
-    SIGNAL_BUFFER_LIMIT_ATTR,
-    SIGNAL_NAME_ATTR,
     extract_callable_types,
     extract_error_classes,
 )
@@ -78,6 +77,7 @@ def _to_epoch_micros(dt: datetime) -> int | None:
     return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
+# SAFETY: the ignore only silences the unused-function report; the function has no caller in the package yet.
 def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> Err[InvalidCall[ParseLostInvalid]]:  # pyright: ignore[reportUnusedFunction]
     try:
         code = InvalidCallCode(code_text)
@@ -85,6 +85,7 @@ def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> E
         code = InvalidCallCode.TEXT_FORM_MALFORMED
     return Err(
         InvalidCall(
+            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `ParseLostInvalid`.
             code=cast('ParseLostInvalid', code),
             field=field,
             subject=ReasonSubject(call=call, target=None),
@@ -100,6 +101,7 @@ def _invalid_fire_times(code_text: str, field: str, detail: str) -> Err[InvalidC
         code = InvalidCallCode.TEXT_FORM_MALFORMED
     return Err(
         InvalidCall(
+            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `FireTimesInvalid`.
             code=cast('FireTimesInvalid', code),
             field=field,
             subject=ReasonSubject(call=CallName.PARSE, target=None),
@@ -287,6 +289,7 @@ class ResolvedExecution:
 
 def resolve_execution(
     word: Execution,
+    # SAFETY: `resolve_execution` only asks whether the body is `async def`; the typed overloads of the decorator check the rest.
     body: Callable[..., Any],
     queue: Queue,
     *,
@@ -329,6 +332,7 @@ class ResolvedWorkflowExecution:
         return self._kind
 
 
+# SAFETY: the function only asks whether the body is `async def`; the typed overloads of the decorator check the rest.
 def resolve_workflow_execution(word: Execution, body: Callable[..., Any], queue: Queue) -> ResolvedWorkflowExecution:
     """The seat kind of a workflow body: as for a task (`SHARED` with `async def` is `SHARED_ASYNC`)."""
     resolved = resolve_execution(word, body, queue)
@@ -473,6 +477,7 @@ class AnyPublishedValue:
     _name: str
     _value_type: object
 
+    # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
     def __init__(self, name: str, value_type: object) -> None:
         self._name = name
         self._value_type = value_type
@@ -576,8 +581,7 @@ def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]],
     """Declares a signal name and its buffer limit (1 to 10,000)."""
 
     def _decorate(cls: type[S]) -> type[S]:
-        setattr(cls, SIGNAL_NAME_ATTR, name)
-        setattr(cls, SIGNAL_BUFFER_LIMIT_ATTR, buffer_limit)
+        mark_signal(cls, name, buffer_limit)
         return cls
 
     return _decorate
@@ -666,6 +670,7 @@ class Task[In, T, E](AnyTask):
         self,
         *,
         name: str,
+        # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
         body: Callable[..., Any],
         execution: ResolvedExecution,
         timeout: timedelta,
@@ -768,8 +773,11 @@ class _WorkflowBase(AnyWorkflow):
         end_hooks: tuple[EndHook, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
         waits_on: tuple[AnyTask | AnyWorkflow, ...],
+        # SAFETY: a type expression of the author (class, generic alias, union); the registration reads it as a decode target.
         input_type: object,
+        # SAFETY: a type expression of the author (class, generic alias, union); the registration reads it as a decode target.
         ok_type: object,
+        # SAFETY: a type expression of the author (class, generic alias, union); the registration reads it as a decode target.
         err_type: object,
     ) -> None:
         super().__init__(name, version)
@@ -802,6 +810,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         *,
         name: str,
         version: int,
+        # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
         body: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
@@ -864,6 +873,7 @@ class Graph[In, T](_WorkflowBase):
         *,
         name: str,
         version: int,
+        # SAFETY: the graph builder of an author takes the builder and the input; the typed overloads of the decorator check them.
         builder: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
@@ -1014,6 +1024,7 @@ class TaskDecorator:
     @overload
     def __call__[In, T, E: Error](self, body: Callable[[Attempt, In], TaskResult[T, E]]) -> Task[In, T, E]: ...
 
+    # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
     def __call__(self, body: Callable[..., Any]) -> Task[Any, Any, Any]:
         return Task(
             name=self._name,
@@ -1167,6 +1178,7 @@ class DurableFunctionDecorator:
         self, body: Callable[[WorkflowContext, In], WorkflowResult[T, E]]
     ) -> DurableFunction[In, T, E]: ...
 
+    # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
     def __call__(self, body: Callable[..., Any]) -> DurableFunction[Any, Any, Any]:
         return DurableFunction(
             name=self._name,
@@ -1212,6 +1224,7 @@ class DatabaseStepTask[In, T, E](AnyTask):
         self,
         *,
         name: str,
+        # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
         body: Callable[..., Any],
         timeout: timedelta,
         retry: Retry | None,
@@ -1254,6 +1267,7 @@ class DatabaseStepTaskDecorator:
         self, body: Callable[[CallerTransaction, In], TaskResult[T, E]]
     ) -> DatabaseStepTask[In, T, E]: ...
 
+    # SAFETY: the body of an author has any parameters and any return type; the typed overloads of the decorator check them.
     def __call__(self, body: Callable[..., Any]) -> DatabaseStepTask[Any, Any, Any]:
         return DatabaseStepTask(name=self._name, body=body, timeout=self._timeout, retry=self._retry)
 
@@ -1410,42 +1424,81 @@ def graph[In](
 # --- Schedules and the registry
 
 
+class DailyPatternDocument(TypedDict):
+    kind: Literal['daily']
+    time: str
+
+
+class IntervalPatternDocument(TypedDict):
+    kind: Literal['interval']
+    every: str
+
+
+class HourlyPatternDocument(TypedDict):
+    kind: Literal['hourly']
+    minute: int
+    second: int
+
+
+class WeeklyPatternDocument(TypedDict):
+    kind: Literal['weekly']
+    weekdays: list[str]
+    time: str
+
+
+class MonthlyPatternDocument(TypedDict):
+    kind: Literal['monthly']
+    day_of_month: int
+    time: str
+
+
+type SchedulePatternDocument = (
+    DailyPatternDocument
+    | IntervalPatternDocument
+    | HourlyPatternDocument
+    | WeeklyPatternDocument
+    | MonthlyPatternDocument
+    | str
+)
+"""The pattern as the core reads it: one document per pattern kind, or the text of a cron expression."""
+
+
 @final
 class SchedulePattern:
     """When a schedule fires, evaluated in its IANA time zone."""
 
     __slots__ = ('_document', '_text_for_core')
-    _document: object
+    _document: SchedulePatternDocument
     _text_for_core: str
 
-    def __init__(self, document: object, text_for_core: str) -> None:
+    def __init__(self, document: SchedulePatternDocument, text_for_core: str) -> None:
         self._document = document
         self._text_for_core = text_for_core
 
     @staticmethod
     def daily(*, hour: int, minute: int) -> SchedulePattern:
         """Daily at `hour` (0 to 23) and `minute` (0 to 59)."""
-        doc: dict[str, object] = {'kind': 'daily', 'time': f'{hour:02d}:{minute:02d}:00'}
+        doc: DailyPatternDocument = {'kind': 'daily', 'time': f'{hour:02d}:{minute:02d}:00'}
         return SchedulePattern(doc, json.dumps(doc, separators=(',', ':')))
 
     @staticmethod
     def interval(every: timedelta) -> SchedulePattern:
         """Every `every` (>= 1 second, no maximum)."""
         iso = _format_iso_interval(every)
-        doc: dict[str, object] = {'kind': 'interval', 'every': iso}
+        doc: IntervalPatternDocument = {'kind': 'interval', 'every': iso}
         return SchedulePattern(doc, json.dumps(doc, separators=(',', ':')))
 
     @staticmethod
     def hourly(*, minute: int, second: int = 0) -> SchedulePattern:
         """Hourly at `minute` (0 to 59) and `second` (0 to 59)."""
-        doc: dict[str, object] = {'kind': 'hourly', 'minute': minute, 'second': second}
+        doc: HourlyPatternDocument = {'kind': 'hourly', 'minute': minute, 'second': second}
         return SchedulePattern(doc, json.dumps(doc, separators=(',', ':')))
 
     @staticmethod
     def weekly(*, days: frozenset[Weekday], hour: int, minute: int) -> SchedulePattern:
         """Weekly on non-empty `days` at `hour` (0 to 23) and `minute` (0 to 59)."""
         ordered = sorted(days, key=lambda d: _WEEKDAY_ORDER[d])
-        doc: dict[str, object] = {
+        doc: WeeklyPatternDocument = {
             'kind': 'weekly',
             'weekdays': [d.value.lower() for d in ordered],
             'time': f'{hour:02d}:{minute:02d}:00',
@@ -1455,7 +1508,7 @@ class SchedulePattern:
     @staticmethod
     def monthly(*, day: int, hour: int, minute: int) -> SchedulePattern:
         """Monthly on `day` (1 to 31; skipped in shorter months) at `hour` (0 to 23) and `minute` (0 to 59)."""
-        doc: dict[str, object] = {'kind': 'monthly', 'day_of_month': day, 'time': f'{hour:02d}:{minute:02d}:00'}
+        doc: MonthlyPatternDocument = {'kind': 'monthly', 'day_of_month': day, 'time': f'{hour:02d}:{minute:02d}:00'}
         return SchedulePattern(doc, json.dumps(doc, separators=(',', ':')))
 
     @staticmethod
@@ -1561,6 +1614,7 @@ class Schedule:
         self,
         name: str,
         target: Task[Any, Any, Any] | WorkflowDefinition,
+        # SAFETY: the input is any value that the codec of the target encodes; the codec refuses what it cannot encode.
         input: object,
         *,
         pattern: SchedulePattern,

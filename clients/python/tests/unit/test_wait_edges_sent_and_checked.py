@@ -19,7 +19,9 @@ from tests.wait_edge_programs import (
 
 
 def _sent_edges(definitions: horsies.Definitions) -> dict[str, dict[str, list[str]]]:
+    # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])
+    # SAFETY: the `workflow_versions` entry of the app definitions is the list of workflow version dicts
     versions = cast('list[dict[str, Any]]', app_definitions['workflow_versions'])
     return {
         str(version['workflow_name']): {

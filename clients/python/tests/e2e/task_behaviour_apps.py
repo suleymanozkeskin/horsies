@@ -19,6 +19,8 @@ from typing import Any
 import horsies
 from opentelemetry import trace
 
+from tests import environment
+
 SECOND = timedelta(seconds=1)
 
 Q_HIGH = horsies.Queue('lv_high', priority=1, cap=horsies.Cap.at_most(2))
@@ -73,7 +75,7 @@ class DeclaredFailure(horsies.Error, code='LV_DECLARED_FAILURE'):
     text: str
 
 
-def _isolated(name: str, timeout_s: float, grace_s: float = 0.5, **kwargs: Any) -> Any:
+def _isolated(name: str, timeout_s: float, grace_s: float = 0.5, **kwargs: Any) -> horsies.TaskDecorator:
     return horsies.task(
         name,
         execution=horsies.Execution.ISOLATED,
@@ -85,7 +87,7 @@ def _isolated(name: str, timeout_s: float, grace_s: float = 0.5, **kwargs: Any) 
     )
 
 
-def _shared(name: str, timeout_s: float, **kwargs: Any) -> Any:
+def _shared(name: str, timeout_s: float, **kwargs: Any) -> horsies.TaskDecorator:
     return horsies.task(
         name,
         execution=horsies.Execution.SHARED,
@@ -96,7 +98,7 @@ def _shared(name: str, timeout_s: float, **kwargs: Any) -> Any:
     )
 
 
-def _shared_thread(name: str, timeout_s: float, **kwargs: Any) -> Any:
+def _shared_thread(name: str, timeout_s: float, **kwargs: Any) -> horsies.TaskDecorator:
     return horsies.task(
         name,
         execution=horsies.Execution.SHARED,
@@ -122,7 +124,7 @@ def thread_probe(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[Thr
     try:
         asyncio.get_running_loop()
         no_loop = False
-    except RuntimeError:
+    except RuntimeError:  # kein-slop: ignore[no-swallowed-failure] -- RuntimeError is the answer of get_running_loop() when no loop runs: it is the fact that the probe reports
         no_loop = True
 
     async def _coroutine() -> int:
@@ -282,10 +284,18 @@ async def edge_of_deadline(attempt: horsies.AsyncAttempt, seconds: float) -> hor
     return horsies.Ok(os.getpid())
 
 
+def _spawn_sleeping_process() -> subprocess.Popen[bytes]:
+    return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])
+
+
+def _block_the_thread(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 @_isolated('lv_spawn_then_hang', 2.0)
 async def spawn_then_hang(attempt: horsies.AsyncAttempt, path: PathOnly) -> horsies.TaskResult[int]:
     _ = attempt
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])
+    child = _spawn_sleeping_process()
     append_line(path.path, str(child.pid))
     await asyncio.sleep(300)
     return horsies.Ok(child.pid)
@@ -394,7 +404,7 @@ def thread_sleep(attempt: horsies.Attempt, hold: Hold) -> horsies.TaskResult[int
 async def blocks_loop(attempt: horsies.AsyncAttempt, hold: Hold) -> horsies.TaskResult[int]:
     append_line(hold.path, f'{attempt.number}:{os.getpid()}')
     if attempt.number == 1:
-        time.sleep(hold.seconds)  # blocks the loop of the shared child
+        _block_the_thread(hold.seconds)  # blocks the loop of the shared child
     return horsies.Ok(os.getpid())
 
 
@@ -407,7 +417,7 @@ async def stuck_once(attempt: horsies.AsyncAttempt, hold: Hold) -> horsies.TaskR
         while True:  # ignores every cancel
             try:
                 await asyncio.sleep(0.1)
-            except asyncio.CancelledError:
+            except asyncio.CancelledError:  # kein-slop: ignore[no-swallowed-failure] -- the task ignores every cancel on purpose: it must end only by the stuck-task kill
                 continue
     return horsies.Ok(os.getpid())
 
@@ -582,8 +592,8 @@ LIVE_DEFS = horsies.Definitions(
 
 
 async def _hook_function() -> None:
-    marker = os.environ.get('HORSIES_HOOK_MARKER_FILE', '')
-    if marker:
+    marker = environment.hook_marker_file()
+    if marker is not None:
         append_line(marker, f'{os.getpid()}:{id(asyncio.get_running_loop())}')
 
 
@@ -613,7 +623,7 @@ def _build(
     )
     created = horsies.AsyncHorsies.create(
         LIVE_DEFS,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.app_database_url()),
         worker=worker,
         telemetry=telemetry if telemetry is not None else horsies.Telemetry(),
     )
@@ -635,7 +645,7 @@ def __getattr__(name: str) -> Any:
             return _build(
                 'lv-spans',
                 isolated=1,
-                telemetry=horsies.Telemetry(otlp_trace_endpoint=os.environ['HORSIES_OTLP_ENDPOINT']),
+                telemetry=horsies.Telemetry(otlp_trace_endpoint=environment.otlp_endpoint()),
             )
         case 'live_drain_app':
             return _build('lv-drain', isolated=1, shutdown_wait_limit=timedelta(seconds=2))

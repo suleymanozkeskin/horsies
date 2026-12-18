@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from datetime import timedelta
-from typing import Any
+from typing import Literal, Never
 
 import psutil
 import pytest
@@ -178,6 +178,7 @@ async def test_async_call_returns_future_of_calling_loop(db_url: str) -> None:
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
         loop = asyncio.get_running_loop()
+        # SAFETY: `_core` is the private CoreClient slot of the app; this test pins that its calls return a future of the calling loop
         core_client = rt.app._core  # type: ignore[attr-defined]
         meta, values = wo.encode_read_database_time(wo.ReadDatabaseTimeReq())
         fut = core_client.run_wire_async(meta, values)
@@ -272,6 +273,7 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
         write_task.cancel()
         try:
             await write_task
+        # kein-slop: ignore[no-swallowed-failure] -- the test cancels `write_task` itself and then checks that the keyed write still ran to its end
         except asyncio.CancelledError:
             pass
         await asyncio.sleep(0.15)
@@ -405,7 +407,10 @@ async def test_blocking_call_on_running_event_loop_is_refused(db_url: str) -> No
     'case_name',
     ['workflow_ops', 'absent_workflow', 'ops_health', 'unreachable_database'],
 )
-async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: str) -> None:
+async def test_blocking_form_matches_async_form_outcome(
+    db_url: str,
+    case_name: Literal['workflow_ops', 'absent_workflow', 'ops_health', 'unreachable_database'],
+) -> None:
     """Every blocking `Horsies` form matches its `AsyncHorsies` counterpart across success, absent, health, and unreachable DB."""
     if case_name == 'unreachable_database':
         bad_url = 'postgresql://postgres@127.0.0.1:1/horsies_unreachable?connect_timeout=1'
@@ -414,7 +419,7 @@ async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: 
         async with ac.value as app:
             a_err = await app.ops.database_time()
 
-        def _sync_bad() -> Any:
+        def _sync_bad() -> horsies.DatabaseTimeOutcome:
             sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=bad_url))
             assert isinstance(sc, horsies.Ok)
             with sc.value as sync_app:
@@ -436,66 +441,74 @@ async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: 
         assert isinstance(idle, horsies.Ok), idle
         wf_ref = started.run
 
-        if case_name == 'workflow_ops':
-            ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-            assert isinstance(ac, horsies.Ok)
-            async with ac.value as app:
-                a_state = await app.state(wf_ref)
-                a_in = await app.input(wf_ref)
-                a_wait = await app.wait(wf_ref, max_wait=timedelta(seconds=5))
+        match case_name:
+            case 'workflow_ops':
+                ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
+                assert isinstance(ac, horsies.Ok)
+                async with ac.value as app:
+                    a_state = await app.state(wf_ref)
+                    a_in = await app.input(wf_ref)
+                    a_wait = await app.wait(wf_ref, max_wait=timedelta(seconds=5))
 
-            def _sync_wf() -> tuple[Any, Any, Any]:
-                sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                assert isinstance(sc, horsies.Ok)
-                with sc.value as sync_app:
-                    return (
-                        sync_app.state(wf_ref),
-                        sync_app.input(wf_ref),
-                        sync_app.wait(wf_ref, max_wait=timedelta(seconds=5)),
-                    )
+                def _sync_wf() -> tuple[
+                    horsies.StateReadOutcome[horsies.WorkflowRunState],
+                    horsies.InputReadOutcome[int],
+                    horsies.DurableWaitOutcome[int, Never],
+                ]:
+                    sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
+                    assert isinstance(sc, horsies.Ok)
+                    with sc.value as sync_app:
+                        return (
+                            sync_app.state(wf_ref),
+                            sync_app.input(wf_ref),
+                            sync_app.wait(wf_ref, max_wait=timedelta(seconds=5)),
+                        )
 
-            b_state, b_in, b_wait = await asyncio.to_thread(_sync_wf)
-            assert isinstance(a_state, horsies.Found) and isinstance(b_state, horsies.Found)
-            assert isinstance(a_state.value.state, horsies.RunEnded) and isinstance(b_state.value.state, horsies.RunEnded)
-            assert a_state.value.state == b_state.value.state
-            assert a_in == b_in == horsies.Found(10)
-            assert a_wait == b_wait == horsies.Completed(11)
+                b_state, b_in, b_wait = await asyncio.to_thread(_sync_wf)
+                assert isinstance(a_state, horsies.Found) and isinstance(b_state, horsies.Found)
+                assert isinstance(a_state.value.state, horsies.RunEnded) and isinstance(b_state.value.state, horsies.RunEnded)
+                assert a_state.value.state == b_state.value.state
+                assert a_in == b_in == horsies.Found(10)
+                assert a_wait == b_wait == horsies.Completed(11)
 
-        elif case_name == 'absent_workflow':
-            missing_ref = _ext_flow.ref(horsies.WorkflowRunId(uuid.UUID('0195b77c-8a7a-7d00-9f1a-ffffffffffff')))
-            ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-            assert isinstance(ac, horsies.Ok)
-            async with ac.value as app:
-                a_st = await app.state(missing_ref)
-                a_in = await app.input(missing_ref)
+            case 'absent_workflow':
+                missing_ref = _ext_flow.ref(horsies.WorkflowRunId(uuid.UUID('0195b77c-8a7a-7d00-9f1a-ffffffffffff')))
+                ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
+                assert isinstance(ac, horsies.Ok)
+                async with ac.value as app:
+                    a_st = await app.state(missing_ref)
+                    a_in = await app.input(missing_ref)
 
-            def _sync_absent() -> tuple[Any, Any]:
-                sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                assert isinstance(sc, horsies.Ok)
-                with sc.value as sync_app:
-                    return (sync_app.state(missing_ref), sync_app.input(missing_ref))
+                def _sync_absent() -> tuple[
+                    horsies.StateReadOutcome[horsies.WorkflowRunState],
+                    horsies.InputReadOutcome[int],
+                ]:
+                    sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
+                    assert isinstance(sc, horsies.Ok)
+                    with sc.value as sync_app:
+                        return (sync_app.state(missing_ref), sync_app.input(missing_ref))
 
-            b_st, b_in = await asyncio.to_thread(_sync_absent)
-            for absent in (a_st, b_st, a_in, b_in):
-                assert isinstance(absent, horsies.NotRead), absent
-                assert isinstance(absent.reason, horsies.RunNotFound), absent
+                b_st, b_in = await asyncio.to_thread(_sync_absent)
+                for absent in (a_st, b_st, a_in, b_in):
+                    assert isinstance(absent, horsies.NotRead), absent
+                    assert isinstance(absent.reason, horsies.RunNotFound), absent
 
-        elif case_name == 'ops_health':
-            ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-            assert isinstance(ac, horsies.Ok)
-            async with ac.value as app:
-                a_h = await app.ops.health()
-                a_t = await app.ops.database_time()
+            case 'ops_health':
+                ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
+                assert isinstance(ac, horsies.Ok)
+                async with ac.value as app:
+                    a_h = await app.ops.health()
+                    a_t = await app.ops.database_time()
 
-            def _sync_health() -> tuple[Any, Any]:
-                sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                assert isinstance(sc, horsies.Ok)
-                with sc.value as sync_app:
-                    return (sync_app.ops.health(), sync_app.ops.database_time())
+                def _sync_health() -> tuple[horsies.HealthOutcome, horsies.DatabaseTimeOutcome]:
+                    sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
+                    assert isinstance(sc, horsies.Ok)
+                    with sc.value as sync_app:
+                        return (sync_app.ops.health(), sync_app.ops.database_time())
 
-            b_h, b_t = await asyncio.to_thread(_sync_health)
-            assert isinstance(a_h, horsies.Found) and isinstance(b_h, horsies.Found)
-            assert isinstance(a_t, horsies.Found) and isinstance(b_t, horsies.Found)
+                b_h, b_t = await asyncio.to_thread(_sync_health)
+                assert isinstance(a_h, horsies.Found) and isinstance(b_h, horsies.Found)
+                assert isinstance(a_t, horsies.Found) and isinstance(b_t, horsies.Found)
 
 
 # ---------------------------------------------------------------------------

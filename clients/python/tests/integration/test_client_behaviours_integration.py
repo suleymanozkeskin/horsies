@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
 
 import horsies
+
+type _AsgiMessage = Mapping[str, object]  # kein-slop: ignore[no-unsafe-dict-values] -- the message type of horsies.AsgiApp, which the ASGI 3.0 standard fixes
 
 Q_MAIN = horsies.Queue('int_main', priority=1)
 Q_WF = horsies.Queue('int_wf', priority=2)
@@ -865,7 +867,7 @@ async def test_graph_quorum_and_run_end_hook_execution(db_url: str) -> None:
 async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> None:
     """Blocking `Horsies.transaction(psycopg_conn)` commits atomically with caller SQL and rolls back on abort."""
     async with await _open_rt(db_url) as rt:
-        def _run_sync_txs() -> tuple[Any, Any]:
+        def _run_sync_txs() -> tuple[horsies.AnyTaskRunRef, horsies.AnyTaskRunRef | None]:
             created = horsies.Horsies.create(_INT_DEFS, database=horsies.Database(url=db_url))
             assert isinstance(created, horsies.Ok), created
             with created.value as sync_app:
@@ -878,8 +880,8 @@ async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> N
                         c_res = tx.send(_int_double, 15)
                         assert isinstance(c_res, horsies.SentOnCommit), c_res
                         committed = c_res.run
-                    rolled_back: Any = None
-                    try:
+                    rolled_back: horsies.AnyTaskRunRef | None = None
+                    with pytest.raises(RuntimeError, match='abort sync tx'):
                         with conn.transaction():
                             conn.execute("INSERT INTO caller_audit (tag) VALUES ('aborted')")
                             tx2 = sync_app.transaction(conn)
@@ -887,8 +889,6 @@ async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> N
                             assert isinstance(rb_res, horsies.SentOnCommit), rb_res
                             rolled_back = rb_res.run
                             raise RuntimeError('abort sync tx')
-                    except RuntimeError:
-                        pass
                     rows = conn.execute('SELECT tag FROM caller_audit').fetchall()
                     assert rows == [('committed',)]
                     return committed, rolled_back
@@ -898,6 +898,7 @@ async def test_blocking_caller_transaction_commit_and_rollback(db_url: str) -> N
 
         assert await rt.app.wait(committed, max_wait=timedelta(seconds=5)) == horsies.Completed(30)
 
+        assert rolled_back is not None
         st = await rt.app.state(rolled_back)
         assert isinstance(st, horsies.NotRead)
         assert isinstance(st.reason, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
@@ -968,19 +969,26 @@ async def test_ops_web_ui_readonly_asgi_routes_against_db(db_url: str) -> None:
                 chunks: list[bytes] = []
                 sent_body = False
 
-                async def _recv() -> dict[str, Any]:
+                async def _recv() -> _AsgiMessage:
                     nonlocal sent_body
                     if not sent_body:
                         sent_body = True
                         return {'type': 'http.request', 'body': body, 'more_body': False}
                     return {'type': 'http.request', 'body': b'', 'more_body': False}
 
-                async def _send(msg: dict[str, Any]) -> None:
+                async def _send(msg: _AsgiMessage) -> None:
                     nonlocal status_code
-                    if msg['type'] == 'http.response.start':
-                        status_code = int(msg['status'])
-                    elif msg['type'] == 'http.response.body':
-                        chunks.append(bytes(msg.get('body', b'')))
+                    status = msg.get('status')
+                    body_chunk = msg.get('body', b'')
+                    match msg['type']:
+                        case 'http.response.start':
+                            assert isinstance(status, int), msg
+                            status_code = status
+                        case 'http.response.body':
+                            assert isinstance(body_chunk, bytes), msg
+                            chunks.append(body_chunk)
+                        case _:
+                            raise AssertionError(f'the web UI sent an unexpected ASGI message: {msg}')
 
                 await asgi(
                     {

@@ -48,6 +48,7 @@ from horsies._runs import (
 )
 from horsies.core import codec
 from horsies.core.caller_tx import (
+    _Statement,  # pyright: ignore[reportPrivateUsage]
     _exec_generic_sync,  # pyright: ignore[reportPrivateUsage]
     _generic_rowcount,  # pyright: ignore[reportPrivateUsage]
 )
@@ -296,7 +297,7 @@ def test_a_change_token_position_that_is_no_whole_number_is_a_defect() -> None:
 def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:
     connection = SimpleNamespace(execute=lambda _sql, *_params: object())  # pyright: ignore[reportUnknownLambdaType]
     with pytest.raises(HorsiesDefect) as raised:
-        _exec_generic_sync(connection, 'select 1', [], 'ROWS')
+        _exec_generic_sync(connection, _Statement(sql='select 1', named_sql='select 1', params=[], shape='ROWS'))
     assert raised.value.subject == 'caller_tx'
 
 

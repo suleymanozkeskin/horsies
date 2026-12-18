@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -98,22 +99,27 @@ def _value[T](result: Ok[T] | Err[object]) -> T:
     return result.value
 
 
+# SAFETY: the codec takes a value or a target type of any kind (`object` in its own signature); the test passes each supported kind
 def _enc(value: object) -> bytes:
     return _value(encode_value(value))
 
 
+# kein-slop: ignore[no-any-returns, no-object-parameters] -- the decoded value has the type that the caller passes as `tp`; the codec takes a value or a target type of any kind (`object` in its own signature)
 def _dec(raw: bytes, tp: object, **kw: Any) -> Any:
     return _value(decode_bytes(raw, tp, **kw))
 
 
+# kein-slop: ignore[no-any-returns, no-object-parameters] -- the decoded value has the type that the caller passes as `tp`; the codec takes a value or a target type of any kind (`object` in its own signature)
 def _dec_parsed(value: object, tp: object, **kw: Any) -> Any:
     return _value(decode_parsed(value, tp, **kw))
 
 
-def _outcome(code: str, message: str | None, data: bytes | None, error_map: Any, **kw: Any) -> Any:
+# kein-slop: ignore[no-any-returns] -- the decoded value has the type that the caller passes as `tp`; each call site states it
+def _outcome(code: str, message: str | None, data: bytes | None, error_map: Mapping[str, type], **kw: Any) -> Any:
     return _value(decode_error_outcome(code, message, data, error_map, **kw))
 
 
+# SAFETY: the codec takes a value or a target type of any kind (`object` in its own signature); the test passes each supported kind
 def _payload(err: object) -> tuple[str, str | None, bytes | None]:
     return _value(extract_declared_error_payload(err))
 
@@ -268,6 +274,7 @@ _SAMPLE_WKID = WorkerId(12)
         pytest.param(_SAMPLE_WKID, WorkerId, id='worker_id'),
     ],
 )
+# SAFETY: the parameter list holds values and target types of every supported scalar kind
 def test_codec_scalar_round_trip(value: object, tp: object) -> None:
     """Every supported scalar, enum, literal, NewType, and ID round-trips through JSON wire bytes."""
     encoded = _enc(value)
@@ -324,6 +331,7 @@ def test_codec_scalar_round_trip(value: object, tp: object) -> None:
         ),
     ],
 )
+# SAFETY: the parameter list holds values and target types of every supported container kind
 def test_codec_container_and_structured_round_trip(value: object, tp: object) -> None:
     """Every container, TypedDict, generic alias, Union, Annotated, and nested dataclass round-trips."""
     encoded = _enc(value)
@@ -368,6 +376,7 @@ def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empt
         pytest.param('\udfff', CoreRefusedValue, id='lone_low_surrogate'),
     ],
 )
+# SAFETY: the parameter list holds values of every kind that the codec must refuse
 def test_codec_encode_strict_rejections(bad_value: object, failure: type[EncodeFailure]) -> None:
     """Strict encoder answers a named failure for non-finite floats, naive datetimes, non-str keys, lone surrogates and opaque objects."""
     result = encode_value(bad_value)
@@ -383,9 +392,12 @@ def test_codec_encode_rejects_circular_container() -> None:
     assert isinstance(result, Err) and isinstance(result.error, NestingTooDeep), result
 
 
+type _NestedLists = int | list[_NestedLists]
+
+
 def test_codec_encode_rejects_excessive_nesting_depth() -> None:
     """A nested container past the maximum wire depth answers `NestingTooDeep`."""
-    nested: object = 1
+    nested: _NestedLists = 1
     for _ in range(320):
         nested = [nested]
     result = encode_value(nested)
@@ -442,6 +454,7 @@ def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in
         pytest.param(_enc('wk_invalid'), WorkerId, id='invalid_worker_id'),
     ],
 )
+# SAFETY: the parameter list holds target types of every kind that the codec must refuse
 def test_codec_decode_strict_rejections(raw: bytes, tp: object) -> None:
     """Strict decoder rejects malformed JSON, invalid UTF-8, type mismatches, and missing required fields."""
     result = decode_bytes(raw, tp)
@@ -610,6 +623,7 @@ def test_codec_decode_error_outcome_variants(
     ],
 )
 def test_codec_run_end_hook_input_decode(
+    # SAFETY: the parameters are parsed wire pieces (end cause, outcome, expected end) of different shapes per end kind
     end_kind: str, end_cause: object, outcome: object, expected_end: object
 ) -> None:
     """`RunEndHookInput[In, T, E]` decodes every terminal end kind cleanly."""
@@ -679,6 +693,7 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
             seen_roots.append(context.root)
             return data[::-1]
 
+    # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes
     ctx_dict: dict[str, object] = {'role': role, 'root': raw_root}
     adapter = ValueCodecBridgeAdapter(_CapturingCodec())
     wire = adapter.encode(b'{"a":1}', ctx_dict)
@@ -710,6 +725,7 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
         pytest.param(range, False, id='reject_range'),
     ],
 )
+# SAFETY: the parameter list holds target types of every kind: supported and refused
 def test_codec_check_wire_type(tp: object, expect_ok: bool) -> None:
     """`check_wire_type` accepts valid wire types and reports problems for invalid ones."""
     problems = check_wire_type(tp, subject='test_subject')
@@ -808,6 +824,7 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
         pytest.param({'kind': 'released', 'node_id': 'c', 'step_seq': 3}, id='released_without_child_and_instant'),
     ],
 )
+# SAFETY: the parameter is a parsed wire outcome: a JSON object with values of different types
 def test_codec_graph_outcome_missing_core_fact_is_a_defect(raw: dict[str, object]) -> None:
     """A graph node outcome without a fact that its type needs raises a `HorsiesDefect` that names the missing fact."""
     with pytest.raises(HorsiesDefect, match='core fact missing'):
@@ -832,6 +849,7 @@ def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
     """A run end or step end hook input without `ended_at` raises a `HorsiesDefect` that names the missing fact."""
     run_id = str(uuid.uuid4())
     if hook == 'run':
+        # SAFETY: the value is a parsed wire hook input: a JSON object with values of different types
         raw: dict[str, object] = {
             'run_id': run_id,
             'workflow_name': 'wf',
