@@ -93,6 +93,7 @@ async def check_attempts_match_ledger(
     starts = Counter((s.body, s.key) for s in ledger.body_starts(url))
     for (body, key), run in runs.items():
         facts = await inv.attempts(app, run)
+        inv.check_attempt_sequence(facts, subject=f'{body} {key}')
         assert len(facts) == starts[(body, key)], f'{body} {key}: {len(facts)} attempts, {starts[(body, key)]} body starts'
         completed = sum(1 for a in facts if isinstance(a, horsies.AttemptEnded) and isinstance(a.end, horsies.AttemptCompleted))
         applied = 1 if ((effect_of_body or {}).get(body, body), key) in effects else 0

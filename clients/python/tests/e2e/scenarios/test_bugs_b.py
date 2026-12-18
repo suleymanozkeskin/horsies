@@ -2,8 +2,7 @@
 """Product bugs that scenarios CTL-01, CTL-05, TXN-01 and HOK-01 found, each as the smallest reproduction.
 
 Each test is a strict xfail: it fails today for the named reason and must pass when the bug is fixed (then the
-`xfail` mark is removed and the scenario that carries the behaviour takes it over). One test is not strict: its bug
-is intermittent (it shows in about three of five runs), so a pass is not proof of a fix.
+`xfail` mark is removed and the scenario that carries the behaviour takes it over).
 """
 
 from __future__ import annotations
@@ -52,14 +51,15 @@ async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.xfail(
-    strict=False,
+    strict=True,
     raises=AssertionError,
     reason=(
         'A task body on a shared async seat that never looks at its stop request, when stopped by a cancel, makes the '
         'worker close its shared async child ("a task needed a second cancel"); the child stays DRAINING past '
         'max_drain_time while that body still runs, and every wake-up of that child stalls: the due sleep of one run '
-        'and the deadline of another never fire, and a third run stays ENDING. A second variant of the same path ends '
-        'the worker with the panic "a second wake-up of workflow run ... was dispatched by this worker" '
+        'and the deadline of another never fire, and a third run stays ENDING. The strict assertion waits for the three '
+        'claims to end and finds StillOpen. A second variant of the same path ends the worker with the panic '
+        '"a second wake-up of workflow run ... was dispatched by this worker" '
         '(core/src/worker/from_manifest/child_exits.rs:168). Suspected: the drain of a shared child that holds a '
         'stopped task, and the re-dispatch of the wake-ups that the closed child held.'
     ),
@@ -72,9 +72,15 @@ async def test_ctl_05_bug_a_stopped_stubborn_shared_async_body_stalls_the_wake_u
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         url = scenario.url
-        await asyncio.gather(
+        c1, c2, c3 = await asyncio.gather(
             drive_claim_one(app, prog, url), drive_claim_two(app, prog, url), drive_claim_three(app, prog, url)
         )
+        end_c1, end_c2, end_c3 = await asyncio.gather(
+            wait_end(app, c1), wait_end(app, c2), wait_end(app, c3)
+        )
+        assert isinstance(end_c1, horsies.Completed), f'the resumed claim did not end: {end_c1}'
+        assert isinstance(end_c2, horsies.NotCompleted), f'the expired claim did not end: {end_c2}'
+        assert isinstance(end_c3, horsies.NotCompleted), f'the cancelled claim did not end: {end_c3}'
 
 
 @pytest.mark.e2e

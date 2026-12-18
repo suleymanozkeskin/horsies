@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any, Final
@@ -168,21 +169,34 @@ def open_gate_for(url: str, gate: str) -> None:
 
 # --- Known product defect: a worker that panics when it dispatches a second wake-up of one run
 
-SECOND_WAKE_UP_PANIC: Final = 'was dispatched by this worker'
-"""The text of the panic `core/src/worker/from_manifest/child_exits.rs:168` ("a second wake-up of workflow run <id> was
-dispatched by this worker"): the worker stops, so the scenario cannot end."""
+SECOND_WAKE_UP_PANIC: Final = (
+    r'a second wake-up of workflow run [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+    r'[0-9a-fA-F]{12} was dispatched by this worker'
+)
+"""The exact panic message of `core/src/worker/from_manifest/child_exits.rs` ("a second wake-up of workflow run <id>
+was dispatched by this worker"), with the run id: only this message is the known defect."""
+
+_WAKE_UP_PANIC: Final = re.compile(
+    r'panicked at [^\n]*from_manifest/child_exits\.rs:\d+:\d+:\s*\n?\s*' + SECOND_WAKE_UP_PANIC
+)
+
+
+def _has_exact_second_wake_up_panic(workers: Workers) -> bool:
+    """True only when a worker log holds the exact panic location and message of the second wake-up defect."""
+    return _WAKE_UP_PANIC.search(workers.tails()) is not None
 
 
 @contextlib.contextmanager
 def known_worker_panic(workers: Workers) -> Iterator[None]:
-    """Run a scenario body; when it fails and a worker log holds the second-wake-up panic, the failure is the known
-    product defect (an xfail that names it); every other failure, and every run without the panic, is checked in full."""
+    """Run a scenario body; when it raises AssertionError and a worker log holds the exact second-wake-up panic
+    (location and run id), the failure is the known product defect (an xfail that names it); every other failure,
+    every other panic, and every run without that exact panic fails normally."""
     try:
         yield
-    except BaseException:
-        if SECOND_WAKE_UP_PANIC in workers.tails():
+    except AssertionError:
+        if _has_exact_second_wake_up_panic(workers):
             pytest.xfail(
                 'a worker panicked: a second wake-up of one workflow run was dispatched by it '
-                '(core/src/worker/from_manifest/child_exits.rs:168)'
+                '(core/src/worker/from_manifest/child_exits.rs)'
             )
         raise

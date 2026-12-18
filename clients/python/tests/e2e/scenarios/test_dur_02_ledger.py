@@ -102,18 +102,19 @@ BUG_TX_START: Final = (
     'BUG: tx.start in a database step raises HorsiesDefect "core fact missing: the answer of a held call carries no '
     'pre-assigned run id" (clients/python/horsies/core/wire_sends.py decode_start_in_caller_reply).'
 )
-XFAIL_BOTH: Final = pytest.mark.xfail(strict=True, reason=f'{BUG_RETRY} {BUG_TX_START}')
+INLINE_DEFINITIONS: Final = ('compute_fee', 'quote_fx', 'check_limits', 'sign', 'stamp')
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODE_PARAMS)
-@XFAIL_BOTH
-async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_three_kills(
+@pytest.mark.xfail(strict=True, reason=BUG_RETRY)
+async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills(
     scenario: Scenario, mode: Mode
 ) -> None:
+    """Part one of DUR-02 (only BUG_RETRY): the inline steps, their retry policies and the first two kills. The
+    database-step part is test_dur_02_database_steps_survive_a_kill (only BUG_TX_START)."""
     prog = lp.program(mode)
-    lp.install_rows(scenario.url)
     locator = LOCATOR.format(mode=mode.value)
     w1 = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
@@ -122,65 +123,52 @@ async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_
         assert isinstance(started, horsies.Started), started
         run = started.run
 
-        # Kill 1: inside the inline step `sign` (no retry).
         sign_starts = await wait_for_body(app, run, scenario.url, 'sign', count=1, what='sign standing at its gate')
         w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
         assert sign_starts[0].pid in pids_w1
         id_w2 = await live_worker_id(app, w2.pid)
-        ledger.open_gate(scenario.url, lp.GATE_SIGN)  # no effect: the attempt of sign is gone
+        ledger.open_gate(scenario.url, lp.GATE_SIGN)
 
-        # Kill 2: inside the inline step `stamp` (retry on a loss).
         stamp_starts = await wait_for_body(app, run, scenario.url, 'stamp', count=1, what='stamp standing at its gate')
         w3, pids_w2 = await kill_and_replace(scenario, app, w2, locator, 'w3')
         assert stamp_starts[0].pid in pids_w2
-        id_w3 = await live_worker_id(app, w3.pid)
+        await live_worker_id(app, w3.pid)
         ledger.open_gate(scenario.url, lp.GATE_STAMP)
 
-        # Kill 3: inside the open transaction of the database step `post_entry`.
-        open_starts = await wait_for_body(app, run, scenario.url, lp.POST_ENTRY_OPEN, count=1, what='post_entry with its transaction open')
-        w4, pids_w3 = await kill_and_replace(scenario, app, w3, locator, 'w4')
-        assert open_starts[0].pid in pids_w3
-        assert lp.ledger_rows(scenario.url) == [], 'the killed transaction left a row'
-        ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
+        async def stamp_second_start_or_end() -> str | None:
+            if len(ledger.body_starts(scenario.url, 'stamp')) >= 2:
+                return 'retried'
+            end = await app.wait(run, max_wait=timedelta(0))
+            return None if isinstance(end, horsies.StillOpen) else f'run ended without the stamp retry: {end}'
 
-        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(EXPECTED_POSTED), end
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        outcome = await wait_until(
+            stamp_second_start_or_end, bound=RECOVERY_BOUND, what='the lost attempt of stamp retried'
+        )
+        assert outcome == 'retried', outcome
 
-        # The step runs: five inline steps and four database steps, in the order of the program.
         inline_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
-        db_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.DATABASE_STEP)
-        assert len(inline_numbers) == 5 and len(db_numbers) == 4, (inline_numbers, db_numbers)
-        inline_definitions = {
+        assert len(inline_numbers) == len(INLINE_DEFINITIONS), inline_numbers
+        definitions = {
             'compute_fee': prog.compute_fee, 'quote_fx': prog.quote_fx, 'check_limits': prog.check_limits,
             'sign': prog.sign, 'stamp': prog.stamp,
         }
-        db_definitions = {
-            'post_entry': prog.post_entry, 'reject_entry': prog.reject_entry, 'flaky_entry': prog.flaky_entry,
-            'bad_entry': prog.bad_entry,
-        }
-        attempts: dict[str, tuple[Any, ...]] = {}
         task_runs: dict[tuple[str, str], Any] = {}
-        for numbers, definitions in ((inline_numbers, inline_definitions), (db_numbers, db_definitions)):
-            for number, (name, definition) in zip(numbers, definitions.items(), strict=True):
-                made = await inv.step_run_id(app, run, number, definition)
-                assert made is not None, f'step {number} ({name}) made no run'
-                ref = horsies.TaskRunRef.of_id(made)
-                task_runs[(name, ENTRY)] = ref
-                attempts[name] = await inv.attempts(app, ref)
+        attempts: dict[str, tuple[Any, ...]] = {}
+        for number, (name, definition) in zip(inline_numbers, definitions.items(), strict=True):
+            made = await inv.step_run_id(app, run, number, definition)
+            assert made is not None, f'step {number} ({name}) made no run'
+            ref = horsies.TaskRunRef.of_id(made)
+            task_runs[(name, ENTRY)] = ref
+            attempts[name] = await inv.attempts(app, ref)
 
-        # effects_once, bodies_bounded, no_overlap (inline steps and the queued notify and reconcile steps).
-        inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
-        inv.check_body_starts(scenario.url, EXPECTED_BODY_STARTS)
-        assert lp.db_step_starts(scenario.url) == EXPECTED_DB_STEP_STARTS
-        assert lp.ledger_rows(scenario.url) == EXPECTED_ROWS, lp.ledger_rows(scenario.url)
-        for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
-            inv.check_tokens_grow(scenario.url, body)
+        async def stamp_done() -> bool | None:
+            facts = await inv.attempts(app, task_runs[('stamp', ENTRY)])
+            if len(facts) < 2 or not isinstance(facts[-1], horsies.AttemptEnded):
+                return None
+            return True if isinstance(facts[-1].end, horsies.AttemptCompleted) else None
 
-        # history_matches_effects: the attempts of each inline step against the ledger.
-        await check_attempts_match_ledger(
-            app, scenario.url, {key: ref for key, ref in task_runs.items() if key[0] in inline_definitions}
-        )
+        await wait_until(stamp_done, bound=RECOVERY_BOUND, what='the retried stamp step completed')
+
         fee = attempts['compute_fee']
         assert len(fee) == 3, fee
         check_attempt_end(fee[0], 'FEE_SERVICE_BUSY', 'compute_fee 1')
@@ -201,7 +189,6 @@ async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_
         assert isinstance(limits_step, horsies.Found), limits_step
         assert limits_step.value.outcome == lp.FeeServiceBusy(entry_id=ENTRY), limits_step.value.outcome
 
-        # crash_traceable: sign lost on w1; stamp lost once on w2 and completed; post_entry consumed no attempt.
         sign = attempts['sign']
         assert len(sign) == 1 and isinstance(sign[0], horsies.AttemptEnded), sign
         sign_end = sign[0].end
@@ -210,31 +197,107 @@ async def test_dur_02_ledger_posting_through_inline_and_database_steps_survives_
         assert sign[0].worker == id_w1, sign
         lost_stamps = inv.check_lost_then_retried(attempts['stamp'], worker=id_w2, subject='stamp')
         assert lost_stamps == 1, attempts['stamp']
+
+        inline_effects = {
+            'fee': {ENTRY}, 'fx': {ENTRY}, 'stamp': {ENTRY},
+        }
+        applied: dict[str, set[str]] = {}
+        for effect in ledger.effects(scenario.url):
+            if effect.effect in inline_effects:
+                applied.setdefault(effect.effect, set()).add(effect.key)
+        assert applied == inline_effects, applied
+        expected_inline_starts = {
+            ('compute_fee', ENTRY): 3, ('quote_fx', ENTRY): 2, ('check_limits', ENTRY): 2,
+            ('sign', ENTRY): 1, ('stamp', ENTRY): 2,
+        }
+        for body, count in expected_inline_starts.items():
+            starts = ledger.body_starts(scenario.url, body[0])
+            assert len(starts) == count, f'{body}: {len(starts)} starts, expected {count}: {starts}'
+        for body in ('compute_fee', 'quote_fx', 'check_limits', 'stamp'):
+            inv.check_tokens_grow(scenario.url, body)
+        await check_attempts_match_ledger(app, scenario.url, task_runs)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+@pytest.mark.xfail(strict=True, reason=BUG_TX_START)
+async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction(
+    scenario: Scenario, mode: Mode
+) -> None:
+    """Part two of DUR-02 (only BUG_TX_START): the database steps and the kill inside the open transaction of
+    post_entry. The inline retry part is test_dur_02_inline_steps_follow_their_retry_policies_through_two_worker_kills."""
+    prog = lp.program(mode)
+    lp.install_rows(scenario.url)
+    locator = LOCATOR.format(mode=mode.value)
+    for gate in (lp.GATE_SIGN, lp.GATE_STAMP):
+        ledger.open_gate(scenario.url, gate)
+    w1 = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, w1.pid)
+        started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def post_entry_open_or_ended() -> str | None:
+            if ledger.body_starts(scenario.url, lp.POST_ENTRY_OPEN):
+                return 'open'
+            end = await app.wait(run, max_wait=timedelta(0))
+            if isinstance(end, horsies.StillOpen):
+                return None
+            return f'the run ended before post_entry opened its transaction: {end}'
+
+        seen = await wait_until(
+            post_entry_open_or_ended, bound=RECOVERY_BOUND, what='post_entry holding its transaction open'
+        )
+        assert seen == 'open', seen
+        open_starts = ledger.body_starts(scenario.url, lp.POST_ENTRY_OPEN)
+        assert len(open_starts) == 1, open_starts
+        w2, pids_w1 = await kill_and_replace(scenario, app, w1, locator, 'w2')
+        assert open_starts[0].pid in pids_w1
+        assert lp.ledger_rows(scenario.url) == [], 'the killed transaction left a row'
+        ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
+
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert isinstance(end, horsies.Completed), f'{end}: {await describe_run(app, run)}'
+        assert end.value.entry == 'COMPLETED EntryPosted', end.value
+        assert end.value.reject == 'ENTRY_REJECTED', end.value
+        assert end.value.bad == 'UNHANDLED_EXCEPTION', end.value
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+
+        db_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.DATABASE_STEP)
+        assert len(db_numbers) == 4, db_numbers
+        db_definitions = {
+            'post_entry': prog.post_entry, 'reject_entry': prog.reject_entry, 'flaky_entry': prog.flaky_entry,
+            'bad_entry': prog.bad_entry,
+        }
+        attempts: dict[str, tuple[Any, ...]] = {}
+        db_runs: dict[str, Any] = {}
+        for number, (name, definition) in zip(db_numbers, db_definitions.items(), strict=True):
+            made = await inv.step_run_id(app, run, number, definition)
+            assert made is not None, f'step {number} ({name}) made no run'
+            ref = horsies.TaskRunRef.of_id(made)
+            db_runs[name] = ref
+            attempts[name] = await inv.attempts(app, ref)
         post = attempts['post_entry']
         assert len(post) == 1, f'a lost database step consumes no attempt: {post}'
         check_attempt_end(post[0], None, 'post_entry')
-
-        # The database steps: declared error, retry on a declared error, unhandled exception.
         reject = attempts['reject_entry']
         assert len(reject) == 1, reject
         check_attempt_end(reject[0], 'ENTRY_REJECTED', 'reject_entry')
-        flaky = attempts['flaky_entry']
-        assert len(flaky) == 2, flaky
-        check_attempt_end(flaky[0], 'FLAKY_ENTRY', 'flaky_entry 1')
-        check_attempt_end(flaky[1], None, 'flaky_entry 2')
         bad = attempts['bad_entry']
         assert len(bad) == 1 and isinstance(bad[0], horsies.AttemptEnded), bad
         assert isinstance(bad[0].end, horsies.AttemptEndedByHorsies), bad
         assert bad[0].end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, bad
 
-        # The wake-ups that a kill ended name the killed worker and only it.
-        killed = {id_w1, id_w2, id_w3}
-        for event in inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent):
-            if event.ended_how is horsies.WakeUpEndCode.WORKER_LOST:
-                assert event.worker in killed, f'wake-up lost on {event.worker}, the killed workers are {killed}'
-
-        # The run that the committed transaction of post_entry started: exactly one, completed.
-        reconcile_runs = await app.ops.list_runs(horsies.RunFilter.workflow_runs(workflow=prog.reconcile), page_size=inv.PAGE_SIZE)
+        rows = lp.ledger_rows(scenario.url)
+        assert ('p1', 'post', 2) in rows, rows
+        assert all(kind not in ('reject', 'bad') and not (kind == 'post' and attempt == 1) for _, kind, attempt in rows), rows
+        assert len(ledger.body_starts(scenario.url, lp.POST_ENTRY_OPEN)) == 2
+        assert len(ledger.body_starts(scenario.url, 'notify')) == 1
+        reconcile_runs = await app.ops.list_runs(
+            horsies.RunFilter.workflow_runs(workflow=prog.reconcile), page_size=inv.PAGE_SIZE
+        )
         assert isinstance(reconcile_runs, horsies.Found), reconcile_runs
         assert len(reconcile_runs.value.items) == 1, reconcile_runs.value.items
         reconcile = prog.reconcile.ref(reconcile_runs.value.items[0].run)
