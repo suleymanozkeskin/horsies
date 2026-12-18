@@ -5,7 +5,10 @@ refused argument writes nothing and the next send runs, and the web UI under a m
 
 from __future__ import annotations
 
+import asyncio
 import json
+import pathlib
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -136,3 +139,26 @@ async def test_the_web_ui_under_a_mount_lists_the_runs_of_a_live_worker_and_rout
     assert under == 200 and under_headers['content-type'].startswith('application/json'), under_body[:200]
     assert beside == 200 and beside_headers['content-type'].startswith('text/html')
     assert slash == 400 and json.loads(slash_body)['code'] == 'INVALID_INPUT', slash_body
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_shared_async_task_that_ends_at_its_timeout_does_not_run_on_and_frees_its_seat(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    marker = tmp_path / 'late.txt'
+    async with _running_worker(LOCATOR, db_url):
+        async with _producer(apps.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app)
+            slow = await _send_ready(app, apps.slow_async, apps.MarkerPath(path=str(marker)))
+            assert isinstance(slow, horsies.Sent), slow
+            ended = await app.wait(slow.run, max_wait=WAIT)
+            assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
+            assert ended.reason.code is horsies.BuiltInCode.TASK_TIMEOUT
+            nxt = await _send_ready(app, apps.echo, apps.Echo(text='next'))
+            assert isinstance(nxt, horsies.Sent), nxt
+            assert await app.wait(nxt.run, max_wait=timedelta(seconds=10)) == horsies.Completed('next')
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not marker.exists():
+                await asyncio.sleep(0.1)
+    assert not marker.exists(), 'the body of a task that ended at its timeout ran on'

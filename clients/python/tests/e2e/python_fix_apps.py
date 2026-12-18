@@ -7,6 +7,7 @@ enum and a nested model, so one stored input that does not read can hit each rea
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import enum
 import os
@@ -83,13 +84,34 @@ async def echo(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult
     return horsies.Ok(value.text)
 
 
-DEFINITIONS = horsies.Definitions(tasks=(order_async, order_thread, order_isolated, echo))
+@dataclass(frozen=True)
+class MarkerPath:
+    path: str
+
+
+@horsies.task(
+    'fix_slow_async',
+    execution=horsies.Execution.SHARED,
+    queue=horsies.Queue('fix_slow', priority=3),
+    timeout=SECOND,
+    cancel_grace=SECOND,
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(1),
+)
+async def slow_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsies.TaskResult[str]:
+    await asyncio.sleep(3)
+    with open(marker.path, 'a', encoding='utf-8') as handle:
+        handle.write('ran after the timeout\n')
+    return horsies.Ok('late')
+
+
+DEFINITIONS = horsies.Definitions(tasks=(order_async, order_thread, order_isolated, echo, slow_async))
 
 
 def _build() -> horsies.AsyncHorsies:
     worker = horsies.Worker(
         'fix-worker',
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND),
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
         isolated=horsies.IsolatedProcesses(count=1),
         shutdown_wait_limit=10 * SECOND,
