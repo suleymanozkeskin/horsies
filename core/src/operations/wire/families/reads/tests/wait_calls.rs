@@ -281,3 +281,35 @@ async fn every_wait_takes_a_bound_of_zero_and_reads_the_run_once() {
         "{ends:?}"
     );
 }
+
+#[tokio::test]
+async fn a_token_with_a_valid_envelope_and_a_body_that_is_no_token_is_an_invalid_call() {
+    let world = WorkflowWorld::new().await;
+    let id = world.h.start_graph("dur.w", 1, b"{}").await;
+    let body_of_eight_bytes = crate::broker::repeat::encode_text_form(
+        crate::broker::repeat::TextFormKind::ChangeToken,
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+    )
+    .expect("a short body encodes");
+    for (op, extra) in [
+        ("wait_change_after", json!({})),
+        ("wait_workflow_published_after", json!({"value": "status"})),
+    ] {
+        let mut args = json!({
+            "run": id_text(id),
+            "expected": null,
+            "after": body_of_eight_bytes,
+            "max_wait": SHORT_WAIT_MICROS,
+        });
+        for (name, value) in extra.as_object().expect("an object") {
+            args[name] = value.clone();
+        }
+        let (code, field) = invalid_call_of(&refused(world.call(op, args).await));
+        assert_eq!(
+            (code.as_str(), field.as_str()),
+            ("TEXT_FORM_MALFORMED", "after"),
+            "{op}"
+        );
+    }
+    world.teardown().await;
+}

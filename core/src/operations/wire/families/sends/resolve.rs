@@ -18,7 +18,9 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_in, query_on, StatementLog,
+};
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::registries::{RetentionFamily, RetentionKind, RunLimitScope};
@@ -332,6 +334,40 @@ pub(crate) async fn task_rerun_source(
         retention_class_id: run.retention_class_id,
         run_limit,
     })
+}
+
+/// The run limit that a rerun declares, read on the open transaction `tx`
+/// (a database step): the binding of the source run, or none for a source
+/// that holds no run limit.
+///
+/// Errors: the failure of the read at `site`; `RUN_LIMIT_NOT_REGISTERED` when
+/// the binding is not there.
+pub(crate) async fn rerun_limit_in(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    deadline: crate::db::WorkDeadline,
+    run_limit_id: Option<i32>,
+    source_key: Option<Uuid>,
+    site: &CallSite,
+) -> Result<Option<DeclaredRunLimit>, Failure> {
+    let Some(run_limit_id) = run_limit_id else {
+        return Ok(None);
+    };
+    let bound = RUN_LIMIT_BINDING.bind().value(&run_limit_id).finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(|error| error.failure(site))?;
+    let row = first_row(rows).ok_or_else(|| {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
+            &format!("the source holds the run limit {run_limit_id}, which is not registered"),
+        )
+    })?;
+    let name: String =
+        column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(site))?;
+    let scope: i16 =
+        column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(site))?;
+    rerun_limit_of(name, scope, source_key, site).map(Some)
 }
 
 /// The run limit that a rerun declares, from the binding of its source.

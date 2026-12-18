@@ -31,7 +31,7 @@ use crate::catalog::{
     RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::feed::decode::{failed_end_cause_of_code, workflow_end_cause_of_stored};
 use crate::feed::event::{
@@ -54,6 +54,8 @@ pub enum HistoryBuildError {
     Shape(String),
     #[error("the end request payload does not read: {0}")]
     EndRequestPayload(String),
+    #[error("the value codec refuses the end request payload: {0}")]
+    EndRequestCodecRefused(String),
     #[error("the end request payload is erased by the key of the run")]
     EndRequestErased(crate::core::value_codec::ValueErased),
 }
@@ -405,10 +407,23 @@ fn signal_event(
         );
         let plain = match decode_stored_bytes(codec, &row.payload, &context) {
             Ok(plain) => plain,
-            Err(crate::core::value_codec::ValueCodecError::Erased(erased)) => {
+            Err(ValueCodecError::Erased(erased)) => {
                 return Err(HistoryBuildError::EndRequestErased(erased))
             }
-            Err(other) => return Err(HistoryBuildError::EndRequestPayload(other.to_string())),
+            Err(
+                refused @ (ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecMissingForEncodedValue { .. }
+                | ValueCodecError::MalformedHeader { .. }),
+            ) => {
+                return Err(HistoryBuildError::EndRequestCodecRefused(
+                    refused.to_string(),
+                ))
+            }
+            Err(
+                other @ (ValueCodecError::StoredSizeExceeded { .. }
+                | ValueCodecError::KeyTextTooLong { .. }
+                | ValueCodecError::RecordedValueTooLarge { .. }),
+            ) => return Err(HistoryBuildError::EndRequestPayload(other.to_string())),
         };
         let requested =
             decode_end_request_payload(&plain).map_err(HistoryBuildError::EndRequestPayload)?;

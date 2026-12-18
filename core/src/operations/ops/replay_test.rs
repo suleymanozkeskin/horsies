@@ -144,6 +144,16 @@ pub struct ReplayReport {
 }
 
 impl ReplayReport {
+    /// The report of a database that holds no run. Pure.
+    const fn of_no_run() -> Self {
+        Self {
+            tested: 0,
+            not_tested: 0,
+            groups: Vec::new(),
+            could_not_test: Vec::new(),
+        }
+    }
+
     /// Every live run was tested and none would quarantine.
     pub fn clean(&self) -> bool {
         self.not_tested == 0 && self.groups.is_empty() && self.could_not_test.is_empty()
@@ -180,6 +190,10 @@ impl CoreOperation for ReplayTest {
     const CALL: CallName = CallName::ReplayTest;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
     type Answer = ReplayReport;
+
+    /// A database that was never installed holds no run: nothing is tested,
+    /// nothing would quarantine.
+    const ANSWER_ON_NEVER_INSTALLED: Option<fn() -> ReplayReport> = Some(ReplayReport::of_no_run);
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::NoTarget

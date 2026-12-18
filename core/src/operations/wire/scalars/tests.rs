@@ -133,3 +133,12 @@ fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
     let node = StepAddress::node("n".repeat(256)).expect_err("a node id of 256 bytes");
     assert_eq!(node.invalid_call(), InvalidCallCode::TextSizeOutOfRange);
 }
+
+#[test]
+fn a_user_value_above_the_stored_bound_is_refused_with_value_too_large() {
+    let refused = UserJsonRefused::AboveBound(BytesAboveBound {
+        bytes: STORED_VALUE_MAXIMUM + 1,
+        maximum: STORED_VALUE_MAXIMUM,
+    });
+    assert_eq!(refused.invalid_call(), InvalidCallCode::ValueTooLarge);
+}

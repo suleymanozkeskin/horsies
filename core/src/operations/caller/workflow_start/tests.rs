@@ -382,7 +382,7 @@ async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core
 }
 
 #[tokio::test]
-async fn a_prelude_that_cannot_reach_the_database_answers_transient_and_leaves_the_transaction_alone(
+async fn a_prelude_that_cannot_reach_the_database_answers_caller_transaction_failed_and_leaves_the_transaction_alone(
 ) {
     let h = harness().await;
     let source = failed_run(&h).await;
@@ -401,7 +401,14 @@ async fn a_prelude_that_cannot_reach_the_database_answers_transient_and_leaves_t
         .await
         .expect_err("the own pool is not reachable");
     assert!(
-        matches!(refusal.kind, RefusalKind::Transient(_)),
+        matches!(
+            refusal.kind,
+            RefusalKind::CallerTransactionFailed {
+                cause: CallerStatementCause::Transient(
+                    TransientCode::DatabaseUnreachable | TransientCode::DatabasePoolWaitTimedOut
+                )
+            }
+        ),
         "{refusal:?}"
     );
     assert_eq!(lineage(&h, run).await, None);

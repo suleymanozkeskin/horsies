@@ -457,7 +457,13 @@ impl ReadWire for StepAddress {
                 let number = read_member::<StoredInteger>(from, STEP_NUMBER, CallField::Step)?;
                 i32::try_from(number.get())
                     .map(|number| Self(StepSelector::BySeq(number)))
-                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+                    .map_err(|_| {
+                        from.refuse(
+                            InvalidCallCode::CountOutOfRange,
+                            format!("the step number {} is above {}", number.get(), i32::MAX),
+                        )
+                        .in_field(CallField::Step)
+                    })
             }
             _ => Err(kind.shape(ShapeCause::VariantUnknown)),
         }

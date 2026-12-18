@@ -35,6 +35,7 @@ pub use crate::core::history::rerun::{
 };
 
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
+use crate::operations::caller::failure::lift_horsies_database_fault;
 use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};
 use crate::operations::{sealed, CallName, OperationFuture};
 use crate::refusal::{
@@ -85,7 +86,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
     let applied = match faults {
         FaultSeam::Production => match op.apply(on, caller).await {
             Ok(answer) => Applied::Answered(answer),
-            Err(failure) => Applied::Failed(failure),
+            Err(failure) => Applied::Failed(lift_horsies_database_fault(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
             let erased = Box::pin(async move { op.apply(on, caller).await.map(AnyAnswer::new) });
@@ -104,7 +105,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
                     .raise(),
                 },
                 Ok(CrashOr::Crashed(point)) => Applied::Crashed(point),
-                Err(failure) => Applied::Failed(failure),
+                Err(failure) => Applied::Failed(lift_horsies_database_fault(failure)),
             }
         }
     };

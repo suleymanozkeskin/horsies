@@ -164,6 +164,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     (
         "ReadHistory",
         &[
+            "ValueErased",
             "RunNotFound",
             "RunDroppedByRetention",
             "RunNotFoundMayStillCommit",
@@ -546,6 +547,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
         "SignalWorkflowInCaller",
         &[
             "CallerTransactionFailed",
+            "RunDroppedByRetention",
             "InvalidCall",
             "DeployError",
             "TransientError",
@@ -885,6 +887,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
             "RepeatRefusedFirstCallNotCommitted",
             "OutcomeUnknowable",
             "OutcomeUnknown",
+            "InvalidCall",
             "DeployError",
             "TransientError",
         ],

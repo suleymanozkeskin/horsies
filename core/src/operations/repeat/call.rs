@@ -28,7 +28,7 @@ use crate::operations::commands::{
     ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
 };
 use crate::operations::ops::DrainWorker;
-use crate::operations::refusal_sets::{DEPLOY_CODES, TRANSIENT_CODES};
+use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::{
@@ -560,6 +560,10 @@ pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
         RefusalCode::WorkerNotFound,
         RefusalCode::WorkerAlreadyDeclaredDead,
     ],
+    // A repeat applies the first call now when the first call did not
+    // commit: the call is then judged at the time of the repeat, so it can
+    // answer any argument refusal of the repeated calls.
+    INVALID_CALL_CODES,
     DEPLOY_CODES,
     TRANSIENT_CODES,
 ];
@@ -570,6 +574,21 @@ mod tests {
 
     use super::*;
     use crate::broker::enqueue_task::{ReplayedRunEnd, SendLimitDisposition};
+
+    #[test]
+    fn a_repeat_that_applies_the_call_now_may_answer_the_deadline_and_the_signal_name_of_the_call()
+    {
+        // A repeat whose first call did not commit applies the call at the
+        // time of the repeat: the deadline of a send may have passed, and a
+        // signal name may no longer be declared. Both are refusals of the
+        // call, so the list of the repeat holds them.
+        for code in [
+            RefusalCode::DeadlineNotAfterDueTime,
+            RefusalCode::SignalNotDeclared,
+        ] {
+            assert!(REPEAT_REFUSALS.contains(&code), "{code:?}");
+        }
+    }
 
     #[test]
     fn a_repeat_that_reaches_the_key_replay_of_a_task_rerun_proves_the_first_call_did_not_commit() {

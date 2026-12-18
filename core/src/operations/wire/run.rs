@@ -35,6 +35,7 @@ use crate::client::{
     AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ClientCore,
     ConnectWait, Connected, GiveUpAfter, IdClock,
 };
+use crate::operations::caller::failure::lift_refusal;
 use crate::operations::list::{caller_operation_of, client_operation_of, OPERATION_SCHEMAS};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
@@ -634,6 +635,7 @@ impl ClientCore {
                 },
             ),
         };
+        let result = result.map_err(lift_refusal);
         self.close_failed_call(&result, caller).await;
         reply_of(result, self.family())
     }

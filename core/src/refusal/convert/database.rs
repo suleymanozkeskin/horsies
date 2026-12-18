@@ -187,6 +187,11 @@ pub(crate) fn transient_refusal(code: TransientCode, detail: &str) -> Failure {
     Failure::refused(RefusalKind::Transient(code), detail)
 }
 
+/// SQLSTATE `40003`: the server does not know if the statement completed.
+const STATEMENT_COMPLETION_UNKNOWN: &str = "40003";
+/// SQLSTATE `08007`: the server does not know if the transaction committed.
+const TRANSACTION_RESOLUTION_UNKNOWN: &str = "08007";
+
 /// The failure of a classified SQLSTATE at `site`.
 fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
     let (sqlstate, may_have_written) = match reach {
@@ -209,9 +214,19 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
     {
         return transaction_already_aborted(detail);
     }
-    // Every remaining case reads the SQLSTATE as the answer of a read: a write
-    // that may have written has returned above.
-    match classify_transient_or_deploy(sqlstate, true) {
+    // A server that answers `40003` or `08007` to a statement of a write says
+    // that it does not know if the statement completed: the reply of the write
+    // is lost. Every other SQLSTATE of a refused statement is read as the
+    // answer of a read: a write that may have written has returned above.
+    let is_read_only = match (site.access, sqlstate) {
+        (
+            StatementAccess::Writes,
+            Some(STATEMENT_COMPLETION_UNKNOWN | TRANSACTION_RESOLUTION_UNKNOWN),
+        ) => false,
+        (StatementAccess::Writes, _)
+        | (StatementAccess::ReadOnly | StatementAccess::CallerTransaction, _) => true,
+    };
+    match classify_transient_or_deploy(sqlstate, is_read_only) {
         SqlStateClassification::Transient(code) => transient(code, site, detail),
         SqlStateClassification::Deploy(code) => deploy(code, site, detail),
         SqlStateClassification::OutcomeUnknown => outcome_unknown(site, detail),

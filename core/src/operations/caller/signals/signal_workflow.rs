@@ -141,7 +141,10 @@ impl CallerOperation for SignalWorkflowInCaller {
     /// `InvalidCall`, `DeployError`) and `TransientError` (the lazy connect
     /// failed before the caller's statements ran).
     const REFUSALS: &'static [RefusalCode] = refusal_set![
-        &[RefusalCode::CallerTransactionFailed],
+        &[
+            RefusalCode::CallerTransactionFailed,
+            RefusalCode::RunDroppedByRetention,
+        ],
         INVALID_CALL_CODES,
         DEPLOY_CODES,
         TRANSIENT_CODES,

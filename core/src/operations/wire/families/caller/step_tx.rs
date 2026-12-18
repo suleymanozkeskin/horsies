@@ -36,6 +36,7 @@ use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::signals::{
     SignalInCallerAnswer, SignalOrStartWorkflowInCaller, SignalWorkflowInCaller,
 };
+use crate::operations::caller::task_send::send::caller_site;
 use crate::operations::caller::task_send::{
     CallerBatchAnswer, CallerRerunAnswer, CallerSendAnswer, RerunTaskRunInCaller,
     SendTaskBatchInCaller, SendTaskInCaller,
@@ -62,13 +63,13 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::families::sends::resolve::{
-    build_site, max_attempts_of_options, mint_failure, IdSource, TaskSendDefaults,
+    max_attempts_of_options, mint_failure, rerun_limit_in, IdSource, TaskSendDefaults,
     FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
 use crate::operations::wire::run::refusal_of_build;
-use crate::operations::{CallName, CallerOperation};
+use crate::operations::{CallName, CallSite, CallerOperation};
 use crate::refusal::{
     CallField, Failure, Refusal, RefusalKind, RefusalOf, RefusalSubject, RunId, SubjectTarget,
     WorkflowRunId,
@@ -133,6 +134,13 @@ fn item_id_from(
 ) -> Result<Option<uuid::Uuid>, Failure> {
     ids.item_id(given)
         .map_err(|error| mint_failure(error, call))
+}
+
+/// The site of a read on the transaction of the database step: the read ran on
+/// the step's transaction, so a failure of it aborts that transaction and the
+/// answer is a failed caller transaction, not a refusal to try again.
+fn build_site(call: CallName) -> CallSite {
+    caller_site(call)
 }
 
 fn contract_of<O: CallerOperation>() -> CallContract {
@@ -732,6 +740,23 @@ pub(crate) async fn run_task_rerun(
         source.retention_class_id,
         request.call.reason.0,
     );
+    rerun.declared_run_limit = rerun_limit_in(
+        tx,
+        log,
+        deadline,
+        source.run_limit_id,
+        source.limit_key_digest,
+        &site,
+    )
+    .await
+    .map_err(|failure| {
+        refusal_at_prepare(
+            call,
+            SubjectTarget::Run(RunId::Task(request.call.source)),
+            failure,
+            RERUN_TASK_REFUSALS,
+        )
+    })?;
     rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), call)
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);
