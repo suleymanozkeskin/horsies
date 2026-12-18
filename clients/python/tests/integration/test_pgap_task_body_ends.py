@@ -171,7 +171,7 @@ async def _end_then_a_later_run_completes(runtime: horsies.TestRuntime, task: An
     ('which', 'phrase'),
     [
         pytest.param(1, 'nesting', id='data-that-holds-itself'),
-        pytest.param(2, 'nested deeper than 300 levels', id='data-nested-too-deep'),
+        pytest.param(2, 'nesting depth exceeds 300', id='data-nested-too-deep'),
         pytest.param(4, 'key', id='data-with-a-key-that-has-no-json-form'),
         pytest.param(5, 'lone UTF-16 surrogate', id='data-with-a-lone-surrogate'),
         pytest.param(6, 'lone UTF-16 surrogate', id='data-with-a-lone-surrogate-key'),
@@ -195,7 +195,7 @@ async def test_a_declared_error_whose_data_the_codec_refuses_ends_the_task_as_re
     [
         pytest.param(1, 'lone UTF-16 surrogate', id='dict-key-with-a-lone-surrogate'),
         pytest.param(2, 'nesting', id='dict-that-holds-itself'),
-        pytest.param(3, 'nested deeper than 300 levels', id='value-nested-too-deep'),
+        pytest.param(3, 'nesting depth exceeds 300', id='value-nested-too-deep'),
         pytest.param(4, 'key', id='dict-key-without-a-json-form'),
         pytest.param(5, 'lone UTF-16 surrogate', id='model-value-that-holds-a-lone-surrogate'),
     ],
