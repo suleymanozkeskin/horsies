@@ -115,7 +115,7 @@ def _task_that_forgets(outcome_of_body: Any) -> Any:
     async def body(attempt: object, value: object) -> None:
         _ = track_failed_outcome(outcome_of_body(), 'SEND')
 
-    task = SimpleNamespace(_body=body, _input_type=type(None))
+    task = SimpleNamespace(_body=body, _input_type=type(None), _ok_type=type(None))
     runner, _is_sync = wrap_task_body(cast('Any', task))
     return runner
 

@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Final, Literal, cast
 
+from horsies._reasons import HorsiesDefect
+
 __all__ = [
     'WireDecodeError',
+    'WireEncodeError',
     'WireEncoder',
     'WireDecoder',
     'OperationMeta',
@@ -22,8 +25,26 @@ __all__ = [
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-class WireDecodeError(Exception):
-    """Raised when wire bytes from horsies-core do not match the generated schema."""
+class WireDecodeError(HorsiesDefect):
+    """A defect: wire bytes from horsies-core do not match the schema that this build was generated from.
+
+    The core answered a shape that this build does not know (a missing member, an unknown tag or choice). `cause`
+    names the wire field or the fact.
+    """
+
+    def __init__(self, cause: str) -> None:
+        super().__init__('wire decode', cause)
+
+
+class WireEncodeError(HorsiesDefect):
+    """A defect: a request reached the generated wire encoder in a form that the call must have refused first.
+
+    A request class that the encoder does not know, or a datetime without a time zone (the call answers
+    `TIME_ZONE_MISSING` before it encodes).
+    """
+
+    def __init__(self, cause: str) -> None:
+        super().__init__('wire encode', cause)
 
 
 class WireEncoder:
@@ -42,7 +63,7 @@ class WireEncoder:
 
     def epoch_micros(self, value: datetime) -> int:
         if value.tzinfo is None:
-            raise ValueError('datetime on wire must be timezone-aware')
+            raise WireEncodeError('a datetime without a time zone reached the wire encoder')
         delta = value.astimezone(timezone.utc) - _EPOCH
         return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 

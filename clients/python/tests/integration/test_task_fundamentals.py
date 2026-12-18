@@ -365,10 +365,6 @@ async def test_an_uncaught_exception_fails_the_task_as_unhandled_exception(db_ur
     assert attempts[0].end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a return value of the wrong type fails the attempt as RETURN_TYPE_MISMATCH and is not stored: the value is stored, the run completes, and app.wait raises CodecError (expected int, got str)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_return_value_of_the_wrong_type_fails_as_return_type_mismatch(db_url: str) -> None:
@@ -378,10 +374,6 @@ async def test_a_return_value_of_the_wrong_type_fails_as_return_type_mismatch(db
     assert out.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a return value that cannot be encoded fails as RETURN_TYPE_MISMATCH: the attempt ends UNHANDLED_EXCEPTION (detail: CodecError: value of type object cannot cross the wire)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_return_value_that_cannot_be_encoded_fails_as_return_type_mismatch(db_url: str) -> None:
@@ -391,10 +383,6 @@ async def test_a_return_value_that_cannot_be_encoded_fails_as_return_type_mismat
     assert out.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='a body that returns None fails as RETURN_NOT_A_TASK_RESULT: the attempt ends UNHANDLED_EXCEPTION with the text RETURN_NOT_A_TASK_RESULT only in its detail',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_task_that_returns_none_fails_as_return_not_a_task_result(db_url: str) -> None:

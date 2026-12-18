@@ -100,8 +100,11 @@ def scan_durable_body(
     observed_calls: list[dict[str, str]] = []
     sent_calls: list[dict[str, str]] = []
     inline_step_tasks: list[str] = []
+    unresolved_calls: list[str] = []
     fn_ast = parse_function_tree(wf._body)
-    if fn_ast is not None:
+    if fn_ast is None:
+        unresolved_calls.append(UNREADABLE_BODY)
+    else:
         _DurableBodyScanner(
             wf=wf,
             subject=subject,
@@ -110,6 +113,7 @@ def scan_durable_body(
             observed_calls=observed_calls,
             sent_calls=sent_calls,
             inline_step_tasks=inline_step_tasks,
+            unresolved_calls=unresolved_calls,
             function_tree=fn_ast,
         ).scan(fn_ast)
     scan_dict: dict[str, object] = {
@@ -120,9 +124,23 @@ def scan_durable_body(
         'observed_calls': observed_calls,
         'sent_calls': sent_calls,
         'inline_step_tasks': inline_step_tasks,
+        'unresolved_calls': unresolved_calls,
     }
     return scan_dict, problems
 
+
+UNRESOLVED_STEP: Final[str] = 'TASK'
+"""An entry of `unresolved_calls`: a step call whose task the scan cannot name. It lists every task."""
+
+UNRESOLVED_CHILD: Final[str] = 'WORKFLOW'
+"""An entry of `unresolved_calls`: a child call whose workflow the scan cannot name. It lists every other workflow."""
+
+UNREADABLE_BODY: Final[str] = 'ALL'
+"""An entry of `unresolved_calls`: a body that the scan cannot read, or a context that goes to code that the scan cannot
+follow. It lists every definition."""
+
+_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'run_inline_step', 'run_database_step'})
+_CHILD_METHODS: Final[frozenset[str]] = frozenset({'run_child', 'start_child'})
 
 type _Pending = tuple[ast.AST, bool]
 """A node to visit, and whether it lies inside the compute function of a `record(...)` call."""
@@ -141,6 +159,7 @@ class _DurableBodyScanner:
         observed_calls: list[dict[str, str]],
         sent_calls: list[dict[str, str]],
         inline_step_tasks: list[str],
+        unresolved_calls: list[str],
         function_tree: ast.AST,
         function: Callable[..., Any] | None = None,
         depth: int = 0,
@@ -156,6 +175,7 @@ class _DurableBodyScanner:
         self._observed_calls = observed_calls
         self._sent_calls = sent_calls
         self._inline_step_tasks = inline_step_tasks
+        self._unresolved_calls = unresolved_calls
         self._ctx_param = self._find_ctx_param()
         self._local_names = names_bound_in(function_tree)
 
@@ -255,17 +275,30 @@ class _DurableBodyScanner:
         calls it). A callee that is no plain function, or has no readable source, or lies deeper than the bound, adds
         nothing: the scan is exact for what it finds, and a step that it cannot see goes in `waits_on`.
         """
-        callee = resolve_dotted_name(dotted, self._function)
-        if not inspect.isfunction(callee) or id(callee) in self._visited or self._depth >= _MAX_HELPER_SCAN_DEPTH:
-            return
         position = next(
             (i for i, arg in enumerate(node.args) if isinstance(arg, ast.Name) and arg.id == self._ctx_param), None
         )
+        passes_by_keyword = any(
+            isinstance(keyword.value, ast.Name) and keyword.value.id == self._ctx_param for keyword in node.keywords
+        )
+        callee = resolve_dotted_name(dotted, self._function)
+        if not inspect.isfunction(callee):
+            if position is not None or passes_by_keyword:
+                self._unresolved_calls.append(UNREADABLE_BODY)
+            return
+        if id(callee) in self._visited:
+            return
         if position is None:
+            if passes_by_keyword:
+                self._unresolved_calls.append(UNREADABLE_BODY)
+            return
+        if self._depth >= _MAX_HELPER_SCAN_DEPTH:
+            self._unresolved_calls.append(UNREADABLE_BODY)
             return
         callee_ast = parse_function_tree(callee)
         parameters = list(inspect.signature(callee).parameters)
         if callee_ast is None or position >= len(parameters):
+            self._unresolved_calls.append(UNREADABLE_BODY)
             return
         self._visited.add(id(callee))
         child = _DurableBodyScanner(
@@ -276,6 +309,7 @@ class _DurableBodyScanner:
             observed_calls=self._observed_calls,
             sent_calls=self._sent_calls,
             inline_step_tasks=self._inline_step_tasks,
+            unresolved_calls=self._unresolved_calls,
             function_tree=callee_ast,
             function=callee,
             depth=self._depth + 1,
@@ -319,6 +353,10 @@ class _DurableBodyScanner:
         from horsies._definitions import AnyTask, AnyWorkflow, DurableFunction, Patch
 
         if not node.args:
+            if method in _STEP_METHODS:
+                self._unresolved_calls.append(UNRESOLVED_STEP)
+            elif method in _CHILD_METHODS:
+                self._unresolved_calls.append(UNRESOLVED_CHILD)
             return
         first_name = dotted_name(node.args[0])
         resolved = resolve_dotted_name(first_name, self._function)
@@ -326,8 +364,12 @@ class _DurableBodyScanner:
             self._step_calls.append({'kind': 'TASK', 'name': resolved.name})
             if method == 'run_inline_step':
                 self._inline_step_tasks.append(resolved.name)
+        elif method in _STEP_METHODS:
+            self._unresolved_calls.append(UNRESOLVED_STEP)
         elif method in ('run_child', 'start_child') and isinstance(resolved, AnyWorkflow):
             self._step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
+        elif method in _CHILD_METHODS:
+            self._unresolved_calls.append(UNRESOLVED_CHILD)
         elif method == 'send' and isinstance(resolved, AnyTask):
             self._sent_calls.append({'kind': 'TASK', 'name': resolved.name})
         elif method in ('start', 'signal_or_start') and isinstance(resolved, AnyWorkflow):

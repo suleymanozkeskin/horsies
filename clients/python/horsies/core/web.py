@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Final, cast
 
 import horsies._core as _core
+from horsies._reasons import HorsiesDefect
 
 _INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
 _CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
@@ -49,7 +50,7 @@ class AsgiWebUi:
             await self._handle_lifespan(receive, send)
             return
         if scope_type != 'http':
-            raise ValueError(f'unsupported ASGI scope type: {scope_type!r}')
+            raise HorsiesDefect('web', f'the ASGI server sent the unsupported scope type {scope_type!r}')
         await self._handle_http(scope, receive, send)
 
     async def _handle_lifespan(
