@@ -1,174 +1,243 @@
 ---
 title: Getting Started
 section: python
-summary: Minimal working example with a task producer and worker.
-related: [../../tasks/defining-tasks, ../../tasks/sending-tasks, ../../concepts/task-lifecycle]
-tags: [quickstart, installation, tutorial]
+summary: Install horsies, define one task, run a worker, and send the task from a producer.
+related: [running-a-worker, first-graph, first-durable-function, ../concepts/task-lifecycle]
+tags: [quickstart, installation, tutorial, task, worker]
 ---
+
+# Getting Started
+
+This page builds a program with one task. The program has three files. `tasks.py` defines the task. `app.py` builds the app of the worker. `producer.py` sends the task and waits for its result.
 
 ## Prerequisites
 
-- PostgreSQL 14+
-- Python 3.13+
-- libpq 17+ for a time limit on the cancel request of an interrupted query. The `horsies[pg-binary]` extra bundles its own libpq. See [psycopg and libpq](/horsies/configuration/broker-connections/#psycopg-and-libpq)
+- PostgreSQL 14 or later. An empty database is enough. The first worker installs the schema.
+- Python 3.13 or later.
+- libpq 17 or later, for a time limit on the cancel request of an interrupted query. The extra `horsies[pg-binary]` bundles its own libpq. See [psycopg and libpq](/horsies/configuration/broker-connections/#psycopg-and-libpq).
 
-## Installation
+## Install
 
 ```bash
 uv add horsies
 ```
 
-Prebuilt wheels are for Linux x86_64 and aarch64 (`manylinux_2_28`) and macOS arm64. On other platforms, pip and uv build horsies from the source distribution. The build needs a Rust toolchain and a C compiler; see [The native extension](/horsies/migrations/migration-to-0-8-0/#the-native-extension).
+Prebuilt wheels exist for Linux x86_64 and aarch64 (`manylinux_2_28`) and macOS arm64. On other platforms, pip and uv build horsies from the source distribution. The build needs a Rust toolchain and a C compiler.
 
-## 1. Create the App Instance
+Importing `horsies` starts no thread and opens no database connection.
 
-Create `instance.py`:
+## 1. Define the Task
 
-```python
+`tasks.py`:
+
+```python title="tasks.py"
+from dataclasses import dataclass
 from datetime import timedelta
-from pydantic import SecretStr
-from horsies import (
-    Horsies,
-    AppConfig, OutageTolerance,
-    IsolatedChildren,
-    PostgresConfig,
-    Ok,
-    Err,
-    Result,
-    TaskError,
-    JsonValue,
-    WorkerProfile,
-)
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(
-        database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+
+
+@dataclass(frozen=True)
+class GreetInput:
+    name: str
+
+
+@horsies.task("greet", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def greet(attempt: AsyncAttempt, input: GreetInput) -> TaskResult[str]:
+    return Ok(f"hello, {input.name}")
+
+
+DEFINITIONS = Definitions(tasks=(greet,))
+```
+
+- `@horsies.task` takes three required arguments: the name of the task, `execution` and `timeout`. The name `greet` is the name that the database stores.
+- `Execution.SHARED` runs the task on a seat in a shared child process. An `async def` body gets an async seat. A `def` body gets a thread seat. `Execution.ISOLATED` runs the task alone in its own child process. See [Choosing an Execution Mode](/horsies/workers/execution-modes/).
+- `timeout` is from 1 second to 49.7 days.
+- The body takes the attempt and one input value. The input is a dataclass. The type of the input and the type of the result are the contract of the task. horsies holds every value to them.
+- `attempt` holds facts of this attempt: `attempt.number`, `attempt.fencing_token` and `attempt.operation_key`.
+- The body returns `Ok(value)`. A task with a declared error returns `Err(error)` as well. `TaskResult[str]` declares no error.
+- `Definitions` is the registry of the program. Each definition that a process runs or sends belongs in it.
+
+## 2. Build the App of the Worker
+
+`app.py`:
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+
+from tasks import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(
+        count=1,
+        seats_per_process=8,
+        max_drain_time=timedelta(seconds=30),
     ),
-    worker_profiles={
-        "default": WorkerProfile(isolated=IsolatedChildren(count=8)),
-    },
 )
 
-app = Horsies(config)
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
 ```
 
-`worker_profiles` holds the settings that a worker starts with. See [Worker Profiles](../../workers/worker-profiles).
+- `AsyncHorsies.create` returns `Ok(app)` or `Err(InvalidConfig)`. `error.problems` lists each problem with its code, its subject and its detail. It opens no connection.
+- `Worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/horsies/quick-start/running-a-worker/).
+- An app without `worker=` can send and read but cannot serve.
+- The module-level name `app` is what the command line loads: `app:app`.
 
-## 2. Define Tasks
+## 3. Check the App
 
-Add task definitions to `instance.py`:
-
-```python
-@app.task("add_numbers")
-def add_numbers(*, a: int, b: int) -> Result[int, TaskError]:
-    return Ok(a + b)
-
-@app.task("process_data")
-def process_data(*, data: dict[str, JsonValue]) -> Result[str, TaskError]:
-    if not data:
-        return Err(TaskError(
-            code="EMPTY_DATA",
-            message="Data cannot be empty",
-        ))
-    return Ok(f"Processed {len(data)} items")
-
-# Register task modules for worker discovery
-app.discover_tasks(["instance"])
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies check app:app
 ```
 
-Requirements:
-
-- Every task returns `Result[T, TaskError]`
-- `Ok(value)` for success
-- `Err(TaskError(...))` for domain errors
-- `app.discover_tasks([...])` registers modules for workers
-
-## 3. Send Tasks
-
-Create `producer.py`:
-
-<!-- check: skip partial -- uses names that the page does not define -->
-```python
-from horsies import Ok, Err, Succeeded, Failed
-from instance import app, add_numbers, process_data
-
-# Send and wait for result
-match add_numbers.send(a=5, b=3):
-    case Ok(handle):
-        match handle.get():
-            case Ok(Succeeded(total)):
-                do_something(total)
-            case Ok(Failed(task_error)):
-                handle_error(task_error)
-            case Err(read_error):
-                print(f"Read failed: {read_error.code} - {read_error.message}")
-    case Err(send_err):
-        print(f"Send failed: {send_err.code} - {send_err.message}")
-
-# Send with blocking timeout
-match process_data.send(data={"key": "value"}):
-    case Ok(handle):
-        result = handle.get(wait_ms=5000)
-    case Err(send_err):
-        print(f"Send failed: {send_err.code}")
+```text
+check passed: 1 definitions, 0 builders
 ```
+
+`horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 1 for findings only, and 2 for a problem. `horsies check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 2 until a worker has installed the schema.
 
 ## 4. Run the Worker
 
 ```bash
-horsies worker instance:app --profile default --log-level=INFO
+horsies worker app:app
 ```
 
-The worker starts the 8 children of the `default` profile, connects to PostgreSQL, subscribes to notifications, claims tasks, executes them, and stores results.
+The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It runs until it gets `SIGINT` or `SIGTERM`. Then it drains and prints `worker stopped (STOP_SIGNAL)` with the time.
 
-## 5. Async Usage
+## 5. Send the Task and Wait
 
-For async frameworks (FastAPI, etc.):
+`producer.py`:
 
-```python
-from horsies import Ok, Err, Succeeded, Failed
-from instance import add_numbers
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-async def my_endpoint():
-    match await add_numbers.send_async(a=10, b=20):
-        case Ok(handle):
-            match await handle.get_async(wait_ms=10000):
-                case Ok(Succeeded(total)):
-                    return {"result": total}
-                case Ok(Failed(task_error)):
-                    return {"error": task_error.message}
-                case Err(read_error):
-                    return {"error": read_error.message}
-        case Err(send_err):
-            return {"error": send_err.message}
+from horsies import (
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    MaybeSent,
+    NotCompleted,
+    NotRead,
+    NotSent,
+    Ok,
+    Sent,
+    StillOpen,
+)
+
+from tasks import DEFINITIONS, GreetInput, greet
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.send(greet, GreetInput(name="world")):
+            case Sent(run):
+                pass
+            case NotSent(reason):
+                raise SystemExit(f"send refused ({reason.code}): {reason.detail}")
+            case MaybeSent() as maybe:
+                raise SystemExit(f"send outcome unknown ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
+
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(greeting):
+                print(greeting)
+            case NotCompleted(reason):
+                raise SystemExit(f"greet did not complete ({reason.code}): {reason.detail}")
+            case StillOpen(state):
+                raise SystemExit(f"greet is still open: {state}")
+            case NotRead(reason):
+                raise SystemExit(f"wait refused ({reason.code}): {reason.detail}")
+
+
+asyncio.run(main())
 ```
 
-`get()` and `get_async()` return `ReadResult[T, TaskError]`. `Ok(Succeeded(value))` holds the value of the task. `Ok(Failed(task_error))` holds the error of the task. `Err(read_error)` means the read gave no outcome, for example `ReadWaitTimeout`.
+In a second terminal, with the same `DATABASE_URL`:
 
-These async APIs are producer-side I/O helpers; task execution still happens in worker processes.
-
-## Project Structure
-
-Simplest start — an overview of components:
+```bash
+python producer.py
+```
 
 ```text
-myproject/
-├── instance.py      # App configuration and Horsies instance
-├── tasks.py         # Task definitions (@app.task)
-├── workflows.py     # Workflow definitions (WorkflowDefinition, TaskNode)
-├── producer.py      # Code that sends tasks / starts workflows
-├── worker.py        # Custom worker entry point (optional)
-└── scheduler.py     # Scheduled task configuration (optional)
+hello, world
 ```
 
-Adjust to your project needs.
-Isolate entry points, configs, and workflow definitions.
+Each call returns an outcome. It does not raise for an expected failure.
+
+| Call | Outcome | Meaning |
+|------|---------|---------|
+| `app.send` | `Sent(run)` | The send committed. `run` names the task run. |
+| `app.send` | `NotSent(reason)` | Nothing was sent, and nothing will be. |
+| `app.send` | `MaybeSent` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat(maybe)` when it has none. |
+| `app.wait` | `Completed(value)` | The task returned `Ok(value)`. |
+| `app.wait` | `NotCompleted(reason)` | The run ended with no value and with no declared error: a system failure, a cancel or a deadline. |
+| `app.wait` | `StillOpen(state)` | `max_wait` passed and the run is still open. |
+| `app.wait` | `NotRead(reason)` | The wait could not read. |
+
+## Blocking Producer
+
+`Horsies` is the blocking form of `AsyncHorsies`. It has the same calls without `await`. Use it in code that has no event loop.
+
+```python title="blocking_producer.py"
+import os
+from datetime import timedelta
+
+from horsies import Completed, Database, Err, Horsies, NotSent, Ok, Sent
+
+from tasks import DEFINITIONS, GreetInput, greet
+
+match Horsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    case Ok(client):
+        with client:
+            match client.send(greet, GreetInput(name="sync")):
+                case Sent(run):
+                    match client.wait(run, max_wait=timedelta(seconds=30)):
+                        case Completed(greeting):
+                            print(greeting)
+                        case other:
+                            raise SystemExit(f"greet has no value: {other}")
+                case NotSent(reason):
+                    raise SystemExit(f"send refused ({reason.code}): {reason.detail}")
+                case other:
+                    raise SystemExit(f"send outcome unknown: {other}")
+    case Err(error):
+        raise SystemExit(f"invalid horsies config: {error.problems}")
+```
+
+## The Same Task in Other Clients
+
+- TypeScript: [Getting Started (TypeScript)](/horsies/typescript/quick-start/getting-started/).
+- Rust: [Getting Started (Rust)](/horsies/rust/quick-start/getting-started/).
 
 ## Next Steps
 
-- [Task Lifecycle](../../concepts/task-lifecycle) — task states and transitions
-- [Queue Modes](../../concepts/queue-modes) — multiple queues
-- [Scheduler Overview](../../scheduling/scheduler-overview) — scheduled tasks
-- [Recovery Config](../../configuration/recovery-config) — crash recovery
+- [Running a Worker](/horsies/quick-start/running-a-worker/): the child processes of a worker and the command line.
+- [First Graph](/horsies/quick-start/first-graph/): tasks wired into a graph.
+- [First Durable Function](/horsies/quick-start/first-durable-function/): a function that waits for a signal and survives a restart.
+- [Task Lifecycle](/horsies/concepts/task-lifecycle/): the states of a task run.

@@ -194,12 +194,9 @@ export default defineConfig({
 							label: 'Quick Start',
 							items: [
 								{ label: 'Getting Started', slug: 'quick-start/getting-started' },
-								{ label: 'Configuring Horsies', slug: 'quick-start/01-configuring-horsies' },
-								{ label: 'Producing Tasks', slug: 'quick-start/02-producing-tasks' },
-								{ label: 'Defining Workflows', slug: 'quick-start/03-defining-workflows' },
-								{ label: 'Scheduling', slug: 'quick-start/04-scheduling' },
-								{ label: 'Workflow Patterns', slug: 'quick-start/05-workflow-patterns' },
-								{ label: 'Showcase Application', slug: 'quick-start/06-showcase' },
+								{ label: 'First Graph', slug: 'quick-start/first-graph' },
+								{ label: 'First Durable Function', slug: 'quick-start/first-durable-function' },
+								{ label: 'Running a Worker', slug: 'quick-start/running-a-worker' },
 							],
 						},
 						{
