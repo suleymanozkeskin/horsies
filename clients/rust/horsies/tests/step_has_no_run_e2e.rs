@@ -17,7 +17,6 @@ const Q: Queue = Queue::new("norun_q", 1);
 const HELD_Q: Queue = Queue::new("norun_held_q", 1);
 const CHILD_Q: Queue = Queue::new("norun_child_q", 1);
 const TASK_LIMIT: RunLimit = RunLimit::new("norun_task_limit", 1, WhenFull::Refuse);
-const PARENT_LIMIT: RunLimit = RunLimit::new("norun_parent_limit", 2, WhenFull::Refuse);
 const CHILD_LIMIT: RunLimit = RunLimit::new("norun_child_limit", 1, WhenFull::Refuse);
 
 struct ScratchDatabase {
@@ -138,8 +137,6 @@ impl DurableFunction for ChildStepWorkflow {
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline)
             .queue(Q)
-            .run_limit(PARENT_LIMIT)
-            .waits_on(LimitedChild::definition())
             .retention(Retention::days(1))
     }
 

@@ -210,6 +210,39 @@ const STEP_METHODS: &[&str] = &[
     "start_child_with_end_hooks",
 ];
 
+/// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`, when the call is the whole
+/// argument or the whole right side of a `let` (a `;` or the end follows it).
+fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
+    let (segments, end) = read_path(tokens, 0)?;
+    let is_call = matches!(tokens.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
+    let names_a_call = segments
+        .last()
+        .is_some_and(|last| last == "call" || last == "inline_call");
+    if !is_call
+        || !names_a_call
+        || segments.len() < 2
+        || !starts_uppercase(&segments[segments.len() - 2])
+    {
+        return None;
+    }
+    // The last segment is the identifier at `end - 1`, and `::` stands before it: the type path is what comes first.
+    Some(tokens[..end - 3].iter().cloned().collect())
+}
+
+/// Whether a step method starts a child workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildMethod {
+    Yes,
+    No,
+}
+
+fn is_child_method(method: &str) -> ChildMethod {
+    match method.contains("child") {
+        true => ChildMethod::Yes,
+        false => ChildMethod::No,
+    }
+}
+
 /// A match of the floor, or another finding of the scan.
 #[derive(Debug, Clone)]
 pub(crate) struct Finding {
@@ -231,8 +264,17 @@ pub(crate) struct BodyScan {
     pub(crate) findings: Vec<Finding>,
     /// Each patch that `patch_applies` names as a constant path or `Patch::new("..")`.
     pub(crate) patches: Vec<TokenStream>,
-    /// The type path of each step or child that a step method names as `X::call(..)` or `X::inline_call(..)`.
-    pub(crate) step_targets: Vec<TokenStream>,
+    /// The type path of each task or database step that a step method names as `X::call(..)` or `X::inline_call(..)`.
+    pub(crate) task_targets: Vec<TokenStream>,
+    /// The type path of each child workflow that `run_child` or `start_child` names as `X::call(..)`.
+    pub(crate) child_targets: Vec<TokenStream>,
+    /// The step methods whose argument is not `X::call(..)` or a name bound to it, so no task is named.
+    pub(crate) unresolved_task_sites: usize,
+    /// As `unresolved_task_sites`, for `run_child` and `start_child`.
+    pub(crate) unresolved_child_sites: usize,
+    /// The places where the context is used other than as `ctx.method(..)`: the body may pass it to a function whose
+    /// calls the scan cannot see.
+    pub(crate) context_passed_on: usize,
     pub(crate) segment_targets: Vec<SegmentTarget>,
 }
 
@@ -252,6 +294,8 @@ struct Scanner<'a> {
     kind: ImplKind,
     context_name: Option<&'a str>,
     scan: BodyScan,
+    /// The names bound by `let name = X::call(..)`, with the tokens of `X`.
+    bound_calls: std::collections::HashMap<String, TokenStream>,
 }
 
 /// Scans the body of `run` or `build`. `context_name` is the name of the context parameter, when the function has one.
@@ -264,6 +308,7 @@ pub(crate) fn scan_body(
         kind,
         context_name,
         scan: BodyScan::default(),
+        bound_calls: std::collections::HashMap::new(),
     };
     scanner.walk(body, Region::Body, 0)?;
     Ok(scanner.scan)
@@ -392,6 +437,10 @@ impl Scanner<'_> {
                 self.read_for_loop(tokens, at);
                 Ok(at + 1)
             }
+            TokenTree::Ident(ident) if ident == "let" => {
+                self.read_call_binding(tokens, at);
+                Ok(at + 1)
+            }
             TokenTree::Ident(_)
                 if is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.') =>
             {
@@ -415,6 +464,10 @@ impl Scanner<'_> {
         let after = tokens.get(end);
         let is_call = matches!(after, Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
         let is_macro = is_punct(after, '!');
+        let names_context = segments.len() == 1 && self.context_name == Some(segments[0].as_str());
+        if names_context && !is_punct(after, '.') {
+            self.scan.context_passed_on += 1;
+        }
         if region == Region::RecordCompute {
             self.read_record_compute_use(&segments, span);
         }
@@ -512,7 +565,7 @@ impl Scanner<'_> {
             self.read_patch_argument(&argument_tokens);
         }
         if STEP_METHODS.contains(&name.as_str()) {
-            self.read_step_target(&argument_tokens);
+            self.read_step_target(&name, &argument_tokens);
         }
         let inner_region = if name == "record" {
             Region::RecordCompute
@@ -557,26 +610,38 @@ impl Scanner<'_> {
         }
     }
 
-    /// The first argument of a step method written as `X::call(..)` or `X::inline_call(..)`: `X` is a fact.
-    fn read_step_target(&mut self, argument: &[TokenTree]) {
-        let Some((segments, end)) = read_path(argument, 0) else {
+    /// `let name = X::call(..)` binds `name` to the call of `X`, so a later `ctx.run_step(name)` names `X`.
+    fn read_call_binding(&mut self, tokens: &[TokenTree], at: usize) {
+        let name_at = match ident_text(tokens.get(at + 1)) {
+            Some(text) if text == "mut" => at + 2,
+            Some(_) => at + 1,
+            None => return,
+        };
+        let Some(name) = ident_text(tokens.get(name_at)) else {
             return;
         };
-        let is_call = matches!(argument.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
-        let names_a_call = segments
-            .last()
-            .is_some_and(|last| last == "call" || last == "inline_call");
-        if !is_call
-            || !names_a_call
-            || segments.len() < 2
-            || !starts_uppercase(&segments[segments.len() - 2])
-        {
+        if !is_punct(tokens.get(name_at + 1), '=') {
             return;
         }
-        // The last segment is the identifier at `end - 1`, and `::` stands before it: the type path is what comes first.
-        self.scan
-            .step_targets
-            .push(argument[..end - 3].iter().cloned().collect());
+        if let Some(type_path) = call_type_path(&tokens[name_at + 2..]) {
+            self.bound_calls.insert(name, type_path);
+        }
+    }
+
+    /// The first argument of a step method: `X::call(..)`, `X::inline_call(..)` or a name bound to one gives a fact
+    /// `X`, a task target for a step method and a child target for `run_child` and `start_child` (with or without end
+    /// hooks). Any other argument is an unresolved site of that kind.
+    fn read_step_target(&mut self, method: &str, argument: &[TokenTree]) {
+        let named = call_type_path(argument).or_else(|| match argument {
+            [TokenTree::Ident(name)] => self.bound_calls.get(&name.to_string()).cloned(),
+            _ => None,
+        });
+        match (is_child_method(method), named) {
+            (ChildMethod::Yes, Some(type_path)) => self.scan.child_targets.push(type_path),
+            (ChildMethod::No, Some(type_path)) => self.scan.task_targets.push(type_path),
+            (ChildMethod::Yes, None) => self.scan.unresolved_child_sites += 1,
+            (ChildMethod::No, None) => self.scan.unresolved_task_sites += 1,
+        }
     }
 
     /// `for .. in <expression> {`: the written forms of unordered iteration in the expression.
@@ -784,12 +849,20 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
         }
     };
     let patches = &scan.patches;
-    let targets = &scan.step_targets;
+    let task_targets = &scan.task_targets;
+    let child_targets = &scan.child_targets;
+    let unresolved_task_sites = scan.unresolved_task_sites;
+    let unresolved_child_sites = scan.unresolved_child_sites;
+    let context_passed_on = scan.context_passed_on;
     let facts = quote::quote!(
         #[doc(hidden)]
         const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
             &[ #(#patches),* ],
-            &[ #(#targets::NAME),* ],
+            &[ #(#task_targets::NAME),* ],
+            &[ #(#child_targets::NAME),* ],
+            #unresolved_task_sites,
+            #unresolved_child_sites,
+            #context_passed_on,
         );
     );
     let mut inner = body.stream();
@@ -931,8 +1004,45 @@ mod tests {
             ImplKind::DurableFunction,
             "{ ctx.run_step(Charge::call(i)).await; ctx.start_child(Settle::call(i)).await; other.run(Charge::call(i)); let x = Foo::call(1); ctx.run_step(helper::call(i)); }",
         );
-        let texts: Vec<String> = found.step_targets.iter().map(ToString::to_string).collect();
-        assert_eq!(texts, ["Charge", "Settle"]);
+        let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
+        let children: Vec<String> = found
+            .child_targets
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(tasks, ["Charge"]);
+        assert_eq!(children, ["Settle"]);
+        assert_eq!(found.unresolved_task_sites, 1);
+        assert_eq!(found.unresolved_child_sites, 0);
+    }
+
+    #[test]
+    fn a_name_bound_to_a_call_names_its_target_and_another_argument_is_an_unresolved_site() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let first = Charge::call(i); let mut second = Settle::call(i); ctx.run_step(first).await; ctx.run_child(second).await; ctx.run_step(make()).await; ctx.start_child(pick(i)).await; }",
+        );
+        let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
+        let children: Vec<String> = found
+            .child_targets
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(tasks, ["Charge"]);
+        assert_eq!(children, ["Settle"]);
+        assert_eq!(found.unresolved_task_sites, 1);
+        assert_eq!(found.unresolved_child_sites, 1);
+    }
+
+    #[test]
+    fn a_context_that_is_not_the_object_of_a_method_is_passed_on() {
+        let only_methods = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.sleep(d).await; ctx.now().await; }",
+        );
+        assert_eq!(only_methods.context_passed_on, 0);
+        let passed = scan(ImplKind::DurableFunction, "{ helper(&ctx).await; }");
+        assert_eq!(passed.context_passed_on, 1);
     }
 
     #[test]

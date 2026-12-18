@@ -47,7 +47,10 @@ fn the_attribute_writes_the_patches_and_the_step_targets_of_the_body() {
     let facts: BodyFacts = Billing::BODY_FACTS;
     let patches: Vec<&str> = facts.patches().iter().map(Patch::name).collect();
     assert_eq!(patches, ["new-flow", "inline"]);
-    assert_eq!(facts.step_targets(), ["charge"]);
+    assert_eq!(
+        facts.step_targets(),
+        [crate::registry::WaitTargetData::Task("charge")]
+    );
 }
 
 #[test]

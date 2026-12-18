@@ -873,12 +873,32 @@ impl<R> Clone for DefinitionRef<R> {
 
 impl<R> Copy for DefinitionRef<R> {}
 
+/// Whether a body can call definitions of a kind that its call sites do not name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnnamedTargets {
+    None,
+    Some,
+}
+
+impl UnnamedTargets {
+    fn of(count: usize) -> UnnamedTargets {
+        match count {
+            0 => UnnamedTargets::None,
+            _ => UnnamedTargets::Some,
+        }
+    }
+}
+
 /// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
 /// targets it names. Only the attribute writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyFacts {
     patches: &'static [Patch],
-    step_targets: &'static [&'static str],
+    task_targets: &'static [&'static str],
+    child_targets: &'static [&'static str],
+    unresolved_task_sites: usize,
+    unresolved_child_sites: usize,
+    context_passed_on: usize,
 }
 
 impl BodyFacts {
@@ -887,20 +907,33 @@ impl BodyFacts {
     pub const fn written_by_workflow_attribute() -> BodyFacts {
         BodyFacts {
             patches: &[],
-            step_targets: &[],
+            task_targets: &[],
+            child_targets: &[],
+            unresolved_task_sites: 0,
+            unresolved_child_sites: 0,
+            context_passed_on: 0,
         }
     }
 
     /// The facts that the attribute found: each patch that `patch_applies` names as a constant or `Patch::new("..")`,
-    /// and the `NAME` of each step or child that a step method names as `X::call(..)`.
+    /// the `NAME` of each task or database step that a step method names as `X::call(..)`, and the `NAME` of each
+    /// child workflow that `run_child` or `start_child` names as `X::call(..)`.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute_with(
         patches: &'static [Patch],
-        step_targets: &'static [&'static str],
+        task_targets: &'static [&'static str],
+        child_targets: &'static [&'static str],
+        unresolved_task_sites: usize,
+        unresolved_child_sites: usize,
+        context_passed_on: usize,
     ) -> BodyFacts {
         BodyFacts {
             patches,
-            step_targets,
+            task_targets,
+            child_targets,
+            unresolved_task_sites,
+            unresolved_child_sites,
+            context_passed_on,
         }
     }
 
@@ -931,13 +964,26 @@ impl BodyFacts {
         self.patches
     }
 
-    /// The names of the steps and children that the body starts, for the check of its targets.
-    #[allow(
-        dead_code,
-        reason = "the check of the step targets of a body reads it (client check package)"
-    )]
-    pub(crate) fn step_targets(&self) -> &'static [&'static str] {
-        self.step_targets
+    /// Whether the body can call a task that it does not name: a step method with another argument, or a context
+    /// that the body passes on.
+    pub(crate) fn unnamed_tasks(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.unresolved_task_sites + self.context_passed_on)
+    }
+
+    /// As `unnamed_tasks`, for child workflows.
+    pub(crate) fn unnamed_children(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.unresolved_child_sites + self.context_passed_on)
+    }
+
+    /// The tasks and children that the body names at a call site, as wait targets of its version.
+    pub(crate) fn step_targets(&self) -> Vec<WaitTargetData> {
+        let tasks = self.task_targets.iter().copied().map(WaitTargetData::Task);
+        let children = self
+            .child_targets
+            .iter()
+            .copied()
+            .map(WaitTargetData::Workflow);
+        tasks.chain(children).collect()
     }
 }
 
@@ -1938,7 +1984,10 @@ impl Definitions {
     }
     pub fn durable_function<D: DurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        let mut resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        resolved.data.body_targets = D::BODY_FACTS.step_targets();
+        resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
+        resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -1958,7 +2007,10 @@ impl Definitions {
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        let mut resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        resolved.data.body_targets = D::BODY_FACTS.step_targets();
+        resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
+        resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2274,6 +2326,9 @@ impl DurableDraft {
                 patches: self.patches,
                 max_steps_per_segment: self.max_steps_per_segment,
                 waits_on: shared.waits_on,
+                body_targets: Vec::new(),
+                body_unnamed_tasks: UnnamedTargets::None,
+                body_unnamed_children: UnnamedTargets::None,
             },
         }
     }

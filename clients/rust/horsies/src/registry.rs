@@ -146,7 +146,7 @@ pub(crate) struct SignalSpecData {
 }
 
 /// One declared wait target of a workflow version (`waits_on`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WaitTargetData {
     Task(&'static str),
     Workflow(&'static str),
@@ -165,6 +165,12 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) patches: Vec<&'static str>,
     pub(crate) max_steps_per_segment: u32,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// The tasks and children that the body names at a call site (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) body_targets: Vec<WaitTargetData>,
+    /// Whether the body can call a task that its call sites do not name.
+    pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
+    /// Whether the body can call a child workflow that its call sites do not name.
+    pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
 }
 
 /// The spec of a graph version.
@@ -299,6 +305,30 @@ impl WorkflowEntry {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => &spec.end_hooks,
             WorkflowKindEntry::Graph { spec, .. } => &spec.end_hooks,
+        }
+    }
+
+    /// The tasks and children that the body of a durable function names at a call site; none for a graph.
+    pub(crate) fn body_targets(&self) -> &[WaitTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.body_targets,
+            WorkflowKindEntry::Graph { .. } => &[],
+        }
+    }
+
+    /// The kinds of definition that the body of a durable function can call without naming them; none for a graph.
+    pub(crate) fn body_unnamed(
+        &self,
+    ) -> (
+        crate::definitions::UnnamedTargets,
+        crate::definitions::UnnamedTargets,
+    ) {
+        use crate::definitions::UnnamedTargets;
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => {
+                (spec.body_unnamed_tasks, spec.body_unnamed_children)
+            }
+            WorkflowKindEntry::Graph { .. } => (UnnamedTargets::None, UnnamedTargets::None),
         }
     }
 

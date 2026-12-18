@@ -424,33 +424,37 @@ fn push_unique_wait_target(targets: &mut Vec<WaitTarget>, target: WaitTarget) {
     }
 }
 
+/// The step targets of a durable function: the tasks and children that its body names at a call site
+/// (`#[horsies::workflow]` writes them), its `waits_on`, and, for a kind of call that the body makes without naming
+/// its target, every definition of that kind. A step to any other definition is refused at run time.
 fn durable_step_targets(
     registry: &Registry,
     entry: &crate::registry::WorkflowEntry,
 ) -> Vec<WaitTarget> {
-    let holder_has_limit = entry.run_limit().is_some();
+    use crate::definitions::UnnamedTargets;
     let mut targets: Vec<WaitTarget> = Vec::new();
-    for task in &registry.tasks {
-        if !holder_has_limit || task.spec.run_limit.is_none() {
+    for target in entry
+        .body_targets()
+        .iter()
+        .chain(entry.waits_on())
+        .copied()
+        .map(wait_target_of)
+    {
+        push_unique_wait_target(&mut targets, target);
+    }
+    let (unnamed_tasks, unnamed_children) = entry.body_unnamed();
+    if unnamed_tasks == UnnamedTargets::Some {
+        for task in &registry.tasks {
             push_unique_wait_target(&mut targets, WaitTarget::Task(task.name.to_owned()));
         }
-    }
-    for db_step in &registry.database_steps {
-        push_unique_wait_target(&mut targets, WaitTarget::Task(db_step.name.to_owned()));
-    }
-    let mut limited_workflows: HashSet<&'static str> = HashSet::new();
-    for wf in &registry.workflows {
-        if wf.run_limit().is_some() {
-            limited_workflows.insert(wf.name);
+        for db_step in &registry.database_steps {
+            push_unique_wait_target(&mut targets, WaitTarget::Task(db_step.name.to_owned()));
         }
     }
-    for wf in &registry.workflows {
-        if !limited_workflows.contains(wf.name) {
-            push_unique_wait_target(&mut targets, WaitTarget::Workflow(wf.name.to_owned()));
+    if unnamed_children == UnnamedTargets::Some {
+        for workflow in registry.workflows.iter().filter(|wf| wf.name != entry.name) {
+            push_unique_wait_target(&mut targets, WaitTarget::Workflow(workflow.name.to_owned()));
         }
-    }
-    for target in entry.waits_on().iter().copied().map(wait_target_of) {
-        push_unique_wait_target(&mut targets, target);
     }
     targets
 }
@@ -468,25 +472,6 @@ fn compile_workflows(
     client_problems: &mut Vec<ClientCheckProblem>,
 ) -> (Vec<WorkflowDeclaration>, Vec<WorkflowVersionDeclaration>) {
     let entries = &registry.workflows;
-    let mut all_step_targets: Vec<WaitTarget> = Vec::new();
-    for task in &registry.tasks {
-        push_unique_wait_target(
-            &mut all_step_targets,
-            WaitTarget::Task(task.name.to_owned()),
-        );
-    }
-    for db_step in &registry.database_steps {
-        push_unique_wait_target(
-            &mut all_step_targets,
-            WaitTarget::Task(db_step.name.to_owned()),
-        );
-    }
-    for wf in &registry.workflows {
-        push_unique_wait_target(
-            &mut all_step_targets,
-            WaitTarget::Workflow(wf.name.to_owned()),
-        );
-    }
     let mut workflows: Vec<WorkflowDeclaration> = Vec::new();
     let mut workflow_versions: Vec<WorkflowVersionDeclaration> = Vec::new();
 
@@ -667,7 +652,7 @@ fn compile_workflows(
                 WorkflowVersionBody::DurableFunction {
                     segment_limit,
                     observed_definitions,
-                    sent_definitions: all_step_targets.clone(),
+                    sent_definitions: Vec::new(),
                 }
             }
             WorkflowKindEntry::Graph {
