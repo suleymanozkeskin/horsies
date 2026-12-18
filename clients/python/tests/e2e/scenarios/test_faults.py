@@ -71,21 +71,14 @@ EFFECT_OF_POINT: Final[dict[str, Effect]] = {
     'AFTER_WAKE_UP_SLICE_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0),
     # The frontier of a wake-up is written; its wake-up did not end.
     'AFTER_FRONTIER_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=1),
-    # The database step dies before its commit: it runs again, and its row is committed once.
-    'BEFORE_DATABASE_STEP_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0, extra_database_steps=1),
+    # The database step dies before its commit, inside a wake-up: that wake-up is lost, the step runs again, and its row
+    # is committed once.
+    'BEFORE_DATABASE_STEP_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=1, extra_database_steps=1),
     # The program never quarantines a run: the point is never reached and the armed crash stays armed.
     'AFTER_QUARANTINE_COMMIT': Effect(worker_replaced=False, lost_attempts=0, lost_wake_ups=0),
     # The end of a run is written; the engine dies before it tells anyone: the end stands.
     'AFTER_RUN_END_BEFORE_NOTICE': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0),
 }
-
-BUG_DATABASE_STEP_CRASH: Final = (
-    'BUG: the armed crash BEFORE_DATABASE_STEP_COMMIT never fires for the database step of a durable function on the '
-    'test runtime: every order runs its database step body once, the worker is not replaced, no wake-up is lost. '
-    'Smallest reproduction: this test with the point alone. Suspected place: crash_site(BeforeDatabaseStepCommit) in '
-    'core/src/workflow_engine/durable/database_step.rs finish_attempt_tx runs in a task that does not carry the crash '
-    'plan of the test runtime (core/src/test_runtime/crash.rs CRASH_PLAN is a task-local).'
-)
 
 APPROVER: Final = 'ops'
 MAX_EXTRA_ATTEMPTS_PER_CRASH: Final = 1
@@ -212,16 +205,8 @@ def db_rows(url: str) -> dict[str, int]:
 
 
 def point_params() -> list[Any]:
-    """One test per crash point; the database-step point is a strict xfail with its reproduction."""
-    params: list[Any] = []
-    for point in horsies.CrashPoint:
-        marks = (
-            [pytest.mark.xfail(strict=True, reason=BUG_DATABASE_STEP_CRASH)]
-            if point is horsies.CrashPoint.BEFORE_DATABASE_STEP_COMMIT
-            else []
-        )
-        params.append(pytest.param(point, id=point.name, marks=marks))
-    return params
+    """One test per crash point."""
+    return [pytest.param(point, id=point.name) for point in horsies.CrashPoint]
 
 
 async def live_worker_ids(app: horsies.AsyncHorsies) -> set[Any]:

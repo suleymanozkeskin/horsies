@@ -28,16 +28,6 @@ from tests.e2e.scenarios.test_control import drive_claim_one, drive_claim_three,
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    raises=horsies.HorsiesDefect,
-    reason=(
-        'app.history of a durable run that ended with an unconsumed buffered signal raises HorsiesDefect '
-        '(conversion: HistoryReadContract). Suspected: the decode of the UnconsumedSignalAtEnd event '
-        '(core/src/feed/decode.rs, signal_name_of) or the history read that builds it '
-        '(core/src/operations/reads, read_contract_broken).'
-    ),
-)
 async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(scenario: Scenario) -> None:
     prog = claims.program(Mode.ISOLATED)
     scenario.workers.start('tests.e2e.scenarios.programs.claims_desk:app_isolated', name='w1')
@@ -79,16 +69,6 @@ async def test_ctl_05_bug_a_stopped_stubborn_shared_async_body_stalls_the_wake_u
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        'EndHookNotStartedEvent.hook of a refused run end hook is 3 where the run has two run end hooks and the refused '
-        'one is the second (the event says the 1-based position of the hook in its list; the core unit test expects 2 '
-        'for the second). Suspected: the index that core/src/workflow_engine/hooks/start.rs writes for a durable '
-        'run, or the list that the Python client sends for a definition with `end_hooks` (all three clients share the core).'
-    ),
-)
 async def test_hok_01_bug_the_refused_end_hook_event_names_its_position_in_the_list(scenario: Scenario) -> None:
     prog = notifications.program(Mode.SHARED_ASYNC)
     scenario.workers.start('tests.e2e.scenarios.programs.notifications:app_shared_async', name='w1')

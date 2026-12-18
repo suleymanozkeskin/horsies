@@ -785,8 +785,8 @@ async def check_stopped_dispatch(
     root_end_kind: horsies.RunEndKind, root_matches: Any, root_ending_at: datetime, root_end: Any, order_end: Any,
 ) -> None:
     """The checks that the cancel event and the deadline event share: the inline step ran once and was not
-    interrupted (its wake-up ended after it); `fulfil` went on no further than its next recorded call (no signal wait,
-    no seal, no ship, no report) and its last wake-up ended its run; its child graph, if it was started, ended too."""
+    interrupted (its wake-up ended after it); `fulfil` went on no further than its next recorded call (no child, no signal wait,
+    no seal, no ship, no report) and its last wake-up ended its run."""
     prog = stops.program()
 
     def cancelled_by_parent(waited: Any) -> bool:
@@ -810,14 +810,10 @@ async def check_stopped_dispatch(
     assert wake_ups[-1].ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_ups[-1]
     assert root_ending_at <= quote_applied_at <= end_event_time(order_events), (root_ending_at, quote_applied_at)
     steps = await inv.steps(app, order)
-    assert {s.kind for s in steps} <= {horsies.StepKind.INLINE_TASK, horsies.StepKind.CHILD}, (
-        f'fulfil went past its next recorded call: {steps}'
+    assert {s.kind for s in steps} == {horsies.StepKind.INLINE_TASK}, (
+        f'fulfil recorded a call after the stop was accepted (a cancel or a deadline takes effect at its next recorded '
+        f'call): {steps}'
     )
-    for step in steps:
-        if step.kind is horsies.StepKind.CHILD:
-            graph = prog.pack_order.ref(await inv.step_run_id(app, order, step.number, prog.pack_order))
-            graph_end = await app.wait(graph, max_wait=timedelta(0))
-            assert isinstance(graph_end, horsies.NotCompleted), f'the child graph of a stopped fulfil: {graph_end}'
     applied = {e.effect for e in ledger.effects(scenario.url)}
     assert applied == {'quote'}, f'effects of a stopped dispatch: {applied}'
     assert not ledger.repeats(scenario.url), 'an effect was applied twice'
@@ -877,15 +873,6 @@ async def test_mix_03_a_deadline_of_the_root_waits_for_the_inline_step_of_the_th
     await run_stopped_dispatch(scenario, 'd-deadline', by_cancel=False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a run that is ending by its deadline wakes only when something changed: the root of a dispatch whose deadline '
-        'passed while its child ran about 100 idle wake-ups a second (each SUSPENDED with no step recorded) until the '
-        'child ended (suspected: the due time of a run in ENDING keeps the passed deadline, so the run is due again at '
-        'once after each wake-up; look at the next-due computation of the engine for a run in ENDING_BY_DEADLINE)'
-    ),
-)
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups(scenario: Scenario) -> None:

@@ -243,7 +243,7 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         over_start = await app.start(prog.blob_relay, BlobIn(blob='a' * LIMIT))
         assert is_over_registered_limit(over_start), over_start
 
-        # A result that stores as exactly the limit is kept (the byte over the limit is the xfail test below).
+        # A result that stores as exactly the limit is kept (the byte over the limit is the last test below).
         fits = await app.send(prog.inflate_text, LIMIT - STORED_TEXT_OVERHEAD)
         assert isinstance(fits, horsies.Sent), fits
         fits_end = await app.wait(fits.run, max_wait=RUN_BOUND)
@@ -264,17 +264,6 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'BUG: a task result over the registered stored_value_limit_bytes is stored, not failed as RESULT_TOO_LARGE '
-        '(promise T03: the registered limit refuses inputs and results). A worker registered with a 64 KiB limit '
-        'completes a task that returns 1 MiB. Suspected place: core/src/worker/from_manifest/boot.rs:634, '
-        '`end_batch_options: EndBatchOptions::default()` gives the attempt-end write the engine maximum instead of '
-        'the registered cluster limit (`plan.stored_value_limit`, boot.rs:142). Twin to check: the same default in '
-        'core/src/workflow_engine/steps.rs:3172 and the client constant in clients/python/horsies/core/durable.py:936,960.'
-    ),
-)
 async def test_dat_01_a_task_result_over_the_registered_limit_fails_as_result_too_large(scenario: Scenario) -> None:
     prog = program()
     worker = scenario.workers.start('tests.e2e.scenarios.programs.records:app_shared_async', name='w1')
