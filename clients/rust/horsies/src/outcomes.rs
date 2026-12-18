@@ -597,14 +597,14 @@ macro_rules! held_run_call {
             type Applied = $outcome;
             fn decode_apply<'a>(
                 &'a self,
-                runner: &'a crate::link::CallRunner,
+                _runner: &'a crate::link::CallRunner,
                 applied: crate::held_apply::AppliedOrRefused,
             ) -> std::pin::Pin<Box<dyn std::future::Future<Output = $outcome> + Send + 'a>> {
                 Box::pin(async move {
                     let record = held_record_of_text(&self.id);
                     crate::held_apply::Decode {
                         template: self.template.as_ref(),
-                        runner,
+                        definition: &record.definition,
                         pre_assigned: &record.pre_assigned,
                     }
                     .$decode(applied)
@@ -700,14 +700,14 @@ impl<W: crate::held_apply::HeldRun, R: Send + 'static> held_call_seal::Sealed
     type Applied = SignalOrStartOutcome<W, R, HeldSignalOrStartReason, OutcomeUnknowable>;
     fn decode_apply<'a>(
         &'a self,
-        runner: &'a crate::link::CallRunner,
+        _runner: &'a crate::link::CallRunner,
         applied: crate::held_apply::AppliedOrRefused,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Self::Applied> + Send + 'a>> {
         Box::pin(async move {
             let record = held_record_of_text(&self.id);
             crate::held_apply::Decode {
                 template: self.template.as_ref(),
-                runner,
+                definition: &record.definition,
                 pre_assigned: &record.pre_assigned,
             }
             .signal_or_start::<R>(applied)

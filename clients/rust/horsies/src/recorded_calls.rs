@@ -1713,6 +1713,7 @@ mod tests {
                 RecordedRunRefusal::RunLimitFull {
                     run_limit_id: 1,
                     limit_key_digest: Uuid::nil(),
+                    max_open: 1,
                 },
             );
         });

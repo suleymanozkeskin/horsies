@@ -10,14 +10,14 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use horsies_core::operations::caller::DeferredCallRecord;
+use horsies_core::definitions::WorkflowForm;
+use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::operations::sends::keyed::AppliedCommandOutcome;
 use uuid::Uuid;
 
 use crate::code_sets::{
     HeldNewRunReason, HeldRerunReason, HeldSignalOrStartReason, HeldSignalReason,
 };
-use crate::link::CallRunner;
 use crate::outcomes::EncodedWorkflowRunRef;
 use crate::outcomes::*;
 use crate::reasons::{OutcomeUnknowable, RunId};
@@ -35,8 +35,51 @@ pub enum AppliedOrRefused {
 /// A run ref that a held call answers with.
 pub trait HeldRun: Sized + Clone + Send + Sync + 'static {
     /// The ref of the run `id`: of the definition of `template`, or, with no template (a call read back by
-    /// `DeferredCall::parse`), of the definition that the run has.
-    fn made<'a>(template: Option<&'a Self>, runner: &'a CallRunner, id: RunId) -> Boxed<'a, Self>;
+    /// `DeferredCall::parse`), of `definition`, the definition that the held call records for its runs.
+    fn made<'a>(
+        template: Option<&'a Self>,
+        definition: &'a RunDefinition,
+        id: RunId,
+    ) -> Boxed<'a, Self>;
+}
+
+/// The name of the task that a held call of task runs records.
+fn task_name_of(definition: &RunDefinition, id: &RunId) -> String {
+    match definition {
+        RunDefinition::Task { task_name } => task_name.clone(),
+        other => crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the held call of the task run {id} records the definition {other:?}"),
+        ),
+    }
+}
+
+/// The name, the version and the form of the workflow that a held call of workflow runs records.
+fn workflow_of(definition: &RunDefinition, id: &RunId) -> (String, u16, WorkflowForm) {
+    match definition {
+        RunDefinition::Workflow {
+            workflow_name,
+            version,
+            form,
+        } => match u16::try_from(*version) {
+            Ok(version) => (workflow_name.clone(), version, *form),
+            Err(_) => crate::link::defect(
+                "call_answer".to_owned(),
+                format!("the held call of the run {id} records the version {version}"),
+            ),
+        },
+        other => crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the held call of the workflow run {id} records the definition {other:?}"),
+        ),
+    }
+}
+
+fn workflow_run_id_of(id: &RunId) -> WorkflowRunId {
+    match id {
+        RunId::Workflow(workflow) => workflow.clone(),
+        RunId::Task(_) => no_template("call_answer", id),
+    }
 }
 
 fn no_template(call: &str, id: &RunId) -> ! {
@@ -49,63 +92,105 @@ fn no_template(call: &str, id: &RunId) -> ! {
 }
 
 impl<In: 'static, T: 'static, E: 'static> HeldRun for TaskRunRef<In, T, E> {
-    fn made<'a>(template: Option<&'a Self>, _runner: &'a CallRunner, id: RunId) -> Boxed<'a, Self> {
+    fn made<'a>(
+        template: Option<&'a Self>,
+        definition: &'a RunDefinition,
+        id: RunId,
+    ) -> Boxed<'a, Self> {
         Box::pin(async move {
-            match template {
-                Some(template) => template.with_run_id(&id),
-                None => match id {
-                    RunId::Task(task) => TaskRunRef::of_parts(task, String::new()),
-                    RunId::Workflow(_) => no_template("call_answer", &id),
-                },
+            match (template, &id) {
+                (Some(template), _) => template.with_run_id(&id),
+                (None, RunId::Task(task)) => {
+                    TaskRunRef::of_parts(task.clone(), task_name_of(definition, &id))
+                }
+                (None, RunId::Workflow(_)) => no_template("call_answer", &id),
             }
         })
     }
 }
 
+/// The ref of a run of the form `wanted`, which the held call records for its runs.
+fn recorded_workflow(
+    definition: &RunDefinition,
+    id: &RunId,
+    wanted: WorkflowForm,
+) -> (WorkflowRunId, String, u16) {
+    let (name, version, form) = workflow_of(definition, id);
+    if form != wanted {
+        crate::link::defect(
+            "call_answer".to_owned(),
+            format!("the held call of the run {id} records the form {form:?}, not {wanted:?}"),
+        );
+    }
+    (workflow_run_id_of(id), name, version)
+}
+
 impl<In: 'static, T: 'static, E: 'static> HeldRun for DurableRunRef<In, T, E> {
-    fn made<'a>(template: Option<&'a Self>, _runner: &'a CallRunner, id: RunId) -> Boxed<'a, Self> {
+    fn made<'a>(
+        template: Option<&'a Self>,
+        definition: &'a RunDefinition,
+        id: RunId,
+    ) -> Boxed<'a, Self> {
         Box::pin(async move {
             match template {
                 Some(template) => template.with_run_id(&id),
-                None => no_template("call_answer", &id),
+                None => {
+                    let (run, name, version) =
+                        recorded_workflow(definition, &id, WorkflowForm::DurableFunction);
+                    DurableRunRef::of_parts(run, name, version)
+                }
             }
         })
     }
 }
 
 impl<In: 'static, T: 'static> HeldRun for GraphRunRef<In, T> {
-    fn made<'a>(template: Option<&'a Self>, _runner: &'a CallRunner, id: RunId) -> Boxed<'a, Self> {
+    fn made<'a>(
+        template: Option<&'a Self>,
+        definition: &'a RunDefinition,
+        id: RunId,
+    ) -> Boxed<'a, Self> {
         Box::pin(async move {
             match template {
                 Some(template) => template.with_run_id(&id),
-                None => no_template("call_answer", &id),
+                None => {
+                    let (run, name, version) =
+                        recorded_workflow(definition, &id, WorkflowForm::Graph);
+                    GraphRunRef::of_parts(run, name, version)
+                }
             }
         })
     }
 }
 
 impl HeldRun for EncodedWorkflowRunRef {
-    fn made<'a>(template: Option<&'a Self>, runner: &'a CallRunner, id: RunId) -> Boxed<'a, Self> {
+    fn made<'a>(
+        template: Option<&'a Self>,
+        definition: &'a RunDefinition,
+        id: RunId,
+    ) -> Boxed<'a, Self> {
         Box::pin(async move {
-            match (template, &id) {
-                (Some(EncodedWorkflowRunRef::DurableFunction(template)), _) => {
+            match template {
+                Some(EncodedWorkflowRunRef::DurableFunction(template)) => {
                     EncodedWorkflowRunRef::DurableFunction(template.with_run_id(&id))
                 }
-                (Some(EncodedWorkflowRunRef::Graph(template)), _) => {
+                Some(EncodedWorkflowRunRef::Graph(template)) => {
                     EncodedWorkflowRunRef::Graph(template.with_run_id(&id))
                 }
-                (None, RunId::Workflow(workflow)) => {
-                    match crate::reads::workflow_run(runner, workflow).await {
-                        Ok(read) => read,
-                        Err(reason) => crate::link::defect(
-                            "call_answer".to_owned(),
-                            format!(
-                                "the run {workflow} that the held call made could not be read: {reason}"
-                            ),
+                None => {
+                    let (run, name, version, form) = {
+                        let (name, version, form) = workflow_of(definition, &id);
+                        (workflow_run_id_of(&id), name, version, form)
+                    };
+                    match form {
+                        WorkflowForm::DurableFunction => EncodedWorkflowRunRef::DurableFunction(
+                            DurableRunRef::of_parts(run, name, version),
                         ),
+                        WorkflowForm::Graph => {
+                            EncodedWorkflowRunRef::Graph(GraphRunRef::of_parts(run, name, version))
+                        }
                     }
                 }
-                (None, RunId::Task(_)) => no_template("call_answer", &id),
             }
         })
     }
@@ -162,12 +247,12 @@ fn unknowable_runs(unknowable: &OutcomeUnknowable, pre_assigned: &[RunId]) -> Ve
 
 async fn one<R: HeldRun>(
     template: Option<&R>,
-    runner: &CallRunner,
+    definition: &RunDefinition,
     ids: &[RunId],
     call: &str,
 ) -> R {
     match ids.first() {
-        Some(id) => R::made(template, runner, id.clone()).await,
+        Some(id) => R::made(template, definition, id.clone()).await,
         None => crate::link::defect(
             call.to_owned(),
             "a Maybe answer of a held call has no run".to_owned(),
@@ -175,10 +260,14 @@ async fn one<R: HeldRun>(
     }
 }
 
-async fn many<R: HeldRun>(template: Option<&R>, runner: &CallRunner, ids: &[RunId]) -> Vec<R> {
+async fn many<R: HeldRun>(
+    template: Option<&R>,
+    definition: &RunDefinition,
+    ids: &[RunId],
+) -> Vec<R> {
     let mut runs = Vec::with_capacity(ids.len());
     for id in ids {
-        runs.push(R::made(template, runner, id.clone()).await);
+        runs.push(R::made(template, definition, id.clone()).await);
     }
     runs
 }
@@ -186,14 +275,15 @@ async fn many<R: HeldRun>(template: Option<&R>, runner: &CallRunner, ids: &[RunI
 /// The context of one decode: where the runs come from.
 pub(crate) struct Decode<'a, R> {
     pub(crate) template: Option<&'a R>,
-    pub(crate) runner: &'a CallRunner,
+    /// What every run of the held call is, as the core records it.
+    pub(crate) definition: &'a RunDefinition,
     /// The runs that the held call pre-assigned, in call order.
     pub(crate) pre_assigned: &'a [RunId],
 }
 
 impl<R: HeldRun> Decode<'_, R> {
     async fn run(&self, id: RunId) -> R {
-        R::made(self.template, self.runner, id).await
+        R::made(self.template, self.definition, id).await
     }
 
     pub(crate) async fn send(
@@ -213,7 +303,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     SendOutcome::MaybeSent(MaybeSent {
-                        run: one(self.template, self.runner, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "call_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -249,7 +339,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     KeyedSendOutcome::MaybeSent(MaybeSent {
-                        run: one(self.template, self.runner, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "call_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -280,7 +370,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     BatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
-                        runs: many(self.template, self.runner, &ids).await,
+                        runs: many(self.template, self.definition, &ids).await,
                         reason: unknowable,
                     })
                 }
@@ -306,7 +396,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     StartOutcome::MaybeStarted(MaybeStarted {
-                        run: one(self.template, self.runner, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "call_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -342,7 +432,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     KeyedStartOutcome::MaybeStarted(MaybeStarted {
-                        run: one(self.template, self.runner, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "call_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -374,7 +464,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
-                        runs: many(self.template, self.runner, &ids).await,
+                        runs: many(self.template, self.definition, &ids).await,
                         reason: unknowable,
                     })
                 }
@@ -428,7 +518,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     RerunOutcome::MaybeRerun(MaybeRerun {
-                        run: one(self.template, self.runner, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "call_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -457,7 +547,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
                     KeyedRerunOutcome::MaybeRerun(MaybeRerun {
-                        run: one(self.template, self.runner, &ids, "call_answer").await,
+                        run: one(self.template, self.definition, &ids, "call_answer").await,
                         reason: unknowable,
                     })
                 }
@@ -511,7 +601,7 @@ impl<R: HeldRun> Decode<'_, R> {
                     Failure::Unknowable(unknowable) => {
                         let ids = unknowable_runs(&unknowable, self.pre_assigned);
                         SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
-                            run: one(self.template, self.runner, &ids, "call_answer").await,
+                            run: one(self.template, self.definition, &ids, "call_answer").await,
                             reason: unknowable,
                             reply: std::marker::PhantomData,
                         })
@@ -620,10 +710,13 @@ impl HeldVerb {
     }
 }
 
-/// What the client reads of a stored held call: its verb and its pre-assigned runs, in call order.
+/// What the client reads of a stored held call: its verb, its pre-assigned runs in call order, and the definition of
+/// its runs.
 pub(crate) struct HeldRecord {
     pub(crate) verb: HeldVerb,
     pub(crate) pre_assigned: Vec<RunId>,
+    /// What every run of the call is.
+    pub(crate) definition: RunDefinition,
 }
 
 /// Reads the verb and the runs of a record of the core.
@@ -654,6 +747,7 @@ pub(crate) fn held_record_of(record: &DeferredCallRecord) -> HeldRecord {
             .iter()
             .map(|entry| make(entry.id()))
             .collect(),
+        definition: record.definition.clone(),
     }
 }
 
@@ -691,23 +785,30 @@ mod tests {
         })
     }
 
-    async fn runner() -> (crate::Client, CallRunner) {
-        let client = crate::Client::create(
-            crate::Definitions::new(),
-            crate::Config::new(crate::Database::new("postgres://unused@127.0.0.1:1/unused")),
-        )
-        .expect("a client that connects when it is called");
-        let runner = CallRunner::client(client.shared.link.clone());
-        (client, runner)
+    fn a_definition() -> RunDefinition {
+        RunDefinition::Task {
+            task_name: "billing.charge".to_owned(),
+        }
+    }
+
+    fn a_workflow_definition(form: WorkflowForm) -> RunDefinition {
+        RunDefinition::Workflow {
+            workflow_name: "billing.invoice".to_owned(),
+            version: 3,
+            form,
+        }
+    }
+
+    fn workflow_run_id(n: u128) -> RunId {
+        workflow_id(id(n))
     }
 
     #[tokio::test]
     async fn an_applied_send_makes_the_run_of_the_template_definition() {
-        let (_client, runner) = runner().await;
         let template = a_template();
         let decode = Decode {
             template: Some(&template),
-            runner: &runner,
+            definition: &a_definition(),
             pre_assigned: &[run_id(5)],
         };
         let applied =
@@ -724,11 +825,10 @@ mod tests {
 
     #[tokio::test]
     async fn an_applied_keyed_send_is_sent_and_a_key_conflict_names_the_existing_run() {
-        let (_client, runner) = runner().await;
         let template = a_template();
         let decode = Decode {
             template: Some(&template),
-            runner: &runner,
+            definition: &a_definition(),
             pre_assigned: &[run_id(5)],
         };
         let applied =
@@ -750,11 +850,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_swept_record_is_the_maybe_with_the_runs_that_the_call_pre_assigned() {
-        let (_client, runner) = runner().await;
         let template = a_template();
         let decode = Decode {
             template: Some(&template),
-            runner: &runner,
+            definition: &a_definition(),
             pre_assigned: &[run_id(5), run_id(6)],
         };
         match decode
@@ -784,11 +883,10 @@ mod tests {
             workflow_run_id: id(5),
         });
         let caught = tokio::spawn(async move {
-            let (_client, runner) = self::runner().await;
             let template = a_template();
             Decode {
                 template: Some(&template),
-                runner: &runner,
+                definition: &a_definition(),
                 pre_assigned: &[run_id(5)],
             }
             .send(wrong)
@@ -805,5 +903,64 @@ mod tests {
             "{}",
             defect.cause
         );
+    }
+
+    #[tokio::test]
+    async fn a_task_run_read_back_with_no_template_has_the_recorded_task_name() {
+        let made = <TaskRunRef<(), (), ()> as HeldRun>::made(None, &a_definition(), run_id(5)).await;
+        assert_eq!(made.task_name(), "billing.charge");
+        assert_eq!(made.id().to_string(), run_id(5).to_string());
+    }
+
+    #[tokio::test]
+    async fn a_durable_run_read_back_with_no_template_has_the_recorded_name_and_version() {
+        let definition = a_workflow_definition(WorkflowForm::DurableFunction);
+        let made =
+            <DurableRunRef<(), (), ()> as HeldRun>::made(None, &definition, workflow_run_id(6)).await;
+        assert_eq!(made.workflow_name(), "billing.invoice");
+        assert_eq!(made.workflow_version(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_graph_run_read_back_with_no_template_has_the_recorded_name_and_version() {
+        let definition = a_workflow_definition(WorkflowForm::Graph);
+        let made = <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(7)).await;
+        assert_eq!(made.workflow_name(), "billing.invoice");
+        assert_eq!(made.workflow_version(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_encoded_workflow_run_takes_the_form_that_the_held_call_records() {
+        for (form, is_graph) in [(WorkflowForm::Graph, true), (WorkflowForm::DurableFunction, false)] {
+            let definition = a_workflow_definition(form);
+            let made = <EncodedWorkflowRunRef as HeldRun>::made(None, &definition, workflow_run_id(8)).await;
+            match made {
+                EncodedWorkflowRunRef::Graph(graph) => {
+                    assert!(is_graph);
+                    assert_eq!(graph.workflow_name(), "billing.invoice");
+                    assert_eq!(graph.workflow_version(), 3);
+                }
+                EncodedWorkflowRunRef::DurableFunction(durable) => {
+                    assert!(!is_graph);
+                    assert_eq!(durable.workflow_name(), "billing.invoice");
+                    assert_eq!(durable.workflow_version(), 3);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_graph_ref_of_a_held_call_that_records_a_durable_function_is_a_defect() {
+        let caught = tokio::spawn(async move {
+            let definition = a_workflow_definition(WorkflowForm::DurableFunction);
+            <GraphRunRef<(), ()> as HeldRun>::made(None, &definition, workflow_run_id(9)).await
+        })
+        .await
+        .expect_err("a defect");
+        let defect = caught
+            .into_panic()
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert!(defect.cause.contains("records the form"), "{}", defect.cause);
     }
 }

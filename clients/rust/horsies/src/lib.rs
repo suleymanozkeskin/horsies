@@ -258,6 +258,8 @@ pub(crate) mod sealed {
     pub struct StartParts<'a> {
         pub name: &'static str,
         pub version: u16,
+        /// Whether the workflow is a graph or a durable function: the core records it with the runs of a held call.
+        pub form: horsies_core::definitions::WorkflowForm,
         pub encoded_input: &'a Result<Vec<u8>, String>,
         pub options: &'a crate::registry::WorkflowCallOptions,
         pub input: &'a dyn std::any::Any,

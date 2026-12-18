@@ -2,6 +2,7 @@
 //! runtime runs the work in its process, and the waits read the ends.
 
 use horsies_core::client::ClientFamily;
+use horsies_core::definitions::WorkflowForm;
 use horsies_core::testing::{TestRuntime, TestRuntimeInputs};
 use horsies_outside_client::{app_code_parts, definitions, ECHO_FLOW};
 
@@ -44,7 +45,7 @@ async fn runtime_operations(runtime: &TestRuntime) -> Result<(), LifeFailure> {
     let task_run = send_echo(client).await?;
     until_idle(runtime).await?;
     wait_echo(client, task_run).await?;
-    let flow_run = start(client, ECHO_FLOW, INPUT).await?;
+    let flow_run = start(client, ECHO_FLOW, WorkflowForm::DurableFunction, INPUT).await?;
     until_idle(runtime).await?;
     let output = wait_completed(client, ECHO_FLOW, flow_run).await?;
     match output.as_slice() == INPUT.as_bytes() {
