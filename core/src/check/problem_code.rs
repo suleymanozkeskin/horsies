@@ -289,4 +289,10 @@ pub enum CheckProblemCode {
     CancelGraceOnBlockingSharedTask,
     /// The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it.
     WorkerHasNoSeatForTaskMode,
+    /// The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it).
+    TimeZoneUnknown,
+    /// The cron expression of a schedule is not a five-field cron expression: a wrong number of fields, an empty term, or a term that is no number, range or step.
+    CronExpressionMalformed,
+    /// A duration is not a whole number of seconds (the interval of a schedule fires at whole seconds).
+    DurationNotWholeSeconds,
 }

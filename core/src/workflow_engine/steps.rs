@@ -658,13 +658,35 @@ struct StepOutcomeRow {
 struct TaskDispatchMeta {
     task_name_id: i32,
     kind: i16,
-    default_queue_id: Option<i16>,
+    default_queue: Option<DefaultQueue>,
     execution_mode: Option<i16>,
     options_id: i32,
     run_limit_id: Option<i32>,
     run_limit_scope: Option<i16>,
     run_limit_name: Option<String>,
-    default_priority: i16,
+}
+
+/// The queue that a task is registered on, with the priority of that queue.
+#[derive(Debug, Clone, Copy)]
+struct DefaultQueue {
+    queue_id: i16,
+    priority: i16,
+}
+
+/// The default queue of a task from its two joined columns. A task with no
+/// queue has neither; a queue id without a priority breaks the foreign key.
+fn default_queue_of(
+    task_name: &str,
+    queue_id: Option<i16>,
+    priority: Option<i16>,
+) -> Result<Option<DefaultQueue>, BrokerError> {
+    match (queue_id, priority) {
+        (Some(queue_id), Some(priority)) => Ok(Some(DefaultQueue { queue_id, priority })),
+        (None, None) => Ok(None),
+        (queue_id, priority) => Err(BrokerError::HistoryReadContract(format!(
+            "task {task_name:?} has queue id {queue_id:?} and queue priority {priority:?}: a task row and its queue row come together"
+        ))),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -735,7 +757,10 @@ impl RegistryLookup {
         let mode = meta.execution_mode?;
         let (queue_id, default_prio) = match spec.queue_override.as_deref() {
             Some(qname) => *self.queues_by_name.get(qname)?,
-            None => (meta.default_queue_id?, meta.default_priority),
+            None => {
+                let queue = meta.default_queue?;
+                (queue.queue_id, queue.priority)
+            }
         };
         let route_id = *self.attempt_routes.get(&(queue_id, mode))?;
         let prio = spec.priority_override.unwrap_or(default_prio);
@@ -4802,18 +4827,22 @@ async fn load_registry_lookup_in(
         for row in &rows {
             let name: String = column(row, &LOAD_TASK_DISPATCH_META, "name")?;
             let q_prio: Option<i16> = column(row, &LOAD_TASK_DISPATCH_META, "queue_priority")?;
+            let default_queue = default_queue_of(
+                &name,
+                column(row, &LOAD_TASK_DISPATCH_META, "queue_id")?,
+                q_prio,
+            )?;
             reg.tasks.insert(
                 name,
                 TaskDispatchMeta {
                     task_name_id: column(row, &LOAD_TASK_DISPATCH_META, "task_name_id")?,
                     kind: column(row, &LOAD_TASK_DISPATCH_META, "kind")?,
-                    default_queue_id: column(row, &LOAD_TASK_DISPATCH_META, "queue_id")?,
+                    default_queue,
                     execution_mode: column(row, &LOAD_TASK_DISPATCH_META, "execution_mode")?,
                     options_id: column(row, &LOAD_TASK_DISPATCH_META, "options_id")?,
                     run_limit_id: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_id")?,
                     run_limit_scope: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_scope")?,
                     run_limit_name: column(row, &LOAD_TASK_DISPATCH_META, "run_limit_name")?,
-                    default_priority: crate::core::config::queue::queue_priority_or_default(q_prio),
                 },
             );
         }
@@ -4843,7 +4872,7 @@ async fn load_registry_lookup_in(
                 if let Some(mode) = meta.execution_mode {
                     let qid = match spec.queue_override.as_deref() {
                         Some(qname) => reg.queues_by_name.get(qname).map(|(q, _)| *q),
-                        None => meta.default_queue_id,
+                        None => meta.default_queue.map(|queue| queue.queue_id),
                     };
                     if let Some(q) = qid {
                         needed_routes.insert((q, mode));

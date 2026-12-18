@@ -49,7 +49,7 @@ pub const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// not a yield, because the reader task runs on another runtime thread.
 pub const DRAIN_PASS_WAIT: Duration = Duration::from_millis(20);
 /// The longest wait for an exit after a `SIGKILL`.
-pub const CHILD_KILL_WAIT: Duration = Duration::from_secs(30);
+pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;
 /// The longest wait for a child to exit after a stop frame.
 pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A frame with a body up to this size goes to the socket in one write.

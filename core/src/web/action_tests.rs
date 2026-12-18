@@ -468,6 +468,21 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ApiCode::ReadFailed,
             ),
+            (
+                "XX000",
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::DatabaseUnavailable,
+            ),
+            (
+                "XX001",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiCode::ReadFailed,
+            ),
+            (
+                "XX002",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiCode::ReadFailed,
+            ),
         ] {
             let server = crate::test_support::raised_server_error(sqlstate, "test refusal").await;
             let failure = database_failure(
@@ -487,7 +502,7 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
             assert_eq!(error.status(), expected_status, "{call:?} {sqlstate}");
             assert_eq!(error.code(), expected_code, "{call:?} {sqlstate}");
         }
-        for sqlstate in ["23514", "22023", "XX000"] {
+        for sqlstate in ["23514", "22023"] {
             let server = crate::test_support::raised_server_error(sqlstate, "test defect").await;
             let failure = database_failure(
                 &StatementFailure::StatementRefused {

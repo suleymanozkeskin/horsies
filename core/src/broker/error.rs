@@ -390,6 +390,14 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_internal_error_of_the_server_is_retryable() {
+        assert!(
+            refused(server_error("XX000").await).is_retryable(),
+            "XX000 must be retryable"
+        );
+    }
+
     /// A server that takes no writes (25006, a standby or a demoted primary
     /// during a failover), a session ended for an idle transaction (25P03)
     /// and a failed storage (58030) are answers of the server for its own
@@ -410,7 +418,8 @@ mod tests {
     #[tokio::test]
     async fn a_sqlstate_outside_the_five_classes_is_not_retryable() {
         for code in [
-            "23505", "23514", "22P02", "42P01", "42883", "P0001", "XX000", "58000", "54000",
+            "23505", "23514", "22P02", "42P01", "42883", "P0001", "XX001", "XX002", "58000",
+            "54000",
         ] {
             assert!(
                 !refused(server_error(code).await).is_retryable(),

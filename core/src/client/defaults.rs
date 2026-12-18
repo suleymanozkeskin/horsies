@@ -16,6 +16,8 @@
 
 use std::time::Duration;
 
+use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
+
 /// One day, in seconds.
 const DAY_SECONDS: u64 = 86_400;
 
@@ -63,6 +65,13 @@ pub struct SchedulerDefaults {
     pub check_interval: Duration,
 }
 
+/// The defaults of the queue of a definition that names none: the queue
+/// `default` at [`DEFAULT_QUEUE_PRIORITY`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueDefaults {
+    pub priority: u32,
+}
+
 /// The defaults of a workflow definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkflowDefaults {
@@ -85,6 +94,7 @@ pub struct ClientDefaults {
     pub worker: WorkerDefaults,
     pub scheduler: SchedulerDefaults,
     pub workflow: WorkflowDefaults,
+    pub queue: QueueDefaults,
 }
 
 /// The defaults of the v9 configuration.
@@ -123,5 +133,8 @@ pub const CLIENT_DEFAULTS: ClientDefaults = ClientDefaults {
     },
     workflow: WorkflowDefaults {
         max_steps_per_segment: 1_000,
+    },
+    queue: QueueDefaults {
+        priority: DEFAULT_QUEUE_PRIORITY,
     },
 };

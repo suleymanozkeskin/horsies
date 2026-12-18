@@ -13,6 +13,8 @@
 //! one warning that names the bound ([`StoredTrace::of_send`]).
 
 use std::collections::BTreeMap;
+
+use crate::core::defaults::TRACE_CARRIER_MAXIMUM;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Most keys in one carrier.
@@ -25,7 +27,9 @@ pub const MAX_TRACE_CARRIER_KEY_BYTES: usize = 128;
 pub const MAX_TRACE_CARRIER_VALUE_BYTES: usize = 1_024;
 
 /// Most bytes of the stored text: the canonical JSON object of the carrier.
-pub const MAX_TRACE_CARRIER_BYTES: usize = 2_048;
+/// The one value of the stored trace carrier: its column check and every
+/// send form use the same constant.
+pub const MAX_TRACE_CARRIER_BYTES: usize = TRACE_CARRIER_MAXIMUM;
 
 /// Bytes of a trace id.
 pub const TRACE_ID_BYTES: usize = 16;

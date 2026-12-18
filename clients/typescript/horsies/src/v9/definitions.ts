@@ -4,6 +4,7 @@
 // `EndHook`, `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction`,
 // `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
 
+import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
@@ -325,7 +326,7 @@ export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze
 const DEFAULT_CANCEL_GRACE: Duration = DurationValue.seconds(5);
 
 /** The queue that a definition names none uses: name `default`, priority 50, no cap. */
-export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: 50 });
+export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: CLIENT_DEFAULTS.queue.priority });
 
 function taskExecutionOf(parts: {
   readonly execution: ExecutionKind;

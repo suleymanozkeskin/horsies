@@ -193,29 +193,51 @@ fn a_value_outside_printable_ascii_is_refused() {
     }
 }
 
-/// Two keys of one byte: the text is `{"a":"<first>","b":"<second>"}`, 15
-/// bytes plus the two values.
-fn two_values(second_bytes: usize) -> PropagatedTrace {
-    let first = "v".repeat(MAX_TRACE_CARRIER_VALUE_BYTES);
-    let second = "w".repeat(second_bytes);
-    propagated(&[("a", first.as_str()), ("b", second.as_str())])
+/// Five keys of one byte, `a` to `e`: the text is `{"a":"<v>",...}`, 36
+/// bytes plus the five values. `text_bytes` is the length of the whole text;
+/// each value is filled up to its own bound before the next one starts.
+fn text_of(text_bytes: usize) -> PropagatedTrace {
+    const KEYS: [&str; 5] = ["a", "b", "c", "d", "e"];
+    const FRAME_BYTES: usize = 36;
+    let mut left = text_bytes - FRAME_BYTES;
+    let values: Vec<String> = KEYS
+        .iter()
+        .map(|_| {
+            let bytes = left.min(MAX_TRACE_CARRIER_VALUE_BYTES);
+            left -= bytes;
+            "v".repeat(bytes)
+        })
+        .collect();
+    assert_eq!(left, 0, "five values hold {text_bytes} bytes of text");
+    let entries: Vec<(&str, &str)> = KEYS
+        .iter()
+        .copied()
+        .zip(values.iter().map(String::as_str))
+        .collect();
+    propagated(&entries)
 }
 
 #[test]
 fn a_text_of_the_most_bytes_is_stored() {
-    let second = MAX_TRACE_CARRIER_BYTES - 15 - MAX_TRACE_CARRIER_VALUE_BYTES;
-    let checked = accepted(&two_values(second));
+    let checked = accepted(&text_of(MAX_TRACE_CARRIER_BYTES));
     assert_eq!(checked.text().len(), MAX_TRACE_CARRIER_BYTES);
 }
 
 #[test]
 fn a_text_over_the_most_bytes_is_refused() {
-    let second = MAX_TRACE_CARRIER_BYTES - 15 - MAX_TRACE_CARRIER_VALUE_BYTES + 1;
     assert_eq!(
-        refusal(&two_values(second)),
+        refusal(&text_of(MAX_TRACE_CARRIER_BYTES + 1)),
         CarrierRefusal::TextLength {
             bytes: MAX_TRACE_CARRIER_BYTES + 1
         }
+    );
+}
+
+#[test]
+fn the_stored_text_bound_is_the_bound_of_the_column() {
+    assert_eq!(
+        MAX_TRACE_CARRIER_BYTES,
+        crate::core::defaults::TRACE_CARRIER_MAXIMUM
     );
 }
 

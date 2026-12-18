@@ -1006,6 +1006,19 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
     )
 
 
+def schedule_pattern_refusal(definitions: Definitions, call: CallName) -> InvalidConfig | None:
+    """`InvalidConfig` for the schedule patterns that the core cannot parse (`CRON_EXPRESSION_MALFORMED`,
+    `DURATION_NOT_WHOLE_SECONDS`, `VALUE_OUT_OF_BOUND`). `None` when every pattern parses. The core builds the other
+    checks from parsed patterns, so they run after the patterns are fixed. Pure."""
+    from horsies._app import InvalidConfig as PublicInvalidConfig
+
+    schedules = [(sched._name, sched._pattern._text_for_core) for sched in definitions._schedules]
+    problems = decode_config_problems(_core.schedule_pattern_problems(schedules))
+    if not problems:
+        return None
+    return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
+
+
 def client_refusal(
     definitions: Definitions, call: CallName, *, give_up_after: timedelta | None = None
 ) -> InvalidConfig | None:
@@ -1017,6 +1030,10 @@ def client_refusal(
     from horsies._app import InvalidConfig as PublicInvalidConfig
 
     bound = give_up_after_problem(give_up_after)
+    pattern_refusal = schedule_pattern_refusal(definitions, call)
+    if pattern_refusal is not None:
+        refused = (*pattern_refusal.problems, *(() if bound is None else (bound,)))
+        return PublicInvalidConfig(problems=(refused[0], *refused[1:]), call=call)
     if bound is None:
         return None
     raw = _core.check_definitions(compile_check_inputs(definitions))

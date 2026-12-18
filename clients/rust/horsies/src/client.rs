@@ -808,6 +808,13 @@ pub enum CheckProblemCode {
     /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
     /// serves it. A core check of the worker config: `create` gives it in every client.
     WorkerHasNoSeatForTaskMode,
+    /// The time zone of a schedule is not an IANA time zone name in its exact form.
+    TimeZoneUnknown,
+    /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
+    /// number, range or step).
+    CronExpressionMalformed,
+    /// A duration is not a whole number of seconds (the interval of a schedule).
+    DurationNotWholeSeconds,
 }
 
 impl CheckProblemCode {

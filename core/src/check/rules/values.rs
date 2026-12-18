@@ -12,15 +12,17 @@
 
 use super::found::Found;
 use crate::broker::registries::{
-    QueueDeclaration, HookTargetSpec, RunLimitWhenFull, ScheduleTargetSpec, StoredLengthError, WorkflowRunDeadline,
-    BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS,
-    MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM,
-    STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
+    HookTargetSpec, QueueDeclaration, RunLimitWhenFull, ScheduleTargetSpec, StoredLengthError,
+    WorkflowRunDeadline, BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM,
+    MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT,
+    MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::check::{CheckProblem, CheckProblemCode};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::worker::from_manifest::AppDefinitions;
-use crate::worker::scheduler::calculator::{parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES};
+use crate::worker::scheduler::calculator::{
+    parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
+};
 
 /// Adds `VALUE_OUT_OF_BOUND` when `value` is outside `minimum..=maximum`.
 fn in_range(
@@ -67,7 +69,32 @@ pub(crate) fn queue_priority_problems(queues: &[QueueDeclaration]) -> Vec<CheckP
     for queue in queues {
         let owner = format!("queue {}", queue.name);
         let range = (i64::from(MIN_PRIORITY), i64::from(MAX_PRIORITY));
-        in_range(&mut found, &owner, "priority", i64::from(queue.priority), range);
+        in_range(
+            &mut found,
+            &owner,
+            "priority",
+            i64::from(queue.priority),
+            range,
+        );
+    }
+    found.into_problems()
+}
+
+/// The problems of the pattern texts of code schedules, one list entry for
+/// each text that [`parse_schedule_pattern`] refuses, with the code of the
+/// refusal (`CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, or
+/// `VALUE_OUT_OF_BOUND`). A client whose pattern is a text calls it before it
+/// builds the definitions. Pure.
+pub fn schedule_pattern_text_problems(schedules: &[(String, String)]) -> Vec<CheckProblem> {
+    let mut found = Found::none();
+    for (name, text) in schedules {
+        if let Err(cause) = parse_schedule_pattern(text) {
+            found.add(
+                cause.check_code(),
+                &format!("schedule {name}"),
+                &cause.to_string(),
+            );
+        }
     }
     found.into_problems()
 }
@@ -140,13 +167,13 @@ fn schedule_priority_problem(found: &mut Found, owner: &str, target: &ScheduleTa
     }
 }
 
-/// `VALUE_OUT_OF_BOUND` for the time zone of a schedule that is not an IANA
-/// name of 1 to `SCHEDULE_TIMEZONE_MAX_BYTES` bytes. The catalog has no code
-/// for a time zone of its own, and registration would refuse the same text.
+/// `TIME_ZONE_UNKNOWN` for the time zone of a schedule that is not an IANA
+/// name of 1 to `SCHEDULE_TIMEZONE_MAX_BYTES` bytes in its exact form.
+/// Registration refuses the same text.
 fn schedule_time_zone_problem(found: &mut Found, owner: &str, time_zone: &str) {
     if let Err(refused) = parse_timezone(time_zone) {
         found.add(
-            CheckProblemCode::ValueOutOfBound,
+            CheckProblemCode::TimeZoneUnknown,
             owner,
             &format!(
                 "`time_zone` is not an IANA time zone name of 1 to {SCHEDULE_TIMEZONE_MAX_BYTES} bytes: {refused}"

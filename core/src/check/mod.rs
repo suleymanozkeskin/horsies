@@ -23,8 +23,8 @@ pub(crate) mod rules;
 pub mod types;
 
 pub use blueprint::BuiltBlueprint;
-pub use client::{check_client, check_definitions, DefinitionInputs};
 pub(crate) use client::check_client_with_queues;
+pub use client::{check_client, check_definitions, DefinitionInputs};
 pub use client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
 };
@@ -36,6 +36,7 @@ pub use inputs::{
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;
 pub use problem_code::CheckProblemCode;
+pub use rules::schedule_pattern_text_problems;
 pub use types::{
     CheckPassed, CheckProblem, CheckSeverity, CheckText, CheckedClient, ClientInputs,
     InvalidConfig, LiveCheckProblems, OmittedProblems, ProblemList, ProblemListRefused,

@@ -38,3 +38,25 @@ async def test_a_rerun_of_a_rerun_runs_on_a_live_worker_and_its_body_sees_the_re
     assert lines[0] == 'first:SentByCaller:SentByCaller:None', lines
     assert lines[1].startswith('first:RerunOf:SentByCaller:') and str(first.id) in lines[1], lines
     assert lines[2].startswith('first:RerunOf:SentByCaller:') and str(second.run.id) in lines[2], lines
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_run_sent_to_the_default_queue_is_stored_with_the_default_queue_priority_and_ends_on_a_live_worker(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    import psycopg
+
+    path = tmp_path / 'priority'
+    async with _running_worker(_locator('ig_one_child_app'), db_url):
+        async with _producer(apps.IG_DEFS, db_url) as app:
+            await _wait_for_workers(app, 1)
+            run = await _sent(app, apps.fail_reporting_origin, apps.Token(path=str(path), token='p', seconds=0))
+            await _end(app, run)
+    async with await psycopg.AsyncConnection.connect(db_url) as connection:
+        cursor = await connection.execute(
+            'SELECT priority FROM horsies.horsies_task_runs WHERE id = %s::uuid', (str(run.id),)
+        )
+        row = await cursor.fetchone()
+    assert row is not None
+    assert row[0] == horsies.Queue.DEFAULT._priority == 50

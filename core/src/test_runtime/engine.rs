@@ -235,7 +235,8 @@ fn claim_routes_of(
             .iter()
             .find(|(_, id)| **id == queue_id)
             .and_then(|(name, _)| queues.iter().find(|queue| &queue.name == name))
-            .map_or(50, |queue| queue.priority)
+            .map(|queue| queue.priority)
+            .unwrap_or_else(|| panic!("queue id {queue_id} was registered from a declared queue"))
     };
     let mut routes: Vec<ClaimRouteInput> = ids
         .attempt_routes
@@ -267,7 +268,8 @@ fn wake_up_routes_of(
             .iter()
             .find(|(_, id)| **id == queue_id)
             .and_then(|(name, _)| queues.iter().find(|queue| &queue.name == name))
-            .map_or(50, |queue| queue.priority)
+            .map(|queue| queue.priority)
+            .unwrap_or_else(|| panic!("queue id {queue_id} was registered from a declared queue"))
     };
     let mut routes: Vec<WakeUpClaimRouteInput> = ids
         .wake_up_routes

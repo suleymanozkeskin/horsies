@@ -188,7 +188,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 136] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 139] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_VALUE_USED_OUTSIDE_INPUT",
@@ -325,6 +325,9 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 136] = [
     "DECLARED_ERROR_IS_FINAL",
     "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK",
     "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
+    "TIME_ZONE_UNKNOWN",
+    "CRON_EXPRESSION_MALFORMED",
+    "DURATION_NOT_WHOLE_SECONDS",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.
@@ -478,7 +481,7 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 58] = [
 ];
 
 /// The `TransientError` codes of the v9 `RefusalCode`.
-pub(crate) const V9_TRANSIENT_CODES: [&str; 15] = [
+pub(crate) const V9_TRANSIENT_CODES: [&str; 16] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -494,10 +497,11 @@ pub(crate) const V9_TRANSIENT_CODES: [&str; 15] = [
     "ID_RANGE_NOT_OPEN",
     "KEY_MOVED_DURING_CALL",
     "APP_DATABASE_UNREACHABLE",
+    "DATABASE_SERVER_INTERNAL_ERROR",
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const V9_DEPLOY_CODES: [&str; 56] = [
+pub(crate) const V9_DEPLOY_CODES: [&str; 57] = [
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
@@ -554,6 +558,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 56] = [
     "SESSION_URL_KEEPS_NO_SESSION_STATE",
     "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
     "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
+    "DATABASE_DATA_CORRUPTED",
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.

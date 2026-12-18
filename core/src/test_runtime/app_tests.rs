@@ -740,3 +740,96 @@ async fn an_attempt_in_a_test_runtime_serves_attempt_app_calls() {
     );
     runtime.close().await.expect("close");
 }
+
+/// A stand-in that notes the view of each attempt it runs, and fails with
+/// `FAKE`, so that the run can be rerun.
+fn view_noting_failing_stand_in(views: &Arc<Mutex<Vec<AttemptView>>>) -> AsyncStandIn {
+    let views = Arc::clone(views);
+    Arc::new(move |_handle: AttemptHandle, view: AttemptView| {
+        let views = Arc::clone(&views);
+        Box::pin(async move {
+            views
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(view);
+            StandInResult::Failed(StandInFailure {
+                error_code: "FAKE".to_owned(),
+                error_message: None,
+                error_data: None,
+            })
+        })
+    })
+}
+
+/// The id of the run that an answer of `rerun_task_run` names.
+async fn rerun_of(runtime: &TestRuntime, source: Uuid) -> Uuid {
+    let rerun = json!({"source": source.to_string(), "reason": "again"});
+    let (answer, _) = answered(app_call(runtime, "rerun_task_run", rerun, &[]).await);
+    answer["run"]
+        .as_str()
+        .and_then(|text| Uuid::parse_str(text).ok())
+        .expect("the answer names the run")
+}
+
+/// A rerun of a rerun is claimed and runs: the claim reads the first run of its
+/// chain from the row of the run, not from its direct source (which is a rerun
+/// itself). The view of each attempt names what made it: the caller for the
+/// first run, the run it reruns for a rerun; the root origin and the operation
+/// key are those of the first run of the chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_origin() {
+    use crate::core::task::lineage::{AttemptOrigin, RootOrigin};
+    use crate::refusal::{RunId, TaskRunId};
+
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let views = Arc::new(Mutex::new(Vec::new()));
+    runtime
+        .with_body(ECHO, view_noting_failing_stand_in(&views))
+        .expect("declared");
+    let first = send_echo(&runtime, b"{}").await;
+    idle(&runtime).await;
+    let second = rerun_of(&runtime, first).await;
+    idle(&runtime).await;
+    let third = rerun_of(&runtime, second).await;
+    idle(&runtime).await;
+
+    let seen = views.lock().unwrap_or_else(PoisonError::into_inner);
+    let origins: Vec<(Uuid, AttemptOrigin, RootOrigin, Uuid)> = seen
+        .iter()
+        .map(|view| {
+            (
+                view.task_run_id,
+                view.origin.clone(),
+                view.root_origin.clone(),
+                view.operation_key,
+            )
+        })
+        .collect();
+    let task = |id: Uuid| RunId::Task(TaskRunId::new(id));
+    let root = RootOrigin::Known(AttemptOrigin::SentByCaller);
+    assert_eq!(
+        origins,
+        vec![
+            (first, AttemptOrigin::SentByCaller, root.clone(), first),
+            (
+                second,
+                AttemptOrigin::RerunOf {
+                    source: task(first)
+                },
+                root.clone(),
+                first
+            ),
+            (
+                third,
+                AttemptOrigin::RerunOf {
+                    source: task(second)
+                },
+                root,
+                first
+            ),
+        ]
+    );
+    drop(seen);
+    runtime.close().await.expect("close");
+}

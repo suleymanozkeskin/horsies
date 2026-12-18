@@ -3,10 +3,12 @@ use chrono_tz::Tz;
 use std::collections::HashSet;
 
 use crate::catalog::InvalidCallCode;
+use crate::check::CheckProblemCode;
 use crate::core::config::schedule::{
     expand_enum_field, expand_numeric_field, signed_domain, CRON_DAY_OF_MONTH, CRON_HOUR,
     CRON_MINUTE, CRON_MONTH_FIRST, CRON_MONTH_LAST, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST,
 };
+use crate::core::config::schedule::{parse_interval_text, IntervalTextRefused};
 use crate::core::config::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
     IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
@@ -32,6 +34,16 @@ pub struct InvalidTimezone {
 pub enum SchedulePatternTextError {
     #[error("schedule pattern text must be 1..={SCHEDULE_PATTERN_MAX_BYTES} UTF-8 bytes, got {actual_bytes}")]
     LengthOutOfRange { actual_bytes: usize },
+    /// A five-field cron expression that has no cron form: a wrong number of
+    /// fields, an empty term, or a term that is not a number, a range or a
+    /// step. A number outside its range is [`Self::Invalid`].
+    #[error("invalid schedule pattern: {reason}")]
+    CronMalformed { reason: String },
+    /// An interval with a part below a second.
+    #[error("invalid schedule pattern: {reason}")]
+    IntervalNotWholeSeconds { reason: String },
+    /// Another broken rule of the pattern (a number outside its range, an
+    /// empty weekday list, a text that is no pattern).
     #[error("invalid schedule pattern: {reason}")]
     Invalid { reason: String },
 }
@@ -40,8 +52,62 @@ impl SchedulePatternTextError {
     pub const fn invalid_call_code(&self) -> InvalidCallCode {
         match self {
             Self::LengthOutOfRange { .. } => InvalidCallCode::TextSizeOutOfRange,
-            Self::Invalid { .. } => InvalidCallCode::TextFormMalformed,
+            Self::CronMalformed { .. }
+            | Self::IntervalNotWholeSeconds { .. }
+            | Self::Invalid { .. } => InvalidCallCode::TextFormMalformed,
         }
+    }
+
+    /// The check code of this refusal. Pure.
+    pub const fn check_code(&self) -> CheckProblemCode {
+        match self {
+            Self::LengthOutOfRange { .. } | Self::Invalid { .. } => {
+                CheckProblemCode::ValueOutOfBound
+            }
+            Self::CronMalformed { .. } => CheckProblemCode::CronExpressionMalformed,
+            Self::IntervalNotWholeSeconds { .. } => CheckProblemCode::DurationNotWholeSeconds,
+        }
+    }
+}
+
+/// The refusal of a pattern that parsed and broke a rule: an interval with a
+/// part below a second is [`SchedulePatternTextError::IntervalNotWholeSeconds`].
+fn broken_rule_of(pattern: &SchedulePattern, reason: String) -> SchedulePatternTextError {
+    match pattern {
+        SchedulePattern::Interval(interval) if interval.every.subsec_nanos() != 0 => {
+            SchedulePatternTextError::IntervalNotWholeSeconds { reason }
+        }
+        SchedulePattern::Interval(_)
+        | SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_)
+        | SchedulePattern::Cron(_) => SchedulePatternTextError::Invalid { reason },
+    }
+}
+
+/// The refusal of a pattern text in the JSON form that did not parse: an
+/// interval whose `every` text has a fraction is
+/// [`SchedulePatternTextError::IntervalNotWholeSeconds`].
+fn refusal_of_json_text(text: &str, parse_error: &serde_json::Error) -> SchedulePatternTextError {
+    let fraction = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| match (value.get("kind"), value.get("every")) {
+            (Some(serde_json::Value::String(kind)), Some(serde_json::Value::String(every)))
+                if kind == "interval" =>
+            {
+                parse_interval_text(every).err()
+            }
+            _ => None,
+        })
+        .filter(|refused| matches!(refused, IntervalTextRefused::Fraction { .. }));
+    match fraction {
+        Some(refused) => SchedulePatternTextError::IntervalNotWholeSeconds {
+            reason: refused.to_string(),
+        },
+        None => SchedulePatternTextError::Invalid {
+            reason: parse_error.to_string(),
+        },
     }
 }
 
@@ -108,7 +174,7 @@ pub fn canonical_pattern_text(
 ) -> Result<String, SchedulePatternTextError> {
     pattern
         .validate()
-        .map_err(|reason| SchedulePatternTextError::Invalid { reason })?;
+        .map_err(|reason| broken_rule_of(pattern, reason))?;
     let text = serde_json::to_string(pattern).map_err(|err| SchedulePatternTextError::Invalid {
         reason: err.to_string(),
     })?;
@@ -130,18 +196,27 @@ pub fn parse_schedule_pattern(text: &str) -> Result<SchedulePattern, SchedulePat
     }
     let trimmed = text.trim();
     let pattern = if trimmed.starts_with('{') {
-        serde_json::from_str::<SchedulePattern>(trimmed).map_err(|err| {
-            SchedulePatternTextError::Invalid {
-                reason: err.to_string(),
-            }
-        })?
+        serde_json::from_str::<SchedulePattern>(trimmed)
+            .map_err(|err| refusal_of_json_text(trimmed, &err))?
     } else {
-        SchedulePattern::Cron(parse_five_field_cron(trimmed)?)
+        SchedulePattern::Cron(parse_five_field_cron(trimmed).map_err(cron_malformed)?)
     };
     pattern
         .validate()
-        .map_err(|reason| SchedulePatternTextError::Invalid { reason })?;
+        .map_err(|reason| broken_rule_of(&pattern, reason))?;
     Ok(pattern)
+}
+
+/// Moves the refusal of the cron parser to the cron variant.
+fn cron_malformed(refusal: SchedulePatternTextError) -> SchedulePatternTextError {
+    match refusal {
+        SchedulePatternTextError::Invalid { reason } => {
+            SchedulePatternTextError::CronMalformed { reason }
+        }
+        other @ (SchedulePatternTextError::LengthOutOfRange { .. }
+        | SchedulePatternTextError::CronMalformed { .. }
+        | SchedulePatternTextError::IntervalNotWholeSeconds { .. }) => other,
+    }
 }
 
 fn parse_five_field_cron(expr: &str) -> Result<CronSchedule, SchedulePatternTextError> {

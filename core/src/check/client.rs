@@ -14,9 +14,9 @@
 use std::time::Duration;
 
 use crate::broker::client_family::ClientFamily;
+use crate::broker::registries::QueueDeclaration;
 use crate::check::client_problem::ClientCheckProblem;
 use crate::check::merge::merge_problems;
-use crate::broker::registries::QueueDeclaration;
 use crate::check::rules::{
     config_problems, definition_problems, queue_priority_problems, DefinitionsUnderCheck,
 };

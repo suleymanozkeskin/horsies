@@ -582,5 +582,16 @@ pub fn check_definitions<'py>(
     })
 }
 
+/// The check problems of the pattern texts of code schedules, as `(name, text)`
+/// pairs: an empty list when every text parses. Pure.
+#[pyfunction]
+pub fn schedule_pattern_problems<'py>(
+    py: Python<'py>,
+    schedules: Vec<(String, String)>,
+) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+    let problems = horsies_core::check::schedule_pattern_text_problems(&schedules);
+    check_problems_to_py(py, &problems)
+}
+
 /// Silence unused `Duration` import if needed.
 const _: fn() -> Duration = || Duration::from_secs(0);

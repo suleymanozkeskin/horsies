@@ -527,3 +527,65 @@ async def test_a_second_send_under_one_key_with_another_input_is_a_key_conflict_
     assert all(isinstance(c, horsies.KeyConflict) and c.run.id == first.run.id for c in conflicts), conflicts
     assert count == before, 'a conflict writes no run, and it is the same answer each time'
     assert isinstance(again, horsies.Sent) and again.already_sent and again.run.id == first.run.id, again
+
+
+# --- a failure of the server inside (SQLSTATE class XX)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('sqlstate', 'cause'),
+    [
+        ('XX000', horsies.TransientCode.DATABASE_SERVER_INTERNAL_ERROR),
+        ('XX001', horsies.DeployCode.DATABASE_DATA_CORRUPTED),
+        ('XX002', horsies.DeployCode.DATABASE_DATA_CORRUPTED),
+    ],
+)
+async def test_a_failure_of_the_server_inside_a_caller_transaction_fails_the_transaction_with_the_code_of_its_class(
+    db_url: str, sqlstate: str, cause: Any
+) -> None:
+    async with await _open(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as installer:
+            await installer.execute(
+                'CREATE FUNCTION horsies.fail_inside() RETURNS trigger LANGUAGE plpgsql AS $body$ '
+                f"BEGIN RAISE EXCEPTION 'raised by the test' USING ERRCODE = '{sqlstate}'; END $body$"
+            )
+            await installer.execute(
+                'CREATE TRIGGER fail_inside BEFORE INSERT ON horsies.horsies_task_runs '
+                'FOR EACH ROW EXECUTE FUNCTION horsies.fail_inside()'
+            )
+        async with await psycopg.AsyncConnection.connect(db_url) as caller:
+            sent = await rt.app.transaction(caller).send(_double, 1)
+            aborted = await _can_only_roll_back(caller)
+    reason = _caller_failed(sent)
+    assert reason.cause is cause, sent
+    assert reason.retry is RETRY_AFTER_RESTART
+    assert sqlstate in reason.detail, sent  # the SQLSTATE stays in the detail
+    assert aborted
+
+
+# --- a queue priority outside 1 to 100
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize('priority', [-1, 0, 101])
+async def test_a_queue_priority_outside_1_to_100_is_refused_by_the_test_runtime_create(db_url: str, priority: int) -> None:
+    @horsies.task(
+        'ctx_odd_queue',
+        queue=horsies.Queue('odd', priority=priority),
+        execution=horsies.Execution.SHARED,
+        timeout=timedelta(seconds=10),
+        cancel_grace=timedelta(seconds=1),
+        retention=horsies.Retention.days(7),
+    )
+    async def odd(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+        _ = attempt
+        return horsies.Ok(value)
+
+    created = await horsies.TestRuntime.create(horsies.Definitions(tasks=(odd,)), url=db_url)
+    assert isinstance(created, horsies.Err), created
+    assert isinstance(created.error, horsies.InvalidConfig), created
+    codes = {problem.code for problem in created.error.problems}
+    assert horsies.CheckProblemCode.VALUE_OUT_OF_BOUND in codes, created

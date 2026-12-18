@@ -82,8 +82,8 @@ use crate::broker::migrations::{install_schema_on, InstallLockPlan};
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{QueueDeclaration, TaskKind, WorkflowForm};
 use crate::check::{
-    check_client_with_queues, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
-    InvalidConfig, TaskCheckDeclaration,
+    check_client_with_queues, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs,
+    DurableBodyScan, InvalidConfig, TaskCheckDeclaration,
 };
 use crate::client::SchedulerSettings;
 use crate::client::{
@@ -91,6 +91,7 @@ use crate::client::{
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, LoopWork, HORSIES_SCHEMA};
@@ -123,7 +124,7 @@ pub struct TestRuntimeInputs {
     pub definitions: AppDefinitions,
     pub code: AppCodeParts,
     /// The queues of the in-process worker. Empty: one queue `default`
-    /// with priority 50.
+    /// at [`crate::core::config::queue::DEFAULT_QUEUE_PRIORITY`].
     pub queues: Vec<QueueDeclaration>,
     /// The problems of the checks that only the host can run.
     pub host_problems: Vec<crate::check::ClientCheckProblem>,
@@ -771,7 +772,8 @@ fn queues_of(queues: Vec<QueueDeclaration>) -> Vec<QueueDeclaration> {
     match queues.is_empty() {
         true => vec![QueueDeclaration {
             name: "default".to_owned(),
-            priority: 50,
+            priority: i16::try_from(DEFAULT_QUEUE_PRIORITY)
+                .expect("the default queue priority is within 1 to 100"),
             permit_limit: None,
             stripe_count: None,
         }],

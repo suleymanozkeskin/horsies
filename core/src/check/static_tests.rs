@@ -1146,7 +1146,7 @@ rule_case!(
 const NOT_TIME_ZONE_NAMES: [&str; 4] = ["Nope/Zone", "+05:00", "europe/berlin", ""];
 
 #[test]
-fn a_schedule_time_zone_that_is_no_iana_name_is_value_out_of_bound() {
+fn a_schedule_time_zone_that_is_no_iana_name_is_time_zone_unknown() {
     for time_zone in NOT_TIME_ZONE_NAMES {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
@@ -1157,9 +1157,64 @@ fn a_schedule_time_zone_that_is_no_iana_name_is_value_out_of_bound() {
         };
         let found = f.problems();
         assert!(
-            found.contains(&CheckProblemCode::ValueOutOfBound),
-            "time zone {time_zone:?}: expected VALUE_OUT_OF_BOUND in {found:?}"
+            found.contains(&CheckProblemCode::TimeZoneUnknown),
+            "time zone {time_zone:?}: expected TIME_ZONE_UNKNOWN in {found:?}"
         );
+    }
+}
+
+#[test]
+fn a_schedule_interval_with_a_part_below_a_second_is_duration_not_whole_seconds() {
+    let mut f = Fixture::clean();
+    let mut declared = schedule("s", Vec::new());
+    declared.pattern =
+        crate::core::config::SchedulePattern::Interval(crate::core::config::IntervalSchedule {
+            every: std::time::Duration::from_millis(1500),
+        });
+    f.defs.code_schedules = vec![declared];
+    f.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(5),
+    };
+    let found = f.problems();
+    assert!(
+        found.contains(&CheckProblemCode::DurationNotWholeSeconds),
+        "expected DURATION_NOT_WHOLE_SECONDS in {found:?}"
+    );
+}
+
+/// One schedule pattern text and the code that its refusal has.
+const PATTERN_TEXT_CODES: [(&str, CheckProblemCode); 6] = [
+    (
+        "not a valid cron",
+        CheckProblemCode::CronExpressionMalformed,
+    ),
+    ("* * * *", CheckProblemCode::CronExpressionMalformed),
+    ("*/x * * * *", CheckProblemCode::CronExpressionMalformed),
+    ("99 * * * *", CheckProblemCode::ValueOutOfBound),
+    (
+        r#"{"kind":"interval","every":"PT1.5S"}"#,
+        CheckProblemCode::DurationNotWholeSeconds,
+    ),
+    (
+        r#"{"kind":"interval","every":"PT0S"}"#,
+        CheckProblemCode::ValueOutOfBound,
+    ),
+];
+
+#[test]
+fn each_refused_schedule_pattern_text_has_the_code_of_its_cause() {
+    for (text, code) in PATTERN_TEXT_CODES {
+        let found = super::schedule_pattern_text_problems(&[("s".to_owned(), text.to_owned())]);
+        assert_eq!(found.len(), 1, "text {text:?}: {found:?}");
+        assert_eq!(found[0].code, code, "text {text:?}: {found:?}");
+    }
+}
+
+#[test]
+fn a_schedule_pattern_text_that_parses_has_no_problem() {
+    for text in ["0 9 * * 1-5", r#"{"kind":"interval","every":"PT30S"}"#] {
+        let found = super::schedule_pattern_text_problems(&[("s".to_owned(), text.to_owned())]);
+        assert!(found.is_empty(), "text {text:?}: {found:?}");
     }
 }
 

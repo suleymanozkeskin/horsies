@@ -101,6 +101,9 @@ fn client_defaults_object() -> String {
          \x20 workflow: {{\n\
          \x20   maxStepsPerSegment: {max_steps_per_segment},\n\
          \x20 }},\n\
+         \x20 queue: {{\n\
+         \x20   priority: {queue_priority},\n\
+         \x20 }},\n\
          }} as const;",
         pool_size = int_lit(i128::from(d.database.pool_size)),
         acquire_timeout = whole_seconds("database.acquire_timeout", d.database.acquire_timeout),
@@ -129,6 +132,7 @@ fn client_defaults_object() -> String {
             whole_seconds("worker.shutdown_wait_limit", d.worker.shutdown_wait_limit,),
         check_interval = whole_seconds("scheduler.check_interval", d.scheduler.check_interval),
         max_steps_per_segment = int_lit(i128::from(d.workflow.max_steps_per_segment)),
+        queue_priority = int_lit(i128::from(d.queue.priority)),
     )
 }
 
@@ -191,6 +195,7 @@ fn flat_default_sections() -> Vec<String> {
             "WORKFLOW_MAX_STEPS_PER_SEGMENT",
             i128::from(d.workflow.max_steps_per_segment),
         ),
+        int_const("QUEUE_DEFAULT_PRIORITY", i128::from(d.queue.priority)),
     ]
 }
 

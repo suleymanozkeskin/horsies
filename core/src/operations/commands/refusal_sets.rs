@@ -19,7 +19,7 @@
 use crate::refusal::RefusalCode;
 
 /// The codes of a `TransientError`: the database could not serve the call.
-const TRANSIENT_CODES: [RefusalCode; 15] = [
+const TRANSIENT_CODES: [RefusalCode; 16] = [
     RefusalCode::DatabaseUnreachable,
     RefusalCode::DatabaseConnectionLost,
     RefusalCode::DatabasePoolWaitTimedOut,
@@ -35,11 +35,12 @@ const TRANSIENT_CODES: [RefusalCode; 15] = [
     RefusalCode::IdRangeNotOpen,
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
+    RefusalCode::DatabaseServerInternalError,
 ];
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 56] = [
+const DEPLOY_CODES: [RefusalCode; 57] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -96,6 +97,7 @@ const DEPLOY_CODES: [RefusalCode; 56] = [
     RefusalCode::SessionUrlKeepsNoSessionState,
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
+    RefusalCode::DatabaseDataCorrupted,
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
@@ -168,9 +170,9 @@ pub(crate) const fn join<const N: usize>(
     joined
 }
 
-const SERVICE_JOINED: [RefusalCode; 71] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
+const SERVICE_JOINED: [RefusalCode; 73] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 113] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 115] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

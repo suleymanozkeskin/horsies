@@ -80,3 +80,89 @@ async fn a_schedule_that_is_due_on_the_test_clock_fires_at_the_next_step_and_its
     );
     runtime.close().await.expect("close");
 }
+
+/// The refusal that `create` answers for `inputs`: the codes of its check
+/// problems. The runtime is never built.
+async fn refused_codes(
+    inputs: TestRuntimeInputs,
+    database: &TestDatabase,
+) -> Vec<crate::check::CheckProblemCode> {
+    use crate::testing::refusal::CreateRefusal;
+
+    let Err(error) = TestRuntime::create(inputs, database.url()).await else {
+        panic!("the definitions are refused");
+    };
+    let CreateRefusal::InvalidConfig(invalid) = error.into_refusal() else {
+        panic!("the check refuses the definitions as InvalidConfig");
+    };
+    invalid
+        .problems
+        .problems()
+        .iter()
+        .map(|problem| problem.code)
+        .collect()
+}
+
+/// A schedule time zone that is no IANA name is refused by `create` as
+/// `TIME_ZONE_UNKNOWN`; the core never panics at registration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_time_zone_that_is_no_iana_name_is_refused_by_create() {
+    use crate::check::CheckProblemCode;
+
+    let database = TestDatabase::create_empty().await;
+    for time_zone in ["Nope/Zone", "+05:00", "europe/berlin", ""] {
+        let mut inputs = definitions();
+        let mut schedule = every_minute_schedule();
+        schedule.time_zone = time_zone.to_owned();
+        inputs.definitions.code_schedules = vec![schedule];
+        let codes = refused_codes(inputs, &database).await;
+        assert!(
+            codes.contains(&CheckProblemCode::TimeZoneUnknown),
+            "time zone {time_zone:?}: {codes:?}"
+        );
+    }
+}
+
+/// A queue priority outside 1 to 100 is refused by `create` as
+/// `VALUE_OUT_OF_BOUND`; the core never panics at registration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
+    use crate::check::CheckProblemCode;
+
+    let database = TestDatabase::create_empty().await;
+    for priority in [-1, 0, 101, i16::MAX] {
+        let mut inputs = definitions();
+        inputs.queues = vec![QueueDeclaration {
+            name: "default".to_owned(),
+            priority,
+            permit_limit: None,
+            stripe_count: None,
+        }];
+        let codes = refused_codes(inputs, &database).await;
+        assert!(
+            codes.contains(&CheckProblemCode::ValueOutOfBound),
+            "priority {priority}: {codes:?}"
+        );
+    }
+}
+
+/// A queue that names no priority of its own (the one default queue) has the
+/// default queue priority, which the check accepts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_queue_has_the_default_queue_priority() {
+    use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
+
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_with(definitions(), &database).await;
+    let stored: i16 = database
+        .client()
+        .query_one(
+            "SELECT priority FROM horsies.horsies_queues WHERE name = 'default'",
+            &[],
+        )
+        .await
+        .expect("read the default queue")
+        .get(0);
+    assert_eq!(i64::from(stored), i64::from(DEFAULT_QUEUE_PRIORITY));
+    runtime.close().await.expect("close");
+}

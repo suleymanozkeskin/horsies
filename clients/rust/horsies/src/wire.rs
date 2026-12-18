@@ -1040,6 +1040,7 @@ mod tests {
                 max_attempts: 1,
                 timeout: Duration::from_secs(30),
                 stored_options: None,
+                queue_priority: 50,
             }],
             database_steps: Vec::new(),
             workflows: vec![WorkflowCallSpec {

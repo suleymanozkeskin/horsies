@@ -154,6 +154,7 @@ fn transient_answer(code: TransientCode) -> (StatusCode, ApiCode) {
         | TransientCode::DatabaseServerUnavailable
         | TransientCode::DatabaseStatementCompletionUnknown
         | TransientCode::KeyMovedDuringCall
+        | TransientCode::DatabaseServerInternalError
         | TransientCode::AppDatabaseUnreachable => (UNAVAILABLE, ApiCode::DatabaseUnavailable),
     }
 }
@@ -192,6 +193,7 @@ fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
         | DeployCode::DatabaseConnectionSettingsUnreadable
         | DeployCode::SessionUrlKeepsNoSessionState
         | DeployCode::AppDatabaseRelayListenNotDelivered
+        | DeployCode::DatabaseDataCorrupted
         | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
         DeployCode::TaskNotRegistered
         | DeployCode::NameNeverRegistered

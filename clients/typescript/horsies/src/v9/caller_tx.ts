@@ -1595,6 +1595,8 @@ function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | unde
     case "57P02":
     case "57P03":
       return "DATABASE_SERVER_UNAVAILABLE";
+    case "XX000":
+      return "DATABASE_SERVER_INTERNAL_ERROR";
     default:
       return info.sqlstate?.startsWith("53") === true ? "DATABASE_SERVER_RESOURCES_EXHAUSTED" : undefined;
   }

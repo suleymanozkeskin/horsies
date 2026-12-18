@@ -48,6 +48,9 @@ pub(crate) fn transient_code_to_core(value: TransientCode) -> horsies_core::cata
         TransientCode::AppDatabaseUnreachable => {
             horsies_core::catalog::TransientCode::AppDatabaseUnreachable
         }
+        TransientCode::DatabaseServerInternalError => {
+            horsies_core::catalog::TransientCode::DatabaseServerInternalError
+        }
     }
 }
 
@@ -95,6 +98,9 @@ pub(crate) fn transient_code_of_core(value: horsies_core::catalog::TransientCode
         }
         horsies_core::catalog::TransientCode::AppDatabaseUnreachable => {
             TransientCode::AppDatabaseUnreachable
+        }
+        horsies_core::catalog::TransientCode::DatabaseServerInternalError => {
+            TransientCode::DatabaseServerInternalError
         }
     }
 }
@@ -245,6 +251,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::ListenerSubscriptionLimitReached => {
             horsies_core::catalog::DeployCode::ListenerSubscriptionLimitReached
         }
+        DeployCode::DatabaseDataCorrupted => {
+            horsies_core::catalog::DeployCode::DatabaseDataCorrupted
+        }
     }
 }
 
@@ -393,6 +402,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::ListenerSubscriptionLimitReached => {
             DeployCode::ListenerSubscriptionLimitReached
+        }
+        horsies_core::catalog::DeployCode::DatabaseDataCorrupted => {
+            DeployCode::DatabaseDataCorrupted
         }
     }
 }
@@ -1824,6 +1836,15 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WorkerHasNoSeatForTaskMode => {
             Some(horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode)
         }
+        CheckProblemCode::TimeZoneUnknown => {
+            Some(horsies_core::check::CheckProblemCode::TimeZoneUnknown)
+        }
+        CheckProblemCode::CronExpressionMalformed => {
+            Some(horsies_core::check::CheckProblemCode::CronExpressionMalformed)
+        }
+        CheckProblemCode::DurationNotWholeSeconds => {
+            Some(horsies_core::check::CheckProblemCode::DurationNotWholeSeconds)
+        }
     }
 }
 
@@ -2232,6 +2253,15 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => {
             Some(CheckProblemCode::WorkerHasNoSeatForTaskMode)
         }
+        horsies_core::check::CheckProblemCode::TimeZoneUnknown => {
+            Some(CheckProblemCode::TimeZoneUnknown)
+        }
+        horsies_core::check::CheckProblemCode::CronExpressionMalformed => {
+            Some(CheckProblemCode::CronExpressionMalformed)
+        }
+        horsies_core::check::CheckProblemCode::DurationNotWholeSeconds => {
+            Some(CheckProblemCode::DurationNotWholeSeconds)
+        }
     }
 }
 
@@ -2398,6 +2428,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::AppDatabaseUnreachable => {
             Some(horsies_core::refusal::RefusalCode::AppDatabaseUnreachable)
         }
+        ReasonCode::DatabaseServerInternalError => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseServerInternalError)
+        }
         ReasonCode::DatabaseServerDiskFull => {
             Some(horsies_core::refusal::RefusalCode::DatabaseServerDiskFull)
         }
@@ -2560,6 +2593,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ListenerSubscriptionLimitReached => {
             Some(horsies_core::refusal::RefusalCode::ListenerSubscriptionLimitReached)
         }
+        ReasonCode::DatabaseDataCorrupted => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseDataCorrupted)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -2584,6 +2620,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::TextFormMalformed => {
             Some(horsies_core::refusal::RefusalCode::TextFormMalformed)
         }
+        ReasonCode::CallerTransactionNotOpen => None,
+        ReasonCode::TextNotUtf8 => None,
         ReasonCode::TextOfAnotherKind => {
             Some(horsies_core::refusal::RefusalCode::TextOfAnotherKind)
         }
@@ -2766,6 +2804,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::AppDatabaseUnreachable => {
             Some(ReasonCode::AppDatabaseUnreachable)
         }
+        horsies_core::refusal::RefusalCode::DatabaseServerInternalError => {
+            Some(ReasonCode::DatabaseServerInternalError)
+        }
         horsies_core::refusal::RefusalCode::DatabaseServerDiskFull => {
             Some(ReasonCode::DatabaseServerDiskFull)
         }
@@ -2927,6 +2968,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::ListenerSubscriptionLimitReached => {
             Some(ReasonCode::ListenerSubscriptionLimitReached)
+        }
+        horsies_core::refusal::RefusalCode::DatabaseDataCorrupted => {
+            Some(ReasonCode::DatabaseDataCorrupted)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),

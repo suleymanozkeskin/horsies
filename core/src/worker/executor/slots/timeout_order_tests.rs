@@ -35,11 +35,16 @@ use crate::worker::executor::supervisor::{Spawner, CHILD_KILL_WAIT};
 // Bounds
 // ---------------------------------------------------------------------------
 
-/// After the kill at a deadline, the slot waits at most 30 s for the exit
-/// (`slots/isolated.rs`, `end_after_kill`).
+/// After the kill at a deadline, the slot waits at most as long as the
+/// worker parent waits for the exit of a killed child (`slots/isolated.rs`,
+/// `end_after_kill`): one value, `CHILD_KILL_WAIT_MICROS`.
 #[test]
 fn the_wait_for_the_exit_of_a_killed_child_has_the_kill_bound() {
-    assert_eq!(CHILD_KILL_WAIT, Duration::from_secs(30));
+    assert_eq!(
+        CHILD_KILL_WAIT,
+        Duration::from_micros(crate::core::defaults::CHILD_KILL_WAIT_MICROS)
+    );
+    assert_eq!(CHILD_KILL_WAIT, Duration::from_secs(5));
 }
 
 /// The leftover backstop follows from its named parts: the longest end of
