@@ -22,6 +22,7 @@ function problem(code: ConfigProblem["code"], schedule: ScheduleInternal, detail
 
 function patternProblem(schedule: ScheduleInternal, timeZone: string): { readonly code: string; readonly detail: string } | undefined {
   const start = new Date(0);
+
   const outcome = schedule._pattern.fireTimes({
     timezone: timeZone,
     start,
