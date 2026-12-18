@@ -1,0 +1,279 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Graph scenarios of the catalog (GRF-...), on live workers."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until, when_range_open
+from tests.e2e.scenarios.programs.common import RETRY_DELAY, Mode
+from tests.e2e.scenarios.programs.invoices import (
+    INVOICE_GATE,
+    RATE_ATTEMPTS,
+    RATE_BUSY,
+    InvoiceIn,
+    Program,
+    RateBusy,
+    ReviewReport,
+    key_of,
+    program,
+)
+
+STEP_BOUND: Final = timedelta(seconds=60)
+"""How long a graph may take to end, or a gated node to show, on a loaded machine."""
+
+OPEN_PROBE: Final = timedelta(milliseconds=100)
+"""The wait on a graph that is held open at its gate (the catalog entry: a wait of 0.1 s reads StillOpen)."""
+
+MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
+
+# The specification of the completed nodes of invoice_dag: node -> (base, parents). A node returns its base plus
+# the values of its parents; `fetch` has the literal parent 0.
+VALUE_SPEC: Final[dict[str, tuple[int, tuple[str, ...]]]] = {
+    'fetch': (1, ()),
+    'validate': (10, ('fetch',)),
+    'enrich': (100, ('validate',)),
+    'line_a': (1000, ('enrich',)),
+    'line_b': (2000, ('enrich',)),
+    'line_c': (3000, ('enrich',)),
+    'line_d': (4000, ('enrich',)),
+    'left': (5, ('line_a',)),
+    'right': (6, ('line_a',)),
+    'merge': (7, ('left', 'right')),
+    'l1_x': (20, ('line_b',)),
+    'l1_y': (30, ('line_c',)),
+    'l2': (40, ('l1_x', 'l1_y')),
+    'l3': (50, ('l2', 'merge')),
+}
+FAILED_NODES: Final = ('bad_tax', 'rate_lookup')
+SKIPPED_NODES: Final = ('post_tax', 'ledger_tax')
+ALL_DAG_NODES: Final = (*VALUE_SPEC, *FAILED_NODES, *SKIPPED_NODES, 'review')
+DAG: Final = 'i1'
+SOLO: Final = 's1'
+CHAIN: Final = 'f1'
+
+
+def expected_value(node: str) -> int:
+    base, parents = VALUE_SPEC[node]
+    return base + sum(expected_value(p) for p in parents)
+
+
+EXPECTED_REVIEW: Final = ReviewReport(
+    invoice_id=DAG,
+    merge_value=7 + (5 + 1000 + 111) + (6 + 1000 + 111),  # merge = 7 + left + right; line_a = 1000 + enrich (111)
+    merge_completed=True,
+    failed=('UNHANDLED_EXCEPTION', RATE_BUSY),
+    tax_chain='NODE_SKIPPED',
+)
+
+
+def definition_of(prog: Program, node: str) -> Any:
+    """The task definition that the node runs."""
+    if node in ('merge', 'l3'):
+        return prog.pair_step
+    if node == 'l2':
+        return prog.many_step
+    if node == 'bad_tax':
+        return prog.tax_raiser
+    if node == 'rate_lookup':
+        return prog.rate_lookup
+    if node == 'review':
+        return prog.review_task
+    return prog.chain_step
+
+
+def is_system_failure(outcome: object, code: horsies.BuiltInCode) -> bool:
+    return (
+        isinstance(outcome, horsies.NotCompleted)
+        and isinstance(outcome.reason, horsies.SystemFailure)
+        and outcome.reason.code is code
+    )
+
+
+def is_skipped(outcome: object) -> bool:
+    return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.NodeSkipped)
+
+
+async def read_node(app: horsies.AsyncHorsies, run: Any, node: str, definition: Any) -> Any:
+    found = await app.step(run, node, definition)
+    assert isinstance(found, horsies.Found), f'node {node}: {found}'
+    return found.value
+
+
+async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: Any, scenario_url: str) -> None:
+    """While `fetch` stands at its gate: the graph reads open, only `fetch` has started, and every other node is
+    pending without a run (a join does not begin before its parents ended)."""
+    waited = await app.wait(run, max_wait=OPEN_PROBE)
+    assert isinstance(waited, horsies.StillOpen), f'a wait on an open graph read {waited}'
+    assert waited.state is horsies.WorkflowRunStateCode.ACTIVE, waited
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found) and state.value.state == horsies.WorkflowRunOpen(code=waited.state), state
+    steps = await inv.steps(app, run)
+    assert sorted(s.node for s in steps) == sorted(ALL_DAG_NODES), [s.node for s in steps]
+    for step in steps:
+        assert isinstance(step, horsies.StepOpen), f'node {step.node} is not open while fetch holds the graph: {step}'
+        if step.node == 'fetch':
+            assert step.state is horsies.StepStateCode.STARTED, step
+        else:
+            assert step.run == horsies.StepRunNotMadeYet(), f'node {step.node} has a run before its parents ended: {step}'
+    started = {s.key for s in ledger.body_starts(scenario_url, 'node') if s.key.startswith(f'{DAG}:')}
+    assert started == {key_of(DAG, 'fetch')}, f'bodies started while fetch holds the graph: {started}'
+    pending = await app.step(run, 'merge', prog.pair_step)
+    assert isinstance(pending, horsies.Found) and isinstance(pending.value.facts, horsies.StepOpen), pending
+    assert isinstance(pending.value.outcome, horsies.SubjectNotEnded), pending
+
+
+async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:
+    """Every node of invoice_dag reads its specified outcome through `app.step` and `app.steps`; gives each step's
+    task run ref (None for a node that made no run)."""
+    runs: dict[str, Any] = {}
+    listed = {s.node: s for s in await inv.steps(app, run)}
+    assert sorted(listed) == sorted(ALL_DAG_NODES), sorted(listed)
+    for node in ALL_DAG_NODES:
+        state = await read_node(app, run, node, definition_of(prog, node))
+        facts = state.facts
+        assert facts.node == node and facts.kind is horsies.StepKind.TASK, facts
+        assert state.facts == listed[node], f'node {node}: app.step and app.steps disagree'
+        if node in VALUE_SPEC:
+            assert state.outcome == horsies.Completed(expected_value(node)), f'node {node}: {state.outcome}'
+            assert isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.COMPLETED, facts
+        elif node == 'review':
+            assert state.outcome == horsies.Completed(EXPECTED_REVIEW), state.outcome
+            assert isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.COMPLETED, facts
+        elif node == 'bad_tax':
+            assert is_system_failure(state.outcome, horsies.BuiltInCode.UNHANDLED_EXCEPTION), state.outcome
+            assert isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.FAILED, facts
+        elif node == 'rate_lookup':
+            assert state.outcome == RateBusy(invoice_id=DAG), state.outcome
+            assert isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.FAILED, facts
+        else:
+            assert is_skipped(state.outcome), f'node {node}: {state.outcome}'
+            assert isinstance(facts, horsies.StepSkipped), f'node {node} is not skipped: {facts}'
+        if isinstance(facts, horsies.StepEnded):
+            assert isinstance(facts.run, horsies.StepHasRun), facts
+            runs[node] = definition_of(prog, node).ref(facts.run.run)
+    return runs
+
+
+def check_join_order(url: str) -> None:
+    """A node began only after every parent that it waits for ended: after the effect of a completed parent, and,
+    for the review, after the last body start of each failed parent; rate_lookup started three times, one retry
+    delay apart."""
+    starts = ledger.start_times(url, 'node')
+    applied = ledger.effect_times(url, 'node')
+    for node, (_, parents) in VALUE_SPEC.items():
+        first_start = starts[key_of(DAG, node)][0]
+        for parent in parents:
+            parent_done = applied[key_of(DAG, parent)]
+            assert first_start >= parent_done, f'{node} began before its parent {parent} completed'
+    review_start = starts[key_of(DAG, 'review')][0]
+    assert review_start >= applied[key_of(DAG, 'merge')], 'review began before merge completed'
+    for failed in FAILED_NODES:
+        assert review_start >= starts[key_of(DAG, failed)][-1], f'review began before {failed} ended'
+    rate_starts = starts[key_of(DAG, 'rate_lookup')]
+    assert len(rate_starts) == RATE_ATTEMPTS, rate_starts
+    for earlier, later in zip(rate_starts, rate_starts[1:], strict=False):
+        assert later - earlier >= RETRY_DELAY, f'rate_lookup retried after {later - earlier}, the delay is {RETRY_DELAY}'
+    for chain_node in ('post_tax', 'ledger_tax'):
+        assert key_of(DAG, chain_node) not in starts, f'skipped node {chain_node} started a body'
+    assert review_start >= starts[key_of(DAG, 'bad_tax')][-1]
+
+
+async def check_attempts(app: horsies.AsyncHorsies, url: str, runs: dict[str, Any]) -> None:
+    """history_matches_effects: each applied effect belongs to the one completed attempt of its node's task run;
+    rate_lookup has three failed attempts; bad_tax one attempt that did not complete."""
+    applied = {e.key: e for e in ledger.effects(url) if e.effect == 'node'}
+    for node, run in runs.items():
+        attempts = await inv.attempts(app, run)
+        assert all(isinstance(a, horsies.AttemptEnded) for a in attempts), f'{node}: {attempts}'
+        if node == 'rate_lookup':
+            assert len(attempts) == RATE_ATTEMPTS, attempts
+            assert all(isinstance(a.end, horsies.AttemptFailed) for a in attempts), attempts
+        elif node == 'bad_tax':
+            assert len(attempts) == 1 and not isinstance(attempts[0].end, horsies.AttemptCompleted), attempts
+        else:
+            assert len(attempts) == 1 and isinstance(attempts[0].end, horsies.AttemptCompleted), f'{node}: {attempts}'
+            assert applied[key_of(DAG, node)].attempt == attempts[0].number, f'{node}: effect and attempt differ'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_grf_01_invoice_graphs_run_every_shape_and_every_node_reads_back_its_specified_outcome(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.invoices:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.invoice_dag, InvoiceIn(invoice_id=DAG)))
+        assert isinstance(started, horsies.Started), started
+        dag = started.run
+        solo_started = await app.start(prog.solo_graph, InvoiceIn(invoice_id=SOLO))
+        chain_started = await app.start(prog.failing_chain, InvoiceIn(invoice_id=CHAIN))
+        assert isinstance(solo_started, horsies.Started) and isinstance(chain_started, horsies.Started)
+
+        async def fetch_at_gate() -> bool | None:
+            return True if key_of(DAG, 'fetch') in {s.key for s in ledger.body_starts(scenario.url, 'node')} else None
+
+        await wait_until(fetch_at_gate, bound=STEP_BOUND, what='fetch at its gate')
+        solo_end = await app.wait(solo_started.run, max_wait=STEP_BOUND)
+        chain_end = await app.wait(chain_started.run, max_wait=STEP_BOUND)
+        assert solo_end == horsies.Completed(7 + 35), solo_end
+        assert isinstance(chain_end, horsies.NotCompleted) and isinstance(chain_end.reason, horsies.EndJoinNotMet), chain_end
+        await check_open_graph(app, prog, dag, scenario.url)
+
+        ledger.open_gate(scenario.url, INVOICE_GATE)
+        end = await app.wait(dag, max_wait=STEP_BOUND)
+        assert end == horsies.Completed(EXPECTED_REVIEW), end
+
+        # outcome_everywhere: wait, state and the history end event agree on every graph.
+        await inv.check_workflow_end(app, dag, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, solo_started.run, horsies.RunEndKind.COMPLETED, solo_end)
+        await inv.check_end_reads(
+            app, chain_started.run, horsies.RunEndKind.FAILED,
+            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet), subject='failing_chain',
+        )
+
+        # Every node of every graph reads back its specified outcome.
+        dag_runs = await check_dag_nodes(app, prog, dag)
+        assert sorted(dag_runs) == sorted(n for n in ALL_DAG_NODES if n not in SKIPPED_NODES)
+        solo = await read_node(app, solo_started.run, 'solo', prog.chain_step)
+        assert solo.outcome == horsies.Completed(42), solo
+        chain_runs: dict[str, Any] = {}
+        for node, definition in (('c1', prog.chain_step), ('c2', prog.tax_raiser), ('c3', prog.chain_step), ('c4', prog.chain_step)):
+            state = await read_node(app, chain_started.run, node, definition)
+            if node == 'c1':
+                assert state.outcome == horsies.Completed(1), state
+            elif node == 'c2':
+                assert is_system_failure(state.outcome, horsies.BuiltInCode.UNHANDLED_EXCEPTION), state
+            else:
+                assert is_skipped(state.outcome) and isinstance(state.facts, horsies.StepSkipped), state
+            if isinstance(state.facts, horsies.StepEnded):
+                chain_runs[node] = definition.ref(state.facts.run.run)
+        assert sorted(chain_runs) == ['c1', 'c2']
+
+        # effects_once, bodies_bounded: the specified effects, and one start per body except rate_lookup.
+        completed = (*VALUE_SPEC, 'review')
+        inv.check_effects_once(
+            scenario.url,
+            {'node': {key_of(DAG, n) for n in completed} | {key_of(SOLO, 'solo'), key_of(CHAIN, 'c1')}},
+        )
+        starts = {('node', key_of(DAG, n)): 1 for n in (*completed, 'bad_tax')}
+        starts[('node', key_of(DAG, 'rate_lookup'))] = RATE_ATTEMPTS
+        starts[('node', key_of(SOLO, 'solo'))] = 1
+        starts[('node', key_of(CHAIN, 'c1'))] = 1
+        starts[('node', key_of(CHAIN, 'c2'))] = 1
+        inv.check_body_starts(scenario.url, starts)
+        check_join_order(scenario.url)
+
+        # history_matches_effects.
+        await check_attempts(app, scenario.url, dag_runs)
+        await inv.check_no_stuck_run(app)
