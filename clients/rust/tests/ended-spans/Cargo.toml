@@ -22,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [dev-dependencies]
+# The uuid of a workflow run: the span attributes write it, the id of the client has only its text form.
+horsies-core = { path = "../../../../core" }
 horsies-program-test-support = { path = "../program-support" }
 
 [lints.rust]

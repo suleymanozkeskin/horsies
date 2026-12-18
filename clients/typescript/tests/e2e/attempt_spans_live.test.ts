@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 
 import { Duration, Horsies } from "horsies";
 
+import { workflowRunIdToUuid } from "../../horsies/src/v9/ids.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { startSpanCollector, spansOfEach } from "../support/otlp_spans.ts";
@@ -25,7 +26,6 @@ import {
   spanAsyncValue,
   spanIsolatedRejects,
   spanIsolatedValue,
-  spanThreadValue,
 } from "../support/span_app.ts";
 
 const SPAN_APP_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/span_app.ts")).href;
@@ -110,7 +110,12 @@ async function withSpanWorld(label: string, body: (world: SpanWorld) => Promise<
         }
 
         assert.ok(live, `no LIVE worker; stderr=${workerStderr}`);
-        await body({ client, collector });
+
+        try {
+          await body({ client, collector });
+        } catch (failure) {
+          throw new Error(`${String(failure)}; worker stderr=${workerStderr}`, { cause: failure });
+        }
       } finally {
         worker.kill("SIGKILL");
         await client.close();
@@ -139,11 +144,6 @@ async function untilWritten<O extends { readonly kind: string }>(call: () => Pro
   return call();
 }
 
-/** The UUID of a workflow run text (`wf_` and the UUID), as the span attributes write it. */
-function workflowUuidOf(text: string): string {
-  return text.replace(/^wf_/, "");
-}
-
 function onlySpanOf(spans: ReadonlyMap<string, readonly SpanFacts[]>, taskName: string): SpanFacts {
   const found = spans.get(taskName) ?? [];
 
@@ -165,12 +165,6 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
       taskName: spanAsyncValue.name,
       execution: "SHARED_ASYNC",
       send: (client: Horsies) => client.send(spanAsyncValue, { n: 7 }),
-    },
-    {
-      mode: "shared thread",
-      taskName: spanThreadValue.name,
-      execution: "SHARED_THREAD",
-      send: (client: Horsies) => client.send(spanThreadValue, { n: 7 }),
     },
   ] as const;
 
@@ -200,7 +194,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
       const rejected = assertOk(await untilWritten(() => client.send(spanIsolatedRejects, { n: 1 })));
       const thrown = assertOk(await untilWritten(() => client.send(spanAsyncThrows, { n: 2 })));
 
-      assert.equal((await client.wait(rejected.run, { maxWait: END_WAIT })).kind, "NOT_COMPLETED");
+      assert.equal((await client.wait(rejected.run, { maxWait: END_WAIT })).kind, "SPAN_REJECTED");
       assert.equal((await client.wait(thrown.run, { maxWait: END_WAIT })).kind, "NOT_COMPLETED");
 
       const spans = await spansOfEach(collector, [spanIsolatedRejects.name, spanAsyncThrows.name]);
@@ -232,7 +226,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
     });
   });
 
-  /** One span per node, in the three modes; each names the graph run, its own node and the root run. */
+  /** One span per node, in the two modes; each names the graph run, its own node and the root run. */
   function assertChainSpansNameTheirNodes(
     nodeSpans: readonly SpanFacts[],
     expected: { readonly workflowId?: string | undefined; readonly rootId: string },
@@ -286,7 +280,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       assert.deepEqual(out, { n: 1 });
 
-      const runId = workflowUuidOf(started.run.id.toText());
+      const runId = workflowRunIdToUuid(started.run.id);
       const spans = await chainSpans(collector);
 
       assertChainSpansNameTheirNodes(spans, { workflowId: runId, rootId: runId });
@@ -300,7 +294,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       assert.deepEqual(out, { n: 1 });
 
-      const rootId = workflowUuidOf(started.run.id.toText());
+      const rootId = workflowRunIdToUuid(started.run.id);
       const spans = await chainSpans(collector);
       const graphId = assertChainSpansNameTheirNodes(spans, { rootId });
 

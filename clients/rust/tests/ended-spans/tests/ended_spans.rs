@@ -9,8 +9,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    Client, Config, Database, DurableFunction, Graph, SendOutcome, StartOutcome, Task, TaskRunRef, WaitAnswer, WaitError,
+    Client, Config, Database, DurableFunction, Graph, SendOutcome, StartOutcome, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId,
 };
+use horsies_core::text_forms::WorkflowRunIdText;
 use horsies_ended_spans_tests::otlp::{Collector, SpanFacts};
 use horsies_ended_spans_tests::{
     CHAIN_NODE_TASKS, GraphUnderDurable, HoldUntilTimeout, IsolatedRejects, IsolatedValue, SharedHolds, SharedValue,
@@ -80,11 +81,6 @@ async fn send<T: Task>(live: &LiveApp, input: T::Input) -> TestResult<TaskRunRef
         SendOutcome::NotSent(reason) => Err(reason.into()),
         SendOutcome::MaybeSent(maybe) => Err(format!("the send is not confirmed: {}", maybe.reason).into()),
     }
-}
-
-/// The UUID of a workflow run text (`wf_` and the UUID), as the span attributes write it.
-fn workflow_uuid_of(text: &str) -> String {
-    text.strip_prefix("wf_").unwrap_or(text).to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -165,6 +161,14 @@ async fn each_attempt_that_its_child_ended_has_one_span_with_how_it_ended() -> T
 
 /// One span per node, in the two modes; each names the graph run, its own node and the root run. Returns the graph run
 /// that the nodes name.
+/// The UUID of a workflow run, as the span attributes write it.
+fn workflow_uuid_of(run: &WorkflowRunId) -> String {
+    match WorkflowRunIdText::parse(&run.to_string()) {
+        Ok(text_form) => text_form.0.to_string(),
+        Err(error) => panic!("the id text of a run did not parse: {error}"),
+    }
+}
+
 fn assert_chain_spans_name_their_nodes(
     spans: &BTreeMap<String, Vec<SpanFacts>>,
     expected_graph: Option<&str>,
@@ -203,7 +207,7 @@ async fn each_node_of_a_graph_names_its_graph_run_its_node_and_the_root_run() ->
     };
     assert_eq!(output, 1);
 
-    let run_id = workflow_uuid_of(&started.id().to_string());
+    let run_id = workflow_uuid_of(started.id());
     let spans = spans_of_each(&collector, &[SharedValue::NAME, IsolatedValue::NAME]).await?;
     let _graph = assert_chain_spans_name_their_nodes(&spans, Some(&run_id), &run_id)?;
     live.stop().await?;
@@ -223,7 +227,7 @@ async fn each_node_of_a_graph_that_a_durable_function_ran_as_a_child_names_the_g
     };
     assert_eq!(output, 1, "the child graph did not complete");
 
-    let root_id = workflow_uuid_of(&started.id().to_string());
+    let root_id = workflow_uuid_of(started.id());
     let spans = spans_of_each(&collector, &[SharedValue::NAME, IsolatedValue::NAME]).await?;
     let graph = assert_chain_spans_name_their_nodes(&spans, None, &root_id)?;
     assert_ne!(graph, root_id, "the child graph is its own run: its nodes name it, and the durable run as the root");

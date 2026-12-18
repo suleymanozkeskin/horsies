@@ -502,9 +502,9 @@ async def trace_child(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.
     deadline=timedelta(minutes=5),
     retention=horsies.Retention.days(7),
 )
-async def trace_parent(ctx: horsies.AsyncWorkflowContext, traced: Traced) -> horsies.WorkflowResult[int]:
+async def trace_parent(ctx: horsies.AsyncWorkflowContext, traced: Traced) -> horsies.WorkflowResult[str]:
     """Sends a task and starts a workflow inside a span, with a step between them that suspends the body (the body
-    runs again from its record, so the sends are not repeated)."""
+    runs again from its record, so the sends are not repeated). Gives the text of the id of the run that it started."""
     body_span = trace.NonRecordingSpan(
         trace.SpanContext(
             trace_id=int(traced.trace_id, 16),
@@ -520,7 +520,7 @@ async def trace_parent(ctx: horsies.AsyncWorkflowContext, traced: Traced) -> hor
         assert isinstance(stepped, horsies.Completed), stepped
         started = await ctx.start(trace_child, traced.value)
         assert isinstance(started, horsies.Started), started
-    return horsies.Ok(traced.value)
+    return horsies.Ok(started.run.id.to_text())
 
 
 @horsies.durable_function(
