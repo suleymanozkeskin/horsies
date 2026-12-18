@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
@@ -117,7 +118,20 @@ describe("the check command: the end of the command", () => {
     });
   });
 
-  test.failing("a live check of an app whose database cannot be reached does not pass", async () => {
+  test("an option that the command does not have is refused with 2, not ignored", async () => {
+    await inFolder("check-unknown-flag", (directory) => {
+      const modulePath = path.join(directory, "app_module.ts");
+
+      writeFileSync(modulePath, moduleSource(false), "utf8");
+
+      const result = runBin(["check", modulePath, "--lve"], UNREACHABLE_DATABASE);
+
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /unknown option --lve/u);
+    });
+  });
+
+  test("a live check of an app whose database cannot be reached does not pass", async () => {
     await inFolder("check-live", (directory) => {
       const modulePath = path.join(directory, "app_module.ts");
 
@@ -131,7 +145,7 @@ describe("the check command: the end of the command", () => {
 });
 
 describe("the worker command: its exit status is the one of WorkerExitCode", () => {
-  test.failing("a process started with no worker configuration ends with 2 (WORKER_CONFIG_MISSING)", async () => {
+  test("a process started with no worker configuration ends with 2 (WORKER_CONFIG_MISSING)", async () => {
     await withTempDatabase("exit_no_worker", async (databaseUrl) => {
       await inFolder("exit-no-worker", (directory) => {
         const modulePath = path.join(directory, "no_worker.ts");
@@ -287,7 +301,7 @@ const implementations = [implement(task, async () => ok(process.execArgv.join(" 
   const FLAGS = defineTask({ name: "cmd_flags", input: h.none(), output: h.string(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(20), retention: Retention.days(1) });
   const FLAG_DEFINITIONS = Definitions({ tasks: [implement(FLAGS, async () => ok(""))] });
 
-  test.failing("a body in a child sees the heap flag that the worker was started with", async () => {
+  test("a body in a child sees the heap flag that the worker was started with", async () => {
     await inFolder("flags", async (directory) => {
       await withTempDatabase("flags", async (databaseUrl) => {
         const scriptPath = path.join(directory, "flags_worker.ts");
@@ -321,6 +335,61 @@ const implementations = [implement(task, async () => ok(process.execArgv.join(" 
           worker.child.kill("SIGKILL");
           await client.value.close();
         }
+      });
+    });
+  }, LIVE_TEST_TIMEOUT_MS);
+});
+
+describe("an entry that a child cannot run again is refused when the worker starts", () => {
+  /** The source of a script that serves the app of the worker module, after `before`. */
+  function serveScript(modulePath: string, before: string): string {
+    return [
+      `${before}`,
+      `const { app } = await import(${JSON.stringify(pathToFileURL(modulePath).href)});`,
+      `const result = await app.serve();`,
+      `process.stderr.write(result.kind === "ERR" ? "serve refused [" + result.error.code + "]: " + result.error.detail + "\\n" : "served\\n");`,
+      `process.exitCode = result.kind === "ERR" ? 7 : 0;`,
+      "",
+    ].join("\n");
+  }
+
+  test("a script from -e is refused with the code and the entry, and no child starts", async () => {
+    await withTempDatabase("entry_inline", async (databaseUrl) => {
+      await inFolder("entry-inline", (directory) => {
+        const modulePath = path.join(directory, "worker_module.ts");
+
+        writeFileSync(modulePath, moduleSource(true), "utf8");
+
+        const result = spawnSync(NODE_RUNTIME, ["--input-type=module", "-e", serveScript(modulePath, "")], {
+          cwd: TS_ROOT,
+          encoding: "utf8",
+          timeout: COMMAND_BOUND_MS,
+          env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl },
+        });
+
+        assert.equal(result.status, 7, result.stderr);
+        assert.match(result.stderr, /serve refused \[WORKER_ENTRY_NOT_RERUNNABLE\]: INLINE_CODE/u);
+      });
+    });
+  }, LIVE_TEST_TIMEOUT_MS);
+
+  test("an entry file that is gone when the worker starts is refused with the entry named", async () => {
+    await withTempDatabase("entry_missing", async (databaseUrl) => {
+      await inFolder("entry-missing", (directory) => {
+        const modulePath = path.join(directory, "worker_module.ts");
+        const scriptPath = path.join(directory, "entry.ts");
+        writeFileSync(modulePath, moduleSource(true), "utf8");
+        writeFileSync(scriptPath, serveScript(modulePath, `import { unlinkSync } from "node:fs"; unlinkSync(process.argv[1]);`), "utf8");
+
+        const result = spawnSync(NODE_RUNTIME, ["entry.ts"], {
+          cwd: directory,
+          encoding: "utf8",
+          timeout: COMMAND_BOUND_MS,
+          env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl },
+        });
+
+        assert.equal(result.status, 7, result.stderr);
+        assert.match(result.stderr, /serve refused \[WORKER_ENTRY_NOT_RERUNNABLE\]: ENTRY_FILE_MISSING: the entry \S+entry\.ts does not exist/u);
       });
     });
   }, LIVE_TEST_TIMEOUT_MS);

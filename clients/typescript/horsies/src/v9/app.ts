@@ -1,7 +1,8 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
-import { childLaunchArguments } from "./child_flag.ts";
+import { CHILD_MODE_FLAG } from "./child_flag.ts";
+import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
@@ -439,6 +440,57 @@ function textProblemsOfConfig(
   const [first, ...rest] = found;
 
   return first === undefined ? undefined : [first, ...rest];
+}
+
+/** The facts of this process that decide the command of its children. */
+function currentProcessCommand(): ProcessCommand {
+  return {
+    execPath: process.execPath,
+    execArgv: process.execArgv,
+    argv: process.argv,
+    workingDirectory: process.cwd(),
+  };
+}
+
+/**
+ * The command that a child of this worker runs. An entry that cannot be run again gets the bare marker command: it is
+ * never run, because `serve` refuses that entry before the core starts a child (`WORKER_ENTRY_NOT_RERUNNABLE`).
+ */
+function launchCommandOfProcess(): { readonly program: string; readonly args: readonly string[] } {
+  const entry = workerEntryOf(currentProcessCommand());
+
+  switch (entry.kind) {
+    case "RERUNNABLE":
+      return { program: entry.program, args: entry.args };
+    case "NOT_RERUNNABLE":
+      return { program: process.execPath, args: [CHILD_MODE_FLAG] };
+    default:
+      return entry satisfies never;
+  }
+}
+
+/** The bound of `telemetry.metricsPort`: the TCP ports. */
+const METRICS_PORT_MINIMUM = 1;
+const METRICS_PORT_MAXIMUM = 65_535;
+
+/** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
+function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  if (metricsPort === undefined) {
+    return undefined;
+  }
+
+  if (Number.isInteger(metricsPort) && metricsPort >= METRICS_PORT_MINIMUM && metricsPort <= METRICS_PORT_MAXIMUM) {
+    return undefined;
+  }
+
+  return [
+    {
+      severity: "PROBLEM",
+      code: "VALUE_OUT_OF_BOUND",
+      subject: checkSubject("telemetry.metricsPort"),
+      detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
+    },
+  ];
 }
 
 /** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
@@ -2163,10 +2215,7 @@ export function serializeAppConfigForBridge(
         cap: q._cap._limit,
       })),
       launch: {
-        command: {
-          program: process.execPath,
-          args: childLaunchArguments(process.argv),
-        },
+        command: launchCommandOfProcess(),
         preload: null,
         log_level: "INFO",
       },
@@ -4236,6 +4285,18 @@ export function createHorsiesApp(
     },
 
     async serve() {
+      const entry = workerEntryOf(currentProcessCommand());
+
+      if (entry.kind === "NOT_RERUNNABLE") {
+        // SAFETY: `WORKER_ENTRY_NOT_RERUNNABLE` is a sibling of `WORKER_CONFIG_MISSING` in the invalid-call reasons of `serve`; the generated spec does not list it yet.
+        const code = "WORKER_ENTRY_NOT_RERUNNABLE" as InvalidCallCode;
+
+        const refusal = makeInvalidCall(code, "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
+
+        // SAFETY: the refusal is an invalid-call reason of `serve`, with the sibling code named above.
+        return makeErr(refusal as ServeFaults, ledger, "app.serve");
+      }
+
       const addon = getAddon();
       const stopSignal = new addon.CoreStopSignal();
 
@@ -4323,6 +4384,12 @@ export const Horsies: HorsiesApi = Object.freeze({
 
     if (refusedTexts !== undefined) {
       return makeErr(invalidConfig(refusedTexts, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedMetricsPort = metricsPortProblems(config.telemetry?.metricsPort);
+
+    if (refusedMetricsPort !== undefined) {
+      return makeErr(invalidConfig(refusedMetricsPort, "CREATE"), undefined, "Horsies.create");
     }
 
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
