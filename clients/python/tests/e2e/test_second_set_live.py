@@ -15,9 +15,11 @@ import pathlib
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from datetime import timedelta
+from typing import IO
 
 import psycopg
 import pytest
@@ -66,6 +68,11 @@ async def test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_ru
             graph_end = await app.wait(started.run, max_wait=timedelta(seconds=30))
     assert task_end == horsies.Completed(42)
     assert graph_end == horsies.Completed(42)
+
+# Waits of the test for a state of a worker process: the worker start-up and the drain of its stop. A worker under a loaded machine
+# is slow, so the waits end at the state and not at the clock; these are only the longest the test waits.
+_WORKER_STATE_WAIT_SECONDS = 120
+_WORKER_EXIT_WAIT_SECONDS = 60
 
 
 def _run_worker_command(database_url: str, *, timeout_seconds: int) -> subprocess.CompletedProcess[str]:
@@ -118,19 +125,43 @@ def test_a_worker_whose_database_does_not_answer_keeps_running_logs_that_it_trie
         stderr=subprocess.PIPE,
         text=True,
     )
+    lines: list[str] = []
+
+    def _collect(stream: IO[str]) -> None:
+        for line in stream:
+            lines.append(line)
+
+    assert process.stdout is not None and process.stderr is not None
+    readers = [threading.Thread(target=_collect, args=(stream,), daemon=True) for stream in (process.stdout, process.stderr)]
+    for reader in readers:
+        reader.start()
+    retry_logged = False
+    still_running = False
+    returncode: int | None = None
     try:
-        time.sleep(6)
+        # wait for the state that the test needs: the worker has logged that it tries again
+        deadline = time.monotonic() + _WORKER_STATE_WAIT_SECONDS
+        while time.monotonic() < deadline and process.poll() is None:
+            if any('tries again' in line for line in lines):
+                retry_logged = True
+                break
+            time.sleep(0.1)
         still_running = process.poll() is None
     finally:
         if process.poll() is None:
             process.send_signal(signal.SIGTERM)
         try:
-            out, err = process.communicate(timeout=30)
+            returncode = process.wait(timeout=_WORKER_EXIT_WAIT_SECONDS)
         except subprocess.TimeoutExpired:
             process.kill()
-            out, err = process.communicate(timeout=10)
+            process.wait(timeout=10)
+        for reader in readers:
+            reader.join(timeout=10)
+    out = ''.join(lines)
+    err = ''
+    assert retry_logged, (out, err)
+    assert returncode == 0, ('the worker did not exit with code 0 after SIGTERM', returncode, out)
     assert still_running, (out, err)
-    assert 'tries again' in out + err, (out, err)
     assert 'Connection refused' in out + err or 'could not' in out + err, (out, err)
 
 
