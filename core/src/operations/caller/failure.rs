@@ -105,6 +105,7 @@ fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
             | TransientCode::DatabaseLockWaitTimedOut
             | TransientCode::DatabaseStatementTimedOut
             | TransientCode::DatabaseServerUnavailable
+            | TransientCode::DatabaseServerInternalError
             | TransientCode::DatabaseStatementCompletionUnknown
             | TransientCode::IdRangeNotOpen => Some(CallerStatementCause::Transient(*code)),
             TransientCode::KeyMovedDuringCall | TransientCode::AppDatabaseUnreachable => None,
