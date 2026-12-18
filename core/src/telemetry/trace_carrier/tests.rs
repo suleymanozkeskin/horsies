@@ -245,12 +245,13 @@ fn the_stored_text_bound_is_the_bound_of_the_column() {
 fn an_escaped_character_counts_in_the_text_bound() {
     // Each quote is written as two bytes, so values within their own bound
     // can give a text over the bound.
-    let first = "\"".repeat(MAX_TRACE_CARRIER_VALUE_BYTES);
-    let trace = propagated(&[("a", first.as_str())]);
+    let value = "\"".repeat(MAX_TRACE_CARRIER_VALUE_BYTES);
+    let trace = propagated(&[("a", value.as_str()), ("b", value.as_str()), ("c", value.as_str())]);
+    // The frame `{"a":"..","b":"..","c":".."}` is 22 bytes; each quote is two bytes.
     assert_eq!(
         refusal(&trace),
         CarrierRefusal::TextLength {
-            bytes: 2 * MAX_TRACE_CARRIER_VALUE_BYTES + 8
+            bytes: 3 * 2 * MAX_TRACE_CARRIER_VALUE_BYTES + 22
         }
     );
 }

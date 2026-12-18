@@ -40,3 +40,4 @@ use WakeUpTimeLimit
 use check_client
 use check_definitions
 use merge_problems
+use schedule_pattern_text_problems

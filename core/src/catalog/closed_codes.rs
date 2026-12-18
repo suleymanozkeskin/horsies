@@ -3114,7 +3114,7 @@ mod tests {
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
-        assert_eq!(TransientCode::ALL.len(), 15);
+        assert_eq!(TransientCode::ALL.len(), 16);
         assert_eq!(DeployCode::ALL.len(), 57);
         assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);

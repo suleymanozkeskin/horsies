@@ -32,16 +32,16 @@ fn served(queues: Vec<CustomQueueManifest>) -> Result<ServedQueues, ServedQueues
 }
 
 /// A manifest of the default queue mode serves the one queue `default` at
-/// the last priority with no cap.
+/// the middle priority (50) with no cap.
 #[test]
-fn the_default_mode_serves_the_one_default_queue_at_the_last_priority_with_no_cap() {
+fn the_default_mode_serves_the_one_default_queue_at_the_middle_priority_with_no_cap() {
     let queues = ServedQueues::of_manifest(&Queues::Default).expect("the default queue is served");
 
     let [only] = queues.queues() else {
         panic!("one queue: {queues:?}");
     };
     assert_eq!(only.name(), "default");
-    assert_eq!(only.priority().0.get(), 100);
+    assert_eq!(only.priority().0.get(), 50);
     assert_eq!(only.cap(), Cap::Unlimited);
 }
 

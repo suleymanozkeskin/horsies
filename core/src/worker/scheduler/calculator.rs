@@ -86,20 +86,22 @@ fn broken_rule_of(pattern: &SchedulePattern, reason: String) -> SchedulePatternT
     }
 }
 
+/// The two members of an interval pattern text that decide its refusal; any
+/// other member is ignored.
+#[derive(serde::Deserialize)]
+struct IntervalPatternProbe {
+    kind: String,
+    every: String,
+}
+
 /// The refusal of a pattern text in the JSON form that did not parse: an
 /// interval whose `every` text has a fraction is
 /// [`SchedulePatternTextError::IntervalNotWholeSeconds`].
 fn refusal_of_json_text(text: &str, parse_error: &serde_json::Error) -> SchedulePatternTextError {
-    let fraction = serde_json::from_str::<serde_json::Value>(text)
+    let fraction = serde_json::from_str::<IntervalPatternProbe>(text)
         .ok()
-        .and_then(|value| match (value.get("kind"), value.get("every")) {
-            (Some(serde_json::Value::String(kind)), Some(serde_json::Value::String(every)))
-                if kind == "interval" =>
-            {
-                parse_interval_text(every).err()
-            }
-            _ => None,
-        })
+        .filter(|probe| probe.kind == "interval")
+        .and_then(|probe| parse_interval_text(&probe.every).err())
         .filter(|refused| matches!(refused, IntervalTextRefused::Fraction { .. }));
     match fraction {
         Some(refused) => SchedulePatternTextError::IntervalNotWholeSeconds {
