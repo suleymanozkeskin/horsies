@@ -1,0 +1,170 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario SCH-02 (schedules): two schedulers, pause and resume of a graph schedule, a fire by hand, a data schedule
+made, changed and removed, and refused schedule definitions."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
+from tests.e2e.scenarios.helpers_g import (
+    UTC,
+    database_time,
+    datetime_key,
+    check_catch_up,
+    fires_of,
+    pass_database_time,
+    wait_fires,
+)
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.sched_ops import (
+    AUDIT_CHANGED_EVERY,
+    AUDIT_FIRST_EVERY,
+    NIGHTLY_CATCH_UP,
+    NIGHTLY_EVERY,
+    Label,
+    program,
+)
+
+FIRES_SEEN: Final = 5
+"""The fires of `tick` that the two schedulers must have made before the scenario goes on."""
+PAUSE_FOR: Final = 3 * NIGHTLY_EVERY + timedelta(seconds=1)
+"""The pause of `nightly`: more than `NIGHTLY_CATCH_UP` fire times pass, so some are skipped."""
+SETTLE: Final = timedelta(seconds=2)
+"""Time after a pause or a removal for a fire that the scheduler had decided before the command to commit."""
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_through_its_life(
+    scenario: Scenario,
+) -> None:
+    prog = program(Mode.SHARED_ASYNC)
+    locator = 'tests.e2e.scenarios.programs.sched_ops:app_shared_async'
+    workers = [scenario.workers.start(locator, name='w1'), scenario.workers.start(locator, name='w2')]
+    async with open_app(prog.definitions, scenario.url) as app:
+        for worker in workers:
+            await live_worker_id(app, worker.pid)
+
+        # Two schedulers: every fire time of `tick` has one run.
+        ticks = await wait_fires(app, 'tick', FIRES_SEEN)
+        assert len({f.fire_time for f in ticks}) == len(ticks), 'a fire time listed twice'
+        assert len({f.run for f in ticks}) == len(ticks), f'one run for two fire times: {ticks}'
+
+        # Pause and resume of the graph schedule: no fire while paused; after the resume, the newest catch_up fire
+        # times that were missed fire once each, oldest first, and the older ones are skipped and counted.
+        await wait_fires(app, 'nightly', 2)
+        paused = await app.schedules.pause('nightly', reason='scenario')
+        assert isinstance(paused, horsies.Applied), paused
+        paused_at = await pass_database_time(app, SETTLE, 'the pause settled')
+        before = await fires_of(app, 'nightly')
+        last_before = before[-1].fire_time
+        await pass_database_time(app, PAUSE_FOR, 'the pause window passed')
+        during = await fires_of(app, 'nightly')
+        assert [f.fire_time for f in during] == [f.fire_time for f in before], 'a fire while the schedule was paused'
+        state = await app.schedules.state('nightly')
+        assert isinstance(state, horsies.Found) and state.value.state is horsies.ScheduleStateCode.PAUSED, state
+        resumed = await app.schedules.resume('nightly', reason='scenario')
+        assert isinstance(resumed, horsies.Applied), resumed
+
+        async def caught_up() -> list[Any] | None:
+            after = [f for f in await fires_of(app, 'nightly') if f.fire_time > last_before]
+            return after if len(after) >= NIGHTLY_CATCH_UP else None
+
+        after = await wait_until(caught_up, bound=STEP_BOUND, what='the catch-up fires of nightly after the resume')
+        await check_catch_up(app, prog.nightly_graph, after, last_before, NIGHTLY_EVERY, NIGHTLY_CATCH_UP, subject='nightly')
+        assert paused_at >= last_before
+
+        # A fire by hand: Fired once, then AlreadyFired with the same run.
+        by_hand = (last_before - timedelta(hours=1)).replace(microsecond=0)
+        fired = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
+        assert isinstance(fired, horsies.Fired), fired
+        again = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
+        assert isinstance(again, horsies.AlreadyFired) and again.run == fired.run and again.fire_time == fired.fire_time, again
+        assert isinstance(await app.wait(prog.tick.ref(fired.run), max_wait=STEP_BOUND), horsies.Completed)
+        listed = [f for f in await fires_of(app, 'tick') if f.fire_time == fired.fire_time]
+        assert len(listed) == 1 and listed[0].run == fired.run, listed
+
+        # A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
+        created = await app.schedules.create(
+            'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            timezone=UTC, catch_up=1, reason='scenario',
+        )
+        assert isinstance(created, horsies.Created), created
+        taken = await app.schedules.create(
+            'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            timezone=UTC, catch_up=1, reason='scenario',
+        )
+        assert isinstance(taken, horsies.ScheduleNameTaken), taken
+        code_name = await app.schedules.create(
+            'tick', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            timezone=UTC, catch_up=1, reason='scenario',
+        )
+        assert isinstance(code_name, horsies.ScheduleNameTaken), code_name
+        zero = await app.schedules.create(
+            'zero', prog.audit, Label(label='zero'), pattern=horsies.SchedulePattern.interval(timedelta(0)),
+            timezone=UTC, catch_up=1, reason='scenario',
+        )
+        assert isinstance(zero, horsies.NotCreated), zero
+        await wait_fires(app, 'audit', 2)
+        changed = await app.schedules.change(
+            'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_CHANGED_EVERY),
+            timezone=UTC, catch_up=1, reason='scenario',
+        )
+        assert isinstance(changed, horsies.Applied), changed
+        changed_at = await database_time(app)
+        audit_state = await app.schedules.state('audit')
+        assert isinstance(audit_state, horsies.Found), audit_state
+        assert audit_state.value.next_fire_at is not None
+        assert audit_state.value.next_fire_at >= changed_at + AUDIT_CHANGED_EVERY - SETTLE, audit_state.value
+        await pass_database_time(app, SETTLE, 'the change settled')
+        audit_fires_after_change = len(await fires_of(app, 'audit'))
+        removed = await app.schedules.remove('audit', reason='scenario')
+        assert isinstance(removed, horsies.Applied), removed
+        gone = await app.schedules.state('audit')
+        assert isinstance(gone, horsies.NotRead) and isinstance(gone.reason, horsies.ScheduleWasRemoved), gone
+
+        # Stop the code schedules, let the open runs end, and compare the runs with the fires.
+        for name in ('tick', 'nightly'):
+            stopped = await app.schedules.pause(name, reason='scenario end')
+            assert isinstance(stopped, horsies.Applied), stopped
+        await pass_database_time(app, SETTLE, 'the schedules stopped')
+
+        async def runs_ended() -> bool | None:
+            live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=inv.PAGE_SIZE)
+            assert isinstance(live, horsies.Found), live
+            open_workflows = await app.ops.list_runs(
+                horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE), page_size=inv.PAGE_SIZE
+            )
+            assert isinstance(open_workflows, horsies.Found), open_workflows
+            waiting = await app.ops.list_runs(
+                horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=inv.PAGE_SIZE
+            )
+            assert isinstance(waiting, horsies.Found), waiting
+            return True if not (live.value.items or open_workflows.value.items or waiting.value.items) else None
+
+        await wait_until(runs_ended, bound=STEP_BOUND, what='the fired runs ended')
+        tick_fires = await fires_of(app, 'tick')
+        nightly_fires = await fires_of(app, 'nightly')
+        audit_effects = {e.key for e in ledger.effects(scenario.url) if e.effect == 'audit'}
+        assert len(audit_effects) == audit_fires_after_change, (audit_effects, audit_fires_after_change)
+        expected: dict[str, set[str]] = {
+            'tick': {datetime_key(f.fire_time) for f in tick_fires},
+            'nightly': {datetime_key(f.fire_time) for f in nightly_fires},
+            'audit': audit_effects,
+        }
+        applied = {e.effect: set() for e in ledger.effects(scenario.url)}
+        for e in ledger.effects(scenario.url):
+            applied[e.effect].add(datetime_key(datetime.fromisoformat(e.key)))
+        expected['audit'] = {datetime_key(datetime.fromisoformat(k)) for k in audit_effects}
+        assert applied == expected, (applied, expected)
+        assert ledger.repeats(scenario.url) == [], 'a fire time made two runs'
+        await inv.check_no_stuck_run(app)

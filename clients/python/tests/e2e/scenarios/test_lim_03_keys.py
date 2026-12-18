@@ -1,0 +1,178 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario LIM-03 (limits): Once keys on a task, a graph and a durable function: replay, conflict, the end inside and
+after the keep window, forever, concurrent callers and run_for_key."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id
+from tests.e2e.scenarios.programs.checkout import OrderIn, Program, effect_key, program
+from tests.e2e.scenarios.programs.common import Mode
+
+KEEP: Final = timedelta(seconds=5)
+"""The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
+bound that the scenario waits for the window to pass."""
+CONCURRENT_CALLERS: Final = 10
+
+
+@dataclass(frozen=True)
+class Made:
+    """The answer of a keyed call, in one form for the three kinds of target."""
+
+    run: Any
+    already: bool
+
+
+@dataclass(frozen=True)
+class Conflict:
+    run: Any
+
+
+type Answer = Made | Conflict
+
+
+def made_of(outcome: Any) -> Answer:
+    match outcome:
+        case horsies.Sent(run, already_sent):
+            return Made(run=run, already=already_sent)
+        case horsies.Started(run, already_started):
+            return Made(run=run, already=already_started)
+        case horsies.KeyConflict(run):
+            return Conflict(run=run)
+        case other:
+            raise AssertionError(f'a keyed call gave {other}')
+
+
+def made(answer: Answer) -> Made:
+    assert isinstance(answer, Made), answer
+    return answer
+
+
+@dataclass(frozen=True)
+class Form:
+    """One kind of target: its definition, how it is called with a key, and the run ids of its task runs."""
+
+    name: str
+    definition: Any
+    effect: str
+    call: Callable[[OrderIn, horsies.Once], Awaitable[Answer]]
+    task_runs: Callable[[Any], Awaitable[list[Any]]]
+
+
+async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> set[str]:
+    """Run the key cases of one form; gives the effect keys that its runs must have applied."""
+    name = form.name
+    timed = lambda suffix: horsies.Once(f'{name}-{suffix}', keep=KEEP)  # noqa: E731
+    order = lambda suffix: OrderIn(ref=f'{name}-{suffix}')  # noqa: E731
+    runs: list[tuple[str, Any]] = []
+
+    # key_where replay and conflict: the same request gives the first run; another input names the first run.
+    first = made(await form.call(order('main'), timed('main')))
+    assert first.already is False, first
+    again = made(await form.call(order('main'), timed('main')))
+    assert again.already is True and again.run == first.run, (first, again)
+    conflict = await form.call(order('other'), timed('main'))
+    assert conflict == Conflict(run=first.run), conflict
+    runs.append(('main', first.run))
+
+    # key_where concurrent: ten callers of one key make one run.
+    concurrent = [made(a) for a in await asyncio.gather(*(form.call(order('conc'), timed('conc')) for _ in range(CONCURRENT_CALLERS)))]
+    assert len({m.run for m in concurrent}) == 1, concurrent
+    assert sum(1 for m in concurrent if not m.already) == 1, concurrent
+    runs.append(('conc', concurrent[0].run))
+
+    # key_where forever: after the end, the key still names the first run.
+    forever = made(await form.call(order('forever'), horsies.Once.forever(f'{name}-forever')))
+    assert forever.already is False
+    runs.append(('forever', forever.run))
+    assert isinstance(await app.wait(forever.run, max_wait=STEP_BOUND), horsies.Completed)
+    after = made(await form.call(order('forever'), horsies.Once.forever(f'{name}-forever')))
+    assert after.already is True and after.run == forever.run, (forever, after)
+    found = await app.run_for_key(form.definition, f'{name}-forever')
+    assert isinstance(found, horsies.Found) and found.value == horsies.KeyedRunEnded(run=forever.run, end=horsies.RunEndKind.COMPLETED), found
+
+    # key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
+    assert isinstance(await app.wait(first.run, max_wait=STEP_BOUND), horsies.Completed)
+    inside = made(await form.call(order('main'), timed('main')))
+    assert inside.already is True and inside.run == first.run, (first, inside)
+    kept = await app.run_for_key(form.definition, f'{name}-main')
+    assert isinstance(kept, horsies.Found) and kept.value == horsies.KeyedRunEnded(run=first.run, end=horsies.RunEndKind.COMPLETED), kept
+
+    async def new_run() -> Made | None:
+        answer = made(await form.call(order('main'), timed('main')))
+        return answer if not answer.already else None
+
+    second = await wait_until(new_run, bound=KEEP + STEP_BOUND, what=f'{name}: a new run after the keep window')
+    assert second.run != first.run, second
+    runs.append(('main', second.run))
+    newest = await app.run_for_key(form.definition, f'{name}-main')
+    assert isinstance(newest, horsies.Found) and newest.value.run == second.run, newest
+    for run in (concurrent[0].run, second.run):
+        assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
+
+    keys: set[str] = set()
+    for suffix, run in runs:
+        for task_run in await form.task_runs(run):
+            keys.add(effect_key(f'{name}-{suffix}', task_run))
+    return keys
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_on_a_task_a_graph_and_a_durable(
+    scenario: Scenario,
+) -> None:
+    prog: Program = program(Mode.SHARED_ASYNC)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.checkout:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+
+        async def call_task(value: OrderIn, key: horsies.Once) -> Answer:
+            return made_of(await when_range_open(lambda: app.send_keyed(prog.charge, value, key=key)))
+
+        async def call_graph(value: OrderIn, key: horsies.Once) -> Answer:
+            return made_of(await when_range_open(lambda: app.start_keyed(prog.fulfil, value, key=key)))
+
+        async def call_durable(value: OrderIn, key: horsies.Once) -> Answer:
+            return made_of(await when_range_open(lambda: app.start_keyed(prog.checkout, value, key=key)))
+
+        async def task_runs_of_task(run: Any) -> list[Any]:
+            return [run.id]
+
+        async def task_runs_of_graph(run: Any) -> list[Any]:
+            made_run = await inv.step_run_id(app, run, 'pay', prog.fulfil_node)
+            assert made_run is not None
+            return [made_run]
+
+        async def task_runs_of_durable(run: Any) -> list[Any]:
+            made_run = await inv.step_run_id(app, run, 1, prog.checkout_step)
+            assert made_run is not None
+            return [made_run]
+
+        forms = [
+            Form('task', prog.charge, 'charge', call_task, task_runs_of_task),
+            Form('graph', prog.fulfil, 'fulfil', call_graph, task_runs_of_graph),
+            Form('durable', prog.checkout, 'checkout', call_durable, task_runs_of_durable),
+        ]
+        expected: dict[str, set[str]] = {}
+        for form in forms:
+            expected[form.effect] = await exercise(app, form, scenario.url)
+
+        # Every run that was made applied one effect of its own; a replayed or conflicting call made none.
+        for effect, keys in expected.items():
+            assert len(keys) == 4, f'{effect}: {sorted(keys)}'
+        inv.check_effects_once(scenario.url, expected)
+        await inv.check_no_stuck_run(app)
+
