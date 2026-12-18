@@ -686,6 +686,15 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
     raise HorsiesDefect('ctx.wait_first', f'unsupported wait member {type(member).__name__}')
 
 
+def _change_token_number(token: ChangeToken) -> int:
+    """The number that a change token carries (a state change sequence or a publish count). A token holds one by
+    construction: a text that is no number is a defect of the code that built the token."""
+    try:
+        return int(token.to_text())
+    except ValueError as error:
+        raise HorsiesDefect('ctx.wait', f'a change token carries no number: {token.to_text()!r}') from error
+
+
 def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeMember:
     if cm._kind == 'REPLY':
         sent = cast('SignalAwaitingReply[object]', cm._sent)
@@ -706,10 +715,7 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
         wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     if cm._after is not None:
-        try:
-            seq_val = int(cm._after.to_text())
-        except ValueError:
-            seq_val = 0
+        seq_val = _change_token_number(cm._after)
         if cm._kind == 'STATE':
             after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seq_val)
         else:
@@ -798,10 +804,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
         wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     if cm._after is not None:
-        try:
-            seq_val = int(cm._after.to_text())
-        except ValueError:
-            seq_val = 0
+        seq_val = _change_token_number(cm._after)
         if cm._kind == 'STATE':
             after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seq_val)
         else:
