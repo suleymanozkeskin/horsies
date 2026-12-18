@@ -68,16 +68,19 @@ const BOUNDS: readonly Bound[] = [
   { field: "cluster.incidentRecords days", make: (v) => worker({ cluster: { incidentRecords: Duration.days(v) } }), accepted: [1, 1825], refused: [0, 1826] },
   { field: "cluster.batchesAtOnce", make: (v) => worker({ cluster: { batchesAtOnce: v } }), accepted: [0, 10_000], refused: [-1, 10_001] },
   { field: "scheduler.checkInterval seconds", make: (v) => ({ database: { url: URL }, scheduler: { checkInterval: seconds(v) } }) as Config, accepted: [1, 60], refused: [0, 61] },
+  { field: "telemetry.metricsPort", make: (v) => ({ database: { url: URL }, telemetry: { metricsPort: v } }) as Config, accepted: [1, 65_535], refused: [0, 65_536] },
   { field: "relay POLL every milliseconds", make: (v) => ({ database: { url: URL }, appDatabases: [{ name: "app", url: URL, relayWake: { kind: "POLL", every: milliseconds(v) } }] }) as Config, accepted: [100, 5000], refused: [99, 0] },
 ];
 
-/** The cases that the stub bounds and that `create` accepts: found by the first run of this file, each a possible bug. */
+/** The cases that the stub bounds and that `create` accepts, or refuses with a raise (`telemetry.metricsPort`): found by runs of this file, each a possible bug. */
 const KEPT_OUTSIDE_THE_STUB = new Set<string>([
   "cluster.repeatRecords days=0",
   "cluster.workerSnapshots days=0",
   "cluster.incidentRecords days=0",
   "scheduler.checkInterval seconds=0",
   "scheduler.checkInterval seconds=61",
+  "telemetry.metricsPort=0",
+  "telemetry.metricsPort=65536",
   "relay POLL every milliseconds=99",
   "relay POLL every milliseconds=0",
 ]);
