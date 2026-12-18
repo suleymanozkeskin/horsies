@@ -1,594 +1,373 @@
-# horsies (Rust) — Configuration
+# Configuration, checks and the test runtime
 
-Reference for the app, its configuration, worker profiles, child start
-hooks, schedules, the check and the command-line programs of the `horsies`
-crate. The meaning, the default and the range of each config field are on
-the shared docs pages; this file states the Rust API.
+All names import from the crate root: `use horsies::{...}`.
+Open this page for: `Definitions`, `Client::create`, worker profiles and execution modes, schedules, telemetry,
+the value codec, app databases and the outbox, how to start a worker, static and live checks, and the test runtime.
 
-## The App
+## Definitions
 
-`Horsies` is the app of a process: its configuration, its task and workflow
-registrations, its state, and the core handle that connects at the first
-operation. Every process of a deployment builds the same app in `main`.
-
-| Constructor | Schema mode | The handle |
-|---|---|---|
-| `Horsies::new(config)` | `SchemaMode::MigrateAndValidate` | Installs the schema at `install_schema()` or at the first operation, or checks it |
-| `Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)` | `ObserveOnly` | Runs no schema DDL. For monitoring tools |
-| `Horsies::with_schema_mode(config, SchemaMode::AssumeInitialized)` | `AssumeInitialized` | Runs no schema DDL and uses no listener |
-| `Horsies::with_core_connection(config, connection)` | The mode of `connection` | Uses an `Arc<CoreConnection>` that another app shares |
-
-- `app.install_schema().await` (blocking: `app.blocking().install_schema()`)
-  runs the schema step of the app's handle now, the step that the first
-  send runs otherwise. Call it once at process start, before the first
-  send. It answers `SchemaInstall::Installed { version }`
-  (`MigrateAndValidate`) or `SchemaInstall::NotRun` (`ObserveOnly`,
-  `AssumeInitialized`: the release line read only). Failures
-  (`DatabaseOperationError`): `ReleaseLineNotYetAdvanced` (retryable; run
-  `upgrade` with this build), `ReleaseLineNewer` and
-  `ReleaseLineSuperseded { to_line, .. }` (not retryable; run a build of the
-  database's line), `ReleaseLineMigrationFailed { from_line, to_line, own_line,
-  version, sqlstate, failure, failed_at, .. }` (not retryable; fix the cause
-  that `version`, `sqlstate` and `failure` name, then run `upgrade` with a
-  build of `to_line`), `OperationFailed` with `SCHEMA_INIT_FAILED` (every
-  other failure). It never advances the release line. `ping_database` runs
-  no schema statement.
-- The constructors do no I/O. A config that does not validate is refused
-  with a `ValidationReport` of the phase `config` that holds every refusal.
-  `ValidationReport` converts into one `HorsiesError` (`?` in a function
-  that returns `HorsiesError`).
-- `HorsiesError` has `code` (`Option<HorsiesErrorCode>`, `HRS-xxx`), `message`,
-  `notes` and `help_text`. The codes are on the shared docs page
-  `tasks/errors` ("Config error codes").
-
-## `AppConfig`
-
-`AppConfig::from_database_url(url, database_outage_tolerance, idempotency_key_horizon)`
-builds the config with every default but the outage tolerance and the key
-horizon, which have none. Change fields with struct update syntax.
-
-| Field | Type | Shared docs page |
-|---|---|---|
-| `queue_mode` | `QueueMode` (`Default`, `Custom`) | `concepts/queue-modes` |
-| `custom_queues` | `Option<Vec<CustomQueueConfig>>` (`name`, `priority`, `max_concurrency`) | `concepts/queue-modes` |
-| `database` | `PostgresConfig` | `configuration/broker-config` |
-| `database_outage_tolerance` | `OutageTolerance`: `OutageTolerance::none()` or `OutageTolerance::tolerate(duration, held_results_budget)?`; required | `rust/configuration/app-config` |
-| `idempotency_key_horizon` | `KeyHorizon` (`KeyHorizon::from_days(n)?`, `from_hours`, `from_minutes`, `from_seconds`, `from_micros`, `from_duration`), 1 µs to 1825 days; required. A task (`idempotency_key_horizon = KeyHorizon::from_days(n)` attribute) or a key (`IdempotencyKey::with_horizon`) replaces it | Rust page `rust/tasks/sending-tasks` |
-| `cluster_wide_cap` | `ClusterCapSetting::ClusterCap { tasks }` or `ClusterCapSetting::NoClusterCap` (default) | `workers/concurrency` |
-| `prefetch_buffer` | `u32` | `workers/concurrency` |
-| `claim_lease_ms` | `Option<u32>` | `workers/concurrency` |
-| `max_claim_renew_age_ms` | `u32` | `workers/heartbeats-recovery` |
-| `payload` | `PayloadPolicy` (`warn_bytes`, `reject_bytes`: `Option<u64>`) | Rust page `rust/tasks/sending-tasks` |
-| `recovery` | `RecoveryConfig` | `configuration/recovery-config` |
-| `retention` | `RetentionConfig` | `configuration/retention-config` |
-| `resilience` | `WorkerResilienceConfig` | `workers/worker-architecture` |
-| `worker_profiles` | `BTreeMap<String, WorkerProfile>` | `workers/concurrency` |
-| `schedule` | `Option<ScheduleConfig>` | `scheduling/scheduler-overview` |
-| `resend_on_transient_error` | `bool` | `operations/atomic-enqueue-and-topology` |
+`Definitions` is the registry of every task, workflow and code schedule. It is plain data: `horsies::check` reads it with no database.
 
 ```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
+use std::time::Duration;
 
-fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
-    let config = AppConfig {
-        queue_mode: QueueMode::Custom,
-        custom_queues: Some(vec![
-            CustomQueueConfig { name: "critical".to_owned(), priority: 1, max_concurrency: None },
-            CustomQueueConfig { name: "standard".to_owned(), priority: 50, max_concurrency: Some(10) },
-        ]),
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    Horsies::new(config)
+use horsies::{Attempt, AttemptStop, Definitions, Execution, NoError, Retention, Task, TaskSpec};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PingInput {
+    pub host: String,
+}
+
+pub struct Ping;
+
+impl Task for Ping {
+    const NAME: &'static str = "ping";
+    type Input = PingInput;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(10))
+    }
+
+    async fn run(_attempt: Attempt, input: PingInput) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("pong {}", input.host))
+    }
+}
+
+pub fn definitions() -> Definitions {
+    Definitions::new().task::<Ping>().default_retention(Retention::days(7))
 }
 ```
 
-### `PostgresConfig`
+- Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`.
+  A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
+- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_NOT_LISTED`).
+- Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
+- `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
 
-`PostgresConfig::from_database_url(url)` builds the database config with every
-default. Four fields are enums, as the Python classes:
-
-| Field | Type |
-|---|---|
-| `session_database` | `SessionDatabase::SameAsDatabaseUrl` (default) or `SessionDatabase::Separate { url }` |
-| `pool_recycle` | `PoolRecycle::Never` or `PoolRecycle::AfterSeconds { seconds: WholeSeconds }` |
-| `tcp_keepalives` | `TcpKeepalivesConfig::Off` or `TcpKeepalivesConfig::On { idle_seconds, interval_seconds, probes }` |
-| `tcp_user_timeout` | `TcpUserTimeoutConfig::SystemDefault` or `TcpUserTimeoutConfig::After { milliseconds }` |
-
-The keepalive and user timeout values are plain `u32` numbers; `Horsies::new`
-refuses a value outside its bound with `HRS-215` and names the field (for
-example `tcp_keepalives.probes`). The other fields have the names and
-meanings of the shared page `configuration/broker-config` (for example
-`database_url`, `pgbouncer_transaction_mode`, `pool_size`, `max_overflow`).
-
-`pool_size` (default 5) and `max_overflow` (default 10) size the general
-broker pool: `pool_size` persistent connections, and up to `max_overflow`
-more under load. The Python client has the same defaults.
-
-- The general broker serves producers, web processes, schedulers and
-  app-level APIs.
-- It does not size the pools of a worker. The worker process opens the
-  `pool` of its worker profile, and task code in a worker child opens the
-  `task_send_pool` of its child kind.
-
-| Deployment | `pool_size` | `max_overflow` |
-|---|---|---|
-| Development | 2-5 | 5 |
-| Small production | 5-10 | 10-20 |
-| High traffic | 10-20 | 20-40 |
-
-Raise both values for a producer that sends at a high rate:
+## Create the app
 
 ```rust
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
+use horsies::{Client, Config, Database, InvalidConfig, SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy};
 
-fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationReport> {
-    let config = AppConfig {
-        database: PostgresConfig {
-            pool_size: 20,
-            max_overflow: 40,
-            ..PostgresConfig::from_database_url(database_url)
-        },
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
-    };
-    Horsies::new(config)
+pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 2,
+        seats_per_process: 64,
+        max_drain_time: Duration::from_secs(30),
+    });
+    let worker = Worker::new("main-worker").shared_async(processes).workflows(WorkflowPolicy::new(3));
+    Client::create(definitions(), Config::new(Database::new(database_url)).worker(worker))
 }
 ```
 
-### Rules that only a Rust app has
+- `Client::create` does no I/O. It checks the settings and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once (`invalid.problems`).
+- A client with no `worker` only sends, reads and commands. A client with a `worker` can also `serve()`.
+- `Database::new(url)` has builder calls: `.pool_size(5)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`.
+  Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
+- Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`.
+- `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
+- `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
+- `horsies::blocking::Client::create(..)` is the blocking twin with the same arguments (`client.close()`, `client.serve()`).
 
-| Config | Refusal of `Horsies::new` |
-|---|---|
-| `database.pool_size` outside 1 to 10,000, or `database.max_overflow` above 10,000 | `HorsiesError` `HRS-213` (`ConfigInvalidDatabasePool`) "invalid database config: database.<field>: ...", one refusal for each value |
-| A worker profile whose `preload` is `ChildPreload::Library` or `ChildPreload::App` | `HRS-218` with the path `worker_profiles.<name>.preload`. A Rust worker starts each child with `exec` of its own binary. Do not set `preload`: the default is `ChildPreload::NoPreload` |
+## Worker and execution modes
 
-### Queues
+A worker profile has up to three groups of child processes. A task needs the group of its execution mode.
 
-| Method | Returns |
-|---|---|
-| `get_valid_queue_names()` | `Vec<String>`: `default` in `Default` mode, the configured queues in `Custom` mode |
-| `validate_queue(queue)` | `Result<(), HorsiesError>`: refuses with `HRS-103` and the valid names |
-| `effective_priority(name, task_priority)` | `u32`: `task_priority` when given, else the queue's priority, else 100 |
-
-- In `Default` mode a task that names a queue is refused, `default`
-  included (`HRS-200`).
-- In `Custom` mode a task that names no queue is refused (`HRS-200`), and
-  an unknown queue is refused with `HRS-103`.
-
-## Worker Profiles
-
-A worker runs one named profile of `AppConfig.worker_profiles`. The profile
-holds every worker setting: the children of each execution class, their
-recycling, the pools, the claim limits and the drain timeout.
+| Group | Runs | Settings |
+|---|---|---|
+| `SharedAsyncProcesses` | `Execution::Shared` + `Task` | `SharedProcessSpec { count 1 to 1,024, seats_per_process 1 to 1,000, max_drain_time }` |
+| `SharedThreadProcesses` | `Execution::Shared` + `BlockingTask` | `SharedProcessSpec { count, seats_per_process 1 to 256, max_drain_time }` |
+| `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, `count` 1 to 1,024 |
 
 ```rust
-use std::collections::BTreeMap;
+use horsies::{ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses};
 
-use horsies::{
-    AppConfig, IsolatedChildren, IsolatedRecycle, MemoryLimitSetting, SharedAsyncChildren,
-    TaskLimitSetting, WorkerProfile,
-};
+pub fn warm_up() {}
 
-fn with_profiles(config: AppConfig) -> AppConfig {
-    let isolated = IsolatedChildren {
-        recycle: IsolatedRecycle {
-            after: TaskLimitSetting::TaskLimit { tasks: 500 },
-            above: MemoryLimitSetting::MemoryLimit { mb: 1024 },
-        },
-        ..IsolatedChildren::new(2)
+pub fn full_worker() -> Worker {
+    let async_seats = SharedProcessSpec { count: 1, seats_per_process: 32, max_drain_time: Duration::from_secs(30) };
+    let thread_seats = SharedProcessSpec { count: 1, seats_per_process: 8, max_drain_time: Duration::from_secs(30) };
+    Worker::new("full-worker")
+        .shared_async(SharedAsyncProcesses::new(async_seats).recycle_after_count(10_000))
+        .shared_thread(SharedThreadProcesses::new(thread_seats))
+        .isolated(IsolatedProcesses::new(2).recycle_after_count(1_000))
+        .workflows(WorkflowPolicy::new(3).wake_up_time_limit(Duration::from_secs(60)))
+        .child_process_start(ChildProcessStart::new(warm_up, Duration::from_secs(10)))
+        .cluster(Cluster::new().stored_value_limit_bytes(8_388_608))
+        .parent_cpu(ParentCpu::Shared)
+}
+```
+
+- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+  It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
+- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
+- Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
+  `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
+- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wake_up_time_limit` 60 s,
+  `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
+- `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
+- `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`.
+- Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
+
+How a worker starts in Rust:
+
+- The Rust client has no command line tool. The worker is your own binary, and its `main` builds the client and calls `serve`.
+- A task body never runs in the worker process. The worker starts the same binary again as a child process, with child arguments.
+  `Client::create` detects child mode. Build the client first in `main`, before work that has side effects, in the worker and in every child.
+- Register `app.ops().on_notice(handler)` before `serve`. A call with no worker, after `serve` started, or as the 33rd handler is a defect.
+
+```rust
+use std::process::ExitCode;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set");
+        return ExitCode::from(2);
     };
-    let default_profile = WorkerProfile {
-        isolated: isolated.into(),
-        shared_async: SharedAsyncChildren::new(4, 25).into(),
-        ..WorkerProfile::default()
+    let app = match build_app(&database_url) {
+        Ok(app) => app,
+        Err(invalid) => {
+            eprintln!("invalid config: {:?}", invalid.problems);
+            return ExitCode::from(2);
+        }
     };
-    AppConfig {
-        worker_profiles: BTreeMap::from([("default".to_owned(), default_profile)]),
-        ..config
+    let served = app.serve().await;
+    app.close().await;
+    match served {
+        Ok(stopped) => {
+            println!("worker stopped: {}", stopped.cause);
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("worker not served: {reason:?}");
+            ExitCode::from(1)
+        }
     }
 }
 ```
-
-| `WorkerProfile` field | Type |
-|---|---|
-| `isolated` | `IsolatedSetting::IsolatedChildren(IsolatedChildren)` or `NoIsolatedChildren {}` |
-| `shared_async` | `SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren)` or `NoSharedAsyncChildren {}` |
-| `shared_thread` | `SharedThreadSetting::SharedThreadChildren(SharedThreadChildren)` or `NoSharedThreadChildren {}` |
-| `pool` | `ParentPool` (`max_size: PoolSizeSetting`) |
-| `claim` | `ClaimLimits` (`per_queue_per_pass`, `claimed_per_worker`: `TaskLimitSetting`) |
-| `drain_timeout` | `Duration`, above 0 and at most 24 hours, default 300 s |
-| `preload` | `ChildPreload`, default `NoPreload`: the only value that a Rust app takes |
-| `parent_cpu` | `ParentCpu::Shared` (default) or `OwnCore` (Linux) |
-| `held_results_budget` | `Option<ByteSize>`: replaces the budget of the app's `OutageTolerance::tolerate`; refused with `OutageTolerance::none()` |
-
-- `WorkerProfile::default()` has no children. A profile needs at least one
-  child.
-- Each count, size and task limit is a plain number. `Horsies::new`
-  checks each value against its bounds and refuses the config with every
-  refusal in its `ValidationReport`, each with `HRS-218`. Each refusal names the field path and
-  the bounds, for example
-  `worker_profiles['default'].isolated.count: 0 is outside the bounds 1 to 1024`.
-  The `count` of each child kind is 1 to 1,024; `SharedAsyncChildren.seats`
-  1 to 1,000; `SharedThreadChildren.seats` 1 to 256. The other bounds are on
-  the docs page `rust/workers/worker-setup`.
-- `IsolatedChildren::new(2).into()` is
-  `IsolatedSetting::IsolatedChildren(IsolatedChildren::new(2))`: `From`
-  builds each setting from its children.
-- `IsolatedChildren::new(count)`, `SharedAsyncChildren::new(count, seats)`
-  and `SharedThreadChildren::new(count, seats)` take the default recycle
-  and pools. `IsolatedRecycle` has `after` (default 100 tasks) and `above`
-  (default no memory limit); `SharedRecycle` has `after_per_seat` and
-  `above`.
-- A child is recycled when either limit is reached. A memory limit at or
-  below the measured child baseline fails the worker start.
-- A `shared_async` task runs on a shared async child when the profile has
-  one, else in an isolated child. The routing and the sizing are on the
-  shared docs pages `workers/execution-modes` and `workers/concurrency`.
-
-## Registration, State and Child Start Hooks
-
-| Method | Does |
-|---|---|
-| `task_name::register(&mut app)` | Registers a task of `#[horsies::task]` (see `tasks.md`) |
-| `register(name, task)`, `register_with_queue(name, task, queue)` | Registers a task built with `async_task_fn!` or `blocking_task_fn!` |
-| `register_workflow_definition::<D>()`, `register_workflow_definition_with::<D>()` | Registers a workflow definition (see `workflows.md`) |
-| `provide(value)` | Gives a value of type `T` to task bodies, which read it with `TaskRuntime::state::<T>()` |
-| `discover(registrars)` | Runs each `fn(&mut Horsies) -> Result<(), HorsiesError>` on the app in order; stops at the first refusal |
-| `on_child_start(hook)` | Runs an async hook once in every task child |
-| `on_event::<E>(name, handler)`, `on_event_blocking::<E>(name, handler)` | Registers a handler of the events of type `E`; it runs in the worker's handler child (monitoring.md, Event Handlers) |
-| `on_handler_child_start(hook)` | Runs an async hook once in every handler child |
-| `task_runtime()` | The `TaskRuntime` that task bodies take |
-| `workflow_builder(name)` | A `WorkflowSpecBuilder` whose task nodes resolve against the tasks of this app (see `workflows.md`) |
-| `start_workflow::<D>()`, `start_workflow_with::<D>(params)` | Starts the definition `D` through its registration on this app; `VALIDATION_FAILED` when this app does not register `D` (see `workflows.md`) |
-
-```rust
-use horsies::{Horsies, HorsiesError};
-
-async fn check_cache_reachable() -> Result<(), String> {
-    Ok(())
-}
-
-fn register_hooks(app: &mut Horsies) -> Result<(), HorsiesError> {
-    app.on_child_start(|| async { check_cache_reachable().await });
-    Ok(())
-}
-```
-
-`on_child_start`:
-
-- The hook runs on the child's runtime, after the child connected its pool
-  and before it takes its first task. A replacement child runs it too.
-- Hooks run in registration order. The first failure ends the rest.
-- Each hook runs for at most `CHILD_START_HOOK_BOUND` (10 s).
-- A hook that returns an error, panics or runs past its bound ends the
-  child with exit code 173. The worker stops with `CHILD_HOOK_FAILED`. The
-  logged cause names the hook by its position and its type name.
-- Only task children run the hooks: the worker process, the handler child,
-  the scheduler and a producer never call them. The handler child runs the
-  hooks of `on_handler_child_start` (see monitoring.md, Event Handlers).
-- Work that a hook starts and leaves running belongs to no task.
-
-## Send Suppression and Role
-
-| Item | Does |
-|---|---|
-| `suppress_sends(true)` / `suppress_sends(false)` | Suppresses the sends of this process, or stops it |
-| `are_sends_suppressed()` | `true` after `suppress_sends(true)`, or when `HORSIES_SUPPRESS_SENDS` (`SUPPRESS_SENDS_ENV`) is `1`. The variable is read at each call |
-| `role()`, `set_role(AppRole)` | `AppRole::Producer` (a new app), `Worker` or `Scheduler`. The CLI runner sets it |
-
-A suppressed send returns `TaskSendError::Suppressed` and writes
-nothing.
 
 ## Schedules
 
-`AppConfig.schedule` is an `Option<ScheduleConfig>`.
-
 ```rust
-use std::convert::Infallible;
-use std::time::Duration;
+use chrono::Datelike;
+use chrono_tz::Tz;
+use horsies::{Schedule, SchedulePattern, Timestamp, Weekday};
 
-use chrono::NaiveTime;
-use horsies::{
-    task, AppConfig, DailySchedule, IntervalSchedule, ScheduleConfig, SchedulePattern, TaskError,
-    TaskSchedule,
-};
-
-#[task("build_report")]
-async fn build_report(region: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("report of {region}"))
+pub fn nightly_ping() -> Schedule {
+    let call = Ping::call(PingInput { host: "db-1".to_owned() });
+    Schedule::new("nightly_ping", call, SchedulePattern::daily(3, 0), chrono_tz::Europe::Berlin, 3)
 }
 
-fn with_schedules(config: AppConfig) -> Result<AppConfig, Box<dyn std::error::Error>> {
-    let three_am = NaiveTime::from_hms_opt(3, 0, 0).ok_or("03:00:00 is a time of day")?;
-    let nightly_report = TaskSchedule::new(
-        "nightly-eu-report",
-        "build_report",
-        SchedulePattern::Daily(DailySchedule { time: three_am }),
-    )
-    .input(&build_report::Input { region: "eu".to_owned() })?
-    .timezone("Europe/Berlin");
-    let cache_cleanup = TaskSchedule::new(
-        "cache-cleanup",
-        "clean_cache",
-        SchedulePattern::Interval(IntervalSchedule { every: Duration::from_secs(15 * 60) }),
-    );
-    Ok(AppConfig {
-        schedule: Some(ScheduleConfig::new(vec![nightly_report, cache_cleanup])),
-        ..config
+pub fn schedule_definitions() -> Definitions {
+    Definitions::new().task::<Ping>().schedule(nightly_ping())
+}
+```
+
+- A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`,
+  `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone that you give (`chrono_tz::Tz`).
+- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
+- A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
+  A task target may take `.priority(n)` and `.deadline_after(duration)`. A `delay` on the call is refused.
+- Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
+- Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`.
+  `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
+- `SchedulePattern::fire_times(zone, start, end, limit)` lists the fire times in `[start, end)` with no database:
+
+```rust
+pub fn mondays_of_a_window() -> Result<(), Box<dyn std::error::Error>> {
+    let pattern = SchedulePattern::weekly(&[Weekday::Monday], 9, 30);
+    let start: Timestamp = "2027-01-01T00:00:00Z".parse()?;
+    let end: Timestamp = "2027-01-20T00:00:00Z".parse()?;
+    let times = pattern.fire_times(Tz::UTC, start, end, 10)?;
+    let days: Vec<u32> = times.iter().map(|time| time.day()).collect();
+    assert_eq!(days, vec![4, 11, 18]); // the Mondays of the window
+    Ok(())
+}
+
+pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String> {
+    let call = Ping::call(PingInput { host: host.to_owned() });
+    let schedule = Schedule::new(format!("ping_{host}"), call, SchedulePattern::interval(Duration::from_secs(300)), Tz::UTC, 1);
+    match app.schedules().create(schedule, "enabled by an operator").await {
+        horsies::ScheduleCreateOutcome::Created { schedule } => Ok(schedule.name),
+        horsies::ScheduleCreateOutcome::ScheduleNameTaken => Err("a schedule of this name exists".to_owned()),
+        horsies::ScheduleCreateOutcome::NotCreated(reason) => Err(format!("not created: {reason}")),
+        horsies::ScheduleCreateOutcome::MaybeCreated(maybe) => Err(format!("not confirmed, call create again: {}", maybe.reason)),
+    }
+}
+```
+
+## Other `Config` settings
+
+| Call | Purpose |
+|---|---|
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
+| `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
+| `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
+| `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
+
+```rust
+use horsies::{AppDatabase, CodecContext, Decoded, LogFormat, RelayWake, Scheduler, Telemetry, ValueCodec};
+
+pub struct PassThroughCodec;
+
+impl ValueCodec for PassThroughCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
+        Decoded::Bytes(data.to_vec())
+    }
+}
+
+pub fn app_with_settings(database_url: &str, billing_url: &str) -> Result<Client, InvalidConfig> {
+    let telemetry = Telemetry::new()
+        .logs(LogFormat::Json)
+        .metrics_port(9464)
+        .otlp_trace_endpoint("http://collector:4318");
+    let config = Config::new(Database::new(database_url))
+        .worker(full_worker())
+        .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)))
+        .telemetry(telemetry)
+        .app_database(AppDatabase::new("billing", billing_url, RelayWake::ListenOnDatabaseUrl))
+        .value_codec(PassThroughCodec)
+        .give_up_after(Duration::from_secs(5));
+    Client::create(schedule_definitions(), config)
+}
+```
+
+A real codec encrypts with a key that it derives from `context.root` (the root of the tree that holds the value).
+
+## Commands and checks in CI
+
+The Rust client has no `horsies` command. Use the library calls:
+
+| Need | Call |
+|---|---|
+| Serve a worker | `app.serve().await` in your binary (see above) |
+| Static checks, no database | `horsies::check(&definitions)`. Run it as a test of the app. |
+| Live checks against the database | `app.ops().check_live().await` |
+| Replay open durable runs | `app.ops().replay_test(max_runs).await` |
+
+## Checks
+
+`horsies::check(&definitions)` is a pure function. It runs every static rule:
+definitions, retry policies, end hooks, run-limit keys, the graphs of the check inputs, and the facts that `#[horsies::workflow]` wrote for each body.
+It gives `Result<CheckPassed, InvalidConfig>`.
+
+```rust
+pub fn definitions_pass_the_check() -> Result<(), String> {
+    match horsies::check(&definitions()) {
+        Ok(passed) => {
+            assert_eq!(passed.definitions, 1);
+            assert!(passed.findings.is_empty());
+            Ok(())
+        }
+        Err(invalid) => {
+            let lines: Vec<String> = invalid
+                .problems
+                .iter()
+                .map(|problem| format!("{} [{}]: {}", problem.code.text(), problem.subject, problem.detail))
+                .collect();
+            Err(lines.join("\n"))
+        }
+    }
+}
+```
+
+- `Ok(CheckPassed)` holds `definitions`, `builders_run` and `findings`. A finding is a thing that the check could not verify. A finding never refuses `create`.
+- `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject` and `detail`.
+- Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
+  `RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`, `PANIC_STRATEGY_IS_ABORT`.
+- Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. The body scan of `#[horsies::workflow]` runs at compile time.
+- `app.ops().check_live().await` reads the database: connection budget, workers that disagree on settings or modes, waiting work on an unserved route,
+  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
+- `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
+
+## Test runtime
+
+`TestRuntime::run` runs the engine in the test process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
+Use a database that holds nothing else: `run` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
+and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). The runtime exists only inside the scope: `run` drops the schema after the body ends, also after an early `?`.
+Registered task bodies run in the test process, with no child process.
+
+| Call | Meaning |
+|---|---|
+| `TestRuntime::run(definitions, TestSettings::new(url), async \|rt\| { .. }).await` | The scope. It gives the answer of the body, as `Result<T, E>` with `E: From<TestRuntimeReason>`. |
+| `TestSettings::new(url).wake_up_crash_limit(n).give_up_after(d)` | The settings of the runtime. |
+| `rt.app()` | A `&Client`. Send, start, signal, wait and read as in production. |
+| `rt.step().await` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(TestStep::StepRan)` or `Ok(TestStep::NothingDue)`. |
+| `rt.run_until_idle(max_steps).await` | Run every due item (1 to 1,000,000 steps). `Ok(steps)`. |
+| `rt.clock().advance(by).await` | Move the database clock. Due timers fire at the next step. `rt.clock().now()` reads it. |
+| `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
+| `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |
+| `rt.lose_next_reply(CallName::Send)` | Commit the next call and lose its reply. The library repairs it inside the call. |
+| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. |
+| `rt.with_body::<Task, _, _>(stand_in)` | Replace a task body in this runtime with a stand-in closure. `with_blocking_body` and `with_database_step_body` are the other forms. |
+
+A crash point is a place where the engine can die: `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `ChildProcessDiesInBody`, `BeforeEndCommit`, `AfterEndCommit`,
+the commits of a wake-up, `AfterQuarantineCommit`, and others. See `CrashPoint`.
+A body that panics inside the scope does not close the runtime: its schema stays in the test database. A client that the body keeps past its end is a defect.
+Test the failures that production will cause: a retry after a crash, a reply lost after a commit, a timer that fires after a restart.
+
+```rust
+use horsies::{BuiltInCode, CallName, CrashPoint, PROCESS_LOSS_CODES, Retry, SendOutcome, TestRuntime, TestSettings, WaitAnswer};
+
+pub struct Square;
+
+impl Task for Square {
+    const NAME: &'static str = "square";
+    type Input = PingInput;
+    type Output = u64;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        let retry = Retry::fixed(2, Duration::from_secs(1))
+            .on_built_in(&[BuiltInCode::AttemptCrashedItsChildProcess])
+            .on_built_in(PROCESS_LOSS_CODES);
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(retry)
+    }
+
+    async fn run(_attempt: Attempt, input: PingInput) -> Result<u64, AttemptStop<NoError>> {
+        let length = input.host.len() as u64;
+        Ok(length * length)
+    }
+}
+
+pub async fn run_crash_and_lost_reply_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let definitions = Definitions::new().task::<Square>();
+    TestRuntime::run(definitions, TestSettings::new(database_url), async |rt| -> Result<(), Box<dyn std::error::Error>> {
+        let app = rt.app();
+        rt.crash_at(CrashPoint::ChildProcessDiesInBody);
+        let run = match app.send(Square::call(PingInput { host: "abc".to_owned() })).await {
+            SendOutcome::Sent(sent) => sent.run,
+            other => return Err(format!("expected Sent, got {other:?}").into()),
+        };
+        rt.run_until_idle(50).await?;
+        // the crashed attempt waits for its retry
+        let first = app.wait(&run, Duration::ZERO).await?;
+        assert!(matches!(first, WaitAnswer::StillOpen(_)));
+        rt.lose_worker().await?;
+        rt.clock().advance(Duration::from_secs(2)).await?;
+        rt.run_until_idle(50).await?;
+        let WaitAnswer::Completed(squared) = app.wait(&run, Duration::ZERO).await? else {
+            return Err("the run is still open".into());
+        };
+        assert_eq!(squared, 9);
+
+        rt.lose_next_reply(CallName::Send);
+        // the library repeated the lost write with the same run id
+        match app.send(Square::call(PingInput { host: "abcd".to_owned() })).await {
+            SendOutcome::Sent(_) => {}
+            other => return Err(format!("expected Sent, got {other:?}").into()),
+        }
+        Ok(())
     })
+    .await
 }
-```
-
-`clean_cache` is a task with no parameters: its schedule takes no `input`.
-
-| Item | Fields and builders |
-|---|---|
-| `ScheduleConfig` | `enabled` (default `true`), `schedules`, `check_interval_seconds` (1 to 60). `ScheduleConfig::new(schedules)`, `.enabled(bool)`, `.check_interval_seconds(n)` |
-| `TaskSchedule::new(name, task_name, pattern)` | `.input(&value)` (`Result<TaskSchedule, JsonTextRefused>`), `.queue(queue)` (field `queue`; `None` uses the task's queue), `.enabled(bool)`, `.timezone(name)` (default `UTC`), `.catch_up_missed(bool)`, `.max_catch_up_runs(n)` (default 100) |
-| `SchedulePattern` | `Interval(IntervalSchedule { every })`, `Hourly(HourlySchedule { minute, second })`, `Daily(DailySchedule { time })`, `Weekly(WeeklySchedule { weekdays, time })`, `Monthly(MonthlySchedule { day_of_month, time })`, `Cron(CronSchedule)` |
-
-- `input` is the task input in the stored form: one member per task
-  parameter, by name. A schedule without input stores `{}`.
-- `.input(&value)` takes the task's `Input`, such as
-  `build_report::Input { region }`, and stores its JSON text
-  (`Option<JsonText>`), written by the strict writer: an integer keeps
-  every digit (`u128::MAX`). `JsonTextRefused` is a value that does not
-  write as strict JSON (a non-finite float, deeper than 300 levels).
-- A config text of any serde format (TOML, JSON) gives its `input` member
-  as its value, written by the same strict writer. In a config file, an
-  integer of `input` must fit `i64` or `u64`; set an input with a wider
-  integer in code with `.input(&value)`.
-- `IntervalSchedule.every` is a `std::time::Duration` in whole seconds,
-  1 second to 365 days (`INTERVAL_EVERY_SECONDS`). `validate()` refuses a
-  fraction of a second, zero, and a length above 365 days.
-- In a config file, a pattern names its kind in `kind`, and `every` is
-  ISO 8601 duration text with days, hours, minutes and seconds only:
-  `pattern = { kind = "interval", every = "PT15M" }` (`PT30S`, `PT1M30S`,
-  `P1DT2H`). The reader refuses years, months, weeks, a fraction, a sign
-  and a text without a part. A key that the config does not declare
-  (`type`, `queue_name`, `days`, `day`, `seconds`) is refused.
-- A time of day is a chrono `NaiveTime` in whole seconds, in the
-  schedule's time zone. `Weekday` and `Month` are enums of the crate.
-- The scheduler checks each enabled schedule before it connects: its task
-  is registered, its queue is a queue of the app, its input reads back with
-  the task's input type, and its size is within the payload policy.
-- The pattern rules and the run semantics are on the shared docs page
-  `scheduling/scheduler-overview`.
-
-## The Check
-
-| Method | Returns |
-|---|---|
-| `app.check()` | `Result<CheckPassed, ValidationReport>`. No I/O |
-| `app.check_live().await` | `Result<CheckPassed, ValidationReport>`. Connects and reads; installs no schema |
-
-The check stops at the first phase that refuses:
-
-1. Workflows: each definition without params and each check case of a
-   workflow builder, built and checked against the registered definitions
-   and the queues, with its sub-workflows.
-2. Task options of each task registered by hand.
-3. Schedules (not for a worker): each enabled schedule's task, queue,
-   input read-back and input size.
-
-`check_live` adds:
-
-4. Connectivity: `SELECT 1` on `database_url`, then on the URL of a
-   separate `session_database` when it differs, then, in PgBouncer transaction
-   mode, a LISTEN probe on the session URL. A refusal is `HRS-203`.
-5. Worker connections: each worker profile against the connection limit of
-   the server (`HRS-219`).
-
-`CheckPassed::task_count()` is the number of registered tasks.
-`CheckPassed::declared_error_codes()` is a `BTreeMap` from task name to
-the declared error codes (`CustomErrorCode::CODES`) of each task that
-declares at least one. The success text lists them under
-`declared error codes:`, or prints `declared error codes: none`.
-`ValidationReport::refusals()` holds the refusals; `phase_name()` is `check`,
-`worker-startup` or `scheduler-startup`. Both implement `Display`.
-
-## CLI
-
-A Rust app has two command-line programs:
-
-| Program | Commands |
-|---|---|
-| The app's own binary, through `horsies::cli::run(app)` | `worker`, `scheduler`, `check`, `metrics`, and child mode |
-| The shipped `horsies` binary | `web`, `get-docs`, `skills install` |
-
-### `horsies::cli::run(app)`
-
-```rust
-use std::process::ExitCode;
-
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
-
-fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
-    Horsies::new(config)
-}
-
-fn main() -> ExitCode {
-    match build_app() {
-        Ok(app) => horsies::cli::run(app),
-        Err(refused) => {
-            eprintln!("{refused}");
-            ExitCode::FAILURE
-        }
-    }
-}
-```
-
-1. Child mode first. The worker starts this binary again for each child,
-   with `--horsies-child <fd> <pid>`. `run` serves the child and returns
-   its exit code.
-2. Every line of `main` before `run` runs in each child too. Build the app
-   there (config, registrations, state, start hooks), and start nothing
-   else.
-3. `run` blocks the calling thread until the command ends. Call it from a
-   plain `fn main`. Inside a tokio runtime it prints why and returns exit
-   code 1.
-4. Any other process runs the command of its arguments.
-
-| Command | Does |
-|---|---|
-| `<binary> worker --profile <name> [--log-level LEVEL] [--metrics-listen HOST:PORT]` | Starts a worker of one profile. A missing or unknown `--profile` exits 1 and lists the profile names. The check without the schedules runs first. `--metrics-listen` serves `GET /metrics`, `GET /livez` and `GET /readyz` (no default; `WorkerRunOptions::with_metrics_listen(ListenAddress)` in a binary that owns its `main`) |
-| `<binary> scheduler [--log-level LEVEL]` | Starts the scheduler of `AppConfig.schedule`. Exits 1 when there is no schedule section or `schedule.enabled` is `false`. The start tries again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default) |
-| `<binary> check [--live] [--log-level LEVEL]` | Checks the app. `--log-level` default `WARNING` |
-| `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` (Prometheus text format 0.0.4). `--metrics-listen` is required: `HOST:PORT` or `[IPV6]:PORT`. Reads at start, then at most once per 15 s; a scrape never reads. Exits 1 when the config does not build a handle or the address does not bind |
-
-- `SIGTERM` or `SIGINT` stops the worker and the scheduler. The worker
-  drains within the profile's `drain_timeout`.
-- `--log-level` takes `DEBUG`, `INFO` (default), `WARNING`, `ERROR` or
-  `CRITICAL`. `RUST_LOG` with a valid filter replaces it. A subscriber
-  that the binary installed before `run` is kept. `FORCE_COLOR` and
-  `NO_COLOR` control color.
-- The flags of the `0.1.0-alpha` commands (`-q`/`--queues`,
-  `-c`/`--concurrency`, `--max-claim-batch`, `--max-claim-per-worker`,
-  `--coalesce-notifies`, `--check-interval`, `--dry-run`) exit 2 with
-  what replaces each.
-- `horsies::cli::run_with_log_format(app, LogFormat::JsonLogs)` writes one JSON
-  object per record (`timestamp`, `level`, `target`, the event's fields at
-  the top level, `span`, `spans`) in the runner and in each child.
-  `run(app)` is `run_with_log_format(app, LogFormat::TextLogs)`.
-- Each task body runs inside the `tracing` span `run` (target
-  `horsies::attempt`, `horsies::ATTEMPT_SPAN_TARGET`) with the fields
-  `horsies.task.id`, `horsies.task.name` and `horsies.task.attempt`; the
-  filter of `run` passes it at every level. The core's records of an
-  attempt carry `task_id`, `attempt` and `trace_id`.
-
-| Exit code of `run` | Meaning |
-|---|---|
-| 0 | Stopped at `SIGTERM` or `SIGINT`, the check passed, or `--help` |
-| 1 | Any other end: a refused check or profile, a failed start, a failed worker or scheduler, `run` inside a tokio runtime |
-| 2 | Arguments that do not parse, or a removed flag |
-| 77 | `worker`: the worker could not write runner heartbeats and had not stopped 120 s after it started to stop |
-
-A worker child exits with a `ChildHostExit` code: 0 `Stopped`, 71
-`ParentGone`, 72 `BadParentFrame`, 73 `BadArguments`, 75 `BootFailed`, 78
-`ProtocolMismatch`, 173 `ChildHookFailed`.
-
-### A binary that owns its `main`
-
-```rust
-use std::process::ExitCode;
-
-use horsies::{AppConfig, KeyHorizon, OutageTolerance, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
-
-fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
-    Horsies::new(config)
-}
-
-fn main() -> ExitCode {
-    let app = match build_app() {
-        Ok(app) => app,
-        Err(refused) => {
-            eprintln!("{refused}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match horsies::child_mode() {
-        ChildMode::Child(args) => app.serve_child(args),
-        ChildMode::BadArguments(error) => {
-            eprintln!("child mode cannot start: {error}");
-            ExitCode::from(u8::try_from(ChildHostExit::BadArguments.exit_code()).unwrap_or(u8::MAX))
-        }
-        ChildMode::Worker => run_worker(app),
-    }
-}
-
-fn run_worker(app: Horsies) -> ExitCode {
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("the runtime did not start: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let exit = match runtime.block_on(app.run_worker(WorkerRunOptions::profile("default"))) {
-        Ok(ended) => {
-            eprintln!("{ended}");
-            ended.exit()
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            error.exit()
-        }
-    };
-    // 0 after a stop, 82 for a worker that an advance of the release line
-    // superseded, 1 for every other end.
-    let code = exit.code();
-    ExitCode::from(u8::try_from(code).expect("a worker exit code is 0, 1 or 82"))
-}
-```
-
-| Command of `run` | Method |
-|---|---|
-| child mode | `horsies::child_mode() -> ChildMode`, then `Horsies::serve_child(self, ChildArgs) -> ExitCode`. Call it outside any tokio runtime |
-| `worker --profile <name>` | `Horsies::run_worker(self, WorkerRunOptions) -> Result<WorkerEnded, WorkerRunError>` (async): `WorkerEnded::Stopped` after a stop, `WorkerEnded::Superseded` when an advance of the release line ended the run (exit 82; start the worker again with a wait). `WorkerRunOptions::profile(name).with_log_level(level)` |
-| `scheduler` | `Horsies::run_scheduler(&self) -> Result<SchedulerStopped, SchedulerRunError>` (async), or `Horsies::scheduler(&self)` for a `PreparedScheduler` with `run()` and `stop_handle()` |
-| `check` | `Horsies::check(&self)` |
-| `check --live` | `Horsies::check_live(&self)` (async) |
-
-- `serve_child` installs no `tracing` subscriber. The child keeps the one
-  that `main` installed.
-- `run_worker` and `run_scheduler` stop at `SIGTERM` or `SIGINT`.
-- `WorkerRunError`: `CheckRefused`, `ManifestBound`, `ChildCommandRefused`,
-  `ProfileRefused`, `ConnectionSettingsRefused`,
-  `RuntimeStartFailed(RuntimeStartFailed)`, `BootFailed { cause }`,
-  `Failed { cause }`.
-- `SchedulerRunError`: `NotConfigured`, `Disabled`, `CheckRefused`,
-  `ManifestRefused`, `StartRefused`, `StartFailed { retryable }`,
-  `RuntimeStartFailed(RuntimeStartFailed)`.
-- `RuntimeStartFailed`: the operating system refused the threads of the
-  core's process runtime; a later run tries again. A fork is not one: the
-  run panics (`SKILL.md`, Result Types).
-
-### The shipped `horsies` binary
-
-| Command | Does |
-|---|---|
-| `horsies web [CONFIG] [OPTIONS]` | Serves the monitoring web UI of one database (feature `web`; see `monitoring.md`) |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the Rust pages and the shared pages of this release (`v<crate version>`). A pre-release version needs `--ref main` |
-| `horsies skills install --target DIR [--force]` | Writes this skill folder to `DIR/horsies/`. A copy that differs is replaced only with `--force` |
-
-`horsies worker`, `horsies scheduler` and `horsies check` exit with code 2:
-the tasks of an app are compiled into the app's own binary. Exit codes of
-`horsies`: 0 success (or `web` stopped by a signal), 1 failure, 2 argument
-errors.
-
-## Things to Avoid
-
-**Do not call `horsies::cli::run` inside `#[tokio::main]`.** It blocks its
-thread and refuses inside a runtime with exit code 1.
-
-**Do not start servers, threads or loops in `main` before `run`.** Each
-worker child runs `main` again.
-
-**Do not set `preload` to `Library` or `App`.** `Horsies::new` refuses
-them with `HRS-218`. Leave `preload` at its default, `ChildPreload::NoPreload`.
-
-## All Key Imports
-
-```rust
-use horsies::{
-    // App
-    Horsies, HorsiesError, HorsiesErrorCode, AppRole, SchemaMode, SUPPRESS_SENDS_ENV, CoreConnection,
-    // Config
-    AppConfig, PostgresConfig, QueueMode, CustomQueueConfig, PayloadPolicy, RecoveryConfig,
-    RetentionConfig, WorkerResilienceConfig, PoolRecycle, TcpKeepalivesConfig,
-    TcpUserTimeoutConfig, SessionDatabase, ClusterCapSetting,
-    // Worker profiles
-    WorkerProfile, ChildPreload, ParentCpu, IsolatedSetting, IsolatedChildren, IsolatedRecycle,
-    SharedAsyncSetting, SharedAsyncChildren, SharedThreadSetting, SharedThreadChildren,
-    SharedRecycle, ClaimLimits, ParentPool, TaskLimitSetting, MemoryLimitSetting,
-    ProfileValueRefused,
-    // Schedules
-    ScheduleConfig, TaskSchedule, SchedulePattern, IntervalSchedule, HourlySchedule,
-    DailySchedule, WeeklySchedule, MonthlySchedule, CronSchedule, Weekday, Month,
-    // Check and services
-    CheckPassed, ValidationReport, WorkerRunOptions, WorkerEnded, WorkerRunError, SchedulerStopped,
-    SchedulerRunError, PreparedScheduler, ChildMode, ChildArgs, ChildHostExit,
-    CHILD_START_HOOK_BOUND,
-};
 ```

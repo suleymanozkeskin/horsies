@@ -1,349 +1,222 @@
 ---
 name: horsies
-description: Guidance for the horsies Rust crate, the Rust client of the horsies task queue and workflow engine (PostgreSQL broker). Use when code has `use horsies::...`, `#[horsies::task]`, `#[horsies::blocking_task]`, `TaskError<E>`, `TaskOutcome`, `WorkflowDefinition`, `WorkflowSpecBuilder` or `horsies::cli::run`, or when the user works on horsies tasks, workflows, configuration, workers, scheduling or monitoring in Rust.
+description: Guidance for the horsies Rust client, a typed PostgreSQL task queue and durable workflow engine. Use when code has `use horsies::...`, `impl Task for`, `impl DurableFunction for`, `impl Graph for`, `#[horsies::workflow]`, `#[derive(HorsiesError)]`, `Definitions`, `Client`, `TestRuntime`, `SendOutcome`, `WaitAnswer` or `AttemptStop`, or when the user works on horsies tasks, graphs, durable functions, workers, schedules, checks, tests or monitoring in Rust.
 ---
 
-# horsies (Rust) — Quick Reference
+# horsies (Rust): quick reference
 
-The `horsies` crate is the Rust client of the horsies core (`horsies-core`).
-The Python package runs on the same core, so the behaviour and the
-guarantees are the same for both clients.
+horsies is a task queue and a workflow engine on PostgreSQL. It has three parts that use one engine and one run model:
 
-This file is an introductory reference. Open a reference file of this
-folder only when the task needs it:
+- Tasks: a typed definition that a worker runs, with retry, deadlines, queues and run limits.
+- Graphs: a DAG of tasks and child workflows that a builder makes from the input of a run.
+- Durable functions: code that calls steps, waits for signals and sleeps. A replay rebuilds its state from the record.
 
-| File | When to open |
+A task runs in one of three execution modes: an async seat, a thread seat, or an isolated child process.
+Graphs and durable functions call each other in both directions.
+
+All names import from the crate root: `use horsies::...`. The blocking forms are in `horsies::blocking`. Creating a client starts no connection.
+
+| File | Open it for |
 |---|---|
-| `tasks.md` | `#[horsies::task]`, the stored input, `TaskError<E>`, `TaskRuntime`, the fencing token, the cancel signals (an operator cancel, the deadline), sends, `TaskOutcome` and `ReadError`, the blocking API, rerun |
-| `workflows.md` | `WorkflowDefinition`, `WorkflowSpecBuilder`, `TaskNode`, `arg_from`, the workflow context, sub-workflows, starts, `WorkflowHandle` |
-| `configs.md` | `Horsies::new`, `AppConfig`, queues, worker profiles, child start hooks, schedules, `check`, `horsies::cli::run`, the shipped `horsies` binary |
-| `monitoring.md` | `horsies::monitoring` queries, `cancel_task`, workflow actions, the axum mount `horsies::web::router`, `horsies web` |
+| `tasks.md` | Task definitions, execution modes, retry, queues, run limits, `send`, `wait`, lost replies, rerun, cancel, caller transactions |
+| `workflows.md` | Graphs, durable functions, signals, steps, children, end hooks, versions, composition |
+| `configs.md` | `Definitions`, `Client::create`, `Worker`, schedules, telemetry, value codec, how a worker starts, checks, the test runtime |
+| `monitoring.md` | Reads, run lists, the event feed, queue and limit control, health, quarantine, the web UI |
 
-All public items are at the crate root (`use horsies::Name`), except the
-modules `horsies::blocking`, `horsies::cli`, `horsies::monitoring`,
-`horsies::rerun` and `horsies::web`.
+## The model in six rules
 
-For the full API reference, run `horsies get-docs` (the shipped binary) to
-download the Rust pages and the shared pages of the installed version, or
-read `https://suleymanozkeskin.github.io/horsies/rust/llms.txt`.
+1. Every call gives its outcome as a value. A call never panics. Only a defect of the program panics, with a `HorsiesDefect` payload.
+   Do not wrap horsies calls in `catch_unwind`. Match the outcome.
+2. A write has three facts: it happened (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen (`NotSent(reason)`, ...: nothing was written and nothing will be),
+   or it may have happened (`MaybeSent(maybe)`, ...: the reply was lost). A `Maybe...` is repaired, never repeated blind.
+   A write is one flat `#[must_use]` enum, not a `Result`: `?` cannot turn a lost reply into a failure.
+3. A task body returns `Result<T, AttemptStop<E>>` and a durable body returns `Result<T, RunStop<E>>`. A declared error is an enum with `#[derive(HorsiesError)]`, and `.into()` makes the stop.
+   A task with no declared error has `type Error = NoError`.
+4. A reason says what to do next. `reason.code()` is a closed enum (`ReasonCode`). `reason.retry()` is a `RetryCondition` that says what must change before a second try works. Import the `Reason` trait.
+5. The compiler checks that a body looks at every outcome: the outcome enums are `#[must_use]`. Set `unused_must_use = "deny"` and `unused_variables = "deny"` in `[lints.rust]`.
+   `let _ = outcome;` is the one deliberate discard.
+6. The same `Definitions` value builds the sender and the worker. `horsies::check(&definitions)` validates it with no database.
 
-## Deployment facts
-
-- Use a dedicated PostgreSQL instance for the broker. Ownership,
-  finalization and workflow transitions are transactional state changes in
-  that database.
-- A failover under asynchronous replication can lose committed sends,
-  claims, task ends and workflow progress, so a task body can run again.
-  Use synchronous replication for the horsies instance, or make each effect
-  outside horsies idempotent. The reasons, the connections of each URL and
-  the failover limits are on the docs page `operations/deployment-topology`.
-- A database belongs to one client. The core refuses a database that the
-  Python client installed.
-- 0.8.0 starts on a new database. The core refuses a database of
-  `horsies-rust` 0.1.0-alpha (migrations up to 65) and changes nothing in
-  it. Drain the old fleet, then start 0.8.0 on a new database.
-- Task bodies never run in the worker process. The worker starts the app's
-  own binary again in child mode for each child. Every line of `main`
-  before `horsies::cli::run(app)` runs in each child too.
-- Pre-1.0: breaking API changes may land in minor releases.
-
-## Crate features
-
-| Feature | Default | Gives |
-|---|---|---|
-| `cli` | on | `horsies::cli::run` and the shipped `horsies` binary |
-| `web` | off | `horsies::web::router` (axum mount) and `horsies web` |
-| `tokio-postgres` | off | `horsies::rerun::TokioPostgresCaller` |
-| `sqlx` | off | `horsies::rerun::SqlxCaller` |
-| `otel` | off | `horsies::otel`: OpenTelemetry spans of the sends, the workflow starts and the task bodies, and the producer metrics, with the global providers of `opentelemetry` 0.33 |
-
-Minimum Rust version: 1.95.
-
-## Define a Task
+## A first program
 
 ```rust
-use std::convert::Infallible;
+use std::time::Duration;
 
-use horsies::{task, TaskError};
+use horsies::{Attempt, AttemptStop, Execution, NoError, Task, TaskSpec};
+use serde::{Deserialize, Serialize};
 
-#[task("add_numbers")]
-async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Greeting {
+    pub name: String,
+}
+
+pub struct Greet;
+
+impl Task for Greet {
+    const NAME: &'static str = "greet";
+    type Input = Greeting;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(10))
+    }
+
+    async fn run(_attempt: Attempt, input: Greeting) -> Result<String, AttemptStop<NoError>> {
+        Ok(format!("hello {}", input.name))
+    }
 }
 ```
 
-- A task is an `async fn` with `#[horsies::task]`, or a `fn` with
-  `#[horsies::blocking_task]`.
-- It returns `Result<T, TaskError<E>>`. `T` is the output type. `E` is the
-  code type of the task's own errors (`#[derive(horsies::CustomErrorCode)]`),
-  or `std::convert::Infallible` when the task has no codes of its own.
-- Every parameter is stored under its name, as Python stores keyword
-  arguments: `add_numbers` stores `{"a": 2, "b": 3}`, and a single
-  parameter `order: Order` stores `{"order": {...}}`. A task with no
-  parameters stores `{}`. See `tasks.md`, The Stored Input.
-- The attribute generates a module with the name of the function:
-  `add_numbers::register(&mut app)` returns the typed
-  `TaskFunction<add_numbers::Input, i64, Infallible>`.
+The sender and the worker share the registry:
 
-## Run the App
-
-The app's own binary runs the worker, the scheduler and the check. Build the
-app in one function and hand it to `horsies::cli::run` from a plain
-`fn main`:
-
-<!-- rust-check: alone -->
 ```rust
-use std::collections::BTreeMap;
-use std::convert::Infallible;
+use horsies::{Client, Config, Database, Definitions, InvalidConfig, SharedAsyncProcesses, SharedProcessSpec, Worker};
+
+pub fn definitions() -> Definitions {
+    Definitions::new().task::<Greet>()
+}
+
+pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
+    let processes = SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 1,
+        seats_per_process: 16,
+        max_drain_time: Duration::from_secs(30),
+    });
+    let config = Config::new(Database::new(database_url)).worker(Worker::new("main-worker").shared_async(processes));
+    Client::create(definitions(), config)
+}
+```
+
+There is no command line tool. The worker is your own binary: its `main` builds the app and calls `serve`.
+The worker starts the same binary again for each child process, so build the app first in `main`.
+
+```rust
 use std::process::ExitCode;
 
-use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, Horsies, IsolatedChildren, TaskError, WorkerProfile};
-
-#[task("add_numbers")]
-async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
-}
-
-fn build_app() -> Result<Horsies, Box<dyn std::error::Error>> {
-    let profile = WorkerProfile {
-        isolated: IsolatedChildren::new(4).into(),
-        ..WorkerProfile::default()
+#[tokio::main]
+async fn main() -> ExitCode {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set");
+        return ExitCode::from(2);
     };
-    let config = AppConfig {
-        worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
+    let app = match build_app(&database_url) {
+        Ok(app) => app,
+        Err(invalid) => {
+            eprintln!("invalid config: {:?}", invalid.problems);
+            return ExitCode::from(2);
+        }
     };
-    let mut app = Horsies::new(config)?;
-    let _add = add_numbers::register(&mut app)?;
-    Ok(app)
-}
-
-fn main() -> ExitCode {
-    match build_app() {
-        Ok(app) => horsies::cli::run(app),
-        Err(refused) => {
-            eprintln!("{refused}");
-            ExitCode::FAILURE
+    let served = app.serve().await;
+    app.close().await;
+    match served {
+        Ok(stopped) => {
+            println!("worker stopped: {}", stopped.cause);
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("worker not served: {reason:?}");
+            ExitCode::from(1)
         }
     }
 }
 ```
 
-```bash
-./myapp worker --profile default
-./myapp scheduler
-./myapp check --live
-```
-
-- `Horsies::new` does no I/O. The app connects at its first operation.
-- A Rust worker profile does not set `preload`. The default,
-  `ChildPreload::NoPreload`, is the only value that a Rust worker takes;
-  `Horsies::new` refuses `Library` and `App` with `HRS-218`.
-- `run` blocks its thread. Inside a tokio runtime it prints why and
-  returns exit code 1.
-
-See `configs.md` for worker profiles, a binary that owns its `main`, and
-the exit codes.
-
-## Send a Task and Read the Result
-
-A producer process builds the same app and registers the same tasks:
-
-<!-- rust-check: alone -->
-```rust
-use std::convert::Infallible;
-use std::time::Duration;
-
-use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
-
-#[task("add_numbers")]
-async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = Horsies::new(AppConfig::from_database_url(
-        "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),
-     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
-    let add = add_numbers::register(&mut app)?;
-
-    let handle = add.send(add_numbers::Input { a: 2, b: 3 }).await?;
-    let also = add_numbers::send(&app, 4, 5).await?;
-    println!("sent {} and {}", handle.task_id(), also.task_id());
-    match handle.get(WaitLimit::Within(Duration::from_secs(30))).await? {
-        TaskOutcome::Succeeded(sum) => println!("sum = {sum}"),
-        TaskOutcome::Failed(error) => println!("failed with {}", error.code().as_str()),
-    }
-    Ok(())
-}
-```
-
-- `send` returns `Result<TaskHandle<T, E>, TaskSendError>`.
-- `get` returns `Result<TaskOutcome<T, E>, ReadError>`. The outer error is
-  the read that failed (the wait limit passed, the task is held nowhere,
-  the stored data does not read, the database failed). The inner value is
-  what the task ended with.
-- The generated `add_numbers::send(&app, 4, 5)` takes the app and the
-  parameters. It sends through that app. The generated module holds no
-  state, so two apps in one process share no registration. A send through
-  an app that does not register the task is `ValidationFailed`.
-- `WaitLimit::Within(duration)` waits at most `duration`;
-  `WaitLimit::NoLimit` waits until the task ends. A `Within` limit above
-  `MAX_WAIT_LIMIT_MS` (4,294,967,295 ms) is `ReadError::InvalidInput`, as
-  the first check of the read.
-- A result wait in a worker child, the process that runs task bodies, is
-  refused with `WaitInsideTask` before any statement. Compose tasks with a
-  workflow.
-
-## Blocking Calls
-
-A program with no tokio runtime uses the blocking views:
-
-<!-- rust-check: alone -->
-```rust
-use std::convert::Infallible;
-
-use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
-
-#[task("add_numbers")]
-async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = Horsies::new(AppConfig::from_database_url(
-        "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),
-     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
-    let add = add_numbers::register(&mut app)?;
-
-    let handle = add.blocking().send(add_numbers::Input { a: 2, b: 3 })?;
-    match handle.blocking().get(WaitLimit::NoLimit)? {
-        TaskOutcome::Succeeded(sum) => println!("sum = {sum}"),
-        TaskOutcome::Failed(error) => println!("failed with {}", error.code().as_str()),
-    }
-    Ok(())
-}
-```
-
-On a thread that runs a tokio runtime, a blocking call runs nothing and
-returns `ASYNC_CONTEXT` (`TaskSendError::AsyncContext`,
-`ReadError::AsyncContext`). See `tasks.md`, Blocking API.
-
-## Define a Workflow
+Send and wait from any process that has the app:
 
 ```rust
-use std::convert::Infallible;
+use horsies::{Reason, SendOutcome, WaitAnswer, WaitError};
 
-use horsies::{
-    task, HorsiesError, TaskError, TaskOutcome, WorkflowDefinitionConfig, WorkflowDefinition,
-    WorkflowSpecBuilder,
-};
-
-#[task("fetch_report")]
-async fn fetch_report(region: String) -> Result<String, TaskError<Infallible>> {
-    Ok(format!("report of {region}"))
-}
-
-#[task("publish_report")]
-async fn publish_report(
-    report: TaskOutcome<String, Infallible>,
-) -> Result<usize, TaskError<Infallible>> {
-    match report {
-        TaskOutcome::Succeeded(text) => Ok(text.len()),
-        TaskOutcome::Failed(_error) => Ok(0),
-    }
-}
-
-struct DailyReport;
-
-impl WorkflowDefinition for DailyReport {
-    type Output = usize;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        "daily_report"
-    }
-
-    fn definition_key() -> &'static str {
-        "reports.daily_report.v1"
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let fetched = builder.task(
-            fetch_report::node().set(fetch_report::fields::region(), "eu".to_owned())?,
-        )?;
-        let published = builder.task(
-            publish_report::node().arg_from(publish_report::fields::report(), fetched),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(published))
+pub async fn greet_and_wait(app: &Client) -> String {
+    let run = match app.send(Greet::call(Greeting { name: "Ada".to_owned() })).await {
+        SendOutcome::Sent(sent) => sent.run,
+        SendOutcome::NotSent(reason) => return format!("not sent: {}", reason.code()),
+        SendOutcome::MaybeSent(maybe) => return format!("reply lost: repair with app.repeat ({})", maybe.reason),
+    };
+    match app.wait(&run, Duration::from_secs(10)).await {
+        Ok(WaitAnswer::Completed(text)) => text,
+        Ok(WaitAnswer::StillOpen(open)) => format!("still {}", open.state),
+        Err(WaitError::NotCompleted(failure)) => format!("ended without a value: {}", failure.reason),
+        Err(WaitError::NotRead(reason)) => format!("not read: {}", reason.code()),
     }
 }
 ```
 
-- `arg_from` gives the dependency's outcome to a parameter of type
-  `TaskOutcome<S, E>`, and the node waits for the dependency.
-- Register the definition in `build_app` with
-  `app.register_workflow_definition::<DailyReport>()?`, after the tasks.
-  The app gives `define` a builder of the app. `builder.task(node)`
-  resolves each node against the tasks of that app. A task that the app
-  does not register is `HRS-302`.
-- Start it with `function.start().await` or
-  `app.start_workflow::<DailyReport>().await`. A start names its app, as a
-  send does. See `workflows.md`.
+Test it with no worker process. `TestRuntime::run` runs the engine in the test process on a real PostgreSQL test database:
 
-## Result Types
+```rust
+use horsies::{TestRuntime, TestSettings};
 
-| Operation | Returns |
+pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    TestRuntime::run(definitions(), TestSettings::new(database_url), async |rt| -> Result<(), Box<dyn std::error::Error>> {
+        let run = match rt.app().send(Greet::call(Greeting { name: "Ada".to_owned() })).await {
+            SendOutcome::Sent(sent) => sent.run,
+            other => return Err(format!("expected Sent, got {other:?}").into()),
+        };
+        rt.run_until_idle(50).await?;
+        let WaitAnswer::Completed(text) = rt.app().wait(&run, Duration::from_secs(1)).await? else {
+            return Err("the run is still open".into());
+        };
+        assert_eq!(text, "hello Ada");
+        Ok(())
+    })
+    .await
+}
+```
+
+## Vocabulary
+
+| Word | Meaning |
 |---|---|
-| Task body | `Result<T, TaskError<E>>` |
-| `send`, `send_with_options`, `resend` | `Result<TaskHandle<T, E>, TaskSendError>` |
-| `TaskHandle::get`, `Horsies::get_result` | `Result<TaskOutcome<T, E>, ReadError>` |
-| `TaskHandle::info`, `Horsies::get_task_info` | `Result<TaskInfo, ReadError>` |
-| Workflow start | `Result<WorkflowHandle<T>, WorkflowStartError>` |
-| `WorkflowHandle::get` | `Result<TaskOutcome<T, CustomCode>, WorkflowReadError>` |
-| `WorkflowHandle::status`, `cancel`, `pause`, `resume` | `HandleResult<_>` (`Result<_, WorkflowHandleError>`) |
-| Health reads on the app | `Result<_, DatabaseOperationError>` |
-| Config, registration, `provide` | `Result<_, HorsiesError>` (`HRS-xxx` codes) |
-| `check`, `check_live` | `Result<CheckPassed, ValidationReport>` |
+| `Sent`, `Started`, `Signaled`, `Rerun`, `Applied`, `Created`, `Fired` | The call worked. |
+| `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `NotCreated`, `NotFired` | The call did not work. The payload is the reason set of the call. |
+| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. Repair it. |
+| `WaitAnswer::Completed(value)` | A run ended with a value. |
+| `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |
+| `NotCompleted { reason }` | A run or step ended with no value and no declared error: `SystemFailure`, `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet`. |
+| `WaitAnswer::StillOpen(open)` | `max_wait` passed, the run is open. |
+| `KeyConflict(conflict)` | A keyed call named a run of another request. |
+| `Err(reason)` of a read or a wait | The call gave no answer (`WaitError::NotRead`, or the reason set of the read). |
 
-Every error type is a closed catalog. Match on the variant or on the code.
-`retryable: true` means the cause may clear; it does not mean that a repeat
-is safe. The codes and their meaning are on the shared docs page
-`tasks/errors`.
+Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
+A reason set is one closed enum for each call. A `match` on it has no wildcard, so a new variant fails the build.
 
-A fork is never an error value. Every public call that runs on the core,
-async or blocking, panics in a process that was forked without `exec`
-after the core's process runtime started in its parent: the sends, the
-reads, `check_live`, the workflow starts, `WorkflowHandle`,
-`horsies::monitoring`, `rerun_task`, `rerun_task_in`, `command_result`,
-`run_worker` and `run_scheduler`. The panic names the call, both process
-ids and the fix; nothing ran. Start child processes with `exec`
-(`std::process::Command`), or fork before the parent's first call that runs
-on the core. Python raises `ForkedAfterCoreStart` in the same state.
+## Rust facts
 
-## Rerun a Terminal Task
+- Crate `horsies`, minimum Rust 1.95. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.
+- A definition is a type with a trait impl: `Task` (an `async fn` body), `BlockingTask` (an `fn` body), `DatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction` and `Graph`.
+  `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It scans the body at compile time.
+- Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
+- Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`horsies::Timestamp`) and `chrono_tz::Tz`.
+- No outcome or reason enum is `#[non_exhaustive]`. `Box<dyn Error>` and `anyhow` take a reason, but not a `Maybe...`.
+- Build with `panic = "unwind"` (the default). `panic = "abort"` is a check problem.
 
-A terminal record is immutable. A rerun is a new task with a new id and a
-recorded lineage: `app.rerun_task(command, policy)` in a transaction of the
-app, or `horsies::rerun::rerun_task_in` as a command in a transaction that
-the caller owns (`Queued`; the answer comes from `app.command_result`). See
-`tasks.md`, Rerun a Terminal Task.
+```toml
+[dependencies]
+horsies = { version = "0.9", features = ["tokio-postgres"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+serde = { version = "1", features = ["derive"] }
 
-## CLI
-
-```bash
-./myapp worker --profile <name> [--log-level LEVEL] [--metrics-listen HOST:PORT]   # the app's own binary
-./myapp scheduler [--log-level LEVEL]
-./myapp check [--live] [--log-level LEVEL]
-./myapp metrics --metrics-listen HOST:PORT [--log-level LEVEL]   # the fleet metrics at GET /metrics
-horsies web --database-url URL                       # the shipped binary (feature web)
-horsies get-docs [--output DIR] [--ref main]
-horsies skills install --target DIR [--force]        # copy this skill folder to DIR/horsies/
+[lints.rust]
+unused_must_use = "deny"
+unused_variables = "deny"
 ```
 
-The shipped `horsies` binary refuses `worker`, `scheduler` and `check` with
-exit code 2: the tasks are compiled into the app's own binary. See
-`configs.md`, CLI.
+## Rules for code that you write
+
+- Give each task one job and a typed input. Pass an outside system `attempt.operation_key()` as its idempotency key: it is the same in every attempt.
+- Write a declared error variant for every failure that the caller must branch on. Return it with `.into()`. Do not panic for it.
+- Use `app.send_keyed(call, Once::keep(..))` when a caller can repeat a request. The key makes the second call return the first run.
+- Never call `send` again after a `MaybeSent`. Call `app.repeat(maybe)`.
+- Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
+- Use a graph for a shape that the input decides. Make every node id unique. Give check inputs that cover the empty case and a large case.
+- Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock().advance`.
+- Run `horsies::check(&definitions)` as a test in CI, and `app.ops().check_live()` before a deploy.
+
+## Deployment facts
+
+- Use a dedicated PostgreSQL instance for the horsies database. Ownership, ends and workflow transitions are transactional state changes in it.
+- A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside horsies idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
+- A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
+- A transaction pooler is not usable for listeners. Give `Database::pooler_session_url(..)` a direct session URL.
+- The docs site has the full reference and `llms.txt`.
