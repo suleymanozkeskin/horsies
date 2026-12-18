@@ -145,7 +145,9 @@ fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bo
         }
         "optional_i64" => {
             decode_value::<Option<i64>>(&bytes)?
-                == notation.as_str().map(|item| item.parse::<i64>().expect("an i64"))
+                == notation
+                    .as_str()
+                    .map(|item| item.parse::<i64>().expect("an i64"))
         }
         "list_i64" => {
             decode_value::<Vec<i64>>(&bytes)?
@@ -153,7 +155,12 @@ fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bo
                     .as_array()
                     .expect("a list")
                     .iter()
-                    .map(|item| item.as_str().expect("decimal text").parse::<i64>().expect("an i64"))
+                    .map(|item| {
+                        item.as_str()
+                            .expect("decimal text")
+                            .parse::<i64>()
+                            .expect("an i64")
+                    })
                     .collect::<Vec<_>>()
         }
         "map_str_i64" => {
@@ -161,7 +168,12 @@ fn decodes_to_value(type_name: &str, raw: &Value, notation: &Value) -> Result<bo
                 .as_object()
                 .expect("an object")
                 .iter()
-                .map(|(key, item)| (key.clone(), item.as_str().expect("text").parse().expect("an i64")))
+                .map(|(key, item)| {
+                    (
+                        key.clone(),
+                        item.as_str().expect("text").parse().expect("an i64"),
+                    )
+                })
                 .collect();
             let got = decode_value::<BTreeMap<String, i64>>(&bytes)?;
             got.into_iter().collect::<Vec<_>>() == wanted
@@ -195,7 +207,10 @@ fn typed_vector_decodes(name: &str, typed: &Value, raw: &Value) -> bool {
 /// Asserts that a vector decodes, or, when it is listed as drift, that it still does not.
 fn assert_vector(name: &str, decodes: bool, drift_reason: Option<&str>) {
     match drift_reason {
-        None => assert!(decodes, "{name}: the client decodes the vector to another value"),
+        None => assert!(
+            decodes,
+            "{name}: the client decodes the vector to another value"
+        ),
         Some(reason) => assert!(
             !decodes,
             "{name} decodes now ({reason}): remove it from the known drift"
@@ -242,7 +257,10 @@ fn each_task_input_text_that_does_not_fit_its_type_is_refused() {
             let notation = Value::Null;
             decodes_to_value(text(parameter, "type"), member, &notation).is_err()
         });
-        assert!(refused_member, "{name}: the client decoded a text that does not fit");
+        assert!(
+            refused_member,
+            "{name}: the client decoded a text that does not fit"
+        );
     }
 }
 
@@ -279,7 +297,10 @@ fn assert_built_in_code(code: &str) {
 
 #[test]
 fn each_built_in_code_of_a_stored_error_has_its_member_in_the_client() {
-    for file in ["stored_forms/result_envelope.json", "stored_forms/error_data.json"] {
+    for file in [
+        "stored_forms/result_envelope.json",
+        "stored_forms/error_data.json",
+    ] {
         let form = fixture(file);
         for vector in rows(&form, "vectors") {
             let Some(error) = vector.get("err").or_else(|| vector.get("error")) else {
@@ -298,7 +319,10 @@ fn each_code_of_a_step_or_workflow_end_is_classified_by_the_client() {
     for vector in rows(&form, "vectors") {
         let code = text(vector, "code");
         if DECLARED_CODES_OF_V57.contains(&code) {
-            assert!(!code_has_client_member(code), "{code}: a declared code is no built-in code");
+            assert!(
+                !code_has_client_member(code),
+                "{code}: a declared code is no built-in code"
+            );
         } else {
             assert_built_in_code(code);
         }
@@ -311,11 +335,9 @@ fn each_feed_event_vector_decodes_to_an_event_that_names_its_run() {
     for vector in rows(&form, "vectors") {
         let name = text(vector, "name");
         let wire = &vector["wire"];
+        // `AnyEvent` has one event type, the feed notice: the pattern is the whole type.
         let AnyEvent::FeedNotice(notice) =
-            decode_event(wire).unwrap_or_else(|error| panic!("{name}: {error:?}"))
-        else {
-            panic!("{name}: a feed vector decodes to a feed notice");
-        };
+            decode_event(wire).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let event = feed_event_of_notice(&notice);
         let feed = wire[1].as_array().expect("a feed event");
         if matches!(feed[0].as_str(), Some("TaskRun" | "WorkflowRun")) {

@@ -716,31 +716,32 @@ pub(crate) async fn run_task_rerun(
     let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
     let call = RerunTaskRunInCaller::CALL;
     let site = build_site(call);
+    let source_run = request.call.source;
+    let refused = |failure: Failure| {
+        refusal_at_prepare(
+            call,
+            SubjectTarget::Run(RunId::Task(source_run)),
+            failure,
+            RERUN_TASK_REFUSALS,
+        )
+    };
     let found = crate::broker::history_reads::read_task_run_detail(
         pool,
         log,
-        request.call.source.uuid(),
+        source_run.uuid(),
         None,
         Some(codec),
         None,
     )
     .await
     .map_err(|error| {
-        refusal_at_prepare(
-            call,
-            SubjectTarget::Run(RunId::Task(request.call.source)),
-            crate::core::history::rerun::TaskRerunError::Read(error).failure(&site),
-            RERUN_TASK_REFUSALS,
-        )
+        refused(crate::core::history::rerun::TaskRerunError::Read(error).failure(&site))
     })?;
     let source = match found {
         crate::core::history::reads::TaskReadOutcome::Found(detail) => detail.run,
         crate::core::history::reads::TaskReadOutcome::Absent { reason, .. } => {
-            return Err(refusal_at_prepare(
-                call,
-                SubjectTarget::Run(RunId::Task(request.call.source)),
+            return Err(refused(
                 crate::operations::sends::task_send::convert::absent_source_failure(reason),
-                RERUN_TASK_REFUSALS,
             ))
         }
     };
@@ -758,14 +759,7 @@ pub(crate) async fn run_task_rerun(
         &site,
     )
     .await
-    .map_err(|failure| {
-        refusal_at_prepare(
-            call,
-            SubjectTarget::Run(RunId::Task(request.call.source)),
-            failure,
-            RERUN_TASK_REFUSALS,
-        )
-    })?;
+    .map_err(refused)?;
     rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), call)
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);

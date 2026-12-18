@@ -745,6 +745,44 @@ fn validation_refusal<E: RefusalOf + std::fmt::Display>(
     }
 }
 
+/// The end of a call whose id range is not open: the call is deferred, and the
+/// wake-up makes it again when the range opens.
+fn id_range_not_open(
+    step_seq: i32,
+    retention_class_id: i16,
+    range_id: Option<i32>,
+) -> DurableBodyError {
+    DurableBodyError::CallDeferred {
+        step_seq,
+        cause: DeferredCallCause::IdRangeNotOpen {
+            retention_class_id,
+            range_id,
+        },
+    }
+}
+
+/// The recorded refusal of a full run limit: the id, the name and the key of
+/// the limit, and the maximum in force when the call was refused.
+///
+/// Panics (a defect, with the limit): a `max_open` above `i32::MAX`. The
+/// broker reads it from the `i32` column of the limit row, so it always fits.
+fn recorded_run_limit_full(
+    run_limit_id: i32,
+    limit_name: String,
+    limit_key_digest: Uuid,
+    max_open: u32,
+) -> RecordedRunRefusal {
+    let Ok(max_open) = i32::try_from(max_open) else {
+        panic!("run limit {run_limit_id} ({limit_name}): max_open {max_open} does not fit the i32 that the broker read it from")
+    };
+    RecordedRunRefusal::RunLimitFull {
+        run_limit_id,
+        limit_name,
+        limit_key_digest,
+        max_open,
+    }
+}
+
 /// The recorded refusal of a send, or the error that ends the call unrecorded:
 /// a deployment cause quarantines the run, a range that is not open defers the
 /// call, and a failure of the database or a defect ends the wake-up.
@@ -770,23 +808,17 @@ fn send_refusal(
             limit_key_digest,
             max_open,
             ..
-        } => Ok(RecordedRunRefusal::RunLimitFull {
+        } => Ok(recorded_run_limit_full(
             run_limit_id,
             limit_name,
             limit_key_digest,
-            max_open: i32::try_from(max_open).unwrap_or(i32::MAX),
-        }),
+            max_open,
+        )),
         SendTaskError::IdRangeNotOpen {
             retention_class_id,
             range_id,
             ..
-        } => Err(DurableBodyError::CallDeferred {
-            step_seq,
-            cause: DeferredCallCause::IdRangeNotOpen {
-                retention_class_id,
-                range_id,
-            },
-        }),
+        } => Err(id_range_not_open(step_seq, retention_class_id, range_id)),
         SendTaskError::Validation(refused) => {
             validation_refusal(step_seq, StepCallKind::Send, CallName::Send, refused)
         }
@@ -885,23 +917,17 @@ pub(super) fn start_refusal(
             limit_key_digest,
             max_open,
             ..
-        } => Ok(RecordedRunRefusal::RunLimitFull {
+        } => Ok(recorded_run_limit_full(
             run_limit_id,
             limit_name,
             limit_key_digest,
-            max_open: i32::try_from(max_open).unwrap_or(i32::MAX),
-        }),
+            max_open,
+        )),
         StartWorkflowError::IdRangeNotOpen {
             retention_class_id,
             range_id,
             ..
-        } => Err(DurableBodyError::CallDeferred {
-            step_seq,
-            cause: DeferredCallCause::IdRangeNotOpen {
-                retention_class_id,
-                range_id,
-            },
-        }),
+        } => Err(id_range_not_open(step_seq, retention_class_id, range_id)),
         StartWorkflowError::Validation(refused) => {
             validation_refusal(step_seq, step_call_of(call), CallName::Start, refused)
         }

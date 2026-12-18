@@ -244,7 +244,7 @@ async fn the_end_request_of_an_erased_key_is_value_erased_and_one_with_no_codec_
         RefusalKind::Deploy(DeployCode::ValueCodecRefused),
         "no codec reads an encoded end request"
     );
-    let keyed = connect_app(h.db.url(), codec.clone()).await;
+    let keyed = connect_app(h.db.url(), std::sync::Arc::<ErasableCodec>::clone(&codec)).await;
     run(&keyed, history_of(id, page(1_000, None)))
         .await
         .expect("the key is there");
