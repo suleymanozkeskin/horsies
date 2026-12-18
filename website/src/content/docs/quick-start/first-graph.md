@@ -1,0 +1,216 @@
+---
+title: First Graph
+section: python
+summary: Define a graph of two tasks and one task that waits for both, run it on a worker, and read its output.
+related: [getting-started, first-durable-function, running-a-worker, ../concepts/workflows/workflow-semantics]
+tags: [quickstart, graph, workflow, tutorial]
+---
+
+# First Graph
+
+A graph is a workflow whose nodes are known when the run starts. A builder function reads the input and declares the nodes. Each node says what it waits for. This page builds a graph with three nodes. Two nodes double a number. The third node adds the two results.
+
+The page assumes the setup of [Getting Started](/horsies/quick-start/getting-started/).
+
+## 1. Define the Tasks and the Graph
+
+`workflow.py`:
+
+```python title="workflow.py"
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import (
+    AllOf,
+    AsyncAttempt,
+    Definitions,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
+    Ok,
+    TaskResult,
+)
+
+
+@dataclass(frozen=True)
+class PairInput:
+    first: int
+    second: int
+
+
+@dataclass(frozen=True)
+class DoubleInput:
+    number: int
+
+
+@dataclass(frozen=True)
+class AddInput:
+    left: int
+    right: int
+
+
+@horsies.task("double", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def double(attempt: AsyncAttempt, input: DoubleInput) -> TaskResult[int]:
+    return Ok(input.number * 2)
+
+
+@horsies.task("add", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def add(attempt: AsyncAttempt, input: AddInput) -> TaskResult[int]:
+    return Ok(input.left + input.right)
+
+
+@horsies.graph(
+    "sum_of_doubles",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    check_inputs=(PairInput(first=1, second=2),),
+)
+def sum_of_doubles(g: GraphBuilder, input: PairInput) -> GraphEnd[int]:
+    first = g.task("double_first", double, DoubleInput(number=input.first))
+    second = g.task("double_second", double, DoubleInput(number=input.second))
+    total = g.task(
+        "add",
+        add,
+        AddInput(left=first.value(), right=second.value()),
+        waits_for=AllOf(first, second),
+    )
+    return g.end(output=total, completes_when=AllOf(total))
+
+
+DEFINITIONS = Definitions(tasks=(double, add), workflows=(sum_of_doubles,))
+```
+
+- `@horsies.graph` takes five required arguments: the name, `version`, `execution`, `deadline` and `check_inputs`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
+- The function takes a `GraphBuilder` and the input. It returns `GraphEnd[int]`: the output type of the graph is `int`.
+- `g.task(node_id, task, input)` adds a node that runs a task. The node id is unique in the graph and has 1 to 255 bytes. A graph has up to 10,000 nodes.
+- A node with no `waits_for` is ready at once. Both `double` nodes run at the same time.
+- `first.value()` stands for the output of the node `double_first` inside the input of a later node. The type of `first.value()` is `int`, so the type checker holds the wiring to `AddInput`.
+- `waits_for=AllOf(first, second)` makes the node `add` wait until both nodes completed.
+- `g.end(output=total, completes_when=AllOf(total))` names the node whose output is the output of the graph, and the rule that ends the run as completed.
+- `check_inputs` are example inputs, 1 to 100 of them. `horsies check` runs the builder on each one and validates the graph that it makes.
+
+## 2. Build the App
+
+`app.py`:
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+
+from workflow import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
+)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+```
+
+`WorkflowPolicy(wake_up_crash_limit=3)` sets the number of crashes of the wake-ups of one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets a `WorkflowPolicy`.
+
+Check the graph, then run the worker:
+
+```bash
+horsies check app:app
+horsies worker app:app
+```
+
+```text
+check passed: 3 definitions, 1 builders
+```
+
+## 3. Start the Graph
+
+`producer.py`:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    MaybeStarted,
+    NotCompleted,
+    NotRead,
+    NotStarted,
+    Ok,
+    Started,
+    StillOpen,
+)
+
+from workflow import DEFINITIONS, PairInput, sum_of_doubles
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.start(sum_of_doubles, PairInput(first=3, second=4)):
+            case Started(run):
+                pass
+            case NotStarted(reason):
+                raise SystemExit(f"start refused ({reason.code}): {reason.detail}")
+            case MaybeStarted() as maybe:
+                raise SystemExit(f"start outcome unknown ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
+
+        match await app.wait(run, max_wait=timedelta(seconds=30)):
+            case Completed(total):
+                print(total)
+            case NotCompleted(reason):
+                raise SystemExit(f"the graph did not complete ({reason.code}): {reason.detail}")
+            case StillOpen(state):
+                raise SystemExit(f"the graph is still open: {state}")
+            case NotRead(reason):
+                raise SystemExit(f"wait refused ({reason.code}): {reason.detail}")
+
+
+asyncio.run(main())
+```
+
+```bash
+python producer.py
+```
+
+```text
+14
+```
+
+`app.start` takes a graph or a durable function. It returns `Started`, `NotStarted` or `MaybeStarted` like `app.send`. `app.wait` returns `Completed(output)` with the value that `g.end(output=...)` named.
+
+## What the Graph Does When a Node Fails
+
+A failed or skipped dependency skips the nodes that wait for it. A node that waits for `node.ended()` or takes `node.outcome()` tolerates a failed dependency. Independent branches still run.
+
+`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a system failure, a cancel, a deadline, or `NodeSkipped`. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+
+## Next Steps
+
+- [First Durable Function](/horsies/quick-start/first-durable-function/): the other form of workflow, written as a function.
+- [Running a Worker](/horsies/quick-start/running-a-worker/): the child processes of a worker.
