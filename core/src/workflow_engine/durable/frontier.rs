@@ -4305,10 +4305,11 @@ impl DurableContext {
     }
 
     /// A new recorded call of a run that accepted a cancel, a fail or its
-    /// deadline creates nothing: the call answers the stop, and the next
-    /// wake-up applies it. A replayed step passes.
+    /// deadline creates nothing: the call suspends the body, and the next
+    /// wake-up (due at once: the stop is in the inbox) applies the stop. A
+    /// replayed step passes.
     async fn refuse_new_step_after_stop(
-        &self,
+        &mut self,
         decision: ReplayDecision,
     ) -> Result<ReplayDecision, DurableBodyError> {
         let ReplayDecision::NewStep { step_seq } = decision else {
@@ -4326,7 +4327,16 @@ impl DurableContext {
         let accepted: bool =
             column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)?;
         match accepted {
-            true => Err(DurableBodyError::WakeUpTimeLimit { step_seq }),
+            true => {
+                let signal = DurableSuspendSignal {
+                    step_seq,
+                    wake_up_generation: self.begun.claim_generation,
+                    reason: DurableSuspendReason::WaitingOnStep,
+                    next_due_at: None,
+                };
+                self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
+            }
             false => Ok(decision),
         }
     }
