@@ -322,7 +322,7 @@ def test_the_registry_states_its_reasons_and_closed_sets() -> None:
         if bound.status == 'reasoned' and not bound.reason_source.strip():
             problems.append(f'{bound.name}: a reasoned bound names where the reason is written')
         if bound.status == 'open' and not bound.question.strip():
-            problems.append(f'{bound.name}: an open bound states its question for the lead, with the facts')
+            problems.append(f'{bound.name}: an open bound states its question, with the facts')
         if bound.kind == 'CALLER_CAP' and not bound.no_limit.strip():
             problems.append(f'{bound.name}: a cap on a caller choice states its no-limit form, or why there is none')
         if not bound.uses:

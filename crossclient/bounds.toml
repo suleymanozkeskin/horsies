@@ -11,7 +11,7 @@
 # - the core and the Rust client: listed here and in crossclient/bounds_core_inventory.tsv; no automatic check yet.
 #
 # status = "reasoned": `reason` states the constraint and `reason_source` names where it is written.
-# status = "open": `question` states what the quantity limits and what happens at the limit; the lead decides.
+# status = "open": `question` states what the quantity limits and what happens at the limit; the maintainers decide.
 # A bound that two places hold with two values has `conflict`: the places and their values.
 # [[structural]] lists the numbers of the library code that are not bounds: unit factors, bit layouts, codes of closed
 # sets, positions. Each has a reason.
