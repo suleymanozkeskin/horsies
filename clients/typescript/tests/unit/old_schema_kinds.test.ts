@@ -110,7 +110,7 @@ describe("other kinds", () => {
 
   it("h.date() writes a Date as an ISO text with a Z and refuses an invalid Date and a text that is no date", () => {
     assert.equal(text(encoded(h.date(), new Date(Date.UTC(2026, 11, 18)))), '"2026-12-18T00:00:00.000Z"');
-    assert.equal(encodeRefusal(h.date(), new Date(Number.NaN)), "$: invalid Date");
+    assert.equal(encodeRefusal(h.date(), new Date(Number.NaN)), "$: expected valid Date");
     assert.equal(decodeRefusal(h.date(), '"yesterday"'), "$: expected ISO date string");
   });
 
