@@ -79,7 +79,6 @@ from horsies.core.end_kind import run_end_kind_of
 from horsies._runs import (
     FeedPosition,
     QuarantineId,
-    RunEndKind,
     TaskRunId,
     TaskRunStateCode,
     WorkflowRunId,

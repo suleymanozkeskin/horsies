@@ -15,7 +15,6 @@ from horsies._catalog.catalog import (
     ChildProcessExitKind,
     ExecutionKind,
     LimitPlace,
-    RunEndKind,
     TaskRunStateCode,
     WhenFull,
     WorkflowCommand,

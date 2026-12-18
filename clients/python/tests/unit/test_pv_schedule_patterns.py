@@ -343,8 +343,18 @@ _PATTERN_CODES_NEED_THE_CORE_PATTERN_READ = pytest.mark.xfail(
 )
 
 
-@_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ
-@pytest.mark.parametrize(('pattern', 'code'), UNREADABLE_PATTERNS)
+CHECK_AND_CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS = {'daily-hour-24', 'weekly-no-day'}
+"""Check and create answer `VALUE_OUT_OF_BOUND` for these two causes on this base; the codes of the other causes need the core."""
+
+PATTERNS_BY_CODE_AVAILABILITY = [
+    param
+    if param.id in CHECK_AND_CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS
+    else pytest.param(*param.values, id=param.id, marks=_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ)
+    for param in UNREADABLE_PATTERNS
+]
+
+
+@pytest.mark.parametrize(('pattern', 'code'), PATTERNS_BY_CODE_AVAILABILITY)
 def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
     pattern: horsies.SchedulePattern, code: str
 ) -> None:
@@ -353,19 +363,7 @@ def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_an
     assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
 
 
-CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS = {'daily-hour-24', 'weekly-no-day'}
-"""Create answers `VALUE_OUT_OF_BOUND` for these two causes on this base; the codes of the other causes need the core."""
-
-
-@pytest.mark.parametrize(
-    ('pattern', 'code'),
-    [
-        param
-        if param.id in CREATE_PATTERNS_WITH_A_CODE_THE_BASE_HAS
-        else pytest.param(*param.values, id=param.id, marks=_PATTERN_CODES_NEED_THE_CORE_PATTERN_READ)
-        for param in UNREADABLE_PATTERNS
-    ],
-)
+@pytest.mark.parametrize(('pattern', 'code'), PATTERNS_BY_CODE_AVAILABILITY)
 def test_create_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
     pattern: horsies.SchedulePattern, code: str
 ) -> None:

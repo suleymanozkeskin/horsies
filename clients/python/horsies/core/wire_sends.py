@@ -38,7 +38,6 @@ from horsies._runs import (
     GraphRunRef,
     KeyedRunEnded,
     KeyedRunOpen,
-    RunEndKind,
     SignalAwaitingReply,
     SignalDelivery,
     SignalSent,

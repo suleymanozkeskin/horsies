@@ -53,7 +53,7 @@ from horsies.core.codec_failures import (
     WrongJsonKind,
     decode_failure_of_encode,
 )
-from horsies._runs import RunEndKind, StepEndKind
+from horsies._runs import StepEndKind
 from horsies._runs import (
     ChangeToken,
     DurableRunRef,
@@ -799,7 +799,7 @@ def _decode_decimal(value: object) -> Ok[object] | Err[DecodeFailure]:
     return Ok(dec)
 
 
-def _model_problems(err: ValueError) -> str:
+def model_problems(err: ValueError) -> str:
     """The places and the rules of a model refusal (a pydantic `ValidationError` is a `ValueError`). The refused input
     and the chained error are left out. A `ValueError` that has no `errors()` gives no detail."""
     errors = getattr(err, 'errors', None)
@@ -851,7 +851,7 @@ def _decode_structured_type(
         try:
             return Ok(validate(value))
         except ValueError as err:
-            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {_model_problems(err)}'))
+            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {model_problems(err)}'))
     raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
 
 

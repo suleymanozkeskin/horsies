@@ -1597,7 +1597,7 @@ class DurableContextEngine:
                 return AlreadyInTargetState()
             case wc.CtxCancelTaskRunAnsAlreadyEnded(outcome=out, ended_at=at):
                 return NotApplied(
-                    RunAlreadyEnded(end=run_end_kind_of(out, subj), ended_at=at, subject=subj, detail='task run already ended')
+                    RunAlreadyEnded(end=run_end_kind_of(out, f'ctx.{CallName.CANCEL_RUN.value}'), ended_at=at, subject=subj, detail='task run already ended')
                 )
             case wc.CtxCancelTaskRunAnsRefusedTaskRunning():
                 return NotApplied(CancelRefusedTaskRunning(subject=subj, detail='task is running'))
@@ -1786,7 +1786,7 @@ def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallNam
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnding():
             return SignalRefusedWorkflowRunEnding(subject=subj, detail='workflow run ending')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunEnded(end=end, ended_at=ended_at):
-            return RunAlreadyEnded(end=run_end_kind_of(end, subj), ended_at=ended_at, subject=subj, detail='workflow run ended')
+            return RunAlreadyEnded(end=run_end_kind_of(end, f'ctx.{call.value}'), ended_at=ended_at, subject=subj, detail='workflow run ended')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(found=found):
             return RunOfAnotherDefinition(found=NamedTarget(kind=NameKind.WORKFLOW, name=found), subject=subj, detail='another definition')
         case wc.CtxSignalAnsRefusedRefusalSignalRefusalNotDeclared():

@@ -22,7 +22,7 @@ def _refusal() -> ValidationError:
 
 def test_a_validation_error_names_the_model_the_fields_and_the_rules_and_holds_no_refused_value() -> None:
     text = exception_end_text(_refusal())
-    assert text.startswith('ValidationError: _Strict validation failed: count: ')
+    assert text.startswith('ValidationError: validation failed: count: ')
     assert '; name: ' in text
     assert 'secret-marker-77' not in text
     assert 'input_value' not in text
