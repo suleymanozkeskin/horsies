@@ -1,0 +1,125 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Shared reads and waits of the scenarios DUR-01, DUR-02, CMP-03 and SIG-01.
+
+These helpers add to `harness.py` and `invariants.py` without changing them: they live in a module of their own so that
+the scenario groups that other agents write do not meet in one file.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, open_app, wait_until
+from tests.e2e.scenarios.programs.common import DEATH_SPAN
+
+REAPER_PASS_INTERVAL: Final = timedelta(seconds=30)
+"""The default check_interval of a worker's recovery pass: a dead worker is declared at a pass, two reads of its beat
+count `DEATH_SPAN` apart (bug B23: up to two passes after the kill until p4/worker-stopped-state lands)."""
+
+RECOVERY_BOUND: Final = DEATH_SPAN + 3 * REAPER_PASS_INTERVAL + timedelta(seconds=30)
+"""From a kill to the next state of a recovered run: the death span, three reaper passes (the new worker's first pass
+can fall before the death span ends, and the wake-up recovery runs at a later pass), and the boot of the worker."""
+
+STEP_BOUND: Final = timedelta(seconds=60)
+"""How long a gated step, a node or a wait may take to show its state on a loaded machine."""
+
+
+async def live_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
+    """The worker id of the live worker process `pid`, once `ops.health()` lists it."""
+
+    async def read() -> horsies.WorkerId | None:
+        health = await app.ops.health()
+        if not isinstance(health, horsies.Found):
+            return None
+        for facts in health.value.workers:
+            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.state is horsies.WorkerStateCode.LIVE:
+                return facts.id
+        return None
+
+    return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')
+
+
+async def open_step_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> bool:
+    """The run has a step of `kind` that has not ended."""
+    return any(isinstance(s, horsies.StepOpen) and s.kind is kind for s in await inv.steps(app, run))
+
+
+async def wait_for_open_step(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind, *, what: str) -> None:
+    async def read() -> bool | None:
+        return True if await open_step_of_kind(app, run, kind) else None
+
+    await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+async def last_wake_up_suspended(app: horsies.AsyncHorsies, run: Any) -> bool:
+    """The last wake-up of the run ended SUSPENDED: the run holds no seat."""
+    wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+    return bool(wake_ups) and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED
+
+
+async def suspended_in_step_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> bool:
+    """The run waits in an open step of `kind` and holds no seat."""
+    return await open_step_of_kind(app, run, kind) and await last_wake_up_suspended(app, run)
+
+
+async def step_record_times(
+    app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind
+) -> list[tuple[datetime, horsies.StepStateCode]]:
+    """The times and states of every record of the steps of `kind` of a run, in order."""
+    return [
+        (at, event.state)
+        for at, event in await inv.history(app, run)
+        if isinstance(event, horsies.StepRecordedEvent) and event.kind is kind
+    ]
+
+
+async def step_numbers_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> list[int]:
+    """The numbers of the steps of `kind` of a run, in order."""
+    return [s.number for s in await inv.steps(app, run) if s.kind is kind]
+
+
+async def check_attempts_match_ledger(
+    app: horsies.AsyncHorsies, url: str, runs: dict[tuple[str, str], Any]
+) -> None:
+    """history_matches_effects, for task steps: for each `(body, key)` the attempts that `app.attempts` reads are as
+    many as the body starts of the ledger, and the completed attempts are as many as the effects of the same name."""
+    effects = {(e.effect, e.key) for e in ledger.effects(url)}
+    starts = Counter((s.body, s.key) for s in ledger.body_starts(url))
+    for (body, key), run in runs.items():
+        facts = await inv.attempts(app, run)
+        assert len(facts) == starts[(body, key)], f'{body} {key}: {len(facts)} attempts, {starts[(body, key)]} body starts'
+        completed = sum(1 for a in facts if isinstance(a, horsies.AttemptEnded) and isinstance(a.end, horsies.AttemptCompleted))
+        applied = 1 if (body, key) in effects else 0
+        assert completed == applied, f'{body} {key}: {completed} completed attempts, {applied} effects applied'
+
+
+async def check_fresh_app_reads(definitions: horsies.Definitions, url: str, outcomes: list[tuple[Any, object]]) -> None:
+    """outcome_everywhere, last surface: an app made after the end reads the same outcome of every run."""
+    async with open_app(definitions, url) as fresh:
+        for run, outcome in outcomes:
+            read = await fresh.wait(run, max_wait=timedelta(0))
+            assert read == outcome, f'{run.id}: a fresh app read {read}, expected {outcome}'
+
+
+async def wait_for_end(app: horsies.AsyncHorsies, run: Any, *, bound: timedelta) -> Any:
+    """`app.wait` of a run that must end within `bound`; a run that stays open fails with its state, its quarantine
+    (reason and detail) and the kinds of its history events, so a failed scenario names its cause."""
+    outcome = await app.wait(run, max_wait=bound)
+    if not isinstance(outcome, horsies.StillOpen):
+        return outcome
+    state = await app.state(run)
+    kinds = [type(event).__name__ for _, event in await inv.history(app, run)]
+    raise AssertionError(f'run {run.id} did not end within {bound}: {outcome}; state {state}; history {kinds}')
+
+
+async def describe_run(app: horsies.AsyncHorsies, run: Any) -> str:
+    """The state, the steps and the history event kinds of a workflow run, for the message of a failed wait."""
+    state = await app.state(run)
+    steps = [str(s) + f' #{s.number} {s.kind.value}' for s in await inv.steps(app, run)]
+    kinds = [type(event).__name__ for _, event in await inv.history(app, run)]
+    return f'state {state}; steps {steps}; history {kinds}'

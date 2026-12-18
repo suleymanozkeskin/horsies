@@ -1,0 +1,342 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario DUR-01: order fulfilment.
+
+Durable function process_order reserves stock (a retry on the declared error InventoryBusy), waits for the signal
+PaymentConfirmed of its order or 20 s, replies to the signal with PaymentAck, sleeps a cool-off of 6 s, and ships. A
+carrier that rejects the shipment makes the order release the stock and refund the payment and return the declared
+error ShippingFailed; a lost ship attempt makes it do the same and return the lost outcome; a payment that never comes
+releases the stock and returns PaymentExpired.
+
+`program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (locator
+`tests.e2e.scenarios.programs.orders:app_<mode>`). The task bodies are one sync core each: a thread seat runs it
+directly, an async seat runs it on a worker thread of the body so that the ledger never blocks the loop of the seat.
+Each step names its task at its own call site: a version registers its step definitions by a scan of the body, and a
+call through a variable is not listed (the run is quarantined with STEP_NOT_IN_DEFINITIONS).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import (
+    BODY_TIMEOUT,
+    GATED_BODY_TIMEOUT,
+    RETRY_DELAY,
+    Mode,
+    facts_of,
+    mixed_worker,
+    worker_app,
+)
+
+PAYMENT_WINDOW: Final = timedelta(seconds=20)
+"""The until bound of the payment wait of an order that never gets a payment (order C): it expires after it."""
+PAID_ORDER_WINDOW: Final = timedelta(minutes=5)
+"""The until bound of the payment wait of an order that is paid: far above the run time of the scenario, so that only
+the payment ends its wait."""
+COOL_OFF: Final = timedelta(seconds=6)
+"""The sleep between the payment and the shipment."""
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+SEATS_PER_SHARED_PROCESS: Final = 8
+ISOLATED_PROCESSES: Final = 2
+
+
+def ship_gate(order_id: str) -> str:
+    """The gate that the ship body of an order waits at."""
+    return f'ship_{order_id}'
+
+
+@dataclass(frozen=True)
+class OrderInput:
+    order_id: str
+    inventory_busy_once: bool
+    carrier_rejects: bool
+    payment_window: timedelta
+
+
+@dataclass(frozen=True)
+class ReserveIn:
+    order_id: str
+    busy_once: bool
+
+
+@dataclass(frozen=True)
+class Reservation:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class OrderRef:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class Released:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class Refunded:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class ShipIn:
+    order_id: str
+    carrier_rejects: bool
+
+
+@dataclass(frozen=True)
+class Shipment:
+    order_id: str
+
+
+@dataclass(frozen=True)
+class PaymentAck:
+    recorded_at: datetime
+
+
+class InventoryBusy(horsies.Error, code='INVENTORY_BUSY'):
+    order_id: str
+
+
+class CarrierRejected(horsies.Error, code='CARRIER_REJECTED'):
+    order_id: str
+
+
+PAYMENT_EXPIRED: Final = 'PAYMENT_EXPIRED'
+SHIPPING_FAILED: Final = 'SHIPPING_FAILED'
+
+
+class PaymentExpired(horsies.Error, code=PAYMENT_EXPIRED):
+    order_id: str
+
+
+class ShippingFailed(horsies.Error, code=SHIPPING_FAILED):
+    order_id: str
+
+
+type OrderError = PaymentExpired | ShippingFailed
+
+
+@horsies.signal('dur01_payment_confirmed', buffer_limit=4)
+@dataclass(frozen=True)
+class PaymentConfirmed(horsies.Signal[PaymentAck]):
+    payment_id: str
+
+
+# --- The bodies: one sync core each.
+
+
+def _reserve(facts: ledger.AttemptFacts, value: ReserveIn) -> horsies.TaskResult[Reservation, InventoryBusy]:
+    ledger.record_start('reserve', value.order_id, facts)
+    if value.busy_once and facts.attempt == 1:
+        return horsies.Err(InventoryBusy(order_id=value.order_id))
+    ledger.apply_effect('reserve', value.order_id, facts)
+    return horsies.Ok(Reservation(order_id=value.order_id))
+
+
+def _release(facts: ledger.AttemptFacts, value: OrderRef) -> horsies.TaskResult[Released]:
+    ledger.record_start('release', value.order_id, facts)
+    ledger.apply_effect('release', value.order_id, facts)
+    return horsies.Ok(Released(order_id=value.order_id))
+
+
+def _refund(facts: ledger.AttemptFacts, value: OrderRef) -> horsies.TaskResult[Refunded]:
+    ledger.record_start('refund', value.order_id, facts)
+    ledger.apply_effect('refund', value.order_id, facts)
+    return horsies.Ok(Refunded(order_id=value.order_id))
+
+
+def _ship(facts: ledger.AttemptFacts, value: ShipIn) -> horsies.TaskResult[Shipment, CarrierRejected]:
+    ledger.record_start('ship', value.order_id, facts)
+    closed = ledger.wait_gate(ship_gate(value.order_id))
+    if closed is not None:
+        raise RuntimeError(f'ship {value.order_id}: the gate {closed.gate} was never opened')
+    if value.carrier_rejects:
+        return horsies.Err(CarrierRejected(order_id=value.order_id))
+    ledger.apply_effect('ship', value.order_id, facts)
+    return horsies.Ok(Shipment(order_id=value.order_id))
+
+
+@dataclass(frozen=True)
+class Program:
+    """The definitions of one mode and the handles that the scenario test reads."""
+
+    mode: Mode
+    definitions: horsies.Definitions
+    process_order: horsies.DurableFunction[OrderInput, Shipment, OrderError]
+    reserve_stock: horsies.Task[ReserveIn, Reservation, InventoryBusy]
+    release_stock: horsies.Task[OrderRef, Released, Any]
+    refund_payment: horsies.Task[OrderRef, Refunded, Any]
+    ship_order: horsies.Task[ShipIn, Shipment, CarrierRejected]
+
+
+def _tasks(mode: Mode) -> dict[str, Any]:
+    execution = mode.execution
+    reserve_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(InventoryBusy,))
+    if mode.blocking:
+
+        @horsies.task('dur01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT, retry=reserve_retry)
+        def reserve_stock(attempt: horsies.Attempt, value: ReserveIn) -> horsies.TaskResult[Reservation, InventoryBusy]:
+            return _reserve(facts_of(attempt), value)
+
+        @horsies.task('dur01_release_stock', execution=execution, timeout=BODY_TIMEOUT)
+        def release_stock(attempt: horsies.Attempt, value: OrderRef) -> horsies.TaskResult[Released]:
+            return _release(facts_of(attempt), value)
+
+        @horsies.task('dur01_refund_payment', execution=execution, timeout=BODY_TIMEOUT)
+        def refund_payment(attempt: horsies.Attempt, value: OrderRef) -> horsies.TaskResult[Refunded]:
+            return _refund(facts_of(attempt), value)
+
+        @horsies.task('dur01_ship_order', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def ship_order(attempt: horsies.Attempt, value: ShipIn) -> horsies.TaskResult[Shipment, CarrierRejected]:
+            return _ship(facts_of(attempt), value)
+
+    else:
+
+        @horsies.task('dur01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT, retry=reserve_retry)
+        async def reserve_stock(
+            attempt: horsies.AsyncAttempt, value: ReserveIn
+        ) -> horsies.TaskResult[Reservation, InventoryBusy]:
+            return await asyncio.to_thread(_reserve, facts_of(attempt), value)
+
+        @horsies.task('dur01_release_stock', execution=execution, timeout=BODY_TIMEOUT)
+        async def release_stock(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Released]:
+            return await asyncio.to_thread(_release, facts_of(attempt), value)
+
+        @horsies.task('dur01_refund_payment', execution=execution, timeout=BODY_TIMEOUT)
+        async def refund_payment(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Refunded]:
+            return await asyncio.to_thread(_refund, facts_of(attempt), value)
+
+        @horsies.task('dur01_ship_order', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def ship_order(
+            attempt: horsies.AsyncAttempt, value: ShipIn
+        ) -> horsies.TaskResult[Shipment, CarrierRejected]:
+            return await asyncio.to_thread(_ship, facts_of(attempt), value)
+
+    return {
+        'reserve_stock': reserve_stock, 'release_stock': release_stock, 'refund_payment': refund_payment,
+        'ship_order': ship_order,
+    }
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    tasks = _tasks(mode)
+    reserve_stock = tasks['reserve_stock']
+    release_stock = tasks['release_stock']
+    refund_payment = tasks['refund_payment']
+    ship_order = tasks['ship_order']
+
+    if mode.blocking:
+
+        @horsies.durable_function(
+            'dur01_process_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+            signals=(PaymentConfirmed,),
+        )
+        def process_order(ctx: horsies.WorkflowContext, value: OrderInput) -> horsies.WorkflowResult[Shipment, OrderError]:
+            order = OrderRef(order_id=value.order_id)
+            match ctx.run_step(reserve_stock, ReserveIn(order_id=value.order_id, busy_once=value.inventory_busy_once)):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
+                case horsies.First(horsies.SignalReceived() as received):
+                    ctx.reply(received, PaymentAck(recorded_at=ctx.now()))
+                case horsies.TimeReached():
+                    match ctx.run_step(release_stock, order):
+                        case horsies.Completed():
+                            return horsies.Err(PaymentExpired(order_id=value.order_id))
+                        case horsies.NotCompleted() as failure:
+                            return failure
+            ctx.sleep(COOL_OFF)
+            match ctx.run_step(ship_order, ShipIn(order_id=value.order_id, carrier_rejects=value.carrier_rejects)):
+                case horsies.Completed(shipment):
+                    return horsies.Ok(shipment)
+                case CarrierRejected():
+                    outcome: horsies.WorkflowResult[Shipment, OrderError] = horsies.Err(ShippingFailed(order_id=value.order_id))
+                case horsies.NotCompleted() as lost:
+                    outcome = lost
+            match ctx.run_step(release_stock, order):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match ctx.run_step(refund_payment, order):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            return outcome
+
+    else:
+
+        @horsies.durable_function(
+            'dur01_process_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+            signals=(PaymentConfirmed,),
+        )
+        async def process_order(
+            ctx: horsies.AsyncWorkflowContext, value: OrderInput
+        ) -> horsies.WorkflowResult[Shipment, OrderError]:
+            order = OrderRef(order_id=value.order_id)
+            match await ctx.run_step(reserve_stock, ReserveIn(order_id=value.order_id, busy_once=value.inventory_busy_once)):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match await ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
+                case horsies.First(horsies.SignalReceived() as received):
+                    await ctx.reply(received, PaymentAck(recorded_at=await ctx.now()))
+                case horsies.TimeReached():
+                    match await ctx.run_step(release_stock, order):
+                        case horsies.Completed():
+                            return horsies.Err(PaymentExpired(order_id=value.order_id))
+                        case horsies.NotCompleted() as failure:
+                            return failure
+            await ctx.sleep(COOL_OFF)
+            match await ctx.run_step(ship_order, ShipIn(order_id=value.order_id, carrier_rejects=value.carrier_rejects)):
+                case horsies.Completed(shipment):
+                    return horsies.Ok(shipment)
+                case CarrierRejected():
+                    outcome: horsies.WorkflowResult[Shipment, OrderError] = horsies.Err(ShippingFailed(order_id=value.order_id))
+                case horsies.NotCompleted() as lost:
+                    outcome = lost
+            match await ctx.run_step(release_stock, order):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match await ctx.run_step(refund_payment, order):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            return outcome
+
+    definitions = horsies.Definitions(
+        tasks=(reserve_stock, release_stock, refund_payment, ship_order), workflows=(process_order,)
+    )
+    return Program(
+        mode=mode, definitions=definitions, process_order=process_order, reserve_stock=reserve_stock,
+        release_stock=release_stock, refund_payment=refund_payment, ship_order=ship_order,
+    )
+
+
+def _app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'dur01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
+    for mode in Mode:
+        if name == f'app_{mode.value}':
+            return _app(mode)
+    raise AttributeError(name)
