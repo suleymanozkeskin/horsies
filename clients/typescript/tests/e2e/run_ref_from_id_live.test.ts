@@ -11,7 +11,7 @@ import { describe, test } from "bun:test";
 import { DurableRunRef, Duration, Horsies } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import { RESUME_SIGNAL, SIGNAL_WAIT_DEFINITIONS, WAITING_WORKFLOW } from "../support/signal_wait_definitions.ts";
+import { RESUME_SIGNAL, SIGNAL_WAIT_DEFINITIONS, STARTING_WORKFLOW, WAITING_WORKFLOW } from "../support/signal_wait_definitions.ts";
 
 const TIMEOUT_MS = 120_000;
 
@@ -96,6 +96,19 @@ describe("a signal by a run ref made from an id, on a live worker", () => {
 
       assert.deepEqual(ended.map((end) => end.kind), ["COMPLETED", "COMPLETED"], JSON.stringify(ended));
       assert.deepEqual(ended.map((end) => end.value), [{ note: "one:ofId" }, { note: "two:found" }]);
+    });
+  }, TIMEOUT_MS);
+
+  test("a durable body that starts a workflow listed in the definitions and served by the worker completes, and the child is a run of that workflow", async () => {
+    await withSignalWorker("refid_ctx_start", async (client) => {
+      const parent = await client.start(STARTING_WORKFLOW, { label: "child" });
+
+      assert.ok(parent.kind === "STARTED");
+
+      const end = (await client.wait(parent.run, { maxWait: Duration.seconds(25) })) as unknown as { readonly kind: string; readonly value?: { readonly started: string } };
+
+      assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+      assert.match(end.value?.started ?? "", /^wr_/u);
     });
   }, TIMEOUT_MS);
 });

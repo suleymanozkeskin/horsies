@@ -16,8 +16,23 @@ export const WAITING_WORKFLOW = defineDurableFunction({
   signals: [RESUME_SIGNAL],
 });
 
+export const STARTING_WORKFLOW = defineDurableFunction({
+  name: "live_starting_workflow",
+  version: 1,
+  input: h.object({ label: h.string() }),
+  output: h.object({ started: h.string() }),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+  retention: Retention.days(1),
+});
+
 export const SIGNAL_WAIT_DEFINITIONS = Definitions({
   workflows: [
+    implement(STARTING_WORKFLOW, async (ctx, input) => {
+      const started = await ctx.start(WAITING_WORKFLOW, { label: input.label });
+
+      return ok({ started: started.kind === "STARTED" ? started.run.id.toText() : started.kind });
+    }),
     implement(WAITING_WORKFLOW, async (ctx, input) => {
       const arrived = await ctx.waitFirst([RESUME_SIGNAL.arrival()], { until: Duration.minutes(5) });
 
