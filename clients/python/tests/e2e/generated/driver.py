@@ -1,0 +1,378 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""The driver of a case on the test runtime (design 3.2, 3.3).
+
+Window `w` starts when the clock jumps to `base + w * TIME_UNIT`. The window's outside events are sent in case order, then
+the window settles: the driver steps the engine one step at a time (so it counts steps and arms each fault before its step
+index), and between two idle runs it advances the clock by `SETTLE_STEP` until a run to idle does no work past
+`SETTLE_ZONE`. A case that leaves the grid is a harness failure (`GridViolation`), reported apart from product failures.
+
+The driver reads the state of the engine only through the public surfaces: the run lists, the inputs, the health.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Final, Literal
+
+import horsies
+from tests.e2e.generated.bounds import (
+    IDLE_STEPS,
+    MAX_WINDOWS,
+    SETTLE_STEP_SECONDS,
+    SETTLE_ZONE_SECONDS,
+    TIME_UNIT_SECONDS,
+    WINDOW_REAL_SECONDS_MAXIMUM,
+)
+from tests.e2e.generated.case import (
+    Case,
+    Durable,
+    Event,
+    Fault,
+    SendSignal,
+)
+from tests.e2e.generated.model import DeliveryOutcome
+from tests.e2e.generated.palette import Palette
+from tests.e2e.generated.palette_types import GenAsk, GenNote, GenTight
+from tests.e2e.generated.program_text import run_input
+from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs, open_run_count
+
+SETTLE_STEP: Final = timedelta(seconds=SETTLE_STEP_SECONDS)
+SETTLE_ZONE: Final = timedelta(seconds=SETTLE_ZONE_SECONDS)
+TIME_UNIT: Final = timedelta(seconds=TIME_UNIT_SECONDS)
+WINDOW_REAL_MAXIMUM: Final = timedelta(seconds=WINDOW_REAL_SECONDS_MAXIMUM)
+
+
+@dataclass(frozen=True, slots=True)
+class FaultReport:
+    """What happened to one fault of the case.
+
+    - `armed_at_step`: the engine step before which the driver armed it; `None`: the case ended before that step.
+    - `fired_at_step`: the step after which a fresh worker was seen (the engine died and recovered); `None`: not seen. The
+      point `CHILD_PROCESS_DIES_IN_BODY` replaces no worker: its firing is read from the attempts.
+    - `superseded`: another fault was armed before this one fired (the engine keeps one armed point).
+    """
+
+    step_index: int
+    point: str
+    armed_at_step: int | None
+    fired_at_step: int | None
+    superseded: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EventReport:
+    """What an outside event did: the model's delivery word, and the engine's own answer text."""
+
+    index: int
+    window: int
+    outcome: DeliveryOutcome
+    answer: str
+
+
+@dataclass(frozen=True, slots=True)
+class WindowReport:
+    """The cost of one window: engine steps that did work, clock advances, real seconds (rounded to a whole number)."""
+
+    window: int
+    working_steps: int
+    advances: int
+    real_seconds: int
+
+
+StartedHow = Literal['started', 'maybe_started']
+
+
+@dataclass(frozen=True, slots=True)
+class Driven:
+    """The case was driven to the end of its last window."""
+
+    root: RunHandle
+    started_how: StartedHow
+    steps: int
+    windows: tuple[WindowReport, ...]
+    faults: tuple[FaultReport, ...]
+    events: tuple[EventReport, ...]
+    ended_all: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GridViolation:
+    """The case left the time grid: a harness failure, not a product failure."""
+
+    window: int
+    cause: Literal['step_cap', 'work_after_zone', 'window_too_slow', 'clock_behind']
+    detail: str
+
+
+DriveResult = Driven | GridViolation | EngineFailure
+
+
+class _Counter:
+    """The engine steps taken so far and the fault bookkeeping. `pending` holds `(index in the case, fault)`."""
+
+    def __init__(self, faults: tuple[Fault, ...]) -> None:
+        self.steps = 0
+        self.pending: list[tuple[int, Fault]] = sorted(enumerate(faults), key=lambda item: item[1].step_index)
+        self.armed: tuple[int, Fault] | None = None
+        self.reports: dict[int, FaultReport] = {
+            index: FaultReport(fault.step_index, fault.point, None, None, False) for index, fault in enumerate(faults)
+        }
+        self.baseline: frozenset[object] = frozenset()
+
+    def take_due(self) -> list[tuple[int, Fault]]:
+        """The faults whose step index is the next step. They leave the pending list."""
+        due = [item for item in self.pending if item[1].step_index == self.steps]
+        self.pending = [item for item in self.pending if item[1].step_index != self.steps]
+        return due
+
+    def mark(self, index: int, *, armed: bool = False, fired: bool = False, superseded: bool = False) -> None:
+        report = self.reports[index]
+        self.reports[index] = FaultReport(
+            report.step_index,
+            report.point,
+            self.steps if armed else report.armed_at_step,
+            self.steps if fired else report.fired_at_step,
+            True if superseded else report.superseded,
+        )
+
+
+async def live_worker_ids(app: horsies.AsyncHorsies) -> frozenset[object] | EngineFailure:
+    health = await app.ops.health()
+    if not isinstance(health, horsies.Found):
+        return EngineFailure('ops.health', repr(health))
+    return frozenset(w.id for w in health.value.workers if w.state is horsies.WorkerStateCode.LIVE)
+
+
+def _signal_payload(kind: SendSignal) -> Any:
+    match kind.signal:
+        case 'GenNote':
+            return GenNote(text=kind.payload)
+        case 'GenTight':
+            return GenTight(word=kind.payload)
+        case 'GenAsk':
+            return GenAsk(question=kind.payload)
+
+
+async def _signal(app: horsies.AsyncHorsies, ref: Any, kind: SendSignal) -> object:
+    """The outside signal of an event. A dedup key is passed only when the event has one."""
+    payload = _signal_payload(kind)
+    if kind.dedup_key is None:
+        return await app.signal(ref, payload, match_key=kind.match_key)
+    return await app.signal(ref, payload, match_key=kind.match_key, dedup_key=kind.dedup_key)
+
+
+def _delivery_word(delivery: horsies.SignalDelivery) -> DeliveryOutcome:
+    match delivery:
+        case horsies.SignalDelivery.DELIVERED:
+            return 'delivered'
+        case horsies.SignalDelivery.BUFFERED:
+            return 'buffered'
+        case horsies.SignalDelivery.DUPLICATE:
+            return 'duplicate'
+
+
+def _delivery_of(answer: object) -> DeliveryOutcome:
+    """The model's delivery word for the engine's answer to an outside signal."""
+    match answer:
+        case horsies.Signaled(sent=sent):
+            return _delivery_word(sent.delivery)
+        case horsies.NotSignaled(reason=horsies.SignalBufferFull()):
+            return 'buffer_full'
+        case horsies.NotSignaled(reason=horsies.RunAlreadyEnded() | horsies.SignalRefusedWorkflowRunEnding()):
+            return 'run_ended'
+        case _:
+            raise AssertionError(f'a signal answer that the driver has no delivery word for: {answer!r}')
+
+
+async def _send_event(
+    runtime: horsies.TestRuntime, pal: Palette, index: int, event: Event
+) -> EventReport | EngineFailure:
+    kind = event.kind
+    indexed = await index_runs(runtime.app, pal)
+    if isinstance(indexed, EngineFailure):
+        return indexed
+    target = indexed.get(kind.path)
+    if target is None or target.workflow_ref is None:
+        return EventReport(index, event.window, 'not_sent', f'no run at {kind.path}')
+    answer = await _signal(runtime.app, target.workflow_ref, kind)
+    return EventReport(index, event.window, _delivery_of(answer), type(answer).__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _StepCap:
+    """A run to idle that needed `IDLE_STEPS` steps without going idle."""
+
+
+async def _run_to_idle(runtime: horsies.TestRuntime, counter: _Counter) -> int | EngineFailure | _StepCap:
+    """Steps until a step does no work; arms the faults before their steps. Gives the steps that did work."""
+    worked = 0
+    for _ in range(IDLE_STEPS):
+        failure = await _arm_due(runtime, counter)
+        if failure is not None:
+            return failure
+        stepped = await runtime.step()
+        if isinstance(stepped, horsies.Err):
+            return EngineFailure('test_runtime.step', repr(stepped.error))
+        counter.steps += 1
+        failure = await _note_fired(runtime, counter)
+        if failure is not None:
+            return failure
+        if not stepped.value:
+            return worked
+        worked += 1
+    return _StepCap()
+
+
+async def _arm_due(runtime: horsies.TestRuntime, counter: _Counter) -> EngineFailure | None:
+    """Arms the fault that is due before the next step. The engine keeps one armed point: an earlier fault that is still
+    armed, or due in the same step, is superseded (design 3.3)."""
+    due = counter.take_due()
+    if not due:
+        return None
+    if counter.armed is not None:
+        counter.mark(counter.armed[0], superseded=True)
+        counter.armed = None
+    for index, _ in due[:-1]:
+        counter.mark(index, armed=True, superseded=True)
+    index, fault = due[-1]
+    baseline = await live_worker_ids(runtime.app)
+    if isinstance(baseline, EngineFailure):
+        return baseline
+    counter.baseline = baseline
+    runtime.crash_at(horsies.CrashPoint[fault.point])
+    counter.armed = (index, fault)
+    counter.mark(index, armed=True)
+    return None
+
+
+async def _note_fired(runtime: horsies.TestRuntime, counter: _Counter) -> EngineFailure | None:
+    """After a step with an armed fault: a changed set of live workers means that the engine died and recovered. The point
+    `CHILD_PROCESS_DIES_IN_BODY` replaces no worker; its firing is read from the attempts."""
+    if counter.armed is None or counter.armed[1].point == 'CHILD_PROCESS_DIES_IN_BODY':
+        return None
+    now = await live_worker_ids(runtime.app)
+    if isinstance(now, EngineFailure):
+        return now
+    if now != counter.baseline:
+        counter.mark(counter.armed[0], fired=True)
+        counter.armed = None
+        counter.baseline = now
+    return None
+
+
+async def _settle(
+    runtime: horsies.TestRuntime, counter: _Counter, window: int
+) -> WindowReport | EngineFailure | GridViolation:
+    started = time.monotonic()
+    elapsed = timedelta(0)
+    working = 0
+    advances = 0
+    while True:
+        worked = await _run_to_idle(runtime, counter)
+        if isinstance(worked, _StepCap):
+            return GridViolation(window, 'step_cap', f'{IDLE_STEPS} engine steps in one run to idle')
+        if isinstance(worked, EngineFailure):
+            return worked
+        working += worked
+        if worked > 0 and elapsed >= SETTLE_ZONE + SETTLE_STEP:
+            return GridViolation(window, 'work_after_zone', f'work at {elapsed} after the window start')
+        if worked == 0 and elapsed >= SETTLE_ZONE:
+            break
+        advanced = await runtime.clock.advance(SETTLE_STEP)
+        if isinstance(advanced, horsies.Err):
+            return EngineFailure('clock.advance', repr(advanced.error))
+        elapsed += SETTLE_STEP
+        advances += 1
+    real = timedelta(seconds=time.monotonic() - started)
+    if real > WINDOW_REAL_MAXIMUM:
+        return GridViolation(window, 'window_too_slow', f'{real} of real time in one window')
+    return WindowReport(window, working, advances, round(real.total_seconds()))
+
+
+async def _jump_to(runtime: horsies.TestRuntime, target: datetime, window: int) -> EngineFailure | GridViolation | None:
+    now = await runtime.clock.now()
+    if isinstance(now, horsies.Err):
+        return EngineFailure('clock.now', repr(now.error))
+    ahead = target - now.value
+    if ahead <= timedelta(0):
+        return GridViolation(window, 'clock_behind', f'the clock is {-ahead} past the start of the window')
+    advanced = await runtime.clock.advance(ahead)
+    if isinstance(advanced, horsies.Err):
+        return EngineFailure('clock.advance', repr(advanced.error))
+    return None
+
+
+async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> DriveResult:
+    """Runs `case` on `runtime` window by window. The ledger tables and the database-step table exist already."""
+    counter = _Counter(case.faults)
+    base = await runtime.clock.now()
+    if isinstance(base, horsies.Err):
+        return EngineFailure('clock.now', repr(base.error))
+    failure = await _arm_due(runtime, counter)
+    if failure is not None:
+        return failure
+    workflow = pal.workflows.durable_v1 if isinstance(case.program, Durable) else pal.workflows.graph
+    started = await runtime.app.start(workflow, run_input(case.program))
+    match started:
+        case horsies.Started():
+            started_how: StartedHow = 'started'
+        case horsies.MaybeStarted():
+            started_how = 'maybe_started'
+        case _:
+            return EngineFailure('app.start', repr(started))
+    return await _windows(case, pal, runtime, counter, base.value, started.run, started_how)
+
+
+async def _windows(
+    case: Case,
+    pal: Palette,
+    runtime: horsies.TestRuntime,
+    counter: _Counter,
+    base: datetime,
+    root_ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    started_how: StartedHow,
+) -> DriveResult:
+    reports: list[WindowReport] = []
+    events: list[EventReport] = []
+    last_event_window = max((e.window for e in case.events), default=0)
+    ended_all = False
+    for window in range(MAX_WINDOWS):
+        if window > 0:
+            failure = await _jump_to(runtime, base + TIME_UNIT * window, window)
+            if failure is not None:
+                return failure
+        for index, event in enumerate(case.events):
+            if event.window == window:
+                sent = await _send_event(runtime, pal, index, event)
+                if isinstance(sent, EngineFailure):
+                    return sent
+                events.append(sent)
+        settled = await _settle(runtime, counter, window)
+        if isinstance(settled, (EngineFailure, GridViolation)):
+            return settled
+        reports.append(settled)
+        open_runs = await open_run_count(runtime.app)
+        if isinstance(open_runs, EngineFailure):
+            return open_runs
+        ended_all = open_runs == 0
+        if ended_all and window >= last_event_window:
+            break
+    indexed = await index_runs(runtime.app, pal)
+    if isinstance(indexed, EngineFailure):
+        return indexed
+    root = next(h for h in indexed.values() if h.workflow_ref is not None and h.workflow_ref.id == root_ref.id)
+    return Driven(
+        root=root,
+        started_how=started_how,
+        steps=counter.steps,
+        windows=tuple(reports),
+        faults=_fault_reports(case.faults, counter),
+        events=tuple(events),
+        ended_all=ended_all,
+    )
+
+
+def _fault_reports(faults: tuple[Fault, ...], counter: _Counter) -> tuple[FaultReport, ...]:
+    return tuple(counter.reports[index] for index in range(len(faults)))

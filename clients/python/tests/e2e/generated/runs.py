@@ -1,0 +1,200 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Finding the runs of a case by their path (design 1.2: the driver never depends on engine step numbers).
+
+Every run of a case has a path (`r`, `r.s3`, `r.s3.n2`). A workflow run carries its path in its input text; a task run
+carries it in the field `path` of its input. `index_runs` lists every workflow run and the task runs of every workflow
+run, reads each input, and gives the runs by path.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Final, Literal
+
+import horsies
+from tests.e2e.generated.palette import Palette
+from tests.e2e.generated.palette_types import RunIn
+from tests.e2e.generated.program_text import parse_run
+from tests.e2e.scenarios.invariants import PAGE_BOUND, PAGE_SIZE
+
+OPEN_WORKFLOW_STATES: Final = (
+    horsies.WorkflowRunStateCode.ACTIVE,
+    horsies.WorkflowRunStateCode.ENDING,
+    horsies.WorkflowRunStateCode.PAUSED,
+    horsies.WorkflowRunStateCode.QUARANTINED,
+)
+"""The states of a workflow run that has not ended (the states that `check_no_stuck_run` of the scenarios lists)."""
+
+
+@dataclass(frozen=True, slots=True)
+class EngineFailure:
+    """The engine refused a call of the driver or the observer. `call` names the call; `detail` is the refusal."""
+
+    call: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunHandle:
+    """One run of the case: its path, its kind, its engine name and the ref that reads it.
+
+    `workflow_ref` is set for a durable or graph run; `task_ref` for a task run (a generic ref: `TaskRunRef.of_id`).
+    """
+
+    path: str
+    kind: Literal['durable', 'graph', 'task']
+    name: str
+    workflow_ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object] | None
+    task_ref: horsies.TaskRunRef[object, object, object] | None
+    maker: str | None
+    """The path of the workflow run whose step or node made this run; `None` for the root."""
+
+
+async def _pages(app: horsies.AsyncHorsies, run_filter: horsies.RunFilter) -> list[object] | EngineFailure:
+    items: list[object] = []
+    after: horsies.PageCursor | None = None
+    for _ in range(PAGE_BOUND):
+        found = await app.ops.list_runs(run_filter, page_size=PAGE_SIZE, after=after)
+        if not isinstance(found, horsies.Found):
+            return EngineFailure('ops.list_runs', repr(found))
+        items.extend(found.value.items)
+        after = found.value.next_page
+        if after is None:
+            return items
+    return EngineFailure('ops.list_runs', f'more than {PAGE_BOUND} pages')
+
+
+def _workflow_ref(
+    pal: Palette, summary: horsies.WorkflowRunSummary
+) -> horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]:
+    match summary.form:
+        case horsies.RunForm.GRAPH:
+            return pal.workflows.graph.ref(summary.run)
+        case horsies.RunForm.DURABLE_FUNCTION:
+            match summary.workflow_version:
+                case 1:
+                    return pal.workflows.durable_v1.ref(summary.run)
+                case 2:
+                    return pal.workflows.durable_v2.ref(summary.run)
+                case other:
+                    raise AssertionError(f'a gen_durable of version {other}')
+
+
+def _path_of_input(value: object) -> str:
+    assert isinstance(value, RunIn), f'the input of a workflow run is not a RunIn: {value!r}'
+    return parse_run(value.text).path
+
+
+async def _path_of_workflow(
+    app: horsies.AsyncHorsies,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> str | EngineFailure:
+    match ref:
+        case horsies.DurableRunRef():
+            durable_read = await app.input(ref)
+            if not isinstance(durable_read, horsies.Found):
+                return EngineFailure('app.input', repr(durable_read))
+            return _path_of_input(durable_read.value)
+        case horsies.GraphRunRef():
+            graph_read = await app.input(ref)
+            if not isinstance(graph_read, horsies.Found):
+                return EngineFailure('app.input', repr(graph_read))
+            return _path_of_input(graph_read.value)
+
+
+async def _path_of_task(app: horsies.AsyncHorsies, ref: horsies.TaskRunRef[object, object, object]) -> str | EngineFailure:
+    read = await app.input(ref)
+    if not isinstance(read, horsies.Found):
+        return EngineFailure('app.input', repr(read))
+    encoded = read.value
+    assert isinstance(encoded, horsies.EncodedValue), f'the input of a task run is not encoded: {encoded!r}'
+    text = encoded.text
+    path = json.loads(text)['path']
+    assert isinstance(path, str), f'the input of a task run has no path: {text}'
+    return path
+
+
+async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure:
+    """Every run of the case that exists now, by path."""
+    listed = await _pages(app, horsies.RunFilter.workflow_runs())
+    if isinstance(listed, EngineFailure):
+        return listed
+    found: dict[str, RunHandle] = {}
+    makers: list[tuple[str, horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]]] = []
+    path_of_run: dict[object, str] = {}
+    for summary in listed:
+        assert isinstance(summary, horsies.WorkflowRunSummary), summary
+        ref = _workflow_ref(pal, summary)
+        path = await _path_of_workflow(app, ref)
+        if isinstance(path, EngineFailure):
+            return path
+        kind: Literal['durable', 'graph'] = 'graph' if summary.form is horsies.RunForm.GRAPH else 'durable'
+        found[path] = RunHandle(path, kind, summary.name, ref, None, None)
+        path_of_run[summary.run] = path
+        makers.append((path, ref))
+    for maker, ref in makers:
+        added = await _add_tasks(app, found, maker, ref)
+        if isinstance(added, EngineFailure):
+            return added
+        marked = await _mark_children(app, found, path_of_run, maker, ref)
+        if isinstance(marked, EngineFailure):
+            return marked
+    return found
+
+
+async def _mark_children(
+    app: horsies.AsyncHorsies,
+    found: dict[str, RunHandle],
+    path_of_run: dict[object, str],
+    maker: str,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> EngineFailure | None:
+    children = await _pages(app, horsies.RunFilter.children_of(ref))
+    if isinstance(children, EngineFailure):
+        return children
+    for item in children:
+        assert isinstance(item, horsies.WorkflowRunSummary), item
+        path = path_of_run[item.run]
+        handle = found[path]
+        found[path] = RunHandle(handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, maker)
+    return None
+
+
+async def _add_tasks(
+    app: horsies.AsyncHorsies,
+    found: dict[str, RunHandle],
+    maker: str,
+    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+) -> EngineFailure | None:
+    steps = await _pages(app, horsies.RunFilter.steps_of(ref))
+    if isinstance(steps, EngineFailure):
+        return steps
+    for item in steps:
+        if not isinstance(item, horsies.TaskRunSummary):
+            continue
+        task_ref = horsies.TaskRunRef.of_id(item.run)
+        path = await _path_of_task(app, task_ref)
+        if isinstance(path, EngineFailure):
+            return path
+        found[path] = RunHandle(path, 'task', item.name, None, task_ref, maker)
+    return None
+
+
+async def open_run_count(app: horsies.AsyncHorsies) -> int | EngineFailure:
+    """The runs that have not ended: workflow runs in an open state, claimed or running task runs, waiting task runs."""
+    count = 0
+    for code in OPEN_WORKFLOW_STATES:
+        found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=code), page_size=PAGE_SIZE)
+        if not isinstance(found, horsies.Found):
+            return EngineFailure('ops.list_runs', repr(found))
+        count += len(found.value.items)
+    live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=PAGE_SIZE)
+    if not isinstance(live, horsies.Found):
+        return EngineFailure('ops.list_runs', repr(live))
+    waiting = await app.ops.list_runs(
+        horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=PAGE_SIZE
+    )
+    if not isinstance(waiting, horsies.Found):
+        return EngineFailure('ops.list_runs', repr(waiting))
+    return count + len(live.value.items) + len(waiting.value.items)

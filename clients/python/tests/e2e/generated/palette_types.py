@@ -22,10 +22,16 @@ BoundKind = Literal['value', 'outcome']
 
 
 class GenError(horsies.Error, code='GEN_ERROR'):
-    """The declared error of every palette task and of a durable body that returns `ReturnErr`."""
+    """The declared error of every palette task and of a durable body that returns `ReturnErr` or fails a step.
+
+    `trail`: the summary entries (canonical JSON texts) that the durable body had made when it ended with this error.
+    The model does not look at it. It gives the observer what the body saw before its failure; a task or a graph
+    leaves it empty.
+    """
 
     error_code: str
     path: str
+    trail: tuple[str, ...]
 
 
 @horsies.signal('gen_note', buffer_limit=SIGNAL_BUFFER_LIMITS['GenNote'])
@@ -80,7 +86,7 @@ class RunSummary:
 NodeValue = WorkOut | RunSummary | GenNote | GenTight
 """Every value that a graph node can hold: a task value, a durable child, a signal, or a graph child's output."""
 
-AnyNodeOutcome = horsies.NodeOutcome[NodeValue, GenError] | horsies.NotCompleted[horsies.EndJoinNotMet]
+AnyNodeOutcome = horsies.NodeOutcome[NodeValue | None, GenError] | horsies.NotCompleted[horsies.EndJoinNotMet]
 
 
 @dataclass(frozen=True)

@@ -76,7 +76,7 @@ from tests.e2e.generated.program_text import (
     units,
     work_input,
 )
-from tests.e2e.generated.interpreter_support import JsonEntry, RunState, WorkflowSet, payload_text, wait_answer
+from tests.e2e.generated.interpreter_support import JsonEntry, RunState, WorkflowSet, payload_text, trail_of, wait_answer
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
@@ -175,7 +175,7 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
             case Graph():
                 return await ctx.start_child(gen_graph, run_input(child), when_parent_ends=at_parent_end)
 
-    def after_failure(on_fail: OnFail, outcome: object, path: str) -> Any:
+    def after_failure(on_fail: OnFail, outcome: object, path: str, state: RunState) -> Any:
         """What the body returns after a step or child: `None` to go on, or the end of the body."""
         if isinstance(outcome, horsies.Completed):
             return None
@@ -183,7 +183,7 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
             case OnFailContinue():
                 return None
             case OnFailReturnErr(code=code):
-                return horsies.Err(GenError(error_code=code, path=path))
+                return horsies.Err(GenError(error_code=code, path=path, trail=trail_of(state)))
             case OnFailReturnOutcome():
                 return outcome
 
@@ -228,7 +228,7 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
                 entry['s'] = 'run_step'
                 entry['view'] = view_of_outcome(outcome)
                 state.entries.append(entry)
-                return after_failure(on_fail, outcome, path)
+                return after_failure(on_fail, outcome, path, state)
             case StartStep(label=label, work=work):
                 state.handles[label] = await start_call(ctx, work)
             case StartStepList(label=label, works=works):
@@ -238,7 +238,7 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
                 entry['s'] = 'run_child'
                 entry['view'] = view_of_outcome(outcome)
                 state.entries.append(entry)
-                return after_failure(on_fail, outcome, path)
+                return after_failure(on_fail, outcome, path, state)
             case StartChild(label=label, child=child, at_parent_end=at_parent_end):
                 state.handles[label] = await start_child_call(ctx, child, at_parent_end == 'KEEP_RUNNING')
             case WaitFirst():
@@ -277,7 +277,7 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
             case ReturnOk():
                 return horsies.Ok(RunSummary(path=spec.path, entries=tuple(entry_text(e) for e in state.entries)))
             case ReturnErr(code=code):
-                return horsies.Err(GenError(error_code=code, path=spec.path))
+                return horsies.Err(GenError(error_code=code, path=spec.path, trail=trail_of(state)))
 
     def join_of(join: Join, nodes: dict[str, Any]) -> Any:
         members = [nodes[ref.node].ended() if ref.ended else nodes[ref.node] for ref in join.refs]
@@ -378,6 +378,15 @@ def build_workflows(tasks: TaskSet, durable: Placement, graph: Placement, inline
     @horsies.graph(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
         check_inputs=CHECK_INPUTS,
+        waits_on=(
+            tasks.gen_task_none,
+            tasks.gen_task_declared,
+            tasks.gen_task_loss,
+            tasks.gen_task_exponential,
+            tasks.gen_task_slow,
+            tasks.gen_task_fanout,
+            gen_durable_v1,
+        ),
     )
     def gen_graph(g: horsies.GraphBuilder, value: RunIn) -> horsies.GraphEnd[NodeValue]:
         return build_graph(g, value)

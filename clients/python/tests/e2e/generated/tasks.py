@@ -56,7 +56,7 @@ def scripted_result(value: WorkIn, number: int) -> horsies.TaskResult[WorkOut, G
             return horsies.Ok(WorkOut(path=value.path))
         case 'declared':
             assert step.error_code is not None, f'{value.path}: a declared entry without a code'
-            return horsies.Err(GenError(error_code=step.error_code, path=value.path))
+            return horsies.Err(GenError(error_code=step.error_code, path=value.path, trail=()))
         case 'raises':
             raise ScriptedRaise(f'{value.path}: scripted raise on attempt {number}')
 

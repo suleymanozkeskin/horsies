@@ -1,4 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportPrivateUsage=false
 """Tests of the palette (package 3): `horsies check` on every mode, the generated blocking form, the plans, the views."""
 
 from __future__ import annotations
@@ -96,7 +97,7 @@ def test_the_check_inputs_hold_programs_that_parse() -> None:
 
 def test_a_view_of_each_outcome_class_is_in_the_form_of_the_model() -> None:
     assert view_of_outcome(horsies.Completed(WorkOut(path='r.s0'))) == {'class': 'completed'}
-    assert view_of_outcome(GenError(error_code='ERR_A', path='r.s0')) == {'class': 'declared_error', 'code': 'ERR_A'}
+    assert view_of_outcome(GenError(error_code='ERR_A', path='r.s0', trail=())) == {'class': 'declared_error', 'code': 'ERR_A'}
     assert view_of_outcome(horsies.NodeNotEnded(node='n1')) == {'class': 'node_not_ended'}
 
 

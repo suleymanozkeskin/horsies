@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import horsies
+from tests.e2e.generated.program_text import entry_text
 from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTight, NodeValue, RunIn, RunSummary
 
 JsonEntry = dict[str, object]
@@ -62,3 +63,8 @@ def wait_answer(answer: object) -> tuple[int, object] | None:
         if isinstance(answer, answer_class):
             return index, answer.value
     raise AssertionError(f'unknown wait answer {answer!r}')
+
+
+def trail_of(state: RunState) -> tuple[str, ...]:
+    """The summary entries of a body so far, as canonical texts (the trail of a `GenError` that ends the body)."""
+    return tuple(entry_text(entry) for entry in state.entries)

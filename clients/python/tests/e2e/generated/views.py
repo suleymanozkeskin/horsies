@@ -8,8 +8,9 @@ The interpreters and the observer both write these forms. An outcome that the mo
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
 import horsies
 from tests.e2e.generated.palette_types import (
@@ -21,10 +22,13 @@ from tests.e2e.generated.palette_types import (
     WorkOut,
 )
 
-JsonObject = dict[str, object]
+JsonObject = dict[str, Any]
+"""A JSON object of the observation. Its values are JSON data of forms that this module and the model define."""
 
 _PARENT_ENDED_CAUSES: Final[frozenset[str]] = frozenset({'CANCELLED_BY_WORKFLOW_ENDING', 'CANCELLED_BY_PARENT'})
 _STOPPED_CAUSES: Final[frozenset[str]] = frozenset({'STOPPED_BY_WORKFLOW_CODE'})
+GEN_ERROR_CODE: Final = 'GEN_ERROR'
+"""The code of `GenError` (`palette_types`), as an encoded declared error carries it."""
 
 
 def unmodelled(what: object) -> JsonObject:
@@ -43,8 +47,17 @@ def view_of_outcome(outcome: object) -> JsonObject:
             return view_of_reason(reason)
         case GenError(error_code=code):
             return {'class': 'declared_error', 'code': code}
+        case horsies.EncodedError(data=data) if outcome.code == GEN_ERROR_CODE:
+            return {'class': 'declared_error', 'code': _error_code_of_text(data.text)}
         case _:
             return unmodelled(outcome)
+
+
+def _error_code_of_text(text: str) -> str:
+    """The `error_code` field of an encoded `GenError`."""
+    code = json.loads(text)['error_code']
+    assert isinstance(code, str), f'an encoded GenError without a code: {text}'
+    return code
 
 
 def view_of_reason(reason: object) -> JsonObject:
@@ -52,7 +65,7 @@ def view_of_reason(reason: object) -> JsonObject:
     match reason:
         case horsies.SystemFailure(code=code):
             if code == horsies.BuiltInCode.FAILED_OUTCOME_RETURNED:
-                return {'class': 'outcome_returned', 'cause': {'class': 'unmodelled', 'text': reason.detail}}
+                return {'class': 'outcome_returned', 'cause': view_of_returned_code(reason.detail)}
             return {'class': 'system_failure', 'code': str(code)}
         case horsies.Cancelled(code=code):
             if str(code) in _PARENT_ENDED_CAUSES:
@@ -68,9 +81,38 @@ def view_of_reason(reason: object) -> JsonObject:
             return unmodelled(reason)
 
 
+_RETURNED_CODE: Final = re.compile(r'failed outcome \w+ \(([A-Z0-9_]+)\)')
+"""The detail of `FAILED_OUTCOME_RETURNED` names the returned outcome and its code: `the code returned the failed outcome
+NotCompleted (UNHANDLED_EXCEPTION) of the call ...`."""
+_SYSTEM_FAILURE_CODES: Final[frozenset[str]] = frozenset(str(code) for code in horsies.BuiltInCode)
+_CANCEL_CODES: Final[frozenset[str]] = frozenset(str(code) for code in horsies.CancelCause)
+
+
+def view_of_returned_code(detail: str) -> JsonObject:
+    """The view of the outcome that a body returned, read from the detail of the end that this caused. A declared error
+    shows only the code of its class (`GEN_ERROR`), not its own `error_code`: the form then has the class and that code."""
+    found = _RETURNED_CODE.search(detail)
+    if found is None:
+        return {'class': 'unmodelled', 'text': detail}
+    code = found.group(1)
+    if code == GEN_ERROR_CODE:
+        return {'class': 'declared_error', 'code': GEN_ERROR_CODE}
+    if code in _CANCEL_CODES:
+        return {'class': 'cancelled', 'cause': 'parent_ended' if code in _PARENT_ENDED_CAUSES else 'stopped' if code in _STOPPED_CAUSES else code}
+    if code == 'END_JOIN_NOT_MET':
+        return {'class': 'end_join_not_met'}
+    if code == 'FAILED_OUTCOME_RETURNED':
+        return {'class': 'outcome_returned', 'cause': {'class': 'unmodelled', 'text': detail}}
+    if code in _SYSTEM_FAILURE_CODES:
+        return {'class': 'system_failure', 'code': code}
+    return {'class': 'unmodelled', 'text': detail}
+
+
 def value_json(value: object) -> object:
     """The JSON form of a node value: the model's `node_value`."""
     match value:
+        case horsies.EncodedValue(text=text):
+            return json.loads(text)
         case WorkOut(path=path):
             return {'path': path}
         case RunSummary(path=path, entries=entries):

@@ -66,3 +66,24 @@ RUN_BUDGET_LARGE: Final[int] = MAX_RUNS
 
 # Source of the generator version: bump when a seed gives another text.
 GEN_VERSION: Final[int] = 1
+
+# --- The time grid and the driver (design 3.2, 3.3) ---
+
+# Source: design 3.2. The test clock is the server clock plus an offset, so a program duration is a whole number of hours:
+# one window is one hour of test time.
+TIME_UNIT_SECONDS: Final[int] = 3600
+
+# Source: design 3.2. Above the claim lease (60 s) and the death span (30 s) of the test runtime
+# (core/src/test_runtime/engine.rs:66,74) and above the largest fast retry delay (4 s), so recovery and fast retries
+# finish inside the zone.
+SETTLE_STEP_SECONDS: Final[int] = 90
+
+# Source: design 3.2. Test time after a window start, in which all fast work of the window must end.
+SETTLE_ZONE_SECONDS: Final[int] = 20 * 60
+
+# Source: design 3.2 (the grid assert): the real time of one window. A window that takes longer is off the grid.
+WINDOW_REAL_SECONDS_MAXIMUM: Final[int] = 5 * 60
+
+# Source: the step cap of one run to idle in FLT-07 (`scenarios/test_faults.py`, `IDLE_STEPS`): far above the steps of the
+# program (about 150). A run that needs more is a harness failure.
+IDLE_STEPS: Final[int] = 5_000
