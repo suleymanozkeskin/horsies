@@ -187,13 +187,13 @@ describe("the end of a task body", () => {
     });
   });
 
-  test.failing("a body that returns a value that is not a result ends RETURN_NOT_A_TASK_RESULT (it ends UNHANDLED_EXCEPTION)", async () => {
+  test("a body that returns a value that is not a result ends RETURN_NOT_A_TASK_RESULT (it ends UNHANDLED_EXCEPTION)", async () => {
     await withRuntime("oldbody4", async (runtime) => {
       assert.equal(reasonOf(await endOf(runtime, NotAResult, 1)).code, "RETURN_NOT_A_TASK_RESULT");
     });
   });
 
-  test.failing("an ok value of the wrong type ends RETURN_TYPE_MISMATCH (it ends UNHANDLED_EXCEPTION)", async () => {
+  test("an ok value of the wrong type ends RETURN_TYPE_MISMATCH (it ends UNHANDLED_EXCEPTION)", async () => {
     await withRuntime("oldbody5", async (runtime) => {
       assert.equal(reasonOf(await endOf(runtime, WrongOutput, 1)).code, "RETURN_TYPE_MISMATCH");
     });
@@ -350,7 +350,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a retention of 1.5 days is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
+  test("a retention of 1.5 days is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
     await withRuntime("oldsend6", async (runtime) => {
       const refused = await sendWith(runtime, { retention: Retention.days(1.5) });
 
@@ -358,7 +358,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a priority of 1.5 is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
+  test("a priority of 1.5 is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
     await withRuntime("oldsend7", async (runtime) => {
       const refused = await sendWith(runtime, { priority: 1.5 });
 
@@ -366,7 +366,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a delay given as a Date in the year 10000 is refused as a call (it throws a RangeError that the epoch microseconds are not a safe integer)", async () => {
+  test("a delay given as a Date in the year 10000 is refused as a call (it throws a RangeError that the epoch microseconds are not a safe integer)", async () => {
     await withRuntime("oldsend9", async (runtime) => {
       const refused = await sendWith(runtime, { delay: new Date("+010000-01-01T00:00:00Z") });
 
@@ -382,7 +382,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a key with a lone surrogate is refused as a call (it raises a HorsiesDefect that the metadata is not JSON)", async () => {
+  test("a key with a lone surrogate is refused as a call (it raises a HorsiesDefect that the metadata is not JSON)", async () => {
     await withRuntime("oldsend8", async (runtime) => {
       const refused = (await runtime.app.sendKeyed(Echo, 1 as never, { key: Once("\ud800", { keep: Duration.days(1) }) } as never)) as unknown as { readonly kind: string };
 
@@ -484,7 +484,7 @@ describe("the options of a send that are not bounds", () => {
     });
   });
 
-  test.failing("a rerun with a key that has a lone surrogate is refused as a call, not raised", async () => {
+  test("a rerun with a key that has a lone surrogate is refused as a call, not raised", async () => {
     await withForever("oldopt3", async (runtime) => {
       const sent = await runtime.app.send(KeepForever, 1);
 

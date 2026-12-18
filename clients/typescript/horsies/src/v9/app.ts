@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { childLaunchArguments } from "./child_flag.ts";
+import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
@@ -2480,6 +2481,12 @@ export function createHorsiesApp(
 
     if (notUtf8 !== undefined) {
       return notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field);
+    }
+
+    const optionRefusal = firstSendOptionRefusal(sendOptions);
+
+    if (optionRefusal !== undefined) {
+      return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
     }
 
     let inputBytes: Uint8Array;
