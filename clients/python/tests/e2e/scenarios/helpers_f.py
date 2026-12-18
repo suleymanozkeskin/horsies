@@ -81,3 +81,14 @@ def change_times(
     return [
         at for at, event in events if isinstance(event, horsies.WorkflowRunStateChangedEvent) and event.cause is cause
     ]
+
+
+async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: Any, cause: horsies.CancelCause) -> None:
+    """outcome_everywhere for a workflow run that ended cancelled, by the reads that need no history: `app.wait` and
+    `app.state`."""
+    waited = await app.wait(run, max_wait=timedelta(0))
+    assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+    assert waited.reason.code is cause, waited
+    state = await app.state(run)
+    assert isinstance(state, horsies.Found), state
+    assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state

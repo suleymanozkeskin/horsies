@@ -1,0 +1,157 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario SIG-05: graceful shutdown of import jobs, end requests to durable parents with every kind of open child.
+
+Durable `import_job(ImportIn)` starts two children without waiting (`cancel`: CANCEL at the end of the parent; `keep`:
+KEEP_RUNNING), and a third (`waited`). The children are all durable functions or all graphs (`child_form`); each runs one
+task `child`, which stands at the gate `child:<child label>`. Without `accepting` the parent runs the third child to its
+end: it never looks at an end request. With `accepting` the parent starts the third child and waits for the end request
+or the child; at the request it runs the step `flush` and returns `end_run_cancelled()`.
+
+`program(mode)` builds the definitions on one seat mode; `app_<mode>` is the worker app (isolated or shared async).
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from enum import Enum
+from typing import Any, Final
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
+from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
+
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+ACCEPT_WINDOW: Final = timedelta(minutes=5)
+"""The until bound of the wait of an accepting job: far above the scenario; the end request ends the wait."""
+ROLES: Final = ('cancel', 'keep', 'waited')
+CHILD_STEP_NUMBER: Final = {'cancel': 1, 'keep': 2, 'waited': 3}
+
+
+class ChildForm(Enum):
+    DURABLE = 'durable'
+    GRAPH = 'graph'
+
+
+@dataclass(frozen=True)
+class ImportIn:
+    label: str
+    child_form: ChildForm
+    accepting: bool
+
+
+@dataclass(frozen=True)
+class Imported:
+    label: str
+
+
+def child_label(job: str, role: str) -> str:
+    return f'{job}:{role}'
+
+
+@dataclass(frozen=True)
+class Program:
+    mode: Mode
+    definitions: horsies.Definitions
+    import_job: horsies.DurableFunction[ImportIn, Imported, Any]
+    child_durable: horsies.DurableFunction[Label, Done, Any]
+    child_graph: horsies.Graph[Label, Done]
+    child_step: horsies.Task[Label, Done, Any]
+    flush: horsies.Task[Label, Done, Any]
+
+    def child_definition(self, form: ChildForm) -> Any:
+        match form:
+            case ChildForm.DURABLE:
+                return self.child_durable
+            case ChildForm.GRAPH:
+                return self.child_graph
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    execution = mode.execution
+    child_step = gated_task('sig05_child_step', 'child', mode)
+
+    @horsies.task('sig05_flush', execution=execution, timeout=BODY_TIMEOUT)
+    async def flush(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        await ledger.record_start_async('flush', value.label, facts_of(attempt))
+        await ledger.apply_effect_async('flush', value.label, facts_of(attempt))
+        return horsies.Ok(Done(stage='flush', label=value.label))
+
+    @horsies.graph(
+        'sig05_child_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(Label(label='check'),),
+    )
+    def child_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+        step = g.task('child', child_step, value)
+        return g.end(output=step, completes_when=horsies.AllOf(step))
+
+    @horsies.durable_function('sig05_child_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def child_durable(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        match await ctx.run_step(child_step, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.durable_function('sig05_import_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def import_job(ctx: horsies.AsyncWorkflowContext, value: ImportIn) -> horsies.WorkflowResult[Imported, Any]:
+        cancel_input = Label(label=child_label(value.label, 'cancel'))
+        keep_input = Label(label=child_label(value.label, 'keep'))
+        waited_input = Label(label=child_label(value.label, 'waited'))
+        match value.child_form:
+            case ChildForm.DURABLE:
+                await ctx.start_child(child_durable, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+                await ctx.start_child(child_durable, keep_input, when_parent_ends=horsies.ChildAtParentEnd.KEEP_RUNNING)
+                if value.accepting:
+                    waited = await ctx.start_child(
+                        child_durable, waited_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL
+                    )
+                    match await ctx.wait_first(horsies.EndRequest.arrival(), waited, until=ACCEPT_WINDOW):
+                        case horsies.First(horsies.EndRequested() as requested):
+                            match await ctx.run_step(flush, Label(label=value.label)):
+                                case horsies.Completed():
+                                    return requested.end_run_cancelled()
+                                case horsies.NotCompleted() as failure:
+                                    return failure
+                        case horsies.Second(horsies.Completed()):
+                            return horsies.Ok(Imported(label=value.label))
+                        case horsies.Second(horsies.NotCompleted() as failure):
+                            return failure
+                        case horsies.TimeReached():
+                            raise RuntimeError(f'{value.label}: neither an end request nor the child came')
+                else:
+                    match await ctx.run_child(child_durable, waited_input):
+                        case horsies.Completed():
+                            return horsies.Ok(Imported(label=value.label))
+                        case horsies.NotCompleted() as failure:
+                            return failure
+            case ChildForm.GRAPH:
+                await ctx.start_child(child_graph, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+                await ctx.start_child(child_graph, keep_input, when_parent_ends=horsies.ChildAtParentEnd.KEEP_RUNNING)
+                match await ctx.run_child(child_graph, waited_input):
+                    case horsies.Completed():
+                        return horsies.Ok(Imported(label=value.label))
+                    case horsies.NotCompleted() as failure:
+                        return failure
+        return horsies.Ok(Imported(label=value.label))
+
+    definitions = horsies.Definitions(tasks=(child_step, flush), workflows=(import_job, child_durable, child_graph))
+    return Program(
+        mode=mode, definitions=definitions, import_job=import_job, child_durable=child_durable,
+        child_graph=child_graph, child_step=child_step, flush=flush,
+    )
+
+
+def _app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'sig05-{mode.value}', isolated=10, shared_seats=10)
+    return worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
+        if name == f'app_{mode.value}':
+            return _app(mode)
+    raise AttributeError(name)
