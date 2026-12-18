@@ -117,13 +117,13 @@ def _decoder_sources() -> dict[str, str]:
 
 
 def test_the_decoder_modules_hold_no_made_up_fact_beyond_the_allowed_ones() -> None:
-    unlisted = sorted(key for key in _sites_by_key(_decoder_sources()) if key not in ALLOWED)
+    unlisted = sorted((key for key in _sites_by_key(_decoder_sources()) if key not in ALLOWED), key=str)
     assert not unlisted, 'a literal stands in for a fact of the core:\n' + '\n'.join(map(str, unlisted))
 
 
 def test_every_allowed_site_is_still_in_the_code() -> None:
     found = _sites_by_key(_decoder_sources())
-    stale = sorted(key for key in ALLOWED if key not in found)
+    stale = sorted((key for key in ALLOWED if key not in found), key=str)
     assert not stale, 'allowed sites that no longer exist (remove them):\n' + '\n'.join(map(str, stale))
 
 
