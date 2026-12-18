@@ -1,6 +1,15 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { withChildStartHook } from "./child_start_hook.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { CHILD_MODE_FLAG } from "./child_flag.ts";
+import { readChildProcessState } from "./child_process_state.ts";
+import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
+import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { whileRunning } from "./detached_failures.ts";
+import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -160,6 +169,8 @@ import {
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunIdFromWire,
+  knownTaskName,
+  knownWorkflowName,
   makeTaskRunRef,
   makeWorkflowRunRef,
   TaskRunRef as TaskRunRefValue,
@@ -212,8 +223,9 @@ import {
   createSchedules,
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
+  type WebUiHost,
 } from "./subsurfaces.ts";
-import { firstTextNotUtf8, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
+import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import {
   DurationNotWholeMicroseconds,
   durationToMicros,
@@ -411,8 +423,110 @@ function convertNativeProblems(
 // Static check
 // =============================================================================
 
+/**
+ * The problems of the configuration texts that are not valid UTF-16 (a lone surrogate cannot be written as UTF-8), as a
+ * non-empty list, or `undefined` when they have none. Pure.
+ */
+function textProblemsOfConfig(
+  databaseUrl: string,
+  workerName: string | undefined,
+): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const found: ConfigProblem[] = [];
+
+  if (hasLoneSurrogate(databaseUrl)) {
+    found.push({
+      severity: "PROBLEM",
+      code: "DATABASE_URL_MALFORMED",
+      subject: checkSubject("database.url"),
+      detail: "the database URL holds a lone surrogate, which is not text",
+    });
+  }
+
+  if (workerName !== undefined && hasLoneSurrogate(workerName)) {
+    found.push({
+      severity: "PROBLEM",
+      code: "NAME_INVALID",
+      subject: checkSubject("worker.name"),
+      detail: "the worker name holds a lone surrogate, which is not text",
+    });
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
+/** The facts of this process that decide the command of its children. */
+function currentProcessCommand(): ProcessCommand {
+  const isBun = process.versions["bun"] !== undefined;
+  const launcherExtension = fileURLToPath(import.meta.url).endsWith(".ts") ? ".ts" : ".js";
+  const launcherPath = fileURLToPath(new URL(`./child_launcher${launcherExtension}`, import.meta.url));
+
+  return {
+    launcher: isBun ? { flag: "--preload", file: launcherPath } : { flag: "--import", file: pathToFileURL(launcherPath).href },
+    execPath: process.execPath,
+    execArgv: process.execArgv,
+    argv: process.argv,
+    workingDirectory: process.cwd(),
+  };
+}
+
+/**
+ * The command that a child of this worker runs. An entry that cannot be run again gets the bare marker command: it is
+ * never run, because `serve` refuses that entry before the core starts a child (`WORKER_ENTRY_NOT_RERUNNABLE`).
+ */
+function launchCommandOfProcess(): { readonly program: string; readonly args: readonly string[] } {
+  const entry = workerEntryOf(currentProcessCommand());
+
+  switch (entry.kind) {
+    case "RERUNNABLE":
+      return { program: entry.program, args: entry.args };
+    case "NOT_RERUNNABLE":
+      return { program: process.execPath, args: [CHILD_MODE_FLAG] };
+    default:
+      return entry satisfies never;
+  }
+}
+
+/** The bound of `telemetry.metricsPort`: the TCP ports. */
+const METRICS_PORT_MINIMUM = 1;
+const METRICS_PORT_MAXIMUM = 65_535;
+
+/** The problem of a `telemetry.metricsPort` outside the TCP ports, as a list, or `undefined`. Pure. */
+function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  if (metricsPort === undefined) {
+    return undefined;
+  }
+
+  if (Number.isInteger(metricsPort) && metricsPort >= METRICS_PORT_MINIMUM && metricsPort <= METRICS_PORT_MAXIMUM) {
+    return undefined;
+  }
+
+  return [
+    {
+      severity: "PROBLEM",
+      code: "VALUE_OUT_OF_BOUND",
+      subject: checkSubject("telemetry.metricsPort"),
+      detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
+    },
+  ];
+}
+
+/** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
+export function firstScheduleProblems(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const [first, ...rest] = scheduleProblems(definitions);
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
+  const refused = firstScheduleProblems(definitions);
+
+  if (refused !== undefined) {
+    return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
+  }
+
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
   if (serialized instanceof DurationNotWholeMicroseconds) {
@@ -575,6 +689,10 @@ export function encodeTaskResultToNativeAnswer(
     }
 
     const { errorCode, errorMessage, errorData } = declared;
+
+    if (!declaredErrors.some((definition) => definition.code === errorCode)) {
+      return returnTypeMismatchAnswer(`the task does not declare the error code ${errorCode}`);
+    }
 
     return {
       kind: "DECLARED_ERROR",
@@ -766,6 +884,8 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
           const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
+          const taskRunId = unwrapSync("attemptMetadata", () => inv.attempt.metadata()).taskRunId;
+
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
 
@@ -773,7 +893,7 @@ export function createHostCallbacks(
               return storedInputUnreadableAnswer(decodedInput.error);
             }
 
-            const result = await impl._body(attempt, decodedInput.value);
+            const result = await whileRunning(taskRunId, () => impl._body(attempt, decodedInput.value));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -1013,7 +1133,7 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
   const def = internal._definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
 
   if (internal._isUntyped || def === undefined) {
-    const name = typeof ref.taskName === "string" && ref.taskName.length > 0 ? ref.taskName : null;
+    const name = knownTaskName(ref) ?? null;
 
     return {
       expected: internal._isUntyped ? null : name,
@@ -1050,8 +1170,7 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
     | undefined;
 
   if (internal._isUntyped || def === undefined) {
-    const name =
-      typeof ref.workflowName === "string" && ref.workflowName.length > 0 ? ref.workflowName : null;
+    const name = knownWorkflowName(ref) ?? null;
 
     return {
       expected: internal._isUntyped ? null : name,
@@ -2291,10 +2410,7 @@ export function serializeAppConfigForBridge(
         cap: q._cap._limit,
       })),
       launch: {
-        command: {
-          program: process.execPath,
-          args: process.argv.slice(1),
-        },
+        command: launchCommandOfProcess(),
         preload: null,
         log_level: "INFO",
       },
@@ -2552,9 +2668,13 @@ export function createHorsiesApp(
     /** The ledger of the body that owns this app (`attempt.app`, the workflow context); absent: an app outside a body. */
     readonly ledger?: LedgerSlot | undefined;
     readonly valueCodec?: ValueCodec | undefined;
+    /** The `worker.childProcessStart.run` of the config: a task child of the worker runs it once, at its start. */
+    readonly childProcessStart?: (() => Promise<void>) | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
+    /** `TEST_RUNTIME`: the web UI of the app refuses every request (it has no standalone client). Absent: standalone. */
+    readonly webUiHost?: WebUiHost | undefined;
   },
 ): HorsiesApp {
   const ledger: LedgerSlot = options.ledger;
@@ -2565,6 +2685,7 @@ export function createHorsiesApp(
   const feed = createFeed(client);
 
   const ops = createOps(client, definitions, {
+    webUiHost: options.webUiHost,
     valueCodec: options.valueCodec,
     replayTestFn: options.replayTestFn,
     onNoticeRegister: (name, handler) => {
@@ -2613,6 +2734,12 @@ export function createHorsiesApp(
 
     if (notUtf8 !== undefined) {
       return notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field);
+    }
+
+    const optionRefusal = firstSendOptionRefusal(sendOptions);
+
+    if (optionRefusal !== undefined) {
+      return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
     }
 
     let inputBytes: Uint8Array;
@@ -2697,6 +2824,12 @@ export function createHorsiesApp(
 
     if (notUtf8 !== undefined) {
       return notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field);
+    }
+
+    const startOptionRefusal = firstSendOptionRefusal(startOptions);
+
+    if (startOptionRefusal !== undefined) {
+      return notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field);
     }
 
     let inputBytes: Uint8Array;
@@ -2789,6 +2922,12 @@ export function createHorsiesApp(
         return notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field);
       }
 
+      const optionRefusal = firstSendOptionRefusal(item);
+
+      if (optionRefusal !== undefined) {
+        return notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items");
+      }
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -2867,6 +3006,12 @@ export function createHorsiesApp(
 
       if (notUtf8 !== undefined) {
         return notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field);
+      }
+
+      const optionRefusal = firstSendOptionRefusal(item);
+
+      if (optionRefusal !== undefined) {
+        return notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items");
       }
 
       try {
@@ -2978,11 +3123,23 @@ export function createHorsiesApp(
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
     }
 
-    const refMeta = getWorkflowRefMeta(run);
+    let workflowName = knownWorkflowName(run) ?? getWorkflowRefMeta(run).expected;
+
+    if (workflowName === null || workflowName === undefined) {
+      // A ref from an id alone has no name; the signal names the workflow of the run, so the call reads it first.
+      const read = encodeReadWorkflowState({ run: workflowRunIdToUuid(run.id), expected: null });
+      const readReply = await unwrapAsync(subject, () => client.runWire(read.meta, read.values));
+
+      if (!readReply.answered) {
+        return failedWrite(refusalFromWireMeta(readReply.meta), spec);
+      }
+
+      workflowName = decodeReadWorkflowStateAnswer(readReply.meta, readReply.values).run.workflowName;
+    }
 
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
-      workflow: refMeta.expected ?? "",
+      workflow: workflowName,
       signal: {
         name: signalDef.name,
         payload: payloadBytes,
@@ -3814,7 +3971,12 @@ export function createHorsiesApp(
       }
 
       const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
-      const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, ans.run.form);
+      const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(
+        id,
+        { name: ans.run.workflowName, version: ans.run.version },
+        true,
+        ans.run.form,
+      );
 
       // SAFETY: the answer is `FOUND` of the call.
       return makeOutcome("FOUND", { value: ref }, undefined, "app.workflowRun") as never;
@@ -4333,6 +4495,28 @@ export function createHorsiesApp(
     },
 
     async serve() {
+      const childState = readChildProcessState();
+
+      if (childState !== undefined) {
+        // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
+        const { serveChildProcess } = await import("./child_host.ts");
+        const code = await serveChildProcess({ ...childState, definitions, valueCodec: options.valueCodec, noticeHandlers });
+
+        process.exit(code);
+      }
+
+      const entry = workerEntryOf(currentProcessCommand());
+
+      if (entry.kind === "NOT_RERUNNABLE") {
+        // SAFETY: `WORKER_ENTRY_NOT_RERUNNABLE` is a sibling of `WORKER_CONFIG_MISSING` in the invalid-call reasons of `serve`; the generated spec does not list it yet.
+        const code = "WORKER_ENTRY_NOT_RERUNNABLE" as InvalidCallCode;
+
+        const refusal = makeInvalidCall(code, "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
+
+        // SAFETY: the refusal is an invalid-call reason of `serve`, with the sibling code named above.
+        return makeErr(refusal as ServeFaults, ledger, "app.serve");
+      }
+
       const addon = getAddon();
       const stopSignal = new addon.CoreStopSignal();
 
@@ -4388,6 +4572,7 @@ export function createHorsiesApp(
   Object.defineProperty(app, "_noticeHandlers", { value: noticeHandlers, enumerable: false });
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
+  Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
 
   return app;
 }
@@ -4410,6 +4595,24 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
+    const refusedSchedules = firstScheduleProblems(definitions);
+
+    if (refusedSchedules !== undefined) {
+      return makeErr(invalidConfig(refusedSchedules, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
+
+    if (refusedTexts !== undefined) {
+      return makeErr(invalidConfig(refusedTexts, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedMetricsPort = metricsPortProblems(config.telemetry?.metricsPort);
+
+    if (refusedMetricsPort !== undefined) {
+      return makeErr(invalidConfig(refusedMetricsPort, "CREATE"), undefined, "Horsies.create");
+    }
+
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
 
     if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {
@@ -4431,11 +4634,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     let codeManifestJson = serialized.codeManifestJson;
 
     if (config.worker?.childProcessStart !== undefined) {
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      const parsed = JSON.parse(codeManifestJson) as Record<string, unknown>;
-
-      parsed["child_start_hooks"] = ["child_process_start"];
-      codeManifestJson = JSON.stringify(parsed);
+      codeManifestJson = withChildStartHook(codeManifestJson);
     }
 
     const configJson = encodingDurations(() => serializeAppConfigForBridge(config, definitions, giveUpAfterMicros));
@@ -4461,6 +4660,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     return makeOk(
       createHorsiesApp(outcome.client, definitions, {
         valueCodec: config.valueCodec,
+        childProcessStart: config.worker?.childProcessStart?.run,
       }),
     );
   },

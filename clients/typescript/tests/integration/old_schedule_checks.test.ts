@@ -167,11 +167,11 @@ function refusedWithoutRaising(definitions: ReturnType<typeof Definitions>): voi
 }
 
 describe("a schedule declaration that the checks do not refuse as the stub says (possible bugs)", () => {
-  test.failing("a catch-up count that is not a whole number is refused, not raised", () => {
+  test("a catch-up count that is not a whole number is refused, not raised", () => {
     refusedWithoutRaising(definitionsOf(scheduleOf({ catchUp: 2.5 })));
   });
 
-  test.failing("a catch-up count above 2,147,483,647 is refused, not raised", () => {
+  test("a catch-up count above 2,147,483,647 is refused, not raised", () => {
     refusedWithoutRaising(definitionsOf(scheduleOf({ catchUp: 2_147_483_648 })));
   });
 
@@ -181,7 +181,7 @@ describe("a schedule declaration that the checks do not refuse as the stub says 
     ["an interval under 1 second", SchedulePattern.interval(Duration.milliseconds(500))],
     ["a cron text of four fields", SchedulePattern.cron("0 0 * *")],
   ] as const) {
-    test.failing(`${label} is refused, not raised`, () => {
+    test(`${label} is refused, not raised`, () => {
       refusedWithoutRaising(definitionsOf(scheduleOf({ pattern })));
     });
   }
@@ -191,12 +191,12 @@ describe("a schedule declaration that the checks do not refuse as the stub says 
   });
 
   for (const timezone of ["Nope/Zone", "+05:00", "europe/berlin", "utc"]) {
-    test.failing(`the time zone "${timezone}" is refused`, () => {
+    test(`the time zone "${timezone}" is refused`, () => {
       refusedWithoutRaising(definitionsOf(scheduleOf({ timezone })));
     });
   }
 
-  test.failing("a runtime for a schedule with an unknown time zone is refused, not raised", async () => {
+  test("a runtime for a schedule with an unknown time zone is refused, not raised", async () => {
     await withTempDatabase("sched_tz", async (url) => {
       const created = await TestRuntime.create(definitionsOf(scheduleOf({ timezone: "Nope/Zone" })), { url });
 
@@ -270,7 +270,7 @@ describe("the fire times of a pattern", () => {
     );
   });
 
-  test.failing("an interval with a part of a second is refused, or is kept whole: 1.5 s is not rounded down to 1 s", () => {
+  test("an interval with a part of a second is refused, or is kept whole: 1.5 s is not rounded down to 1 s", () => {
     const result = fire(SchedulePattern.interval(Duration.milliseconds(1500)));
 
     if (result.kind === "OK") {
@@ -299,7 +299,7 @@ describe("the fire times of a pattern", () => {
     assert.equal(refusalCode(HOURLY, { limit: 10_001 }), "COUNT_OUT_OF_RANGE");
   });
 
-  test.failing("a limit that is not a whole number is refused", () => {
+  test("a limit that is not a whole number is refused", () => {
     assert.equal(refusalCode(HOURLY, { limit: 1.5 }), "COUNT_OUT_OF_RANGE");
   });
 });

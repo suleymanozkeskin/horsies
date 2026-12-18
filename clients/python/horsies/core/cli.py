@@ -44,6 +44,8 @@ EXIT_USAGE_INVALID: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_I
 EXIT_IMPORT_ERROR: Final[int] = 5
 EXIT_TOOL_FAILED: Final[int] = 1
 """`skills install` and `get-docs` give this for every failure: a refused install, no matching tag, a failed download or write."""
+WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
+"""`horsies worker` exits with this when importing the module of the app raised (its own code: 5 is the liveness stop)."""
 
 
 type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | TransientError]
@@ -126,7 +128,7 @@ def _cmd_worker(locator: str) -> int:
         obj = load_app_object(locator)
     except BaseException as exc:
         sys.stderr.write(f'APP_IMPORT_RAISED: {exc}\n')
-        return EXIT_IMPORT_ERROR
+        return WORKER_EXIT_MODULE_IMPORT_FAILED
 
     if isinstance(obj, Horsies):
         with obj:
@@ -140,7 +142,7 @@ def _cmd_worker(locator: str) -> int:
         res = asyncio.run(_serve(obj))
     else:
         sys.stderr.write(f'worker requires AsyncHorsies or Horsies app, got {type(obj).__name__}\n')
-        return EXIT_USAGE_INVALID
+        return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
 
     match res:
         case Ok(stopped):
@@ -148,10 +150,15 @@ def _cmd_worker(locator: str) -> int:
             return EXIT_OK
         case Err(TransientError() as reason):
             sys.stderr.write(f'worker transient error ({reason.code.value}): {reason.detail}\n')
-            return EXIT_TRANSIENT
-        case Err(reason):
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE]
+        case Err(DeployError() as reason):
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
-            return EXIT_REFUSED
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM]
+        case Err(InvalidCall() as reason):
+            sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
+            if reason.code.value == 'WORKER_CONFIG_MISSING':
+                return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_CONFIG_MISSING]
+            return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
         case _:
             assert_never(res)
 

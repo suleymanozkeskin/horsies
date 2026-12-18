@@ -57,6 +57,7 @@ from horsies import (
 )
 from horsies._catalog import producer_metrics as cat_pm
 from horsies._reasons import HorsiesDefect
+from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core import caller_tx as tx_mod
 from horsies.core import cli as cli_mod
 from horsies.core import logging as log_mod
@@ -189,13 +190,23 @@ def test_cli_check_live_exit_codes(
         pytest.param(Ok(WorkerStopped(cause=WorkerStopCause.STOP_SIGNAL, stopped_at=datetime(2026, 6, 1, tzinfo=timezone.utc))), cli_mod.EXIT_OK, id='worker_stopped_ok'),
         pytest.param(
             Err(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='down')),
-            cli_mod.EXIT_TRANSIENT,
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE],
             id='worker_transient',
         ),
         pytest.param(
+            Err(DeployError(code=DeployCode.DATABASE_SCHEMA_NEWER_THAN_CLIENT, subject=ReasonSubject(call=CallName.SERVE, target=None), detail='newer')),
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM],
+            id='worker_deploy_problem',
+        ),
+        pytest.param(
+            Err(InvalidCall(code=InvalidCallCode.NAME_INVALID, field='worker', subject=ReasonSubject(call=CallName.SERVE, target=None), detail='bad name')),
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID],
+            id='worker_config_invalid',
+        ),
+        pytest.param(
             Err(InvalidCall(code=InvalidCallCode.WORKER_CONFIG_MISSING, field='worker', subject=ReasonSubject(call=CallName.SERVE, target=None), detail='missing')),
-            cli_mod.EXIT_REFUSED,
-            id='worker_refused',
+            WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_CONFIG_MISSING],
+            id='worker_config_missing',
         ),
     ],
 )
@@ -209,8 +220,9 @@ def test_cli_worker_exit_codes(
     monkeypatch.setattr(Horsies, 'serve', lambda _self: serve_outcome)
     _install_fake_mod(monkeypatch, '_horsies_cli_wk_mod', APP=app, BAD='not_app')
     assert cli_mod.main(['worker', '_horsies_cli_wk_mod:APP']) == expected_rc
-    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == cli_mod.EXIT_USAGE_INVALID
-    assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == cli_mod.EXIT_IMPORT_ERROR
+    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
+    assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
+    assert len(set(WORKER_EXIT_CODE_NUMBERS.values())) == len(WorkerExitCode)
 
 
 @pytest.mark.parametrize(
@@ -652,3 +664,10 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
     assert await async_run({'sql': 'SELECT 1', 'named_sql': 'SELECT 1', 'parameters': [], 'shape': 'ROWS'}) == {'ok': True, 'rows': [[1, 'a']]}
     fail_async = await async_run({'sql': 'FAIL', 'named_sql': 'FAIL', 'parameters': [], 'shape': 'ROWS'})
     assert fail_async['ok'] is False and fail_async['sqlstate'] == '40001'
+
+
+def test_cli_usage_errors_exit_with_usage_invalid_never_2_or_4() -> None:
+    """An unknown option or a missing argument ends with 64 (`USAGE_INVALID`), not 2 (`WORKER_CONFIG_MISSING`) or 4."""
+    assert cli_mod.EXIT_BAD_ARGS == 64
+    assert cli_mod.main(['worker', '--no-such-option', 'm:a']) == 64
+    assert cli_mod.main(['worker']) == 64

@@ -202,7 +202,7 @@ describe("the end of a task body", () => {
     });
   });
 
-  test.failing("an error that the task does not declare ends RETURN_TYPE_MISMATCH (the step of the test runtime fails with a core defect)", async () => {
+  test("an error that the task does not declare ends RETURN_TYPE_MISMATCH (the step of the test runtime fails with a core defect)", async () => {
     await withRuntime("oldbody6", async (runtime) => {
       assert.equal(reasonOf(await endOf(runtime, UndeclaredFailure, 1)).code, "RETURN_TYPE_MISMATCH");
     });
@@ -353,7 +353,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a retention of 1.5 days is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
+  test("a retention of 1.5 days is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
     await withRuntime("oldsend6", async (runtime) => {
       const refused = await sendWith(runtime, { retention: Retention.days(1.5) });
 
@@ -361,7 +361,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a priority of 1.5 is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
+  test("a priority of 1.5 is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
     await withRuntime("oldsend7", async (runtime) => {
       const refused = await sendWith(runtime, { priority: 1.5 });
 
@@ -369,7 +369,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test.failing("a delay given as a Date in the year 10000 is refused as a call (it throws a RangeError that the epoch microseconds are not a safe integer)", async () => {
+  test("a delay given as a Date in the year 10000 is refused as a call (it throws a RangeError that the epoch microseconds are not a safe integer)", async () => {
     await withRuntime("oldsend9", async (runtime) => {
       const refused = await sendWith(runtime, { delay: new Date("+010000-01-01T00:00:00Z") });
 
@@ -425,13 +425,13 @@ describe("the values of an input", () => {
     });
   });
 
-  test.failing("a date given as a text with no offset is refused (the text is read in the time zone of the machine)", async () => {
+  test("a date given as a text with no offset is refused (the text is read in the time zone of the machine)", async () => {
     await withRuntime("oldvalue4", async (runtime) => {
       assert.equal((await sendValue(runtime, InstantInput, "2026-12-18T10:00:00")).kind, "NOT_SENT");
     });
   });
 
-  test.failing("a date given as a date with no time is refused (it is read as midnight UTC)", async () => {
+  test("a date given as a date with no time is refused (it is read as midnight UTC)", async () => {
     await withRuntime("oldvalue5", async (runtime) => {
       assert.equal((await sendValue(runtime, InstantInput, "2026-12-18")).kind, "NOT_SENT");
     });

@@ -591,3 +591,26 @@ describe("a node that has not ended, as the core writes it", () => {
     assert.throws(() => fromWireJsonValue(h.nodeOutcome(task), { kind: "not_ended" }), SchemaRefused);
   });
 });
+
+describe("h.object refuses an input member that its schema does not name", () => {
+  const schema = h.object({ a: h.int(), note: h.optional(h.string()) });
+
+  it("a value with an unnamed member does not fit, and names the member", () => {
+    const result = toWireJsonValueResult(schema, { a: 1, extra: 2 });
+
+    assert.equal(result.ok, false);
+    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$.extra: "));
+  });
+
+  it("a value with exactly the named members fits, and an absent optional member fits", () => {
+    assert.deepEqual(toWireJsonValueResult(schema, { a: 1 }), { ok: true, value: { a: 1 } });
+    assert.deepEqual(toWireJsonValueResult(schema, { a: 1, note: "x" }), { ok: true, value: { a: 1, note: "x" } });
+  });
+
+  it("an unnamed member of a nested object is refused with its path", () => {
+    const nested = h.object({ inner: h.object({ n: h.int() }) });
+    const result = toWireJsonValueResult(nested, { inner: { n: 1, m: 2 } });
+
+    assert.ok(!result.ok && result.error.message.startsWith("$.inner.m: "));
+  });
+});

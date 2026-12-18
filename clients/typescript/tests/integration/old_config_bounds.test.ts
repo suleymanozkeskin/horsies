@@ -72,15 +72,13 @@ const BOUNDS: readonly Bound[] = [
   { field: "relay POLL every milliseconds", make: (v) => ({ database: { url: URL }, appDatabases: [{ name: "app", url: URL, relayWake: { kind: "POLL", every: milliseconds(v) } }] }) as Config, accepted: [100, 5000], refused: [99, 0] },
 ];
 
-/** The cases that the stub bounds and that `create` accepts, or refuses with a raise (`telemetry.metricsPort`): found by runs of this file, each a possible bug. */
+/** The cases that the stub bounds and that `create` accepts: found by runs of this file, each a possible bug. */
 const KEPT_OUTSIDE_THE_STUB = new Set<string>([
   "cluster.repeatRecords days=0",
   "cluster.workerSnapshots days=0",
   "cluster.incidentRecords days=0",
   "scheduler.checkInterval seconds=0",
   "scheduler.checkInterval seconds=61",
-  "telemetry.metricsPort=0",
-  "telemetry.metricsPort=65536",
   "relay POLL every milliseconds=99",
   "relay POLL every milliseconds=0",
 ]);

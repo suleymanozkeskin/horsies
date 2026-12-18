@@ -1,6 +1,6 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
-import { checkSubject, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
 import { DEFAULT_WAKE_UP_CRASH_LIMIT } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
@@ -14,7 +14,7 @@ import {
   encodeTestRunUntilIdle,
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
-import { createHorsiesApp, createHostCallbacks, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
+import { createHorsiesApp, createHostCallbacks, firstScheduleProblems, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -175,7 +175,7 @@ function buildTestRuntimeInstance(
   };
 
   const nativeApp = unwrapSync("CoreTestRuntime.app", () => nativeRt.app());
-  const app = createHorsiesApp(nativeApp, definitions, { replayTestFn });
+  const app = createHorsiesApp(nativeApp, definitions, { replayTestFn, webUiHost: "TEST_RUNTIME" });
 
   const clock: TestClock = {
     async advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>> {
@@ -382,6 +382,12 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
+    const refusedSchedules = firstScheduleProblems(definitions);
+
+    if (refusedSchedules !== undefined) {
+      return makeErr(invalidConfig(refusedSchedules, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
     const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
     if (serialized instanceof DurationNotWholeMicroseconds) {

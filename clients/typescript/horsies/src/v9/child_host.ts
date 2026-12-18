@@ -1,7 +1,11 @@
 // Worker child-process entry point: detects child mode from argv and serves
 // task/workflow/notice host callbacks with a 100 ms event-loop heartbeat.
 
+import { CHILD_MODE_FLAG, childFlagIndex } from "./child_flag.ts";
+import { readChildProcessState } from "./child_process_state.ts";
+import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
+import { withChildStartHook } from "./child_start_hook.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
 import { serializeDefinitions } from "./serialize.ts";
@@ -41,8 +45,12 @@ export function checkChildMode(argv?: readonly string[]): {
   readonly workerPid?: number;
   readonly error?: string;
 } {
-  const args = argv !== undefined ? [...argv] : [...process.argv];
-  const raw = unwrapSync("childMode", () => getAddon().childMode(args));
+  const recorded = argv === undefined ? readChildProcessState() : undefined;
+  const args = recorded !== undefined ? [process.argv[0] ?? "horsies", CHILD_MODE_FLAG, String(recorded.socketFd), String(recorded.workerPid)] : argv !== undefined ? [...argv] : [...process.argv];
+  const flagIndex = childFlagIndex(args);
+  // The core reads the flag as the first argument after the program name; the entry point and module come before it.
+  const coreArgs = flagIndex === undefined ? args : [args[0] ?? "horsies", ...args.slice(flagIndex)];
+  const raw = unwrapSync("childMode", () => getAddon().childMode(coreArgs));
 
   const mode: "WORKER" | "CHILD" | "BAD_ARGUMENTS" =
     raw.mode === "CHILD"
@@ -80,6 +88,8 @@ export async function serveChildProcess(options: {
   readonly definitions: Definitions;
   readonly valueCodec?: ValueCodec | undefined;
   readonly noticeHandlers?: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
+  /** The `worker.childProcessStart.run` of the worker config: the child runs it once, before it serves a task. */
+  readonly childProcessStart?: (() => Promise<void>) | undefined;
   readonly flushBoundMs?: number | undefined;
 }): Promise<number> {
   const addon = getAddon();
@@ -88,7 +98,14 @@ export async function serveChildProcess(options: {
     valueCodec: options.valueCodec,
   });
 
-  const callbacks = createHostCallbacks(options.definitions, options.valueCodec);
+  // The manifest of the child names the start hook exactly as the manifest of the worker does: the core refuses a child
+  // whose init frame and app disagree about it.
+  const codeManifestJson =
+    options.childProcessStart === undefined
+      ? serialized.codeManifestJson
+      : withChildStartHook(serialized.codeManifestJson);
+
+  const callbacks = createHostCallbacks(options.definitions, options.valueCodec, options.childProcessStart);
 
   const noticeHandlerNames: string[] =
     options.noticeHandlers !== undefined ? [...options.noticeHandlers.keys()] : [];
@@ -120,6 +137,8 @@ export async function serveChildProcess(options: {
         })
       : null;
 
+  installDetachedFailureHandlers();
+
   const timer = setInterval(() => {
     try {
       addon.loopTurned();
@@ -133,7 +152,7 @@ export async function serveChildProcess(options: {
       addon.serveChild(
         options.socketFd,
         options.workerPid,
-        serialized.codeManifestJson,
+        codeManifestJson,
         callbacks,
         noticeHandlerNames,
         noticeHandlerCallback,

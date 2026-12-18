@@ -56,8 +56,12 @@ import type {
 } from "./definitions.ts";
 import { DEFAULT_RETENTION_DAYS } from "./definitions.ts";
 import {
+  factsDefinitionOf,
+  knownWorkflowName,
   makeTaskRunIdFromUuid,
+  makeTaskRunRef,
   makeWorkflowRunIdFromUuid,
+  makeWorkflowRunRef,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
@@ -111,6 +115,7 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
+import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
@@ -154,8 +159,10 @@ function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
 type AnySignalDefinition = SignalDefinition<string, unknown, unknown>;
 
 function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string {
-  if (typeof run.workflowName === "string" && run.workflowName.length > 0) {
-    return run.workflowName;
+  const known = knownWorkflowName(run);
+
+  if (known !== undefined) {
+    return known;
   }
 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
@@ -177,15 +184,7 @@ function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: stri
     return def.ref(newId);
   }
 
-  const refObj = {
-    id: newId,
-    taskName: source.taskName,
-    _definition: internal._definition,
-    _isUntyped: internal._isUntyped,
-  };
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(refObj) as unknown as TaskRunRef<I, O, E>;
+  return makeTaskRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped);
 }
 
 function makeRerunWorkflowRef<I, O, E>(
@@ -202,17 +201,7 @@ function makeRerunWorkflowRef<I, O, E>(
     return def.ref(newId);
   }
 
-  const refObj = {
-    id: newId,
-    form: source.form,
-    workflowName: source.workflowName,
-    workflowVersion: source.workflowVersion,
-    _definition: internal._definition,
-    _isUntyped: internal._isUntyped,
-  };
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(refObj) as unknown as WorkflowRunRef<I, O, E>;
+  return makeWorkflowRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped, source.form);
 }
 
 function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention {
@@ -855,12 +844,21 @@ interface TransactionEnvironment {
  * can only roll back. `runIds`: the runs that the calls wrote or held, for `OUTCOME_UNKNOWABLE` of a lost `COMMIT`. */
 interface TransactionState {
   failed: boolean;
+  /** False once the body of the transaction has ended: a call after that writes nothing and answers `CALLER_TRANSACTION_NOT_OPEN`. */
+  open: boolean;
   readonly runIds: (TaskRunId | WorkflowRunId)[];
 }
 
 function newTransactionState(): TransactionState {
-  return { failed: false, runIds: [] };
+  return { failed: false, open: true, runIds: [] };
 }
+
+/**
+ * The answer that a call on a transaction that is not open gets instead of a core answer. `NOT_OPEN_META` is the only
+ * value of its `meta`: `#reasonOf` tells this answer by that identity and builds `CALLER_TRANSACTION_NOT_OPEN` from it.
+ */
+const NOT_OPEN_META = new Uint8Array(0);
+const NOT_OPEN_REPLY: NativeWireReply = { answered: false, meta: NOT_OPEN_META, values: new Uint8Array(0) };
 
 /** The part of a wire call record that every answer holds: its text and the runs that it pre-assigned. */
 interface WireCallFacts extends WireHeldCall {
@@ -908,6 +906,30 @@ type SendOptionsOf = Omit<SendOptions, "key"> & { readonly key?: Once | undefine
 
 type StartOptionsOf = Omit<StartOptions, "key"> & { readonly key?: Once | undefined };
 
+/** The call name of the subject text of a transaction call (`tx.sendBatchKeyed` is `SEND_BATCH`). */
+function callNameOfSubject(subject: string): CallName {
+  const verb = subject.replace(/^tx\./u, "").replace(/Keyed$/u, "");
+
+  switch (verb) {
+    case "send":
+      return "SEND";
+    case "sendBatch":
+      return "SEND_BATCH";
+    case "start":
+      return "START";
+    case "startBatch":
+      return "START_BATCH";
+    case "signal":
+      return "SIGNAL";
+    case "signalOrStart":
+      return "SIGNAL_OR_START";
+    case "rerun":
+      return "RERUN";
+    default:
+      throw new HorsiesDefect(subject, "the subject of a transaction call names no call");
+  }
+}
+
 class HorsiesCallerTransaction<Conn extends CallerConnection> {
   readonly connection: Conn;
   readonly #dispatch: CallerWireDispatcher;
@@ -923,7 +945,8 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     state: TransactionState,
   ) {
     this.connection = connection;
-    this.#dispatch = dispatch;
+    this.#dispatch = (call: WireCall): Promise<NativeWireReply> =>
+      state.open ? dispatch(call) : Promise.resolve(NOT_OPEN_REPLY);
     this.#database = database;
     this.#env = env;
     this.#state = state;
@@ -1002,6 +1025,22 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       : this.#notDone(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
   }
 
+  /** The refusal of a call whose priority, retention or delay the wire cannot carry, or `undefined`. The call is not
+   * written and the transaction can only roll back. */
+  #optionRefusal<K extends string>(
+    kind: K,
+    call: CallName,
+    subject: string,
+    options: Parameters<typeof firstSendOptionRefusal>[0],
+    fieldOverride: string | undefined,
+  ): { readonly kind: K; readonly reason: Reason } | undefined {
+    const refused = firstSendOptionRefusal(options);
+
+    return refused === undefined
+      ? undefined
+      : this.#notDone(kind, subject, makeInvalidCall(refused.code, call, refused.message, fieldOverride ?? refused.field));
+  }
+
   /** A failed call: the transaction can only roll back from now on. */
   #notDone<K extends string>(kind: K, subject: string, reason: Reason): { readonly kind: K; readonly reason: Reason } {
     this.#state.failed = true;
@@ -1011,6 +1050,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
   /** The reason of a refused call. A wire fact that no caller-transaction call can give is a defect. */
   #reasonOf(meta: Uint8Array, subject: string): Reason {
+    if (meta === NOT_OPEN_META) {
+      return makeInvalidCall(
+        "CALLER_TRANSACTION_NOT_OPEN",
+        callNameOfSubject(subject),
+        "the transaction has ended (commit or rollback); the call wrote nothing",
+      );
+    }
+
     const refusal = refusalFromWireMeta(meta);
 
     if (!("retry" in refusal)) {
@@ -1054,6 +1101,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     if (notUtf8 !== undefined) {
       return notUtf8;
+    }
+
+    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options, undefined);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
     }
 
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -1117,6 +1170,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     if (notUtf8 !== undefined) {
       return notUtf8;
+    }
+
+    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options, undefined);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
     }
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1470,6 +1529,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         return notUtf8;
       }
 
+      const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND_BATCH", subject, it, "items");
+
+      if (optionRefusal !== undefined) {
+        return optionRefusal;
+      }
+
       let built: SchemaResult<SendTaskInCallerReqCallItem>;
 
       try {
@@ -1554,6 +1619,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
       if (notUtf8 !== undefined) {
         return notUtf8;
+      }
+
+      const optionRefusal = this.#optionRefusal("NOT_STARTED", "START_BATCH", subject, it, "items");
+
+      if (optionRefusal !== undefined) {
+        return optionRefusal;
       }
 
       let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
@@ -1812,10 +1883,13 @@ export async function runInTransaction<Conn extends CallerConnection, T>(
   try {
     value = await body(tx);
   } catch (err) {
+    state.open = false;
     await rollbackQuietly(connection);
 
     throw err;
   }
+
+  state.open = false;
 
   if (state.failed) {
     await rollbackQuietly(connection);

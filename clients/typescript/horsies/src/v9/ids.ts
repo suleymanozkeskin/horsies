@@ -425,16 +425,69 @@ export function makeTaskRunRef<I, O, E>(
   isUntyped?: boolean,
   taskName?: string,
 ): TaskRunRefType<I, O, E> {
-  const defName = taskName ?? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? "";
+  // SAFETY: a definition (or the name facts read from a run) is an object with an optional `name`.
+  const name = taskName ?? (definition as { readonly name?: string } | undefined)?.name;
 
-  const ref: TaskRunRefInternal<I, O, E> = {
-    id,
-    taskName: defName,
-    _definition: definition,
-    _isUntyped: isUntyped,
-  };
+  const ref: object = { id, _definition: definition, _isUntyped: isUntyped };
 
-  return Object.freeze(ref);
+  defineFact(ref, "taskName", name, "TaskRunRef.taskName", "a ref from an id carries no task name");
+
+  // SAFETY: the object has the fields of the task run ref type.
+  return Object.freeze(ref) as unknown as TaskRunRefType<I, O, E>;
+}
+
+/**
+ * Defines the fact `field` of a ref: its value when the fact is known; otherwise a getter that raises a defect, so a
+ * fact that the ref never had is never read as a made-up value. The field of an unknown fact is not enumerable.
+ */
+function defineFact(ref: object, field: string, value: string | number | undefined, subject: string, cause: string): void {
+  if (value !== undefined) {
+    Object.defineProperty(ref, field, { value, enumerable: true });
+
+    return;
+  }
+
+  Object.defineProperty(ref, field, {
+    enumerable: false,
+    get(): never {
+      throw new HorsiesDefect(subject, `${cause}; read it with a call that reads the run`);
+    },
+  });
+}
+
+/** The facts that a copy of `ref` takes as its definition when `ref` has none: its name (and version), or none. Pure. */
+export function factsDefinitionOf(ref: TaskRunRefType<unknown, unknown, unknown> | WorkflowRunRefType<unknown, unknown, unknown>): { readonly name: string; readonly version?: number } | undefined {
+  const internal = ref as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>;
+
+  if (internal._definition !== undefined) {
+    return undefined;
+  }
+
+  if ("form" in ref) {
+    const name = knownWorkflowName(ref);
+    const version = knownWorkflowVersion(ref);
+
+    return name === undefined || version === undefined ? undefined : { name, version };
+  }
+
+  const name = knownTaskName(ref);
+
+  return name === undefined ? undefined : { name };
+}
+
+/** The name of the task of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
+export function knownTaskName(ref: TaskRunRefType<unknown, unknown, unknown>): string | undefined {
+  return Object.getOwnPropertyDescriptor(ref, "taskName")?.value as string | undefined;
+}
+
+/** The name of the workflow of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
+export function knownWorkflowName(ref: WorkflowRunRefType<unknown, unknown, unknown>): string | undefined {
+  return Object.getOwnPropertyDescriptor(ref, "workflowName")?.value as string | undefined;
+}
+
+/** The version of the workflow of `ref`, or `undefined` when the ref was made from an id alone. Pure. */
+export function knownWorkflowVersion(ref: WorkflowRunRefType<unknown, unknown, unknown>): number | undefined {
+  return Object.getOwnPropertyDescriptor(ref, "workflowVersion")?.value as number | undefined;
 }
 
 /** The form of a workflow definition: a graph, or a durable function. */
@@ -456,14 +509,15 @@ export function makeWorkflowRunRef<I, O, E>(
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defObj = definition as { readonly name?: string; readonly version?: number; readonly kind?: string } | undefined;
 
-  const ref = {
+  const ref: object = {
     form: form ?? formOf(defObj),
     id,
-    workflowName: named?.workflowName ?? defObj?.name ?? "",
-    workflowVersion: named?.workflowVersion ?? defObj?.version ?? 0,
     _definition: definition,
     _isUntyped: isUntyped,
   };
+
+  defineFact(ref, "workflowName", named?.workflowName ?? defObj?.name, "WorkflowRunRef.workflowName", "a ref from an id carries no workflow name");
+  defineFact(ref, "workflowVersion", named?.workflowVersion ?? defObj?.version, "WorkflowRunRef.workflowVersion", "a ref from an id carries no workflow version");
 
   // SAFETY: the object has the fields of the ref type of its form.
   return Object.freeze(ref) as unknown as WorkflowRunRefType<I, O, E>;

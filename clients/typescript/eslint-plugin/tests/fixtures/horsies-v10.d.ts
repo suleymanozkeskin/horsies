@@ -1534,14 +1534,20 @@ export interface RegisteredWorkflow {
  * - `2` `WORKER_CONFIG_MISSING`: started without a `Worker` configuration.
  * - `3` `DEPLOYMENT_PROBLEM`: database deployment or registration refused startup.
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
- * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`. */
+ * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
+ * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
+ * - `7` `SELF_STOPPED_BY_SCHEMA`: worker stopped itself because the database schema is newer than this build.
+ * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
   | "CONFIG_INVALID"
   | "WORKER_CONFIG_MISSING"
   | "DEPLOYMENT_PROBLEM"
   | "DATABASE_UNREACHABLE"
-  | "SELF_STOPPED_BY_LIVENESS";
+  | "SELF_STOPPED_BY_LIVENESS"
+  | "MODULE_IMPORT_FAILED"
+  | "SELF_STOPPED_BY_SCHEMA"
+  | "USAGE_INVALID";
 
 // =====================================================================================================================
 // Events: one family for `app.history` and `app.feed` (each event is written once and never changes)

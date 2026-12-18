@@ -136,6 +136,9 @@ import {
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeWorkflowRunIdFromUuid,
+  knownTaskName,
+  knownWorkflowName,
+  knownWorkflowVersion,
   taskRunIdToUuid,
   UTF8_DECODER,
   UTF8_ENCODER,
@@ -450,8 +453,10 @@ function getRefRetention(
 }
 
 function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): string {
-  if (typeof run.workflowName === "string" && run.workflowName.length > 0) {
-    return run.workflowName;
+  const known = knownWorkflowName(run);
+
+  if (known !== undefined) {
+    return known;
   }
 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
@@ -461,8 +466,10 @@ function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): str
 }
 
 function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): number {
-  if (typeof run.workflowVersion === "number") {
-    return run.workflowVersion;
+  const knownVersion = knownWorkflowVersion(run);
+
+  if (knownVersion !== undefined) {
+    return knownVersion;
   }
 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.
@@ -472,8 +479,10 @@ function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): 
 }
 
 function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
-  if (typeof run.taskName === "string" && run.taskName.length > 0) {
-    return run.taskName;
+  const knownName = knownTaskName(run);
+
+  if (knownName !== undefined) {
+    return knownName;
   }
 
   // SAFETY: runtime discriminant and codec validation match the narrowed result type.

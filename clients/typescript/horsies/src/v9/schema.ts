@@ -154,7 +154,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         return Number.isNaN(value.getTime()) ? doesNotFit(path, "valid Date") : schemaOk(value.toISOString());
       }
 
-      if (typeof value === "string" && !Number.isNaN(Date.parse(value))) {
+      if (typeof value === "string" && INSTANT_TEXT.test(value) && !Number.isNaN(Date.parse(value))) {
         return schemaOk(new Date(value).toISOString());
       }
 
@@ -214,6 +214,12 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         out[key] = normalized.value;
       }
 
+      for (const [key, member] of Object.entries(record)) {
+        if (member !== undefined && !Object.hasOwn(kind.fields, key)) {
+          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+        }
+      }
+
       return schemaOk(out);
     }
 
@@ -234,7 +240,8 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
       return typeof raw === "string" ? schemaOk(raw as T) : doesNotFit(path, "string");
     case "int":
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
-      return typeof raw === "number" && Number.isSafeInteger(raw) ? schemaOk(raw as T) : doesNotFit(path, "safe integer");
+      // The text `-0` is the number 0: adding 0 turns -0 into 0.
+      return typeof raw === "number" && Number.isSafeInteger(raw) ? schemaOk((raw + 0) as T) : doesNotFit(path, "safe integer");
     case "float":
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
       return typeof raw === "number" && Number.isFinite(raw) ? schemaOk(raw as T) : doesNotFit(path, "finite number");
@@ -254,11 +261,6 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
           // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
           return schemaOk(new Date(ms) as T);
         }
-      }
-
-      if (typeof raw === "number" && Number.isFinite(raw)) {
-        // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
-        return schemaOk(new Date(raw) as T);
       }
 
       return doesNotFit(path, "ISO date string");
@@ -313,7 +315,6 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
       for (const [key, fieldSchema] of Object.entries(kind.fields)) {
         if (!Object.hasOwn(record, key) || record[key] === undefined) {
           if (fieldSchema._kind.tag === "optional") {
-            out[key] = undefined;
             continue;
           }
 
@@ -344,6 +345,9 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
       return reviveStepEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as SchemaResult<T>;
   }
 }
+
+/** A text that names an instant: a date, a time and an offset (`Z` or `+hh:mm`); a text with no offset has no instant. */
+const INSTANT_TEXT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 /** Encode a typed value to plain canonical UTF-8 JSON bytes, or name why the value does not fit the schema. */
 export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<Uint8Array> {

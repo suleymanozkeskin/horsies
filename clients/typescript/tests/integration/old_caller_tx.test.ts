@@ -60,7 +60,7 @@ async function taskRunCount(pg: Client): Promise<number> {
 }
 
 describe("a caller transaction that is not open", () => {
-  test.failing("a call on it after the commit is NOT_SENT with CALLER_TRANSACTION_NOT_OPEN and writes nothing", async () => {
+  test("a call on it after the commit is NOT_SENT with CALLER_TRANSACTION_NOT_OPEN and writes nothing", async () => {
     await withRuntime("oldtx1", async (rt, pg) => {
       let leaked: CallerTransaction | undefined;
 
@@ -81,7 +81,7 @@ describe("a caller transaction that is not open", () => {
     });
   });
 
-  test.failing("a call on it after the rollback is NOT_SENT with CALLER_TRANSACTION_NOT_OPEN and writes nothing", async () => {
+  test("a call on it after the rollback is NOT_SENT with CALLER_TRANSACTION_NOT_OPEN and writes nothing", async () => {
     await withRuntime("oldtx2", async (rt, pg) => {
       let leaked: CallerTransaction | undefined;
 
