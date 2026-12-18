@@ -1,148 +1,261 @@
 ---
-title: Start a Workflow Once per Entity
+title: Start a Workflow Once
 section: python
-summary: Derive a deterministic workflow_id from an entity key so that repeated starts for the same entity create one workflow; a repeat start must carry the same start command.
-related: [../concepts/workflows/workflow-api, ../concepts/workflows/workflow-semantics, ../configuration/retention-config]
-tags: [guides, workflows, idempotency, workflow_id, start-command]
+summary: Use a key so that repeated starts for the same entity make one workflow run, and read which run holds a key.
+related: [../concepts/workflows/graphs, ../concepts/workflows/durable-functions, ../concepts/workflows/signals, ../tasks/sending-tasks]
+tags: [guides, workflows, keys, idempotency, start_keyed, signal_or_start]
 ---
 
-# Start a Workflow Once per Entity
+# Start a Workflow Once
 
-A deterministic `workflow_id` makes `start()` idempotent for one entity. The second start with the same id and the same start command creates no second workflow. It returns a handle to the first one. A second start with the same id and another start command is refused.
+`app.start_keyed(workflow, input, key=Once(...))` starts a run once for one key. A second start with the same key and the same input makes no second run. It gives the first run. A second start with the same key and another input is refused with `KeyConflict`.
 
-## Why and When
+## When to Use It
 
-Use this when more than one caller can start the same workflow for the same entity. Examples are a retried HTTP request, a duplicated event, or two producers that react to the same row.
+Use a key when more than one caller can start the same workflow for the same entity: a retried HTTP request, a redelivered event, or two producers that react to the same row. `app.start` has no key. Each call of it makes a new run.
 
-Horsies does not know your entity key. It knows only the `workflow_id`. A random id (the default) makes every start a new workflow.
+A key is also the safe way to repair a lost reply. A keyed start that gives `MaybeStarted` is repaired by making the same call again.
 
-## How To
+## An Example
 
-Build a UUID from the entity key with `uuid.uuid5`. Use a fixed namespace UUID and include the workflow name in the key. Pass the string form as `workflow_id`.
+`onboarding.py` defines a graph that creates a profile and sends a welcome message. One run per customer is the rule.
 
-```python
-import uuid
-from typing import Any
+```python title="onboarding.py"
+from dataclasses import dataclass
+from datetime import timedelta
 
+import horsies
 from horsies import (
-    Err,
-    Horsies,
+    AllOf,
+    AsyncAttempt,
+    Definitions,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
     Ok,
-    Result,
-    TaskError,
-    WorkflowDefinition,
-    WorkflowSpec,
-    WorkflowStartCommandConflict,
-    WorkflowStartIdConflict,
+    TaskResult,
 )
-from instance import app
-
-# Fixed for the life of the project. A new value changes every derived id.
-WORKFLOW_ID_NAMESPACE = uuid.UUID("6f1d5c0e-8a54-4c57-9a0e-2b7a4f3c9d10")
 
 
-@app.task("onboard_customer")
-def onboard_customer(*, customer_id: str) -> Result[str, TaskError]:
-    return Ok(customer_id)
+@dataclass(frozen=True)
+class Customer:
+    customer_id: str
+    email: str
 
 
-class OnboardingWorkflow(WorkflowDefinition[str]):
-    name = "customer_onboarding"
-    definition_key = "myapp.customer_onboarding.v1"
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        customer_id: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[str]:
-        onboard = onboard_customer.node(node_id="onboard")(customer_id=customer_id)
-        return app.workflow(name=cls.name, nodes=[onboard], output=onboard)
+@dataclass(frozen=True)
+class WelcomeInput:
+    customer_id: str
+    email: str
 
 
-def onboarding_workflow_id(customer_id: str) -> str:
-    """Return the same id for the same workflow name and the same customer."""
-    key = f"{OnboardingWorkflow.name}:{customer_id}"
-    return str(uuid.uuid5(WORKFLOW_ID_NAMESPACE, key))
+@horsies.task("create_profile", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def create_profile(attempt: AsyncAttempt, input: Customer) -> TaskResult[str]:
+    return Ok(f"profile-{input.customer_id}")
 
 
-async def start_onboarding(customer_id: str) -> str:
-    spec = OnboardingWorkflow.build_with(app, customer_id=customer_id)
-    match await spec.start_async(workflow_id=onboarding_workflow_id(customer_id)):
-        case Ok(handle):
-            return f"workflow {handle.workflow_id} is running or finished"
-        case Err(WorkflowStartIdConflict(existing_workflow_name=existing)):
-            return f"the id belongs to another workflow: {existing}"
-        case Err(WorkflowStartCommandConflict(workflow_id=existing_id)):
-            return f"workflow {existing_id} was started with another start command"
-        case Err(start_error):
-            return f"start failed: {start_error.code.value}"
+@horsies.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult[str]:
+    return Ok(f"welcome sent to {input.email}")
+
+
+@horsies.graph(
+    "onboard_customer",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    check_inputs=(Customer(customer_id="c-1", email="ada@example.test"),),
+)
+def onboard_customer(g: GraphBuilder, input: Customer) -> GraphEnd[str]:
+    profile = g.task("profile", create_profile, input)
+    welcome = g.task(
+        "welcome",
+        send_welcome,
+        WelcomeInput(customer_id=input.customer_id, email=input.email),
+        waits_for=AllOf(profile),
+    )
+    return g.end(output=welcome, completes_when=AllOf(welcome))
+
+
+DEFINITIONS = Definitions(tasks=(create_profile, send_welcome), workflows=(onboard_customer,))
 ```
 
-## Semantics
+`app.py`:
 
-The start inserts the workflow row. When the id exists, the start locks that row and compares the start command of this start with the stored one. The result depends on the row that holds the id.
+```python title="app.py"
+import os
+from datetime import timedelta
 
-| State of the id | Result of `start()` |
-|---|---|
-| No row | A new workflow starts. `Ok(handle)`. |
-| Row with the same workflow name and the same start command | `Ok(handle)` for the existing workflow. Horsies logs a warning. No node is inserted or enqueued. |
-| Row with the same workflow name and another start command | `Err(WorkflowStartCommandConflict)`, code `WORKFLOW_COMMAND_CONFLICT`. Nothing is written. |
-| Row with another workflow name | `Err(WorkflowStartIdConflict)`, code `WORKFLOW_ID_CONFLICT`. The error has the field `existing_workflow_name`. Nothing is written. |
-| Row of a sub-workflow | `Err(WorkflowStartCommandConflict)`, code `WORKFLOW_COMMAND_CONFLICT`. A sub-workflow has no start command. Nothing is written. |
-| Row of a run started before this release | `Ok(handle)` for the existing workflow. The row has no stored start command, so the start does not compare it. Horsies logs a warning. |
-| Value that is not a UUID | `Err(WorkflowStartValidationFailed)`. See `HRS-032`. |
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
-`WorkflowStartCommandConflict` and `WorkflowStartIdConflict` are never retryable. `resend_start()` refuses them. Send the same start command, or use another id.
+from onboarding import DEFINITIONS
 
-Other rules:
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
+)
 
-- Horsies accepts any UUID version. The check parses the string as a UUID. It does not look at the version.
-- Runs started before this release are not checked. A start with their id and their name returns their handle.
-- `Ok(handle)` does not tell whether this call created the workflow. The handle can point to a workflow that is already `COMPLETED` or `FAILED`.
-- Two starts with the same id at the same time: the first commit wins. The second start waits for it. Then it returns the existing handle (same start command) or `WorkflowStartCommandConflict` (another start command).
-- A start that failed before its transaction committed leaves no row. The same id can start again. `resend_start()` builds the same spec again, so a first attempt that committed is found as the same start command. See `resend_start()` in [Workflow API](/horsies/concepts/workflows/workflow-api/).
 
-## What the Start Command Is
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-The core computes the start command from the spec. No client computes it. The row stores its SHA-256 (version 1).
 
-The start command holds:
+app = build_app()
+```
 
-- The workflow: name, `definition_key`, `on_error`, the output node, the success policy.
-- Each node of the top-level workflow, in index order: index, `node_id`, task name, kwargs (as the client encoded them, byte for byte), queue, priority, dependencies, `args_from`, `workflow_context_from`, `allow_failed_dependencies`, join rule, `min_success`, task options (with `good_until` merged in), retention class, whether the node is a sub-workflow node, its sub-workflow `definition_key`, and whether it gives params.
+`producer.py`:
 
-The start command does not hold:
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-- The `workflow_id`.
-- The call time (`sent_at`).
-- The trace carrier.
-- `resend_on_transient_error`.
-- The child workflows that the sub-workflow roots build at the start. Their ids are new on each start.
+from horsies import (
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    Found,
+    GraphRunRef,
+    KeyConflict,
+    KeyedRunEnded,
+    KeyedRunOpen,
+    MaybeStarted,
+    NotStarted,
+    NoRunForKey,
+    Ok,
+    Once,
+    Started,
+)
 
-## Retention Ends the Protection
+from onboarding import DEFINITIONS, Customer, onboard_customer
 
-The protection lasts while the workflow row exists. The retention sweep deletes a terminal workflow row after `terminal_record_retention_hours` (default 720). After that, a start with the same id starts a new workflow, with no compare.
+WAIT = timedelta(seconds=30)
 
-Set `terminal_record_retention_hours=None` to keep terminal rows. See [Retention Config](/horsies/configuration/retention-config/).
 
-## Things to Avoid
+async def start_once(app: AsyncHorsies, customer: Customer) -> GraphRunRef[Customer, str]:
+    """One run per customer. A keyed start is safe to repeat: after a lost reply, the same call again is the repair."""
+    key = Once(f"onboard-{customer.customer_id}", keep=timedelta(days=1))
+    for _ in range(2):
+        match await app.start_keyed(onboard_customer, customer, key=key):
+            case Started(run, already_started=already_started):
+                print("started a new run" if not already_started else "the key names the run of an earlier start")
+                return run
+            case KeyConflict(existing):
+                raise SystemExit(f"the key names a run that another request made: {existing.id.to_text()}")
+            case NotStarted(reason):
+                raise SystemExit(f"start refused ({reason.code}, retry {reason.retry}): {reason.detail}")
+            case MaybeStarted():
+                continue
+    raise SystemExit("the reply of the start was lost twice")
 
-**Don't leave the workflow name out of the key.** The id is unique across all workflows. Two workflow types that use the same entity key get the same id. The second type fails with `WORKFLOW_ID_CONFLICT`.
 
-**Don't put changing data in the key.** A key that includes a timestamp or a status gives a new id for each change, so nothing deduplicates.
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-**Don't put changing data in the start command.** A value that changes on each call makes each repeat start with the same id a `WORKFLOW_COMMAND_CONFLICT`. Examples:
+    async with app:
+        customer = Customer(customer_id="c-1", email="ada@example.test")
+        run = await start_once(app, customer)
+        same = await start_once(app, customer)
+        print("same run:", run.id.to_text() == same.id.to_text())
 
-- A `good_until` computed from the current time.
-- A timestamp or a request id in the kwargs.
-- A queue, priority or retention config that changed between the two starts.
-- A spec that changed in a deploy between the two starts.
+        # Another request under the same key is a conflict, and the first run is untouched.
+        key = Once("onboard-c-1", keep=timedelta(days=1))
+        match await app.start_keyed(onboard_customer, Customer("c-1", "other@example.test"), key=key):
+            case KeyConflict():
+                print("another input under the key: KeyConflict")
+            case other:
+                raise SystemExit(f"expected a conflict: {other}")
 
-Pass only the data of the entity. Read changing values inside the task.
+        match await app.wait(run, max_wait=WAIT):
+            case Completed(text):
+                print("run completed:", text)
+            case other:
+                raise SystemExit(f"wait: {other}")
 
-**Don't use `hash()` or a random value for the key.** `hash()` of a string differs between Python processes. Use `uuid5`.
+        # The key outlives the run for `keep`. A start inside the window names the ended run.
+        again = await start_once(app, customer)
+        print("same run after the end:", run.id.to_text() == again.id.to_text())
 
-**Don't change the namespace UUID.** Each derived id changes. Running workflows are no longer found by their old ids.
+        # Read which run holds a key.
+        match await app.run_for_key(onboard_customer, "onboard-c-1"):
+            case Found(KeyedRunEnded(end=end)):
+                print("key holds an ended run:", end.value)
+            case Found(KeyedRunOpen()):
+                print("key holds an open run")
+            case NoRunForKey():
+                print("no run for the key")
+            case other:
+                raise SystemExit(f"run_for_key: {other}")
+
+
+asyncio.run(main())
+```
+
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
+```
+
+```text
+check passed: 3 definitions, 1 builders
+started a new run
+the key names the run of an earlier start
+same run: True
+another input under the key: KeyConflict
+run completed: welcome sent to ada@example.test
+the key names the run of an earlier start
+same run after the end: True
+key holds an ended run: COMPLETED
+```
+
+## The Key
+
+`Once(key, keep=)` has two parts.
+
+- `key` is text of 1 to 255 bytes. Build it from the entity and the workflow: `onboard-{customer_id}`. horsies does not know your entity. It knows only the key.
+- `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`already_started=True`), and another request gives `KeyConflict`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
+
+The key names a run for `keep` after the end, so a repeat of an old request is still answered with the old run. After that, the key is free.
+
+## The Outcomes
+
+| Outcome | Meaning |
+|---------|---------|
+| `Started(run, already_started=False)` | A new run started. |
+| `Started(run, already_started=True)` | The key named the run of an earlier equal start. Nothing was written. |
+| `KeyConflict(run)` | The key names a run that another request made. `run` is that run. |
+| `NotStarted(reason)` | Nothing was started. `RunLimitFull`, a refused call, a deployment cause or a transient cause. |
+| `MaybeStarted(reason)` | The reply was lost. `retry` is `SAME_CALL_AGAIN`: make the same call again. |
+
+## Read the Run of a Key
+
+`app.run_for_key(workflow, key_text)` reads which run holds a key. `Found(KeyedRunOpen(run))` is an open run. `Found(KeyedRunEnded(run, end))` is an ended run inside its keep window. `NoRunForKey()` means that the key was never used or is past its keep window.
+
+## Start or Signal
+
+A workflow that takes signals can be addressed by one call: `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts a new run with the signal. See [Signals](/horsies/concepts/workflows/signals/#start-or-signal).
+
+## Batches
+
+`app.start_batch_keyed(workflow, items)` starts 1 to 1,000 keyed items in one transaction. An item is `KeyedStartItem(input, key=Once(...))`. A key that repeats inside one batch is refused with `KEY_REPEATED_IN_BATCH`, and a key conflict refuses the whole batch with `BATCH_ITEM_KEY_CONFLICT`.
+
+## Next Steps
+
+- [Graphs](/horsies/concepts/workflows/graphs/)
+- [Signals](/horsies/concepts/workflows/signals/)
+- [Sending Tasks](/horsies/tasks/sending-tasks/)

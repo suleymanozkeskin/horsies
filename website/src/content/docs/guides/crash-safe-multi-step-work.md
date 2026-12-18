@@ -1,365 +1,232 @@
 ---
 title: Crash-Safe Multi-Step Work
 section: python
-summary: Put each step that has an effect in its own workflow node, so that a retry or a worker crash runs only the step that failed.
-related: [../concepts/workflows/workflow-semantics, ../concepts/workflows/typed-node-builder, ../tasks/retry-policy, ../workers/heartbeats-recovery, start-workflow-once]
-tags: [guides, workflows, retry, WORKER_CRASHED, idempotency, args_from, from_node]
+summary: Put each effect of a multi-step job in its own recorded step, key every effect by the operation key, and let a replacement worker finish the run after a crash.
+related: [../concepts/workflows/durable-functions, ../concepts/workflows/graphs, ../tasks/retry-policy, ../concepts/fencing-token, start-workflow-once]
+tags: [guides, durable function, crash recovery, retry, operation_key, idempotency]
 ---
 
 # Crash-Safe Multi-Step Work
 
-Horsies has no durable steps inside one task. Each attempt of a task runs its body from the first line. For work with several steps that have effects, use a workflow with one node per step. The engine stores the result of each node, so a retry or a worker crash runs only the node that failed.
+A job with several effects (a reservation, a charge, a message) must survive the loss of a worker between two effects. Two facts make it safe:
 
-## Why and When
+1. A workflow records each step that has ended. A replacement worker does not run a recorded step again.
+2. A step that was in flight when the worker died runs again, with the **same operation key**. The outside system keeps one effect per key.
 
-Use this pattern when a task does two or more steps with effects outside the task, for example a payment, a database write or a message.
+The first fact is the job of the engine. The second fact is the job of the task body.
 
-A checkout in one task body:
+## Why One Task Is Not Enough
 
-<!-- check: skip elided -- the one-task form, with the step bodies left out -->
-```python
-@app.task(
-    "checkout",
-    error_codes=CheckoutCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=30,
-        max_retries=5,
-        retry_for=[
-            CheckoutCode.PAYMENTS_UNAVAILABLE,
-            CheckoutCode.MAIL_UNAVAILABLE,
-            OperationalCode.WORKER_CRASHED,
-        ],
-    ),
-)
-def checkout(*, order: Order) -> Result[str, TaskError]:
-    charge = charge_the_card(order)             # 1. money moves
-    invoice = write_the_invoice(order, charge)  # 2. a record is written
-    return send_the_receipt(order, invoice)     # 3. a message is sent
-```
+An attempt of a task runs its body from the first line. A task that makes three effects in one body, and loses its process after the second, runs all three again in the next attempt. The first two effects repeat unless each one is keyed. With one task per effect, the engine runs again only the effect that was in flight.
 
-What a failure does to this task:
+## An Example
 
-- An error code in `retry_for` starts a retry. The retry runs the body from the first line. A transient failure in step 3 charges the card again in step 1.
-- A worker crash while the body runs ends the attempt with `WORKER_CRASHED`. When `retry_for` does not name `WORKER_CRASHED`, the task is `FAILED`. This is the default. The steps before the crash have run, and the stored error does not tell which steps ran.
-- When `retry_for` names `WORKER_CRASHED`, the retry runs the body from the first line. Steps 1 and 2 run again.
+`steps.py` has one task, `do_step`, and a durable function, `checkout_flow`, that runs it for three steps: `reserve`, `charge` and `notify`. The task writes a line to a file for each call: the file stands for an outside system. A real system keeps one effect per `operation_key`. The task `charge` waits eight seconds, so that the example can stop the worker while the step runs.
 
-The rules are on [Stale RUNNING Recovery](/horsies/workers/heartbeats-recovery/#stale-running-recovery) and [Auto-Retry Triggers](/horsies/tasks/retry-policy/#auto-retry-triggers).
+```python title="steps.py"
+import asyncio
+import os
+from dataclasses import dataclass
+from datetime import timedelta
 
-## How To
-
-### Define One Task per Step
-
-Each step is a task with its own retry policy. A step takes the outcome of the step before it as a parameter of type `TaskOutcome[T, TaskError]`.
-
-```python
-from enum import Enum
-
-import httpx
-from pydantic import BaseModel
-
+import horsies
 from horsies import (
-    Err,
-    Failed,
-    JsonValue,
+    PROCESS_LOSS_CODES,
+    AsyncAttempt,
+    AsyncWorkflowContext,
+    Completed,
+    Definitions,
+    Execution,
+    NotCompleted,
     Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
-)
-from instance import app
-
-PAYMENTS_URL = "https://payments.example.com/v1/charges"
-INVOICES_URL = "https://billing.example.com/v1/invoices"
-MESSAGES_URL = "https://mail.example.com/v1/messages"
-HTTP_TIMEOUT_SECONDS = 10.0
-
-
-class CheckoutCode(str, Enum):
-    """The codes of the steps. Each step declares them with `error_codes=`."""
-
-    PAYMENTS_UNAVAILABLE = "PAYMENTS_UNAVAILABLE"
-    CHARGE_REFUSED = "CHARGE_REFUSED"
-    BILLING_UNAVAILABLE = "BILLING_UNAVAILABLE"
-    INVOICE_REFUSED = "INVOICE_REFUSED"
-    MAIL_UNAVAILABLE = "MAIL_UNAVAILABLE"
-    MAIL_REFUSED = "MAIL_REFUSED"
-
-
-class Charge(BaseModel):
-    charge_id: str
-    amount_cents: int
-
-
-class Invoice(BaseModel):
-    invoice_number: str
-    charge_id: str
-
-
-def post_with_key(
-    url: str,
-    body: dict[str, JsonValue],
-    *,
-    idempotency_key: str,
-    unavailable_code: str,
-    refused_code: str,
-) -> Result[dict[str, JsonValue], TaskError]:
-    """POST `body` once, with an `Idempotency-Key` header.
-
-    No answer and a 5xx answer are `unavailable_code`: a later call can succeed.
-    Another answer that is not 2xx is `refused_code`: the same call gets the same answer.
-    """
-    try:
-        response = httpx.post(
-            url,
-            json=body,
-            headers={"Idempotency-Key": idempotency_key},
-            timeout=HTTP_TIMEOUT_SECONDS,
-        )
-    except httpx.TransportError as error:
-        return Err(TaskError(code=unavailable_code, message=f"POST {url}: {error!r}"))
-    match response.status_code // 100:
-        case 2:
-            return Ok(response.json())
-        case 5:
-            return Err(TaskError(
-                code=unavailable_code,
-                message=f"POST {url}: HTTP {response.status_code}",
-            ))
-        case _:
-            return Err(TaskError(
-                code=refused_code,
-                message=f"POST {url}: HTTP {response.status_code}",
-            ))
-
-
-@app.task(
-    "charge_card",
-    error_codes=CheckoutCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=30,
-        max_retries=5,
-        retry_for=[CheckoutCode.PAYMENTS_UNAVAILABLE, OperationalCode.WORKER_CRASHED],
-    ),
-)
-def charge_card(
-    *,
-    order_id: str,
-    customer_id: str,
-    amount_cents: int,
-) -> Result[Charge, TaskError]:
-    match post_with_key(
-        PAYMENTS_URL,
-        {"customer_id": customer_id, "amount_cents": amount_cents},
-        idempotency_key=f"checkout-{order_id}-charge",
-        unavailable_code="PAYMENTS_UNAVAILABLE",
-        refused_code="CHARGE_REFUSED",
-    ):
-        case Ok(answer):
-            return Ok(Charge(charge_id=str(answer["id"]), amount_cents=amount_cents))
-        case Err(error):
-            return Err(error)
-
-
-@app.task(
-    "write_invoice",
-    error_codes=CheckoutCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=10,
-        max_retries=5,
-        retry_for=[CheckoutCode.BILLING_UNAVAILABLE, OperationalCode.WORKER_CRASHED],
-    ),
-)
-def write_invoice(
-    *,
-    order_id: str,
-    charge: TaskOutcome[Charge, TaskError],
-) -> Result[Invoice, TaskError]:
-    match charge:
-        case Failed(error):
-            return Err(error)
-        case Succeeded(paid):
-            pass
-    match post_with_key(
-        INVOICES_URL,
-        {"order_id": order_id, "charge_id": paid.charge_id, "amount_cents": paid.amount_cents},
-        idempotency_key=f"checkout-{order_id}-invoice",
-        unavailable_code="BILLING_UNAVAILABLE",
-        refused_code="INVOICE_REFUSED",
-    ):
-        case Ok(answer):
-            return Ok(Invoice(
-                invoice_number=str(answer["number"]),
-                charge_id=paid.charge_id,
-            ))
-        case Err(error):
-            return Err(error)
-
-
-@app.task(
-    "send_receipt",
-    error_codes=CheckoutCode,
-    retry_policy=RetryPolicy.fixed(
-        [60, 300, 900],
-        retry_for=[CheckoutCode.MAIL_UNAVAILABLE, OperationalCode.WORKER_CRASHED],
-    ),
-)
-def send_receipt(
-    *,
-    order_id: str,
-    to_address: str,
-    invoice: TaskOutcome[Invoice, TaskError],
-) -> Result[str, TaskError]:
-    match invoice:
-        case Failed(error):
-            return Err(error)
-        case Succeeded(issued):
-            pass
-    match post_with_key(
-        MESSAGES_URL,
-        {
-            "to": to_address,
-            "template": "receipt",
-            "invoice_number": issued.invoice_number,
-        },
-        idempotency_key=f"checkout-{order_id}-receipt",
-        unavailable_code="MAIL_UNAVAILABLE",
-        refused_code="MAIL_REFUSED",
-    ):
-        case Ok(answer):
-            return Ok(str(answer["message_id"]))
-        case Err(error):
-            return Err(error)
-```
-
-- The `retry_for` of each step names `WORKER_CRASHED` and the code that the step returns when its provider is not available. Another code, for example `CHARGE_REFUSED`, ends the step as `FAILED` at once.
-- Each call sends an idempotency key made from the order id and the step name. The key makes a repeated run of the step safe. See [External Effects Need Idempotency](#external-effects-need-idempotency).
-- With the default dependency rules, a step runs only when the step before it is `COMPLETED`. The `Failed` arm receives a stored result that does not decode (`RESULT_DESERIALIZATION_ERROR`). See [Upstream Failure and args_from](/horsies/concepts/workflows/workflow-semantics/#upstream-failure-and-args_from).
-
-### Connect the Steps in a Workflow
-
-```python
-from typing import Any
-
-from pydantic import BaseModel
-
-from horsies import (
-    Horsies,
-    WorkflowDefinition,
-    WorkflowHandle,
-    WorkflowSpec,
-    WorkflowStartResult,
-    from_node,
+    Retry,
+    TaskResult,
+    WorkflowResult,
 )
 
+EFFECTS_FILE = os.environ.get("EFFECTS_FILE", "effects.log")
 
-class Order(BaseModel):
+# A task is run again after a lost process, so each effect is keyed by the operation key of its run.
+RETRY_AFTER_LOSS = Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=PROCESS_LOSS_CODES)
+
+
+@dataclass(frozen=True)
+class OrderInput:
     order_id: str
-    customer_id: str
-    customer_email: str
-    amount_cents: int
 
 
-class CheckoutWorkflow(WorkflowDefinition[str]):
-    name = "checkout"
-    definition_key = "shop.checkout.v1"
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order: Order,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[str]:
-        charge = charge_card.node(node_id="charge_card")(
-            order_id=order.order_id,
-            customer_id=order.customer_id,
-            amount_cents=order.amount_cents,
-        )
-        invoice = write_invoice.node(node_id="write_invoice")(
-            order_id=order.order_id,
-            charge=from_node(charge),
-        )
-        receipt = send_receipt.node(node_id="send_receipt")(
-            order_id=order.order_id,
-            to_address=order.customer_email,
-            invoice=from_node(invoice),
-        )
-        return app.workflow(name=cls.name, nodes=[charge, invoice, receipt], output=receipt)
+@dataclass(frozen=True)
+class StepInput:
+    order_id: str
+    step: str
 
 
-def start_checkout(order: Order) -> WorkflowStartResult[WorkflowHandle[str]]:
-    return CheckoutWorkflow.build_with(app, order=order).start()
+def write_effect(attempt: AsyncAttempt, input: StepInput) -> None:
+    """The outside system of the example: a line per call. A real system keeps one effect per operation key."""
+    with open(EFFECTS_FILE, "a", encoding="utf-8") as effects:
+        effects.write(f"{input.step} {input.order_id} key={attempt.operation_key} attempt={attempt.number}\n")
+
+
+@horsies.task("do_step", execution=Execution.SHARED, timeout=timedelta(seconds=60), retry=RETRY_AFTER_LOSS)
+async def do_step(attempt: AsyncAttempt, input: StepInput) -> TaskResult[str]:
+    write_effect(attempt, input)
+    if input.step == "charge":
+        await asyncio.sleep(8)  # the window in which the example stops the worker
+    return Ok(f"{input.step} done")
+
+
+@horsies.durable_function("checkout_flow", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+async def checkout_flow(ctx: AsyncWorkflowContext, input: OrderInput) -> WorkflowResult[list[str]]:
+    done: list[str] = []
+    for step in ("reserve", "charge", "notify"):
+        match await ctx.run_step(do_step, StepInput(order_id=input.order_id, step=step)):
+            case Completed(text):
+                done.append(text)
+            case NotCompleted() as failure:
+                return failure
+    return Ok(done)
+
+
+DEFINITIONS = Definitions(tasks=(do_step,), workflows=(checkout_flow,))
 ```
 
-- `from_node(charge)` gives the result of the `charge_card` node to the `charge` parameter. It adds the `args_from` entry and the `waits_for` entry. See [Typed Node Builder](/horsies/concepts/workflows/typed-node-builder/).
-- The `node_id` of a node is the name of the step in the web UI, and the key of its result in `handle.results()`.
-- `start()` returns `Ok(WorkflowHandle)` or `Err(WorkflowStartError)`. See [Workflow API](/horsies/concepts/workflows/workflow-api/).
-- To start one checkout per order, derive the `workflow_id` from the order id. A repeat start with that id and the same start command returns the handle of the first workflow and starts nothing. A repeat start with another start command, for example another amount, is refused with `WORKFLOW_COMMAND_CONFLICT`. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/).
+The worker sets short timing values, so that the replacement worker takes over in seconds instead of minutes. See [Timing](#timing).
 
-## What Runs Again
+```python title="app.py"
+import os
+from datetime import timedelta
 
-| Event | One task with three steps | One node per step |
-|---|---|---|
-| Step 3 returns a code in `retry_for` | The retry runs steps 1, 2 and 3 | The retry runs step 3 |
-| The worker crashes during step 3, and `retry_for` names `WORKER_CRASHED` | The retry runs steps 1, 2 and 3 | The retry runs step 3 |
-| The worker crashes during step 3, and `retry_for` does not name `WORKER_CRASHED` | The task is `FAILED` with `WORKER_CRASHED`. The error does not tell which steps ran | Step 3 is `FAILED` with `WORKER_CRASHED`. Steps 1 and 2 are `COMPLETED` and keep their results |
-| Step 3 fails after its last retry | The task is `FAILED` | Step 3 is `FAILED`, and the workflow is `FAILED`. Steps 1 and 2 keep their results |
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
-The rules of the table:
+from steps import DEFINITIONS
 
-- When a node ends, the engine stores its result. A dependent node gets the stored results as its input when the engine enqueues it.
-- A retry runs on the same task row, with the same input. The other nodes do not change. See [Retries and Crash Recovery](/horsies/concepts/workflows/workflow-semantics/#retries-and-crash-recovery).
-- A `COMPLETED` node does not run again in the same workflow run.
-- A workflow run has no restart. A new start of the workflow runs every node again. See [No workflow restart](/horsies/monitoring/action-semantics/#no-workflow-restart).
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
+    claim_lease=timedelta(seconds=5),
+    beat_interval=timedelta(seconds=1),
+    self_stop_after=timedelta(seconds=4),
+    liveness_margin=timedelta(seconds=2),
+)
 
-## See Each Step in the Web UI
 
-Each step is a task with its own name and its own attempts. The Workflows surface of the [web UI](/horsies/monitoring/web-ui-overview/#workflows) shows the run as a graph with one node per step:
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-- the status of each node, its node time, and its attempt count when the step ran more than once (`3 attempts`);
-- for a selected node: its error, its task, and the attempts of its task. Each attempt shows its outcome, its error code and its phase times, with the retry wait between two attempts. An attempt that a worker crash ended has a `worker lost` interval, and its tooltip says `recorded by recovery`. See [Attempt panel](/horsies/monitoring/web-ui-overview/#attempt-panel);
-- the Timeline view: one row per node on one time axis, which shows the order of the steps and the waits between them;
-- failure navigation, which moves through the `FAILED` nodes.
 
-The Tasks surface lists each step as a task. The task name filter shows one step across all orders.
+app = build_app()
+```
 
-## When One Task Is the Better Choice
+`producer.py` starts the run and waits for its end:
 
-A node per step adds queue work. Use one task in these cases:
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-- **Short steps.** Each node is one task: a task row, a claim by a worker, a stored result, and the update that makes the next node ready. The next node starts only after a worker claims it. When the work of a step is smaller than this queue work, put the steps in one task.
-- **Shared live state.** A node gets its input from stored results only. Each result is encoded as JSON, stored, and decoded for the next node, which can run in another process. An open database transaction, a connection, a session or a lock cannot pass from one node to the next. Steps that must commit in one database transaction belong in one task.
-- **Decisions on intermediate results.** The DAG of a workflow is fixed when the workflow starts. A node cannot select the next node from a value. A `SubWorkflowNode` builds a child DAG from the results of its `args_from` nodes when it becomes ready. See [Dynamic Fan-Out with `args_from`](/horsies/concepts/workflows/subworkflows/#dynamic-fan-out-with-args_from). When the next step depends on intermediate values at many points, keep that logic in one task.
+from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, Ok, Started
 
-Group the steps by effect: one node for each external effect, with the short steps and the decisions of that effect in the same node.
+from steps import DEFINITIONS, OrderInput, checkout_flow
 
-## External Effects Need Idempotency
 
-A node runs at least once. Its body can run more than once:
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-- The worker crashes after the effect and before the result is stored. With `WORKER_CRASHED` in `retry_for`, the retry does the effect again.
-- The answer is lost. The provider did the effect, but the call timed out. The step returns a code in `retry_for`, and the retry calls the provider again.
-- The workflow starts again. A new start runs every node again.
+    async with app:
+        match await app.start(checkout_flow, OrderInput(order_id="o-1")):
+            case Started(run):
+                print("started", run.id.to_text(), flush=True)
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        match await app.wait(run, max_wait=timedelta(minutes=3)):
+            case Completed(done):
+                print("completed:", done)
+            case NotCompleted(reason):
+                raise SystemExit(f"failed ({reason.code})")
+            case other:
+                raise SystemExit(f"wait: {other}")
 
-A cancel does not undo an effect. An operator cancel of a running step (`cancel_task` with `policy=CancelPolicy.INCLUDE_RUNNING`, or the web UI) makes the step `CANCELLED` at once. The body gets the cancel: an `async def` body at its next `await`, a `def` body when it reads `runtime.cancel_state()`. An effect that the body did before it stopped stays, and no result is stored for it. See [Cancelling a RUNNING Task](/horsies/monitoring/action-semantics/#cancelling-a-running-task).
 
-Rules:
+asyncio.run(main())
+```
 
-- A step that calls an external API sends the idempotency key of that API. The API answers a repeated key with the result of the first call, and does not do the effect again.
-- Make the key from a stable business id and the step name, for example `checkout-{order_id}-charge`. The same order and the same step give the same key on each run.
-- A step that writes to your own database uses a unique key for the write, for example `INSERT ... ON CONFLICT (order_id) DO NOTHING`.
-- A call to an API with no idempotency key can do its effect again on each run of its step. Put that call in a node with no other step, so that only its own failures repeat it.
+Run the worker and the producer. When `effects.log` shows the line of `charge`, kill the worker with `SIGKILL`, and start a second worker:
 
-## Things to Avoid
+```bash
+export EFFECTS_FILE=$PWD/effects.log
+horsies worker app:app &          # worker A
+python producer.py &              # starts the run
+kill -9 <pid of worker A>         # while the step charge runs
+horsies worker app:app            # worker B takes over
+```
 
-**Don't put two effects in one node.** A retry of the node repeats both effects.
+```text
+started wr_AQIBool7k4ZwAIdo2tdB6mnGhL_dHg
+completed: ['reserve done', 'charge done', 'notify done']
+```
 
-**Don't make an idempotency key from a random value or from the task id.** A random value changes on each run. A task id changes on each new start of the workflow, and when a resume after a pause starts the node again. In both cases the provider gets a new key and does the effect again.
+The file shows what each step did:
 
-**Don't add `WORKER_CRASHED` to `retry_for` of a step whose effect has no idempotency key.** The retry does the effect again.
+```text
+reserve o-1 key=01a2897b-9386-8300-b90a-7bba22342436 attempt=1
+charge o-1 key=01a2897b-9386-8b23-acc7-32a2378e14a8 attempt=1
+charge o-1 key=01a2897b-9386-8b23-acc7-32a2378e14a8 attempt=2
+notify o-1 key=01a2897b-9386-816c-99c2-3c2c07091496 attempt=1
+```
 
-**Don't use the `idempotency_key` of a task send for this.** A repeat of the same send returns the first task. The key does not stop a retry of the task body. See [Make a Send Repeatable](/horsies/tasks/sending-tasks/#make-a-send-repeatable).
+- `reserve` ran once. The record of the run held it, so the replacement worker did not run it again.
+- `charge` ran twice, with the **same key**. Attempt 1 died with worker A. Attempt 2 ran on worker B. An outside system that keeps one effect per key does one charge.
+- `notify` ran once.
+
+The keys differ between steps and are equal between the attempts of one step.
+
+## The Rules
+
+- Run each effect as its own step: `ctx.run_step(task, input)` in a durable function, or one node per effect in a graph.
+- Give the outside system `attempt.operation_key` as its equality key. Never make your own key from the time or from a counter.
+- Give a step that must survive a lost process a retry policy that lists `PROCESS_LOSS_CODES`. A policy that does not list these codes ends the step as failed. See [Retry Policy](/horsies/tasks/retry-policy/).
+- Pass `attempt.fencing_token` to a store that refuses a write with a lower token, when a slow attempt that lost its claim could write after the new attempt. See [Fencing Token](/horsies/concepts/fencing-token/).
+- Keep the decisions of the run in the body, and the effects in the tasks. The body reads no clock and no outside state ([Durable Functions](/horsies/concepts/workflows/durable-functions/#the-rules-of-the-body)).
+
+## What a Crash Does to the Run
+
+| What was lost | What happens |
+|---------------|--------------|
+| A step that had ended | Nothing. The record holds its outcome. |
+| A step in flight | The attempt ends with a process-loss code. The retry policy decides: with `PROCESS_LOSS_CODES` in `on`, a new attempt runs on a live worker with the same operation key. |
+| The wake-up of the workflow | The next wake-up replays the record and goes on. |
+| A run that crashes its wake-ups `wake_up_crash_limit` times | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. |
+
+A graph behaves the same way: each node is a recorded step, and each node that was in flight runs again.
+
+## Timing
+
+These settings of `Worker` set how fast a lost worker is noticed.
+
+| Parameter | Default | Bounds | Meaning |
+|-----------|---------|--------|---------|
+| `claim_lease` | 60 s | 1 s to 1 h | The expiry of a claim. |
+| `beat_interval` | 30 s | 1 s to 2 min | The cadence of the heartbeat. |
+| `self_stop_after` | 120 s | 2 s to 1 h | The time after which a worker that cannot beat stops itself. |
+| `liveness_margin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `self_stop_after`. |
+
+The example uses 5 s, 1 s, 4 s and 2 s. The defaults are slower and safer for a loaded database. See [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/).
+
+## Next Steps
+
+- [Retry Policy](/horsies/tasks/retry-policy/)
+- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
+- [Start a Workflow Once](/horsies/guides/start-workflow-once/)

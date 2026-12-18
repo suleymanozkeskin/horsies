@@ -1,0 +1,430 @@
+---
+title: Graphs
+section: python
+summary: A workflow whose nodes are declared by a builder function. Nodes wait for joins, pass values and outcomes to later nodes, and the run ends by one rule.
+related: [durable-functions, signals, subworkflows, workflow-semantics, ../../quick-start/first-graph]
+tags: [graph, workflow, GraphBuilder, joins, nodes, fan-out]
+---
+
+# Graphs
+
+A graph is one of the two forms of a workflow. The other form is a [durable function](/horsies/concepts/workflows/durable-functions/). A graph is a set of nodes. Each node runs a task, runs a child workflow, waits for a signal or waits for a time. A node says what it waits for. The graph ends by one rule.
+
+A builder function declares the nodes. horsies calls the builder with the input of the run, so the number of nodes can depend on the input: a fan-out over a list is a loop in the builder. The builder only declares. It runs no task and reads no outside state.
+
+## An Example
+
+`graph.py` defines two graphs. `batch_report` measures a list of files, summarizes the outcomes of every measure, and archives the summary. `release_gate` runs three checks, needs two of them, waits for a signal, sleeps, and releases.
+
+```python title="graph.py"
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import (
+    AllOf,
+    AnyOf,
+    AsyncAttempt,
+    Completed,
+    Definitions,
+    Err,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
+    NodeOutcome,
+    NotCompleted,
+    Ok,
+    QuorumOf,
+    Signal,
+    TaskResult,
+    outcomes_of,
+    values_of,
+)
+
+
+@dataclass(frozen=True)
+class BatchInput:
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MeasureInput:
+    name: str
+
+
+class Corrupt(horsies.Error, code="CORRUPT"):
+    name: str
+
+
+@dataclass(frozen=True)
+class SummarizeInput:
+    outcomes: tuple[NodeOutcome[int, Corrupt], ...]
+
+
+@dataclass(frozen=True)
+class Summary:
+    good: int
+    corrupt: int
+    unfinished: int
+    total_bytes: int
+
+
+@dataclass(frozen=True)
+class ArchiveInput:
+    summary: Summary
+
+
+@dataclass(frozen=True)
+class StrictInput:
+    sizes: tuple[int, ...]
+
+
+@horsies.task("measure", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def measure(attempt: AsyncAttempt, input: MeasureInput) -> TaskResult[int, Corrupt]:
+    if input.name.startswith("bad"):
+        return Err(Corrupt(name=input.name))
+    return Ok(len(input.name) * 10)
+
+
+@horsies.task("summarize", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def summarize(attempt: AsyncAttempt, input: SummarizeInput) -> TaskResult[Summary]:
+    good = corrupt = unfinished = total = 0
+    for outcome in input.outcomes:
+        match outcome:
+            case Completed(size):
+                good += 1
+                total += size
+            case Corrupt():
+                corrupt += 1
+            case NotCompleted():
+                unfinished += 1
+    return Ok(Summary(good=good, corrupt=corrupt, unfinished=unfinished, total_bytes=total))
+
+
+@horsies.task("archive", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def archive(attempt: AsyncAttempt, input: ArchiveInput) -> TaskResult[str]:
+    return Ok(f"archived {input.summary.good} files")
+
+
+@horsies.task("strict_total", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def strict_total(attempt: AsyncAttempt, input: StrictInput) -> TaskResult[int]:
+    return Ok(sum(input.sizes))
+
+
+@horsies.graph(
+    "batch_report",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    check_inputs=(BatchInput(names=("a", "bad")), BatchInput(names=())),
+)
+def batch_report(g: GraphBuilder, input: BatchInput) -> GraphEnd[str]:
+    files = [g.task(f"measure_{i}", measure, MeasureInput(name=name)) for i, name in enumerate(input.names)]
+    summary = g.task(
+        "summarize",
+        summarize,
+        SummarizeInput(outcomes=outcomes_of(files)),
+        waits_for=AllOf(*(file.ended() for file in files)) if files else None,
+    )
+    filed = g.task("archive", archive, ArchiveInput(summary=summary.value()), waits_for=AllOf(summary))
+    strict = g.task(
+        "strict_total",
+        strict_total,
+        StrictInput(sizes=values_of(files)),
+        waits_for=AllOf(*files) if files else None,
+    )
+    return g.end(output=filed, completes_when=AllOf(filed, strict.ended()))
+
+
+@dataclass(frozen=True)
+class GateInput:
+    release: str
+    failing: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CheckInput:
+    name: str
+    passes: bool
+
+
+class CheckFailed(horsies.Error, code="CHECK_FAILED"):
+    name: str
+
+
+@horsies.signal("go", buffer_limit=2)
+@dataclass(frozen=True)
+class Go(Signal):
+    by: str
+
+
+@dataclass(frozen=True)
+class ReleaseInput:
+    release: str
+    go: Go
+
+
+@dataclass(frozen=True)
+class AnnounceInput:
+    release: str
+
+
+@horsies.task("check", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def check(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[str, CheckFailed]:
+    if not input.passes:
+        return Err(CheckFailed(name=input.name))
+    return Ok(input.name)
+
+
+@horsies.task("release", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def release(attempt: AsyncAttempt, input: ReleaseInput) -> TaskResult[str]:
+    return Ok(f"released {input.release} by {input.go.by}")
+
+
+@horsies.task("announce", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def announce(attempt: AsyncAttempt, input: AnnounceInput) -> TaskResult[str]:
+    return Ok(f"checks started for {input.release}")
+
+
+@horsies.graph(
+    "release_gate",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    signals=(Go,),
+    check_inputs=(GateInput(release="r1", failing=()),),
+)
+def release_gate(g: GraphBuilder, input: GateInput) -> GraphEnd[str]:
+    checks = [
+        g.task(f"check_{name}", check, CheckInput(name=name, passes=name not in input.failing))
+        for name in ("unit", "lint", "e2e")
+    ]
+    announced = g.task("announce", announce, AnnounceInput(release=input.release), waits_for=AnyOf(*checks))
+    enough = g.join("enough_checks", QuorumOf(2, *checks))
+    go = g.signal_wait("go", Go, until=timedelta(minutes=1), match_key=input.release, waits_for=AllOf(enough))
+    cool_off = g.sleep("cool_off", timedelta(seconds=1), waits_for=AllOf(go))
+    released = g.task(
+        "release",
+        release,
+        ReleaseInput(release=input.release, go=go.value()),
+        waits_for=AllOf(cool_off, go),
+    )
+    return g.end(output=released, completes_when=AllOf(released, announced.ended()))
+
+
+DEFINITIONS = Definitions(
+    tasks=(measure, summarize, archive, strict_total, check, release, announce),
+    workflows=(batch_report, release_gate),
+)
+```
+
+`app.py` is the app of the worker, as in [First Graph](/horsies/quick-start/first-graph/):
+
+```python title="app.py"
+import os
+from datetime import timedelta
+
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+
+from graph import DEFINITIONS
+
+WORKER = Worker(
+    "docs-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=3),
+)
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
+```
+
+`producer.py`:
+
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
+
+from horsies import (
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    Found,
+    NotCompleted,
+    Ok,
+    Signaled,
+    Started,
+    StepEnded,
+    StepSkipped,
+)
+
+from graph import DEFINITIONS, BatchInput, GateInput, Go, batch_report, release_gate
+
+WAIT = timedelta(seconds=30)
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        # Fan out over run-time data. One file is corrupt: its node ends with a declared error.
+        match await app.start(batch_report, BatchInput(names=("a", "bad1", "c"))):
+            case Started(run):
+                pass
+            case other:
+                raise SystemExit(f"start refused: {other}")
+        match await app.wait(run, max_wait=WAIT):
+            case Completed(text):
+                print("batch:", text)
+            case other:
+                raise SystemExit(f"batch: {other}")
+        match await app.steps(run, page_size=20):
+            case Found(page):
+                for step in page.items:
+                    match step:
+                        case StepEnded(node=node, end=end):
+                            print(f"  {node}: {end.value}")
+                        case StepSkipped(node=node):
+                            print(f"  {node}: SKIPPED")
+                        case other:
+                            raise SystemExit(f"unexpected step: {other}")
+            case other:
+                raise SystemExit(f"steps: {other}")
+
+        # A quorum, a signal wait, a sleep. Two of three checks are enough.
+        for failing in ((), ("e2e",), ("unit", "lint")):
+            match await app.start(release_gate, GateInput(release="r1", failing=failing)):
+                case Started(gate):
+                    pass
+                case other:
+                    raise SystemExit(f"start refused: {other}")
+            match await app.signal(gate, Go(by="grace"), match_key="r1"):
+                case Signaled():
+                    pass
+                case other:
+                    raise SystemExit(f"signal: {other}")
+            match await app.wait(gate, max_wait=WAIT):
+                case Completed(text):
+                    print(f"failing {failing}: {text}")
+                case NotCompleted(reason):
+                    print(f"failing {failing}: {reason.code.value}")
+                case other:
+                    raise SystemExit(f"gate: {other}")
+
+
+asyncio.run(main())
+```
+
+```bash
+horsies check app:app
+horsies worker app:app
+python producer.py
+```
+
+```text
+check passed: 9 definitions, 3 builders
+batch: archived 2 files
+  measure_0: COMPLETED
+  measure_1: FAILED
+  measure_2: COMPLETED
+  summarize: COMPLETED
+  archive: COMPLETED
+  strict_total: SKIPPED
+failing (): released r1 by grace
+failing ('e2e',): released r1 by grace
+failing ('unit', 'lint'): END_JOIN_NOT_MET
+```
+
+## The Declaration
+
+`@horsies.graph(name, *, version, execution, deadline, check_inputs, ...)` takes five required arguments.
+
+| Argument | Meaning |
+|----------|---------|
+| `name`, `version` | The stored name and the version (1 to 32,767). |
+| `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
+| `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
+| `check_inputs` | 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
+| `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
+| `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `waits_on` | As for a durable function. |
+
+The builder takes a `GraphBuilder` and the input and returns `GraphEnd[T]`: `T` is the output type of the run.
+
+## Nodes
+
+A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 255 bytes. Every builder method returns a node object.
+
+| Method | Node |
+|--------|------|
+| `g.task(id, task, input, waits_for=, deadline=, publish_as=, end_hooks=)` | Runs a task. With no `waits_for` the node is ready at once. |
+| `g.child(id, workflow, input, waits_for=, deadline=)` | Runs a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
+| `g.signal_wait(id, SignalClass, until=, match_key=, waits_for=)` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
+| `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. |
+| `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
+
+## Joins
+
+A join is a rule over nodes. It is the value of `waits_for` and of `completes_when`.
+
+| Join | Holds when |
+|------|------------|
+| `AllOf(a, b, ...)` | Every member holds. |
+| `AnyOf(a, b, ...)` | At least one member holds. |
+| `QuorumOf(n, a, b, ...)` | At least `n` members hold. `n` above the number of members is refused with `QUORUM_ABOVE_DEPENDENCY_COUNT`. |
+
+A member is a node, or `node.ended()`. A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as a summary of mixed outcomes.
+
+A join that can no longer hold **skips** the nodes that wait for it. A skipped node never runs and has the outcome `NotCompleted(NodeSkipped)`. In the example, the node `strict_total` waits for every `measure` node. One measure failed, so `strict_total` is skipped.
+
+## Values and Outcomes
+
+The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
+
+- `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `ArchiveInput(summary=summary.value())`. The node must have completed. A later node that reads `value()` and still runs is a node whose join needs the source to complete.
+- `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`.
+- `values_of(nodes)` and `outcomes_of(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomes_of` is the way to fan in a list whose members can fail.
+
+A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waits_for`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
+
+The stand-ins are checked at the boundary of the task: horsies holds each input to the declared input type of the task.
+
+## The End of the Run
+
+`g.end(output=node, completes_when=join)` names two things: the node whose output is the output of the run, and the join that says the run is complete.
+
+- When `completes_when` holds, the run ends `COMPLETED` with the output of `output`.
+- When every node ended and `completes_when` does not hold, the run ends `NotCompleted(EndJoinNotMet)`. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
+- Every sink node (a node that no other node waits for) must be in `completes_when`. A graph that leaves a sink out is refused with `SINK_NODE_NOT_IN_END_JOIN`. Use `node.ended()` for a sink whose failure the run tolerates, as the example does for `strict_total` and `announce`.
+
+A graph has no declared errors: its wait outcome is `Completed(value)`, or a `NotCompleted` with a failure, a cancel, a deadline or `EndJoinNotMet`.
+
+## What a Failing Node Does
+
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. The nodes that wait for `node.ended()` run. The end rule decides the result of the run.
+
+## Reading a Run
+
+`app.steps(run, page_size=)` lists the nodes of a graph run with their states: `StepEnded(node, end)`, `StepSkipped(node)`, `StepOpen`, `StepReleased`. `app.step(run, "node_id", task)` reads one node by its id. A read before the first wake-up built the graph gives `NotRead(GraphNotBuiltYet)`.
+
+## Next Steps
+
+- [Child Workflows](/horsies/concepts/workflows/subworkflows/)
+- [Signals](/horsies/concepts/workflows/signals/)
+- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)
