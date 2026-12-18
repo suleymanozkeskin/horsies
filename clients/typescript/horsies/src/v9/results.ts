@@ -300,6 +300,17 @@ function strField(obj: WireJsonObject, key: string): string {
   return typeof val === "string" ? val : "";
 }
 
+/** The text at `key` of a record that the core writes. A key that is not there, or is no text, is a defect: the core always gives it. */
+function requiredStrField(obj: WireJsonObject, key: string, subject: string): string {
+  const val = obj[key];
+
+  if (typeof val !== "string") {
+    throw new HorsiesDefect(subject, `core fact missing: the record of the core has no text at key ${key}`);
+  }
+
+  return val;
+}
+
 function optStrField(obj: WireJsonObject, key: string): string | undefined {
   const val = obj[key];
 
@@ -658,7 +669,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         ? {
             kind: "INVALID_CALL",
             // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-            code: (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
+            code: requiredStrField(rawCause, "code", "wire.refusal") as InvalidCallCode,
             retry: "AFTER_CALL_CHANGE",
             subject,
             detail,
@@ -982,7 +993,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
       if (isWireObj(rawCause) && strField(rawCause, "class") === "Deploy") {
         cause = {
           kind: "DEPLOY_ERROR",
-          code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (optStrField(rawCause, "code") ?? "TASK_NOT_REGISTERED") as DeployCode,
+          code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ requiredStrField(rawCause, "code", "wire.refusal") as DeployCode,
           retry: "AFTER_DEPLOYMENT_CHANGE",
           subject,
           detail,
@@ -990,7 +1001,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
       } else if (isWireObj(rawCause)) {
         cause = {
           kind: "INVALID_CALL",
-          code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
+          code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ requiredStrField(rawCause, "code", "wire.refusal") as InvalidCallCode,
           retry: "AFTER_CALL_CHANGE",
           subject,
           detail,
@@ -1053,7 +1064,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
       let cause: TransientCode | DeployCode;
 
       if (isWireObj(rawCause)) {
-        cause = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (optStrField(rawCause, "code") ?? "DATABASE_TRANSACTION_ROLLED_BACK") as
+        cause = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ requiredStrField(rawCause, "code", "wire.refusal") as
           | TransientCode
           | DeployCode;
       } else if (typeof rawCause === "string" && rawCause.length > 0) {

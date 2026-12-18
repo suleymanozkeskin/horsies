@@ -2,7 +2,9 @@
 // `"horsies/no-dropped-result": "error"` (README.md).
 
 import manifest from "../package.json" with { type: "json" };
+import { noDefaultValueOnClosedUnion } from "./no-default-value-on-closed-union.ts";
 import { noDroppedResult } from "./no-dropped-result.ts";
+import { noMadeUpFact } from "./no-made-up-fact.ts";
 
 /**
  * The published type of the plugin object: its `meta` only, as typescript-eslint types its own plugin
@@ -18,7 +20,11 @@ export interface HorsiesPlugin {
 
 const pluginObject = {
   meta: { name: manifest.name, version: manifest.version, namespace: "horsies" },
-  rules: { "no-dropped-result": noDroppedResult },
+  rules: {
+    "no-dropped-result": noDroppedResult,
+    "no-made-up-fact": noMadeUpFact,
+    "no-default-value-on-closed-union": noDefaultValueOnClosedUnion,
+  },
 };
 
 const plugin: HorsiesPlugin = pluginObject;

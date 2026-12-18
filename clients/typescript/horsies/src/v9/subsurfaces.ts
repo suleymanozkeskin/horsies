@@ -732,7 +732,7 @@ interface WireRunSummaryLike {
 export type WorkflowFormLookup = (name: string, version: number | null) => "DURABLE_FUNCTION" | "GRAPH" | undefined;
 
 /** The lookup over the implementations of `definitions`. The core's run summary names no form, so a workflow that
- * this build does not register has no known form (it reads as `DURABLE_FUNCTION`; waits for the core to name it). */
+ * this build does not register has no known form: listing its run is a defect. */
 export function workflowFormLookup(definitions: Definitions | undefined): WorkflowFormLookup {
   // SAFETY: a `Definitions` value is built by this package with its internal fields.
   const internal = definitions as unknown as DefinitionsInternal | undefined;
@@ -772,11 +772,17 @@ function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup):
     throw new HorsiesDefect("ops.listRuns", "the core listed a run whose kind, state and version do not agree");
   }
 
+  const form = formOf(item.name, item.workflowVersion);
+
+  if (form === undefined) {
+    throw new HorsiesDefect("ops.listRuns", `core fact missing: the core listed a run of workflow ${item.name}, which this build does not register, so its form is unknown`);
+  }
+
   // The core's run summary names no pause reason: a paused row is a defect until the core gives it.
   return {
     kind: "WORKFLOW",
     run: makeWorkflowRunIdFromUuid(item.run.id),
-    form: formOf(item.name, item.workflowVersion) ?? "DURABLE_FUNCTION",
+    form,
     name: item.name,
     workflowVersion: item.workflowVersion,
     state: workflowRunStatus(

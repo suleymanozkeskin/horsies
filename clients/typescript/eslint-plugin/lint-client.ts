@@ -14,6 +14,7 @@ import { ESLint, type Linter } from "eslint";
 import ts from "typescript";
 
 import { lintConfig } from "./lint-config.ts";
+import { MADE_UP_FACT_ALLOWED } from "./made-up-fact-allowed.ts";
 
 const WORKSPACE_DIR = fileURLToPath(new URL("../", import.meta.url));
 
@@ -39,13 +40,36 @@ const BOUNDARY_PARSERS: readonly string[] = [
   "horsies/src/v9/schema.ts",
 ];
 
+/** The modules that decode answers of the core or read the dictionaries of the bridge: `horsies/no-made-up-fact` runs on
+ * each of them, with the sites of `made-up-fact-allowed.ts`. A module is in the list when its entry exists there. */
+const MADE_UP_FACT_MODULES: readonly string[] = Object.keys(MADE_UP_FACT_ALLOWED);
+
 /** The config of README.md for the client's projects, and the rule option of the boundary parsers. Pure. */
 function clientConfig(): Linter.Config[] {
   return [
     ...lintConfig({ kind: "projects", rootDir: WORKSPACE_DIR, tsconfigFiles: CLIENT_PROJECTS }),
+    ...MADE_UP_FACT_MODULES.map((module): Linter.Config => ({
+      files: [`horsies/src/${module}`],
+      rules: { "horsies/no-made-up-fact": ["error", { allowed: [...(MADE_UP_FACT_ALLOWED[module] ?? [])] }] },
+    })),
     {
       files: [...BOUNDARY_PARSERS],
-      rules: { "@typescript-eslint/switch-exhaustiveness-check": ["error", { considerDefaultExhaustiveForUnions: true }] },
+      rules: {
+        "@typescript-eslint/switch-exhaustiveness-check": ["error", { considerDefaultExhaustiveForUnions: true }],
+        // These files switch over sets that the client does not own, so a `default` that returns a value is their way to
+        // take the members that they do not read.
+        "horsies/no-default-value-on-closed-union": "off",
+      },
+    },
+    {
+      // The registration calls of `bun:test` (`test`, `describe`) return a promise that the runner awaits, and the tests
+      // narrow a value with `!` after an assertion on it.
+      files: ["tests/**"],
+      rules: {
+        "@typescript-eslint/no-floating-promises": "off",
+        "@typescript-eslint/no-non-null-assertion": "off",
+        "@typescript-eslint/no-explicit-any": "off",
+      },
     },
   ];
 }

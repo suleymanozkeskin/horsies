@@ -1,6 +1,6 @@
 # @horsies/eslint-plugin
 
-ESLint rules for the horsies TypeScript client. The package has one rule, `horsies/no-dropped-result`. The config
+ESLint rules for the horsies TypeScript client. The package has three rules: `horsies/no-dropped-result`, `horsies/no-made-up-fact` and `horsies/no-default-value-on-closed-union`. The config
 below also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
 that misses a member is an error. The version of the package is the version of `horsies`.
 
@@ -85,6 +85,27 @@ depth of 3. The settled array of `Promise.allSettled` over Results (`PromiseSett
 
 `@typescript-eslint/no-floating-promises` refuses a `Promise` that is not awaited, of any type. This rule refuses a
 `Result` that is dropped, awaited or not. The two rules can run together.
+
+### `no-made-up-fact`
+
+A literal that stands in for a value that the core did not give is an error: `x ?? ""`, `x || 0`, `x ?? []`,
+`x ?? new Date(0)`, `x === undefined ? "" : x`, `x !== null ? x : 0`. A fact that the core always gives is a defect when it
+is missing, and a fact that may be absent has its own variant. The rule reads the syntax and needs no type information.
+`...(x !== null ? { key: x } : {})` is allowed: it leaves an optional property out.
+
+The rule runs on the files that decode answers of the core. A site that stays is an entry of the option `allowed`, with its
+source text (white space as one space) and its reason. An entry that matches no site, and an entry with a reason shorter than 20
+characters, are errors.
+
+```js
+rules: { "horsies/no-made-up-fact": ["error", { allowed: [{ text: 'options.scope ?? "STOP_IF_RUNNING"', reason: "A documented default of the option." }] }] }
+```
+
+### `no-default-value-on-closed-union`
+
+A `switch` over a union of literals has no `default` that returns a value. A `default` that returns a value gives a member that
+is added later the answer of the old ones. A `default` that throws, returns nothing, or returns a value of type `never`
+(`const unreachable: never = x; return unreachable;`) is allowed. The rule needs type information.
 
 ### `@typescript-eslint/switch-exhaustiveness-check`
 

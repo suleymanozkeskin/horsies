@@ -40,7 +40,14 @@ export function lintConfig(source: ProjectSource): Linter.Config[] {
     plugins: { horsies, "@typescript-eslint": tseslint.plugin },
     rules: {
       "horsies/no-dropped-result": "error",
+      "horsies/no-default-value-on-closed-union": "error",
       "@typescript-eslint/switch-exhaustiveness-check": "error",
+      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/only-throw-error": "error",
+      "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/prefer-readonly": "error",
+      "@typescript-eslint/no-non-null-assertion": "error",
     },
   });
 }
