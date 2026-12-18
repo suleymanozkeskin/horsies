@@ -14,7 +14,7 @@ This page builds a program with one task. The program has three files. `tasks.py
 
 - PostgreSQL 14 or later. An empty database is enough. The first worker installs the schema.
 - Python 3.13 or later.
-- libpq 17 or later, for a time limit on the cancel request of an interrupted query. The extra `horsies[pg-binary]` bundles its own libpq. See [psycopg and libpq](/horsies/configuration/broker-connections/#psycopg-and-libpq).
+- No libpq. The core of horsies opens every connection of horsies itself. See [psycopg and libpq](/horsies/configuration/broker-connections/#psycopg-and-libpq).
 
 ## Install
 

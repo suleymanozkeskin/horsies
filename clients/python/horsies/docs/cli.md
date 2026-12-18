@@ -1,387 +1,152 @@
 ---
 title: CLI Reference
-summary: Command-line interface for running workers and the scheduler.
-related: [workers/worker-architecture, scheduling/scheduler-overview]
-tags: [cli, worker, scheduler, commands]
+summary: The three commands of the horsies command line, their arguments, output, exit codes and signals.
+related: [quick-start/running-a-worker, scheduling/scheduler-overview, workers/heartbeats-recovery]
+tags: [cli, worker, check, installation, exit codes]
 ---
 
 ## Commands
 
-### horsies worker
+The package installs one command, `horsies`. It has three commands.
 
-Start a task worker.
+| Command | Does |
+|---------|------|
+| `horsies worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
+| `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
+| `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
 
-```bash
-horsies worker <module> --profile NAME [OPTIONS]
-```
+The commands `scheduler`, `web`, `metrics`, `upgrade`, `get-docs` and `skills`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](monitoring/web-ui-mount)). Metrics come from `Telemetry(metrics_port=...)`.
 
-**Arguments:**
+## The App Locator
 
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Python file or dotted module path containing Horsies instance |
+Each command takes the locator of an app: `module:attribute`. The attribute is a variable of the module, or a dotted path to one. A locator with no colon (`app`) means the variable `app` of that module.
 
-**Options:**
+- The current directory is put first in the import path.
+- The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
+- A module that raises on import, or a missing module or variable, gives the exit code 5 and the line `APP_IMPORT_RAISED: <cause>` on stderr.
 
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--profile NAME` | (required) | Name of the worker profile in `AppConfig.worker_profiles`. The profile holds the settings of the worker: children, recycling, claim limits, drain timeout and preload. See [Worker Profiles](workers/worker-profiles) |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-
-There is no default profile. A missing or unknown `--profile` exits with code 1 and lists the defined profile names. The flags `--processes`, `--max-claim-batch`, `--max-claim-per-worker`, `--max-tasks-per-child`, `--max-memory-per-child-mb`, `--drain-timeout` and `--child-preload` were removed in 0.7.0; each one exits with code 2 and names the profile field that replaces it.
-
-**Examples:**
+## `horsies worker`
 
 ```bash
-# Start a worker with the 'default' profile (module:app format, recommended)
-horsies worker myapp.instance:app --profile default
-
-# Debug logging
-horsies worker myapp.instance:app --profile default --log-level=DEBUG
-
-# Using file path (also supported)
-horsies worker app/configs/instance.py:app --profile default
+horsies worker app:app
 ```
 
-### horsies scheduler
+The command sets the variable `HORSIES_APP_LOCATOR` to the locator. The child processes of the worker read it and import the same app. Then it runs `app.serve()`:
 
-Start the scheduler service.
+1. The worker installs the schema if the database has none, and registers the definitions and the schedules.
+2. It starts its child processes and the scheduler, if the app has one.
+3. It claims and runs tasks until a stop.
 
-```bash
-horsies scheduler <module> [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Python file or dotted module path containing Horsies instance |
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-
-**Examples:**
-
-```bash
-# Basic scheduler
-horsies scheduler myapp.instance:app
-
-# Debug logging
-horsies scheduler myapp.instance:app --log-level=DEBUG
-```
-
-### horsies check
-
-Validate configuration, task registration, and optionally broker connectivity without starting services.
-
-```bash
-horsies check <module> [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | Dotted module path or file path containing Horsies instance |
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-| `--live` | false | Also test broker connectivity (SELECT 1), and compare each worker profile with the server connection limit |
-
-**Examples:**
-
-```bash
-# Validate tasks and config
-horsies check myapp.instance:app
-
-# Include broker connectivity check
-horsies check myapp.instance:app --live
-```
-
-### horsies web
-
-Serve the monitoring web UI. Requires the `horsies[web]` extra. For the UI itself, see the [web UI overview](monitoring/web-ui-overview).
-
-```bash
-horsies web [module] [OPTIONS]
-```
-
-**Arguments:**
-
-| Argument | Description |
-| -------- | ----------- |
-| `module` | App locator (for example `myapp.tasks:app`). Omit it when you use `--database-url` |
-
-Pass either `module` or `--database-url`, not both. With `--database-url` the UI has no task registry and does not run schema migrations.
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--database-url URL` | none | Monitor a database without importing an app module |
-| `--session-database-url URL` | none | Direct or session-capable URL when the main URL is pooled |
-| `--pgbouncer-transaction-mode` | false | Disable prepared statements for a transaction-pooled URL |
-| `--host HOST` | 127.0.0.1 | Bind address |
-| `--port N` | 8600 | Bind port |
-| `--authorization MODE` | none | `none` (loopback hosts only) or `trusted-header` |
-| `--trusted-header NAME` | X-Forwarded-User | Identity header that the proxy sets |
-| `--enable-actions` | false | Allow task cancel, and workflow pause, resume and cancel (default is view-only) |
-| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-
-**Examples:**
-
-```bash
-# From your app module
-horsies web myapp.tasks:app
-
-# Monitor a database directly
-horsies web --database-url postgresql://user:pw@host/db
-
-# Behind a proxy that authenticates callers and sets the header
-horsies web myapp.tasks:app --host 0.0.0.0 \
-    --authorization trusted-header --trusted-header X-Forwarded-User --enable-actions
-```
-
-### horsies upgrade
-
-Advance the release line of the app's database to the line of this build. Run it once for each release that changes the release line, before the workers of that build start. The workers of the older line drain and exit with code 82. The command waits for them, runs the migrations and settles the line.
-
-```bash
-horsies upgrade <module> [--log-level LEVEL]
-```
-
-- The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names what stays in the database.
-- Exit code 0 with the report on stdout when the database is at the line of this build (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`). Exit code 1 with the report on stderr for every other outcome. Exit code 2 when the arguments do not parse.
-- The first `SIGTERM` or `SIGINT` cancels the run at its next safe point. A second signal leaves the run (`LEFT`). A rerun continues from the stored state.
-
-### horsies get-docs
-
-Fetch documentation locally for AI agents.
-
-```bash
-horsies get-docs [OPTIONS]
-```
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--output DIR` | .horsies-docs | Output directory for downloaded docs |
-| `--ref main` | (none) | Download the `main` branch docs. Without it, the docs of the release tag `v{installed version}` are downloaded, and a development version fails |
-
-**Examples:**
-
-```bash
-# Default output directory
-horsies get-docs
-
-# Custom output directory
-horsies get-docs --output docs/horsies
-```
-
-### horsies skills install
-
-Copy the agent skill folder from the installed package into a skills directory.
-
-```bash
-horsies skills install --target DIR [--force]
-```
-
-**Options:**
-
-| Option | Default | Description |
-| ------ | ------- | ----------- |
-| `--target DIR` | (required) | Skills directory of your agent tool. The skill is written to `DIR/horsies/` |
-| `--force` | false | Replace an existing copy that differs from the packaged files |
-
-**Examples:**
-
-```bash
-# Claude Code, project scope
-horsies skills install --target .claude/skills
-
-# Replace a copy that you or an older version changed
-horsies skills install --target .claude/skills --force
-```
-
-Each agent tool reads a different folder, so `--target` has no default. The command creates `DIR` when it does not exist.
-
-**Outcomes:**
-
-| Case | Result | Exit code |
-| ---- | ------ | --------- |
-| `DIR/horsies/` is absent | Folder written | 0 |
-| `DIR/horsies/` has the same files as the package | Nothing written | 0 |
-| `DIR/horsies/` differs (edited, missing or extra files) | Nothing written. The message lists the differing paths | 1 |
-| `DIR/horsies/` differs and `--force` is set | Folder replaced. Extra files are removed | 0 |
-| `DIR` or `DIR/horsies` is a file | Nothing written | 1 |
-| The package has no skill folder, or a filesystem call fails | Message names the path and the cause | 1 |
-
-## Module Formats
-
-The recommended format is a dotted module path with an explicit variable name:
-
-```bash
-horsies worker myapp.instance:app --profile default
-```
-
-Where `app` is the variable name of your `Horsies` instance in the module.
-
-File paths are also supported:
-
-```bash
-horsies worker app/configs/instance.py:app --profile default
-```
-
-**Do not** mix dotted module notation with a `.py` extension (e.g., `myapp.instance.py`). The CLI will reject this with a helpful error.
-
-If the module contains exactly one `Horsies` instance, the `:name` suffix can be omitted — the CLI will auto-discover it. If multiple instances exist, the suffix is required.
-
-## Module Discovery
-
-```python
-# instance.py
-from horsies import Horsies, AppConfig, PostgresConfig
-
-app = Horsies(AppConfig(...))  # Auto-discovered
-
-@app.task("my_task")
-def my_task():
-    ...
-
-app.discover_tasks(["myapp.tasks"])
-```
-
-Requirements:
-
-- Module must have exactly one `Horsies` instance (or use `:name` suffix)
-- Instance can have any variable name
-
-## Process Signals
-
-Both commands handle graceful shutdown:
-
-| Signal | Behavior |
-| ------ | -------- |
-| `SIGTERM` | Graceful shutdown |
-| `SIGINT` (Ctrl+C) | Graceful shutdown |
-
-Workers wait up to the `drain_timeout` of their profile (default 300 seconds) for running tasks, then kill their children.
-
-## Exit Codes
-
-| Code | Meaning |
-| ---- | ------- |
-| 0 | Clean shutdown |
-| 1 | Error (check logs), including a missing or unknown `--profile` |
-| 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error |
-| 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](workers/heartbeats-recovery#when-the-worker-cannot-write-heartbeats) |
-| 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](workers/heartbeats-recovery#worker-liveness-lock) |
-| 82 | `horsies worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1, and so does a start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`). See [Exit Code 82](#exit-code-82) |
-
-A worker child exits with one of these codes; the worker reads it to name how the child ended.
-
-| Code | Meaning |
-| ---- | ------- |
-| 0 | The worker sent its stop frame |
-| 71 | The worker is gone |
-| 72 | The worker sent a malformed frame, or a frame over the bounds |
-| 73 | The child arguments cannot be used |
-| 74 | The child stopped while threads of its task loop executor still ran |
-| 75 | The child start failed, after a report that names the cause |
-| 76 | A child that the preload process forked did not reparent to the worker |
-| 78 | The worker speaks another protocol version: the worker and its children come from different builds |
-| 80 | The core of the child stopped (a panic in a core background task), or the child was forked after its core started. The child ended itself at its next core call |
-| 173 | A child start hook failed or ran past its bound |
-
-### Exit Code 82
-
-Exit code 82 means "superseded". `horsies worker` exits with it in two cases:
-
-- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks, ended its liveness row, and returned. The client wrote its logs and exited 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and exits 82 at once, with no drain; if its stop ends first, it exits 82 too, also after a failed stop.
-- A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from this build's line runs (`RELEASE_LINE_SUPERSEDED`).
-
-Start the worker again with a wait, as after every other exit code. A restart of the same build does no harm:
-
-- While `horsies upgrade` of the newer build runs, a restarted worker of the older line exits 82 again at once. It takes no lock and does not delay the advance.
-- After the advance settles, a restarted worker of the older build exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image. A worker of the newer build starts.
-
-A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
-
-A start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`) exits 1 too: fix the cause that the error names, then run `horsies upgrade` with a build of `to_line`. The same start is refused until the settle of that upgrade.
-
-A running worker can meet the same record after its start. Its line watch reads the line as not yet advanced while the advance to its line migrates, and the line records a failed migration of that advance (`RELEASE_LINE_MIGRATION_FAILED`, `WorkerFailed`). The worker exits 1. The fix is the same: fix the cause, then run `horsies upgrade` with a build of `to_line`.
-
-When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
-
-- Run `horsies upgrade` with the newer build again. It continues the drain.
-- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
-
-## Environment Variables
-
-```bash
-DATABASE_URL=postgresql://... horsies worker myapp.instance:app --profile default
-```
-
-Use in config:
-
-```python
-from datetime import timedelta
-from horsies import OutageTolerance
-import os
-
-from pydantic import SecretStr
-
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(database_url=SecretStr(os.environ["DATABASE_URL"])),
-)
-```
-
-## Deployment
-
-### Systemd
-
-```ini
-[Unit]
-Description=Horsies Worker
-After=postgresql.service
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=app
-WorkingDirectory=/app
-ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
-Restart=always
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-```
-
-### Docker
-
-```dockerfile
-FROM python:3.13
-
-WORKDIR /app
-COPY . .
-RUN pip install horsies
-
-CMD ["horsies", "worker", "myapp.instance:app", "--profile", "default"]
-```
-
-### Procfile
+A stop is `SIGINT`, `SIGTERM` or a drain request (`app.ops.drain_worker`). The worker stops claiming, waits for the running work within its drain limits, and prints one line to stdout.
 
 ```text
-worker: horsies worker myapp.instance:app --profile default
-scheduler: horsies scheduler myapp.instance:app
+worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785842+00:00
 ```
+
+The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
+
+| Exit code | Meaning | Output |
+|-----------|---------|--------|
+| 0 | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
+| 2 | The worker refused to start or serve. The cause is a closed code. | `worker refused (<CODE>): <detail>` on stderr. |
+| 3 | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
+| 4 | The object of the locator is not an app, or the arguments are wrong. | The reason on stderr. |
+| 5 | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
+
+An example of exit 2:
+
+```text
+worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
+```
+
+Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. See [Deployment Topology](operations/deployment-topology).
+
+### Exit Codes of a Child Process
+
+A child process of a worker exits with a code that the worker reads to name how the child ended. The values come from the protocol of the core.
+
+| Code | Meaning |
+|------|---------|
+| 71 | The parent worker is gone. |
+| 72 | The parent sent a malformed frame, or a frame over the bounds. |
+| 73 | The child arguments cannot be used. |
+| 75 | The child start failed, after a report that names the cause. |
+| 76 | A child that the preload process forked did not reparent to the worker. |
+| 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
+| 80 | The core of the child stopped. |
+| 83 | The run lease of the child ended while it held a run. |
+| 173 | A child start hook failed or ran past its bound. |
+
+## `horsies check`
+
+```bash
+horsies check app:app
+horsies check app:app --live
+```
+
+The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings.
+
+| Output | Stream |
+|--------|--------|
+| `check passed: <N> definitions, <M> builders` | stdout, when the check found no problem |
+| `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
+| `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
+
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings and prints `live check passed`, or the problems and findings of the database. A problem blocks. A finding is advice.
+
+```text
+[FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
+[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
+[FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
+```
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | No problem and no finding. |
+| 1 | Findings only. |
+| 2 | At least one problem, or the database refused the check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
+| 3 | A transient cause stopped the live check. |
+| 4 | The arguments are wrong, or `--live` was given for a `Definitions` object. |
+| 5 | The import of the app failed. |
+
+The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
+
+## `horsies installation reset`
+
+```bash
+horsies installation reset app:app --current <installation-id>
+```
+
+The installation id names one horsies database. Two databases that were restored from one dump share the id. Run this command on the restored copy before a process of the copy starts. It writes only the installation row.
+
+Read the stored id with SQL:
+
+```sql
+SELECT installation_id FROM horsies.horsies_installation;
+```
+
+`--current` must be the id that the database stores now. A database that stores another id is not changed.
+
+| Result | Output | Exit code |
+|--------|--------|-----------|
+| The database stores `--current` | `installation reset: <previous> -> <new>` on stdout | 0 |
+| The database stores another id | `installation id differs: stored <id>` on stderr | 2 |
+| No installation row, or no installation table | `installation reset refused: <NOT_RECORDED or NO_INSTALLATION_TABLE>` on stderr | 2 |
+| The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
+| Any other failure | `installation reset failed: <cause>` on stderr | 3 |
+| `--current` is not a UUID | `invalid installation UUID` on stderr | 4 |
+
+After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
+
+## Signals
+
+| Signal | Effect on `horsies worker` |
+|--------|----------------------------|
+| `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
+| `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
+
+`horsies check` and `horsies installation reset` run to the end.
+
+## Module Entry
+
+`python -m horsies.core.cli` runs the same commands. Use the `horsies` command in scripts and supervisors. A wrong argument gives the exit code 4 through `horsies`.
