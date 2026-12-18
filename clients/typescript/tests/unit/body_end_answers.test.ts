@@ -27,7 +27,7 @@ describe("the answer for the end of a task body", () => {
   });
 
   it("a value that cannot be encoded is RETURN_TYPE_MISMATCH", () => {
-    const answer = encodeTaskResultToNativeAnswer(ok(new Date("invalid")), h.date(), [], new OutcomeLedger());
+    const answer = encodeTaskResultToNativeAnswer(ok(new Date("invalid")), h.instant(), [], new OutcomeLedger());
 
     assert.equal(answer.errorCode, "RETURN_TYPE_MISMATCH");
   });

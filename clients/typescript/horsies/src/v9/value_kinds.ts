@@ -1,0 +1,344 @@
+// The text forms of the value kinds of `h` that JSON has no type for: the instant, the plain date, time and date-time,
+// the uuid, the decimal and the bytes. Each form is the form of the core and of the Python client
+// (`core/tests/fixtures/stored_forms/task_input.json`): a UTF-8 JSON string.
+//
+// A reader returns the value, or `null` when the text is not of the form of the kind. Pure functions; no I/O.
+
+import { HorsiesDefect } from "../defect.ts";
+import { brand } from "./types.ts";
+import type { Instant as InstantType, InstantApi, PlainDate, PlainDateTime, PlainTime } from "./types.ts";
+
+const MICROS_PER_SECOND = 1_000_000n;
+const MICROS_PER_DAY = 86_400_000_000n;
+
+/** The first and the last year of a date: the four-digit years of the text form (ISO 8601, RFC 3339), the years of
+ * Python's `datetime`. */
+const FIRST_YEAR = 1;
+const LAST_YEAR = 9999;
+
+// ----------------------------------------------------------------------------------------------------------------
+// The calendar
+// ----------------------------------------------------------------------------------------------------------------
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
+/** The days from 1970-01-01 to the civil date (proleptic Gregorian calendar). */
+function daysFromCivil(year: number, month: number, day: number): number {
+  const shiftedYear = month <= 2 ? year - 1 : year;
+  const era = Math.floor(shiftedYear / 400);
+  const yearOfEra = shiftedYear - era * 400;
+  const dayOfYear = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear;
+
+  return era * 146_097 + dayOfEra - 719_468;
+}
+
+/** The civil date of the days from 1970-01-01. */
+function civilFromDays(days: number): PlainDate {
+  const shifted = days + 719_468;
+  const era = Math.floor(shifted / 146_097);
+  const dayOfEra = shifted - era * 146_097;
+  const yearOfEra = Math.floor((dayOfEra - Math.floor(dayOfEra / 1460) + Math.floor(dayOfEra / 36_524) - Math.floor(dayOfEra / 146_096)) / 365);
+  const dayOfYear = dayOfEra - (365 * yearOfEra + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100));
+  const monthIndex = Math.floor((5 * dayOfYear + 2) / 153);
+  const day = dayOfYear - Math.floor((153 * monthIndex + 2) / 5) + 1;
+  const month = monthIndex < 10 ? monthIndex + 3 : monthIndex - 9;
+  const year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
+
+  return Object.freeze({ year, month, day });
+}
+
+function floorDivide(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+
+  return numerator % denominator !== 0n && numerator < 0n !== denominator < 0n ? quotient - 1n : quotient;
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// The plain date, time and date-time
+// ----------------------------------------------------------------------------------------------------------------
+
+function isWholeNumberIn(value: unknown, low: number, high: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= low && value <= high;
+}
+
+/** Whether `value` is a plain date that exists (years 1 to 9999). */
+export function isPlainDate(value: unknown): value is PlainDate {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+
+  // SAFETY: the check above leaves a non-null object; each member is checked as a number below.
+  const { year, month, day } = value as Record<string, unknown>;
+
+  return (
+    isWholeNumberIn(year, FIRST_YEAR, LAST_YEAR) &&
+    isWholeNumberIn(month, 1, 12) &&
+    isWholeNumberIn(day, 1, daysInMonth(year, month))
+  );
+}
+
+/** Whether `value` is a plain time (hour 0 to 23, minute and second 0 to 59, microsecond 0 to 999,999). */
+export function isPlainTime(value: unknown): value is PlainTime {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+
+  // SAFETY: the check above leaves a non-null object; each member is checked as a number below.
+  const { hour, minute, second, microsecond } = value as Record<string, unknown>;
+
+  return (
+    isWholeNumberIn(hour, 0, 23) &&
+    isWholeNumberIn(minute, 0, 59) &&
+    isWholeNumberIn(second, 0, 59) &&
+    isWholeNumberIn(microsecond, 0, 999_999)
+  );
+}
+
+/** Whether `value` is a plain date-time: a plain date and a plain time. */
+export function isPlainDateTime(value: unknown): value is PlainDateTime {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+
+  // SAFETY: the check above leaves a non-null object; each member is checked as a plain date and a plain time below.
+  const { date, time } = value as Record<string, unknown>;
+
+  return isPlainDate(date) && isPlainTime(time);
+}
+
+function padded(value: number, width: number): string {
+  return String(value).padStart(width, "0");
+}
+
+export function plainDateText(date: PlainDate): string {
+  return `${padded(date.year, 4)}-${padded(date.month, 2)}-${padded(date.day, 2)}`;
+}
+
+/** `HH:MM:SS`, and `.ffffff` (six digits) when the microsecond is not 0: the form of Python's `isoformat`. */
+export function plainTimeText(time: PlainTime): string {
+  const whole = `${padded(time.hour, 2)}:${padded(time.minute, 2)}:${padded(time.second, 2)}`;
+
+  return time.microsecond === 0 ? whole : `${whole}.${padded(time.microsecond, 6)}`;
+}
+
+export function plainDateTimeText(value: PlainDateTime): string {
+  return `${plainDateText(value.date)}T${plainTimeText(value.time)}`;
+}
+
+const DATE_PART = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const TIME_PART = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?$/u;
+
+/** The plain date of `YYYY-MM-DD`, or `null`. */
+export function readPlainDate(text: string): PlainDate | null {
+  const match = DATE_PART.exec(text);
+
+  if (match === null) {
+    return null;
+  }
+
+  const date = { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+
+  return isPlainDate(date) ? Object.freeze(date) : null;
+}
+
+/** The plain time of `HH:MM[:SS[.f]]` with one to six fraction digits, or `null`. A text with an offset is no plain time. */
+export function readPlainTime(text: string): PlainTime | null {
+  const match = TIME_PART.exec(text);
+
+  if (match === null) {
+    return null;
+  }
+
+  const time = {
+    hour: Number(match[1]),
+    minute: Number(match[2]),
+    second: Number(match[3] ?? "0"),
+    microsecond: Number((match[4] ?? "").padEnd(6, "0")),
+  };
+
+  return isPlainTime(time) ? Object.freeze(time) : null;
+}
+
+/** The plain date-time of `<date>T<time>`, or `null`. A text with an offset is no plain date-time. */
+export function readPlainDateTime(text: string): PlainDateTime | null {
+  const parts = text.split("T");
+
+  if (parts.length !== 2) {
+    return null;
+  }
+
+  const date = readPlainDate(parts[0] ?? "");
+  const time = readPlainTime(parts[1] ?? "");
+
+  return date === null || time === null ? null : Object.freeze({ date, time });
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// The instant
+// ----------------------------------------------------------------------------------------------------------------
+
+const FIRST_INSTANT_MICROS = BigInt(daysFromCivil(FIRST_YEAR, 1, 1)) * MICROS_PER_DAY;
+const LAST_INSTANT_MICROS = BigInt(daysFromCivil(LAST_YEAR, 12, 31)) * MICROS_PER_DAY + MICROS_PER_DAY - 1n;
+
+function isInstantRange(micros: bigint): boolean {
+  return micros >= FIRST_INSTANT_MICROS && micros <= LAST_INSTANT_MICROS;
+}
+
+/** The one class of instants: `Instant.fromEpochMicroseconds` and `Instant.fromDate` are the only way to make one. */
+class InstantValue implements InstantType {
+  readonly [brand] = "Instant" as const;
+  readonly epochMicroseconds: bigint;
+
+  constructor(micros: bigint) {
+    this.epochMicroseconds = micros;
+    Object.freeze(this);
+  }
+
+  toDate(): Date {
+    return new Date(Number(floorDivide(this.epochMicroseconds, 1000n)));
+  }
+}
+
+function makeInstant(micros: bigint): InstantType {
+  if (!isInstantRange(micros)) {
+    throw new HorsiesDefect("Instant", `${micros} microseconds since the epoch are outside the years 1 to 9999`);
+  }
+
+  return new InstantValue(micros);
+}
+
+export type Instant = InstantType;
+
+export const Instant: InstantApi = Object.freeze({
+  fromEpochMicroseconds(count: bigint): InstantType {
+    if (typeof count !== "bigint") {
+      throw new HorsiesDefect("Instant", `expected a bigint of microseconds, got ${typeof count}`);
+    }
+
+    return makeInstant(count);
+  },
+  fromDate(date: Date): InstantType {
+    if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+      throw new HorsiesDefect("Instant", "expected a valid Date");
+    }
+
+    return makeInstant(BigInt(date.getTime()) * 1000n);
+  },
+});
+
+/** Whether `value` is an `Instant` that `Instant` made. */
+export function isInstant(value: unknown): value is InstantType {
+  return value instanceof InstantValue;
+}
+
+/** `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`: UTC, and a six-digit fraction when the microsecond is not 0. */
+export function instantText(instant: InstantType): string {
+  const micros = instant.epochMicroseconds;
+  const days = floorDivide(micros, MICROS_PER_DAY);
+  const inDay = micros - days * MICROS_PER_DAY;
+  const seconds = inDay / MICROS_PER_SECOND;
+  const date = civilFromDays(Number(days));
+
+  const time: PlainTime = {
+    hour: Number(seconds / 3600n),
+    minute: Number((seconds % 3600n) / 60n),
+    second: Number(seconds % 60n),
+    microsecond: Number(inDay % MICROS_PER_SECOND),
+  };
+
+  return `${plainDateText(date)}T${plainTimeText(time)}Z`;
+}
+
+const INSTANT_TEXT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)(Z|[+-]\d{2}:\d{2})$/u;
+
+/** The instant of a text with a date, a time and an offset (`Z` or `+hh:mm`), or `null`. A text with no offset names no
+ * instant; a fraction has one to six digits; the instant is in the years 1 to 9999. */
+export function readInstant(text: string): InstantType | null {
+  const match = INSTANT_TEXT.exec(text);
+
+  if (match === null) {
+    return null;
+  }
+
+  const date = readPlainDate(match[1] ?? "");
+  const time = readPlainTime(match[2] ?? "");
+  const offsetMicros = offsetMicrosOf(match[3] ?? "");
+
+  if (date === null || time === null || offsetMicros === null) {
+    return null;
+  }
+
+  const local =
+    BigInt(daysFromCivil(date.year, date.month, date.day)) * MICROS_PER_DAY +
+    BigInt(time.hour * 3600 + time.minute * 60 + time.second) * MICROS_PER_SECOND +
+    BigInt(time.microsecond);
+
+  const utc = local - offsetMicros;
+
+  return isInstantRange(utc) ? makeInstant(utc) : null;
+}
+
+/** The offset of `Z` or `+hh:mm` in microseconds (hour 0 to 23, minute 0 to 59), or `null`. */
+function offsetMicrosOf(offset: string): bigint | null {
+  if (offset === "Z") {
+    return 0n;
+  }
+
+  const hours = Number(offset.slice(1, 3));
+  const minutes = Number(offset.slice(4, 6));
+
+  if (hours > 23 || minutes > 59) {
+    return null;
+  }
+
+  const magnitude = BigInt(hours * 3600 + minutes * 60) * MICROS_PER_SECOND;
+
+  return offset.startsWith("-") ? -magnitude : magnitude;
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// The uuid, the decimal and the bytes
+// ----------------------------------------------------------------------------------------------------------------
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/** The canonical uuid text (lower case, hyphens), or `null` when the text is no uuid in the hyphenated form. */
+export function readUuid(text: string): string | null {
+  return UUID_TEXT.test(text) ? text.toLowerCase() : null;
+}
+
+const DECIMAL_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
+
+/** Whether the text is a finite decimal number: sign, digits, an optional point, an optional exponent. The text is kept
+ * as it is (`1.10` stays `1.10`). */
+export function isDecimalText(text: string): boolean {
+  return DECIMAL_TEXT.test(text);
+}
+
+const BASE64_TEXT = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+
+export function base64Text(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
+}
+
+/** The bytes of padded base64 text, or `null` when the text is no base64 (the rule of Python's `b64decode(validate=True)`). */
+export function readBase64(text: string): Uint8Array | null {
+  return BASE64_TEXT.test(text) ? new Uint8Array(Buffer.from(text, "base64")) : null;
+}

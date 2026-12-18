@@ -3,7 +3,8 @@
 // The fixtures are in `core/tests/fixtures/` (`stored_forms/`, `stored_forms_v57/`, `event_wire/`). The core's own
 // tests write or check each vector; this file reads the same files and decodes each with the client's decoders:
 //
-// - a stored value text: `fromWireJsonValue` of the schema of the vector's type (what `decodeSchemaBytes` runs);
+// - a stored value text: the client reader (`parseJsonText`) and `fromWireJsonValue` of the schema of the vector's type
+//   (what `decodeSchemaBytes` runs);
 // - a stored error (code, message, data): `reviveDeclaredOrSystemError`;
 // - the codec header of stored data: `unwrapStoredValueBytes`;
 // - a feed event wire value: `decodeFeedEventRaw`;
@@ -24,12 +25,14 @@ import { describe, it } from "node:test";
 
 import { QuarantineReason } from "../../horsies/src/_catalog/catalog.ts";
 import { defineError } from "../../horsies/src/index.ts";
+import { keysInTextOrder, parseJsonText } from "../../horsies/src/v9/json_text.ts";
 import {
   fromWireJsonValue,
   h,
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
 } from "../../horsies/src/v9/schema.ts";
+import { isInstant } from "../../horsies/src/v9/value_kinds.ts";
 import type { Schema } from "../../horsies/src/api/types.ts";
 import { decodeFeedEventRaw } from "../../horsies/src/v9/subsurfaces.ts";
 
@@ -58,9 +61,16 @@ function text(row: Row, key: string): string {
 /** Known drift: `<file>::<vector name>` to the reason that the client does not decode the vector to its value. */
 const KNOWN_DRIFT: ReadonlyMap<string, string> = new Map<string, string>();
 
-const NO_SCHEMA_KIND = "the client has no schema kind for this type";
-const INTEGER_KIND = "h.int() holds a safe integer (a JavaScript number); the value is above 2^53";
-const DATE_KIND = "h.date() holds a Date (milliseconds); the value has microseconds";
+const INTEGER_KIND = "h.int64() holds the signed 64-bit range; the value is outside it (Python's int, the u64 and i128 types have no bound)";
+const BYTES_KIND = "the client reads bytes as base64 text (the form of Python); the core vector stores them as UTF-8 text";
+
+/** Reads the JSON text of a vector with the client's reader: the numbers keep their kind, the objects their order. */
+function parsed(textValue: string): unknown {
+  const result = parseJsonText(textValue);
+  assert.ok(result.ok, `the client reader refused the text: ${result.ok ? "" : result.message}`);
+
+  return result.value;
+}
 
 /** One vector as a test: it passes when it decodes to the value, or, for a listed drift, when it does not. */
 function vectorTest(fileKey: string, name: string, drift: Map<string, string>, check: () => void): void {
@@ -89,7 +99,7 @@ function vectorTest(fileKey: string, name: string, drift: Map<string, string>, c
 // The neutral notation of the vector files as schemas and expected values.
 // ----------------------------------------------------------------------------------------------------------------
 
-function schemaOf(typeName: string): Schema<unknown> | null {
+function schemaOf(typeName: string): Schema<unknown> {
   switch (typeName) {
     case "none":
       return h.none();
@@ -100,32 +110,40 @@ function schemaOf(typeName: string): Schema<unknown> | null {
     case "i128":
     case "u128":
     case "big_int":
-      return h.int();
+      return h.int64();
     case "f64":
       return h.float();
     case "str":
       return h.string();
     case "datetime_utc":
     case "datetime_offset":
+      return h.instant();
+    case "datetime_naive":
+      return h.plainDateTime();
     case "date":
-      return h.date();
+      return h.plainDate();
+    case "time":
+      return h.plainTime();
+    case "uuid":
+      return h.uuid();
+    case "decimal":
+      return h.decimal();
+    case "bytes":
+      return h.bytes();
     case "str_enum":
       return h.enumOf(["red", "green"] as const);
-    case "optional_i64":
-      return h.optional(h.int());
-    case "list_i64":
-      return h.array(h.int());
-    case "record_order":
-      return h.object({ id: h.int(), amount: h.float() });
-    case "datetime_naive":
-    case "time":
-    case "uuid":
-    case "decimal":
-    case "bytes":
     case "int_enum":
+      return h.intEnumOf([1, 3] as const);
+    case "optional_i64":
+      return h.optional(h.int64());
+    case "list_i64":
+      return h.array(h.int64());
     case "map_str_i64":
+      return h.map(h.int64());
     case "json":
-      return null;
+      return h.json();
+    case "record_order":
+      return h.object({ id: h.int64(), amount: h.float() });
     default:
       throw new Error(`unknown vector type ${typeName}`);
   }
@@ -152,12 +170,30 @@ function microsOfIso(textValue: string): bigint {
   return micros - offsetMicros;
 }
 
-function expectedOf(typeName: string, notation: unknown): unknown {
+/** The plain date of `YYYY-MM-DD`, written out from the notation. */
+function plainDateOf(notation: string): { year: number; month: number; day: number } {
+  const [year = "", month = "", day = ""] = notation.split("-");
+
+  return { year: Number(year), month: Number(month), day: Number(day) };
+}
+
+/** The plain time of `HH:MM:SS[.ffffff]`, written out from the notation. */
+function plainTimeOf(notation: string): { hour: number; minute: number; second: number; microsecond: number } {
+  const [clock = "", fraction = ""] = notation.split(".");
+  const [hour = "", minute = "", second = ""] = clock.split(":");
+
+  return { hour: Number(hour), minute: Number(minute), second: Number(second), microsecond: Number(fraction.padEnd(6, "0")) };
+}
+
+/** What the vector's value is, in the terms of `comparable`: an integer as `bigint`, an instant as microseconds. */
+function expectedOf(typeName: string, notation: unknown, vectorText: string): unknown {
   switch (typeName) {
     case "none":
     case "bool":
     case "str":
     case "str_enum":
+    case "uuid":
+    case "decimal":
       return notation;
     case "i64":
     case "u64":
@@ -165,16 +201,38 @@ function expectedOf(typeName: string, notation: unknown): unknown {
     case "u128":
     case "big_int":
       return BigInt(notation as string);
+    case "int_enum":
+      return Number(notation as string);
     case "f64":
       return Number(notation as string);
     case "datetime_utc":
     case "datetime_offset":
-    case "date":
       return microsOfIso(notation as string);
+    case "datetime_naive": {
+      const [date = "", time = ""] = (notation as string).split("T");
+
+      return { date: plainDateOf(date), time: plainTimeOf(time) };
+    }
+
+    case "date":
+      return plainDateOf(notation as string);
+    case "time":
+      return plainTimeOf(notation as string);
+    case "bytes":
+      return [...new TextEncoder().encode(notation as string)];
     case "optional_i64":
       return notation === null ? undefined : BigInt(notation as string);
     case "list_i64":
       return (notation as string[]).map((item) => BigInt(item));
+    case "map_str_i64": {
+      const members = notation as Record<string, string>;
+      const stored = (parsed(vectorText) as Record<string, object>)["value"] as object;
+
+      return keysInTextOrder(stored).map((key) => [key, BigInt(members[key] as string)]);
+    }
+
+    case "json":
+      return notation;
     case "record_order": {
       const fields = notation as Record<string, string>;
 
@@ -186,14 +244,18 @@ function expectedOf(typeName: string, notation: unknown): unknown {
   }
 }
 
-/** The decoded value in the terms of `expectedOf`: an integer as `bigint`, a Date as whole microseconds. */
+/** The decoded value in the terms of `expectedOf`: an instant as microseconds, bytes as numbers, a map as entries. */
 function comparable(value: unknown): unknown {
-  if (typeof value === "number" && Number.isInteger(value) && !Object.is(value, -0)) {
-    return BigInt(value);
+  if (isInstant(value)) {
+    return value.epochMicroseconds;
   }
 
-  if (value instanceof Date) {
-    return BigInt(value.getTime()) * 1000n;
+  if (value instanceof Uint8Array) {
+    return [...value];
+  }
+
+  if (value instanceof Map) {
+    return [...(value as Map<string, unknown>)].map(([key, member]) => [key, comparable(member)]);
   }
 
   if (Array.isArray(value)) {
@@ -207,7 +269,6 @@ function comparable(value: unknown): unknown {
   return value;
 }
 
-/** Floats and integers share a JavaScript number: compare a float vector as a number. */
 function sameValue(typeName: string, got: unknown, expected: unknown, what: string): void {
   if (typeName === "f64") {
     assert.ok(Object.is(got, expected), `${what}: decoded ${String(got)}, expected ${String(expected)}`);
@@ -218,7 +279,7 @@ function sameValue(typeName: string, got: unknown, expected: unknown, what: stri
   if (typeName === "record_order") {
     const record = got as Record<string, unknown>;
     const wanted = expected as { id: bigint; amount: number };
-    assert.deepEqual(comparable(record["id"]), wanted.id, `${what}.id`);
+    assert.equal(record["id"], wanted.id, `${what}.id`);
     assert.ok(Object.is(record["amount"], wanted.amount), `${what}.amount: decoded ${String(record["amount"])}`);
 
     return;
@@ -227,13 +288,12 @@ function sameValue(typeName: string, got: unknown, expected: unknown, what: stri
   assert.deepEqual(comparable(got), expected, what);
 }
 
-function decodeTyped(typed: Row, raw: unknown, what: string): void {
+function decodeTyped(typed: Row, raw: unknown, what: string, vectorText: string): void {
   const typeName = text(typed, "type");
   const schema = schemaOf(typeName);
-  assert.ok(schema !== null, `${what}: ${NO_SCHEMA_KIND} (${typeName})`);
   const decoded = fromWireJsonValue(schema, raw);
   assert.ok(decoded.ok, `${what}: the client refused the value: ${decoded.ok ? "" : decoded.error.message}`);
-  sameValue(typeName, decoded.value, expectedOf(typeName, typed["value"]), what);
+  sameValue(typeName, decoded.value, expectedOf(typeName, typed["value"], vectorText), what);
 }
 
 // ----------------------------------------------------------------------------------------------------------------
@@ -242,20 +302,30 @@ function decodeTyped(typed: Row, raw: unknown, what: string): void {
 
 const TASK_INPUT = load("stored_forms/task_input.json");
 
+/** The reason that the client does not decode a typed value to its vector, or `null` when it does. */
+function driftOfTyped(typed: Row): string | null {
+  const typeName = text(typed, "type");
+
+  if (typeName === "bytes") {
+    return BYTES_KIND;
+  }
+
+  if (["i64", "u64", "i128", "u128", "big_int", "optional_i64", "list_i64", "map_str_i64"].includes(typeName) && hasBeyondInt64(typed["value"])) {
+    return INTEGER_KIND;
+  }
+
+  return null;
+}
+
 function driftOfTypedVector(fileKey: string, vectors: Row[], pick: (vector: Row) => Row[]): Map<string, string> {
   const drift = new Map<string, string>();
 
   for (const vector of vectors) {
     for (const typed of pick(vector)) {
-      const typeName = text(typed, "type");
-      const name = text(vector, "name");
+      const reason = driftOfTyped(typed);
 
-      if (schemaOf(typeName) === null) {
-        drift.set(`${fileKey}::${name}`, `${NO_SCHEMA_KIND} (${typeName})`);
-      } else if (["i64", "u64", "i128", "u128", "big_int", "optional_i64", "list_i64"].includes(typeName) && hasBigInteger(typed["value"])) {
-        drift.set(`${fileKey}::${name}`, INTEGER_KIND);
-      } else if (["datetime_utc", "datetime_offset"].includes(typeName) && hasMicroseconds(typed["value"] as string)) {
-        drift.set(`${fileKey}::${name}`, DATE_KIND);
+      if (reason !== null) {
+        drift.set(`${fileKey}::${text(vector, "name")}`, reason);
       }
     }
   }
@@ -263,8 +333,14 @@ function driftOfTypedVector(fileKey: string, vectors: Row[], pick: (vector: Row)
   return drift;
 }
 
-function hasBigInteger(notation: unknown): boolean {
-  const items = Array.isArray(notation) ? notation : [notation];
+const INT64_RANGE = { minimum: -(2n ** 63n), maximum: 2n ** 63n - 1n };
+
+function hasBeyondInt64(notation: unknown): boolean {
+  const items = Array.isArray(notation)
+    ? notation
+    : notation !== null && typeof notation === "object"
+      ? Object.values(notation)
+      : [notation];
 
   return items.some((item) => {
     if (typeof item !== "string" || !/^-?\d+$/.test(item)) {
@@ -273,12 +349,8 @@ function hasBigInteger(notation: unknown): boolean {
 
     const value = BigInt(item);
 
-    return value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER);
+    return value > INT64_RANGE.maximum || value < INT64_RANGE.minimum;
   });
-}
-
-function hasMicroseconds(isoText: string): boolean {
-  return microsOfIso(isoText) % 1000n !== 0n;
 }
 
 describe("golden stored forms: task input", () => {
@@ -289,12 +361,12 @@ describe("golden stored forms: task input", () => {
     const name = text(vector, "name");
 
     vectorTest("task_input", name, drift, () => {
-      const members = JSON.parse(text(vector, "text")) as Record<string, unknown>;
+      const members = parsed(text(vector, "text")) as Record<string, unknown>;
       const parameters = rows(vector, "parameters");
-      assert.deepEqual(Object.keys(members), parameters.map((parameter) => text(parameter, "name")));
+      assert.deepEqual(keysInTextOrder(members), parameters.map((parameter) => text(parameter, "name")));
 
       for (const parameter of parameters) {
-        decodeTyped(parameter, members[text(parameter, "name")], `${name}.${text(parameter, "name")}`);
+        decodeTyped(parameter, members[text(parameter, "name")], `${name}.${text(parameter, "name")}`, text(vector, "text"));
       }
     });
   }
@@ -306,22 +378,36 @@ describe("golden stored forms: task input", () => {
       continue; // the input is one value; a member that no parameter names is not a decode of a type
     }
 
-    const refusalDrift = new Map<string, string>([
-      ["task_input_refused::float_for_integer", "JSON.parse reads 7.0 as the number 7: no JavaScript reader tells it from 7"],
-    ]);
-
-    vectorTest("task_input_refused", name, refusalDrift, () => {
-      const members = JSON.parse(text(refused, "text")) as Record<string, unknown>;
+    vectorTest("task_input_refused", name, new Map(), () => {
+      const members = parsed(text(refused, "text")) as Record<string, unknown>;
       const parameters = rows(refused, "parameters");
 
       const refusedMember = parameters.some((parameter) => {
         const schema = schemaOf(text(parameter, "type"));
-        assert.ok(schema !== null);
 
         return !fromWireJsonValue(schema, members[text(parameter, "name")]).ok;
       });
 
       assert.ok(refusedMember, `${name}: the client decoded a text that does not fit`);
+    });
+  }
+});
+
+// ----------------------------------------------------------------------------------------------------------------
+// stored_forms/task_input.json: the texts that the strict read rule of the core refuses.
+// ----------------------------------------------------------------------------------------------------------------
+
+describe("golden stored forms: refused texts", () => {
+  const drift = new Map<string, string>([
+    ["task_input_refused_text::integer_of_4301_digits", "the bound on the length of an integer is the core's; the client reader takes no bound"],
+    ["task_input_refused_text::nested_301_levels", "the bound on the nesting depth is the core's; the client reader takes no bound"],
+  ]);
+
+  for (const refused of rows(TASK_INPUT, "refused_texts")) {
+    const name = text(refused, "name");
+
+    vectorTest("task_input_refused_text", name, drift, () => {
+      assert.equal(parseJsonText(text(refused, "text")).ok, false, `${name}: the client reader read a text that the core refuses`);
     });
   }
 });
@@ -378,15 +464,11 @@ describe("golden stored forms: result envelope", () => {
   for (const vector of vectors) {
     if (vector["ok"] !== undefined) {
       const typed = vector["ok"] as Row;
-      const typeName = text(typed, "type");
       const name = text(vector, "name");
+      const reason = driftOfTyped(typed);
 
-      if (schemaOf(typeName) === null) {
-        drift.set(`result_envelope::${name}`, `${NO_SCHEMA_KIND} (${typeName})`);
-      } else if (hasBigInteger(typed["value"])) {
-        drift.set(`result_envelope::${name}`, INTEGER_KIND);
-      } else if (["datetime_utc", "datetime_offset"].includes(typeName) && hasMicroseconds(typed["value"] as string)) {
-        drift.set(`result_envelope::${name}`, DATE_KIND);
+      if (reason !== null) {
+        drift.set(`result_envelope::${name}`, reason);
       }
     }
   }
@@ -395,10 +477,10 @@ describe("golden stored forms: result envelope", () => {
     const name = text(vector, "name");
 
     vectorTest("result_envelope", name, drift, () => {
-      const envelope = JSON.parse(text(vector, "text")) as Record<string, unknown>;
+      const envelope = parsed(text(vector, "text")) as Record<string, unknown>;
 
       if (vector["ok"] !== undefined) {
-        decodeTyped(vector["ok"] as Row, envelope["ok"], name);
+        decodeTyped(vector["ok"] as Row, envelope["ok"], name, text(vector, "text"));
 
         return;
       }

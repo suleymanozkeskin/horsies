@@ -22,7 +22,7 @@ const echo = defineTask({ name: "live_echo", input: h.int(), output: h.int(), ..
 const notAResult = defineTask({ name: "live_not_a_result", input: h.int(), output: h.int(), ...options });
 const wrongType = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...options });
 const undeclared = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...options });
-const dated = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...options });
+const dated = defineTask({ name: "live_dated", input: h.instant(), output: h.int(), ...options });
 const listed = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...options });
 const implementations = [
   implement(echo, async (_attempt, input) => ok(input + 1)),
@@ -39,7 +39,7 @@ const ECHO = defineTask({ name: "live_echo", input: h.int(), output: h.int(), ..
 const NOT_A_RESULT = defineTask({ name: "live_not_a_result", input: h.int(), output: h.int(), ...OPTIONS });
 const WRONG_TYPE = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...OPTIONS });
 const UNDECLARED = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...OPTIONS });
-const DATED = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...OPTIONS });
+const DATED = defineTask({ name: "live_dated", input: h.instant(), output: h.int(), ...OPTIONS });
 const LISTED = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...OPTIONS });
 
 const SENDER = Definitions({

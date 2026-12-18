@@ -3059,6 +3059,52 @@ export interface Signature<I, O, X extends AnyErrorDefinition = never> {
   readonly errors?: readonly X[] | undefined;
 }
 
+/** An instant in whole microseconds since 1970-01-01T00:00:00Z, in the years 1 to 9999. A `Date` holds milliseconds,
+ * so an `Instant` carries the microseconds that the stored form keeps. */
+export interface Instant {
+  readonly [brand]: "Instant";
+  readonly epochMicroseconds: bigint;
+  /** The `Date` of the instant: the microseconds below one millisecond are dropped (rounded down). */
+  toDate(): Date;
+}
+export type InstantApi = {
+  /** Throws `HorsiesDefect` for a count outside the years 1 to 9999. */
+  fromEpochMicroseconds(count: bigint): Instant;
+  /** Throws `HorsiesDefect` for an invalid `Date` or a `Date` outside the years 1 to 9999. */
+  fromDate(date: Date): Instant;
+};
+/** A calendar date with no zone: year 1 to 9999, month 1 to 12, a day that exists. */
+export interface PlainDate {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+}
+/** A time of day with no zone: hour 0 to 23, minute 0 to 59, second 0 to 59, microsecond 0 to 999,999. */
+export interface PlainTime {
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+  readonly microsecond: number;
+}
+/** A date and a time of day with no zone. */
+export interface PlainDateTime {
+  readonly date: PlainDate;
+  readonly time: PlainTime;
+}
+/** A uuid in the hyphenated form (`0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b`). */
+export type Uuid = `${string}-${string}-${string}-${string}-${string}`;
+/** The exact text of a finite decimal number: a sign, digits, a point and an exponent (`1.10`, `-0.5`, `1E+3`). */
+export type Decimal = string;
+/** A JSON value. A whole number above the safe range is a `bigint`. */
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
+
 export type hApi = {
   string(): Schema<string>;
   /** A whole number from -2^53 + 1 to 2^53 - 1. */
@@ -3066,14 +3112,34 @@ export type hApi = {
   /** A finite number. */
   float(): Schema<number>;
   bool(): Schema<boolean>;
-  /** An instant (a `Date`). */
-  date(): Schema<Date>;
+  /** A whole number from -2^63 to 2^63 - 1, as a `bigint`. */
+  int64(): Schema<bigint>;
+  /** An instant in the years 1 to 9999, with its microseconds. */
+  instant(): Schema<Instant>;
+  /** A calendar date with no zone. */
+  plainDate(): Schema<PlainDate>;
+  /** A time of day with no zone. */
+  plainTime(): Schema<PlainTime>;
+  /** A date and a time of day with no zone. */
+  plainDateTime(): Schema<PlainDateTime>;
+  /** Bytes, stored as base64 text. */
+  bytes(): Schema<Uint8Array>;
+  /** A uuid in the hyphenated form; a read gives it in lower case. */
+  uuid(): Schema<Uuid>;
+  /** An exact decimal number, carried as its text. */
+  decimal(): Schema<Decimal>;
+  /** Any JSON value. */
+  json(): Schema<JsonValue>;
+  /** An object with any string keys and one value type; it keeps the order of its entries. */
+  map<T>(value: Schema<T>): Schema<ReadonlyMap<string, T>>;
   /** No value (`null`), for a task or a field with no payload. */
   none(): Schema<null>;
   array<T>(item: Schema<T>): Schema<readonly T[]>;
   /** A field that may be absent. */
   optional<T>(value: Schema<T>): Schema<T | undefined>;
   enumOf<const V extends readonly [string, ...string[]]>(values: V): Schema<V[number]>;
+  /** One of these whole numbers, stored as a JSON integer. */
+  intEnumOf<const V extends readonly [number, ...number[]]>(values: V): Schema<V[number]>;
   object<S extends { readonly [field: string]: Schema<unknown> }>(
     fields: S,
   ): Schema<{ readonly [K in keyof S]: SchemaValue<S[K]> }>;

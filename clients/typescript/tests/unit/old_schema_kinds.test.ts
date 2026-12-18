@@ -1,11 +1,12 @@
-// The kinds of `h` read and written as wire JSON bytes: the refusals of a value that a kind cannot hold. The old codec
-// had more kinds (decimal, uuid, bigint, tuple, record, union, defaults); the stub names the nine kinds of `h` only.
+// The kinds of `h` read and written as wire JSON bytes: the refusals of a value that a kind cannot hold. The kinds that
+// need their own files are tested in `schema_value_kinds.test.ts`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { decodeSchemaBytes as decodeSchemaBytesResult, h } from "../../horsies/src/v9/schema.ts";
 import { decodeSchemaBytes, encodeSchemaBytes, SchemaValidationError } from "../support/schema_throwing.ts";
+import { Instant } from "../../horsies/src/v9/value_kinds.ts";
 import type { Schema } from "../../horsies/src/v9/types.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -58,7 +59,7 @@ describe("integers and floats", () => {
   it("NaN, Infinity and a text beyond the finite range are refused by h.float()", () => {
     assert.equal(encodeRefusal(h.float(), Number.NaN), "$: expected finite number");
     assert.equal(encodeRefusal(h.float(), Number.POSITIVE_INFINITY), "$: expected finite number");
-    assert.equal(decodeRefusal(h.float(), "1e400"), "$: expected finite number");
+    assert.equal(decodeRefusal(h.float(), "1e400"), "JSON number is outside the finite binary64 range");
     assert.equal(decodeSchemaBytes(h.float(), bytes("3")), 3);
   });
 });
@@ -92,8 +93,8 @@ describe("objects, arrays and members", () => {
     assert.equal(({} as Record<string, unknown>)["polluted"], undefined);
   });
 
-  it("the last of a repeated key wins at decode", () => {
-    assert.equal(decodeSchemaBytes(Record, bytes('{"a":1,"a":2}')).a, 2);
+  it("a repeated key is refused at decode, as the strict read rule of the core refuses it", () => {
+    assert.equal(decodeRefusal(Record, '{"a":1,"a":2}'), 'a repeated member name "a"');
   });
 });
 
@@ -110,10 +111,10 @@ describe("other kinds", () => {
     assert.equal(decodeRefusal(h.bool(), "1"), "$: expected boolean");
   });
 
-  it("h.date() writes a Date as an ISO text with a Z and refuses an invalid Date and a text that is no date", () => {
-    assert.equal(text(encodeSchemaBytes(h.date(), new Date(Date.UTC(2026, 11, 18)))), '"2026-12-18T00:00:00.000Z"');
-    assert.equal(encodeRefusal(h.date(), new Date(Number.NaN)), "$: expected valid Date");
-    assert.equal(decodeRefusal(h.date(), '"yesterday"'), "$: expected ISO date string");
+  it("h.instant() writes an Instant as an ISO text with a Z and refuses a Date, and a text that is no instant", () => {
+    assert.equal(text(encodeSchemaBytes(h.instant(), Instant.fromDate(new Date(Date.UTC(2026, 11, 18))))), '"2026-12-18T00:00:00Z"');
+    assert.equal(encodeRefusal(h.instant(), new Date(Date.UTC(2026, 11, 18))), "$: expected Instant");
+    assert.equal(decodeRefusal(h.instant(), '"yesterday"'), "$: expected ISO 8601 instant with an offset, years 1 to 9999");
   });
 
   it("text that is not JSON is refused by the reader as BYTES_NOT_JSON", () => {

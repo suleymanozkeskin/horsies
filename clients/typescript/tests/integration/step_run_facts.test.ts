@@ -9,6 +9,7 @@ import {
   Deadline,
   Definitions,
   Duration,
+  Instant,
   Queue,
   Retention,
   Retry,
@@ -182,7 +183,7 @@ const refusedParentBody = implement(refusedParent, async (ctx, input) => {
 const lateGraph = defineGraph({
   name: "sr_late_graph",
   version: 1,
-  input: h.object({ lateAt: h.date() }),
+  input: h.object({ lateAt: h.instant() }),
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
@@ -191,7 +192,7 @@ const lateGraph = defineGraph({
 });
 
 const lateGraphBody = implement(lateGraph, {
-  checkInputs: [{ lateAt: new Date("2100-01-01T00:00:00Z") }],
+  checkInputs: [{ lateAt: Instant.fromDate(new Date("2100-01-01T00:00:00Z")) }],
   build(g, input) {
     const nap = g.sleep("nap", Duration.minutes(1));
 
@@ -199,7 +200,7 @@ const lateGraphBody = implement(lateGraph, {
       "late",
       doubleTask,
       { n: 1 },
-      { waitsFor: AllOf([nap]), deadline: Deadline.firstAttempt({ startBy: input.lateAt }) },
+      { waitsFor: AllOf([nap]), deadline: Deadline.firstAttempt({ startBy: input.lateAt.toDate() }) },
     );
 
     return g.end({ output: late, completesWhen: AllOf([late]) });
@@ -379,7 +380,7 @@ describe("the run of a step read, on real runs", () => {
 
       try {
         const now = assertOk(await rt.clock.now());
-        const started = assertOk(await rt.app.start(lateGraph, { lateAt: new Date(now.getTime() + 30_000) }));
+        const started = assertOk(await rt.app.start(lateGraph, { lateAt: Instant.fromDate(new Date(now.getTime() + 30_000)) }));
 
         assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
         assertOk(await rt.clock.advance(Duration.minutes(2)));

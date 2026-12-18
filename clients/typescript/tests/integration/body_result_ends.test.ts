@@ -34,7 +34,7 @@ const IntOut = defineTask({
 const DateOut = defineTask({
   name: "end_date_out",
   input: h.object({ n: h.int() }),
-  output: h.date(),
+  output: h.instant(),
   execution: "SHARED_ASYNC",
   timeout: Duration.seconds(30),
   retention: Retention.days(7),
@@ -55,7 +55,7 @@ const bodyRuns: string[] = [];
 
 const WRONG_TYPE = implement(IntOut, async (): Promise<TaskResult<number>> => ok("not an int" as never));
 
-const UNENCODABLE = implement(DateOut, async () => ok(new Date("invalid")));
+const UNENCODABLE = implement(DateOut, async () => ok(new Date("invalid") as never));
 
 const NO_RESULT = implement(IntOut, async (): Promise<TaskResult<number>> => undefined as never);
 

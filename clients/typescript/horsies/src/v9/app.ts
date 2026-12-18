@@ -202,6 +202,7 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
+import { parseStoredJson } from "./json_text.ts";
 import { schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
@@ -1465,7 +1466,7 @@ function parseErrorData(dataBytes: Uint8Array | null): unknown {
     return undefined;
   }
 
-  return JSON.parse(UTF8_DECODER.decode(dataBytes));
+  return parseStoredJson(UTF8_DECODER.decode(dataBytes), "error data");
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`

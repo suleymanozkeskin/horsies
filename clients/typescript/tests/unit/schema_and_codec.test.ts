@@ -21,6 +21,7 @@ import {
   toWireJsonValue as toWireJsonValueResult,
 } from "../../horsies/src/v9/schema.ts";
 import type { SchemaFailure, SchemaResult } from "../../horsies/src/v9/schema.ts";
+import { Instant, isInstant } from "../../horsies/src/v9/value_kinds.ts";
 
 /** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
 class SchemaRefused extends Error {
@@ -62,7 +63,7 @@ describe("h.* primitive and composite schemas", () => {
     const intSchema = h.int();
     const floatSchema = h.float();
     const boolSchema = h.bool();
-    const dateSchema = h.date();
+    const instantSchema = h.instant();
     const noneSchema = h.none();
 
     assert.equal(decodeSchemaBytes(strSchema, encodeSchemaBytes(strSchema, "hello")), "hello");
@@ -71,12 +72,12 @@ describe("h.* primitive and composite schemas", () => {
     assert.equal(decodeSchemaBytes(boolSchema, encodeSchemaBytes(boolSchema, true)), true);
     assert.equal(decodeSchemaBytes(noneSchema, encodeSchemaBytes(noneSchema, null)), null);
 
-    const instant = new Date("2026-06-15T12:30:45.123Z");
-    const revivedDate = decodeSchemaBytes(dateSchema, encodeSchemaBytes(dateSchema, instant));
+    const instant = Instant.fromDate(new Date("2026-06-15T12:30:45.123Z"));
+    const revivedInstant = decodeSchemaBytes(instantSchema, encodeSchemaBytes(instantSchema, instant));
 
-    assert.ok(revivedDate instanceof Date);
-    assert.equal(revivedDate.toISOString(), instant.toISOString());
-    assert.equal(checkSchemaBytes(dateSchema, encodeSchemaBytes(dateSchema, instant)), null);
+    assert.equal(revivedInstant.epochMicroseconds, instant.epochMicroseconds);
+    assert.equal(revivedInstant.toDate().toISOString(), "2026-06-15T12:30:45.123Z");
+    assert.equal(checkSchemaBytes(instantSchema, encodeSchemaBytes(instantSchema, instant)), null);
   });
 
   it("round-trips array, optional, enumOf, and nested object schemas", () => {
@@ -85,7 +86,7 @@ describe("h.* primitive and composite schemas", () => {
       count: h.int(),
       score: h.float(),
       active: h.bool(),
-      createdAt: h.date(),
+      createdAt: h.instant(),
       status: h.enumOf(["OPEN", "CLOSED", "PENDING"]),
       tags: h.array(h.string()),
       note: h.optional(h.string()),
@@ -97,7 +98,7 @@ describe("h.* primitive and composite schemas", () => {
       count: 3,
       score: 98.5,
       active: true,
-      createdAt: new Date("2026-07-01T00:00:00.000Z"),
+      createdAt: Instant.fromDate(new Date("2026-07-01T00:00:00.000Z")),
       status: "OPEN" as const,
       tags: ["vip", "rush"],
       note: "handle with care",
@@ -132,8 +133,9 @@ describe("h.* primitive and composite schemas", () => {
     assert.throws(() => toWireJsonValue(h.float(), Number.POSITIVE_INFINITY), SchemaRefused);
     assert.throws(() => toWireJsonValue(h.float(), Number.NEGATIVE_INFINITY), SchemaRefused);
     assert.throws(() => toWireJsonValue(h.bool(), "true"), SchemaRefused);
-    assert.throws(() => toWireJsonValue(h.date(), new Date("invalid-date")), SchemaRefused);
-    assert.throws(() => toWireJsonValue(h.date(), "not-a-date"), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.instant(), new Date("invalid-date")), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.instant(), new Date("2026-01-01T00:00:00Z")), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.instant(), "not-a-date"), SchemaRefused);
     assert.throws(() => toWireJsonValue(h.none(), undefined), SchemaRefused);
     assert.throws(() => toWireJsonValue(h.none(), 0), SchemaRefused);
 
@@ -202,7 +204,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
   const chargeTask = defineTask({
     name: "charge",
     input: h.object({ orderId: h.string() }),
-      output: h.object({ chargeId: h.string(), chargedAt: h.date() }),
+      output: h.object({ chargeId: h.string(), chargedAt: h.instant() }),
       errors: [NotFound, Declined] as const,
     execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
     timeout: Duration.seconds(30),
@@ -233,7 +235,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (okOutcome.kind === "COMPLETED") {
       assert.equal(okOutcome.value.chargeId, "ch_1");
-      assert.ok(okOutcome.value.chargedAt instanceof Date);
+      assert.ok(isInstant(okOutcome.value.chargedAt));
     }
 
     const declaredVoid = fromWireJsonValue(outcomeSchema, {

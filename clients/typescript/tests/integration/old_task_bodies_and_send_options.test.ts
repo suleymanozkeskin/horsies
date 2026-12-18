@@ -81,7 +81,7 @@ const VALUE_TASK = { output: h.int(), execution: "SHARED_ASYNC", timeout: Durati
 const Deep199 = defineTask({ name: "old_deep_199", input: nestedSchema(199), ...VALUE_TASK });
 const Deep201 = defineTask({ name: "old_deep_201", input: nestedSchema(201), ...VALUE_TASK });
 const TextInput = defineTask({ name: "old_text_input", input: h.string(), ...VALUE_TASK });
-const InstantInput = defineTask({ name: "old_instant_input", input: h.date(), ...VALUE_TASK });
+const InstantInput = defineTask({ name: "old_instant_input", input: h.instant(), ...VALUE_TASK });
 
 const SEEN_ATTEMPTS: string[] = [];
 
