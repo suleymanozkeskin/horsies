@@ -4,8 +4,28 @@
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
+import { IntegralFloat, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
+import type { WireValue } from "./json_text.ts";
 import { HorsiesDefect } from "./results.ts";
 import { brand } from "./types.ts";
+import {
+  base64Text,
+  instantText,
+  isDecimalText,
+  isInstant,
+  isPlainDate,
+  isPlainDateTime,
+  isPlainTime,
+  plainDateText,
+  plainDateTimeText,
+  plainTimeText,
+  readBase64,
+  readInstant,
+  readPlainDate,
+  readPlainDateTime,
+  readPlainTime,
+  readUuid,
+} from "./value_kinds.ts";
 import type {
   AnyErrorDefinition,
   CallName,
@@ -40,6 +60,13 @@ import type {
   ValueCodec,
   WorkflowFailureCause,
   hApi,
+  Decimal,
+  Instant,
+  JsonValue,
+  PlainDate,
+  PlainDateTime,
+  PlainTime,
+  Uuid,
 } from "./types.ts";
 
 const CODEC_HEADER_PLAIN = 0x00;
@@ -48,10 +75,20 @@ const CODEC_HEADER_ENCODED = 0x01;
 export type SchemaKind =
   | { readonly tag: "string" }
   | { readonly tag: "int" }
+  | { readonly tag: "int64" }
   | { readonly tag: "float" }
   | { readonly tag: "bool" }
-  | { readonly tag: "date" }
+  | { readonly tag: "instant" }
+  | { readonly tag: "plainDate" }
+  | { readonly tag: "plainTime" }
+  | { readonly tag: "plainDateTime" }
+  | { readonly tag: "bytes" }
+  | { readonly tag: "uuid" }
+  | { readonly tag: "decimal" }
+  | { readonly tag: "json" }
   | { readonly tag: "none" }
+  | { readonly tag: "map"; readonly value: SchemaInternal<unknown> }
+  | { readonly tag: "intEnum"; readonly values: readonly number[] }
   | { readonly tag: "array"; readonly item: SchemaInternal<unknown> }
   | { readonly tag: "optional"; readonly inner: SchemaInternal<unknown> }
   | { readonly tag: "enum"; readonly values: readonly string[] }
@@ -136,6 +173,205 @@ function hookMalformed<T = never>(message: string): SchemaResult<T> {
   return schemaFailed({ kind: "HOOK_INPUT_MALFORMED", message });
 }
 
+/** The range of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`; the `i64` of the core). */
+const INT64_MINIMUM = -(2n ** 63n);
+const INT64_MAXIMUM = 2n ** 63n - 1n;
+
+/** What `h.json()` writes: finite numbers, strings, booleans, `null`, arrays and plain objects, with no cycle. The walk
+ * is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
+function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> {
+  type Step = { readonly value: unknown; readonly path: string; readonly leaving: boolean };
+
+  const stack: Step[] = [{ value: root, path: rootPath, leaving: false }];
+  const ancestors = new Set<object>();
+
+  for (let step = stack.pop(); step !== undefined; step = stack.pop()) {
+    const { value, path } = step;
+
+    if (step.leaving) {
+      // SAFETY: a leaving step is pushed only for an object that was added to `ancestors`.
+      ancestors.delete(value as object);
+      continue;
+    }
+
+    if (value === null || typeof value === "boolean" || typeof value === "string" || typeof value === "bigint") {
+      continue;
+    }
+
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        return doesNotFit(path, "finite number");
+      }
+
+      continue;
+    }
+
+    if (typeof value !== "object") {
+      return doesNotFit(path, "JSON value");
+    }
+
+    if (ancestors.has(value)) {
+      return doesNotFit(path, "JSON value without a cycle");
+    }
+
+    const prototype: unknown = Object.getPrototypeOf(value);
+
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+      return doesNotFit(path, "plain object");
+    }
+
+    ancestors.add(value);
+    stack.push({ value, path, leaving: true });
+
+    if (Array.isArray(value)) {
+      for (let idx = value.length - 1; idx >= 0; idx -= 1) {
+        stack.push({ value: value[idx], path: `${path}[${idx}]`, leaving: false });
+      }
+
+      continue;
+    }
+
+    // SAFETY: the checks above leave a plain object.
+    const members = value as Record<string, unknown>;
+
+    for (const key of [...keysInTextOrder(members)].reverse()) {
+      stack.push({ value: members[key], path: `${path}.${key}`, leaving: false });
+    }
+  }
+
+  return schemaOk(root);
+}
+
+/** The value of a stored JSON value: a whole-valued float literal (`7.0`) becomes the number, and an integer above the
+ * safe range stays a `bigint`. Iterative, like `checkJsonValue`. */
+function reviveJsonValue(raw: unknown, rootPath: string): SchemaResult<unknown> {
+  type Step = { readonly source: unknown; readonly path: string; readonly assign: (value: unknown) => void };
+
+  let root: unknown;
+
+  const stack: Step[] = [{ source: raw, path: rootPath, assign: (value) => { root = value; } }];
+
+  for (let step = stack.pop(); step !== undefined; step = stack.pop()) {
+    const { source, path, assign } = step;
+
+    if (source instanceof IntegralFloat) {
+      assign(source.value);
+    } else if (source === null || typeof source === "boolean" || typeof source === "string" || typeof source === "bigint") {
+      assign(source);
+    } else if (typeof source === "number") {
+      if (!Number.isFinite(source)) {
+        return doesNotFit(path, "finite number");
+      }
+
+      assign(source);
+    } else if (Array.isArray(source)) {
+      const items: unknown[] = Array.from<unknown>({ length: source.length });
+
+      assign(items);
+
+      for (let idx = 0; idx < source.length; idx += 1) {
+        stack.push({ source: source[idx], path: `${path}[${idx}]`, assign: (value) => { items[idx] = value; } });
+      }
+    } else if (typeof source === "object") {
+      // SAFETY: a non-null object that is no array, no number, no string and no `IntegralFloat` reads as a record.
+      const members = source as Record<string, unknown>;
+      const keys = keysInTextOrder(members);
+      const target: Record<string, unknown> = {};
+
+      for (const key of keys) {
+        defineMember(target, key, undefined);
+        stack.push({ source: members[key], path: `${path}.${key}`, assign: (value) => { defineMember(target, key, value); } });
+      }
+
+      defineKeyOrder(target, keys);
+      assign(target);
+    } else {
+      return doesNotFit(path, "JSON value");
+    }
+  }
+
+  return schemaOk(root);
+}
+
+function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: string): SchemaResult<unknown> {
+  if (!(value instanceof Map)) {
+    return doesNotFit(path, "Map");
+  }
+
+  const out: Record<string, unknown> = {};
+  const keys: string[] = [];
+
+  // SAFETY: `instanceof Map` gives a Map; the key of each entry is checked as a string below.
+  for (const [key, member] of value as Map<unknown, unknown>) {
+    if (typeof key !== "string") {
+      return doesNotFit(path, "Map with string keys");
+    }
+
+    const normalized = toWireJsonValue(valueSchema, member, `${path}[${JSON.stringify(key)}]`);
+
+    if (!normalized.ok) {
+      return normalized;
+    }
+
+    defineMember(out, key, normalized.value);
+    keys.push(key);
+  }
+
+  defineKeyOrder(out, keys);
+
+  return schemaOk(out);
+}
+
+function mapFromWire(valueSchema: SchemaInternal<unknown>, raw: unknown, path: string): SchemaResult<unknown> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw instanceof IntegralFloat) {
+    return doesNotFit(path, "object");
+  }
+
+  // SAFETY: the check above leaves a non-null object that is no array and no `IntegralFloat`.
+  const members = raw as Record<string, unknown>;
+  const out = new Map<string, unknown>();
+
+  for (const key of keysInTextOrder(members)) {
+    const revived = fromWireJsonValue(valueSchema, members[key], `${path}[${JSON.stringify(key)}]`);
+
+    if (!revived.ok) {
+      return revived;
+    }
+
+    out.set(key, revived.value);
+  }
+
+  return schemaOk(out);
+}
+
+function int64FromWire(raw: unknown, path: string): SchemaResult<unknown> {
+  if (typeof raw === "number" && Number.isSafeInteger(raw)) {
+    return schemaOk(BigInt(raw));
+  }
+
+  return typeof raw === "bigint" && raw >= INT64_MINIMUM && raw <= INT64_MAXIMUM
+    ? schemaOk(raw)
+    : doesNotFit(path, "64-bit integer");
+}
+
+/** A float reads from a float literal, a whole-valued float literal (`7.0`) or an integer (as Python reads it). */
+function floatFromWire(raw: unknown, path: string): SchemaResult<unknown> {
+  const number = raw instanceof IntegralFloat ? raw.value : typeof raw === "bigint" ? Number(raw) : raw;
+
+  return typeof number === "number" && Number.isFinite(number) ? schemaOk(number) : doesNotFit(path, "finite number");
+}
+
+/** A decimal reads from its text, or from an integer (as Python reads it). */
+function decimalFromWire(raw: unknown, path: string): SchemaResult<unknown> {
+  if (typeof raw === "string" && isDecimalText(raw)) {
+    return schemaOk(raw);
+  }
+
+  return typeof raw === "bigint" || (typeof raw === "number" && Number.isSafeInteger(raw))
+    ? schemaOk(String(raw))
+    : doesNotFit(path, "decimal text");
+}
+
 /** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. */
 export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): SchemaResult<unknown> {
   const kind = asSchemaInternal(schema)._kind;
@@ -149,16 +385,36 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
       return typeof value === "number" && Number.isFinite(value) ? schemaOk(value) : doesNotFit(path, "finite number");
     case "bool":
       return typeof value === "boolean" ? schemaOk(value) : doesNotFit(path, "boolean");
-    case "date":
-      if (value instanceof Date) {
-        return Number.isNaN(value.getTime()) ? doesNotFit(path, "valid Date") : schemaOk(value.toISOString());
-      }
+    case "int64":
+      return typeof value === "bigint" && value >= INT64_MINIMUM && value <= INT64_MAXIMUM
+        ? schemaOk(value)
+        : doesNotFit(path, "64-bit integer (bigint)");
+    case "instant":
+      return isInstant(value) ? schemaOk(instantText(value)) : doesNotFit(path, "Instant");
+    case "plainDate":
+      return isPlainDate(value) ? schemaOk(plainDateText(value)) : doesNotFit(path, "plain date");
+    case "plainTime":
+      return isPlainTime(value) ? schemaOk(plainTimeText(value)) : doesNotFit(path, "plain time");
+    case "plainDateTime":
+      return isPlainDateTime(value) ? schemaOk(plainDateTimeText(value)) : doesNotFit(path, "plain date-time");
+    case "bytes":
+      return value instanceof Uint8Array ? schemaOk(base64Text(value)) : doesNotFit(path, "Uint8Array");
+    case "uuid": {
+      const canonical = typeof value === "string" ? readUuid(value) : null;
 
-      if (typeof value === "string" && INSTANT_TEXT.test(value) && !Number.isNaN(Date.parse(value))) {
-        return schemaOk(new Date(value).toISOString());
-      }
+      return canonical === null ? doesNotFit(path, "uuid text") : schemaOk(canonical);
+    }
 
-      return doesNotFit(path, "Date");
+    case "decimal":
+      return typeof value === "string" && isDecimalText(value) ? schemaOk(value) : doesNotFit(path, "decimal text");
+    case "json":
+      return checkJsonValue(value, path);
+    case "map":
+      return mapToWire(kind.value, value, path);
+    case "intEnum":
+      return typeof value === "number" && kind.values.includes(value)
+        ? schemaOk(value)
+        : doesNotFit(path, `one of ${kind.values.join(", ")}, got ${String(value)}`);
     case "none":
       return value === null ? schemaOk(null) : doesNotFit(path, "null");
     case "optional":
@@ -230,7 +486,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
   }
 }
 
-/** Validate and revive a parsed JSON value into its typed JS representation (reviving `Date`, `NodeOutcome`, etc.). */
+/** Validate and revive a parsed JSON value into its typed JS representation (reviving `Instant`, `Uint8Array`, `NodeOutcome`, etc.). */
 export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"): SchemaResult<T> {
   const kind = asSchemaInternal(schema)._kind;
 
@@ -240,31 +496,73 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
       return typeof raw === "string" ? schemaOk(raw as T) : doesNotFit(path, "string");
     case "int":
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
-      // The text `-0` is the number 0: adding 0 turns -0 into 0.
+      // The text `-0` is the number 0: adding 0 turns -0 into 0. The text `7.0` is an `IntegralFloat`, which the core refuses for an integer.
       return typeof raw === "number" && Number.isSafeInteger(raw) ? schemaOk((raw + 0) as T) : doesNotFit(path, "safe integer");
+    case "int64":
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return int64FromWire(raw, path) as SchemaResult<T>;
     case "float":
-      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
-      return typeof raw === "number" && Number.isFinite(raw) ? schemaOk(raw as T) : doesNotFit(path, "finite number");
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return floatFromWire(raw, path) as SchemaResult<T>;
     case "bool":
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
       return typeof raw === "boolean" ? schemaOk(raw as T) : doesNotFit(path, "boolean");
-    case "date": {
-      if (raw instanceof Date) {
-        // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
-        return schemaOk(raw as T);
-      }
+    case "instant": {
+      const instant = typeof raw === "string" ? readInstant(raw) : null;
 
-      if (typeof raw === "string") {
-        const ms = Date.parse(raw);
-
-        if (!Number.isNaN(ms)) {
-          // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
-          return schemaOk(new Date(ms) as T);
-        }
-      }
-
-      return doesNotFit(path, "ISO date string");
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return instant === null ? doesNotFit(path, "ISO 8601 instant with an offset, years 1 to 9999") : schemaOk(instant as T);
     }
+
+    case "plainDate": {
+      const date = typeof raw === "string" ? readPlainDate(raw) : null;
+
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return date === null ? doesNotFit(path, "ISO 8601 date (YYYY-MM-DD)") : schemaOk(date as T);
+    }
+
+    case "plainTime": {
+      const time = typeof raw === "string" ? readPlainTime(raw) : null;
+
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return time === null ? doesNotFit(path, "ISO 8601 time with no offset") : schemaOk(time as T);
+    }
+
+    case "plainDateTime": {
+      const dateTime = typeof raw === "string" ? readPlainDateTime(raw) : null;
+
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return dateTime === null ? doesNotFit(path, "ISO 8601 date and time with no offset") : schemaOk(dateTime as T);
+    }
+
+    case "bytes": {
+      const bytes = typeof raw === "string" ? readBase64(raw) : null;
+
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return bytes === null ? doesNotFit(path, "base64 text") : schemaOk(bytes as T);
+    }
+
+    case "uuid": {
+      const canonical = typeof raw === "string" ? readUuid(raw) : null;
+
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return canonical === null ? doesNotFit(path, "uuid text") : schemaOk(canonical as T);
+    }
+
+    case "decimal":
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return decimalFromWire(raw, path) as SchemaResult<T>;
+    case "json":
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return reviveJsonValue(raw, path) as SchemaResult<T>;
+    case "map":
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return mapFromWire(kind.value, raw, path) as SchemaResult<T>;
+    case "intEnum":
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return typeof raw === "number" && kind.values.includes(raw)
+        ? schemaOk(raw as T)
+        : doesNotFit(path, `one of ${kind.values.join(", ")}`);
 
     case "none":
       // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
@@ -304,7 +602,7 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
     }
 
     case "object": {
-      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw instanceof IntegralFloat) {
         return doesNotFit(path, "object");
       }
 
@@ -346,9 +644,6 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
   }
 }
 
-/** A text that names an instant: a date, a time and an offset (`Z` or `+hh:mm`); a text with no offset has no instant. */
-const INSTANT_TEXT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
-
 /** Encode a typed value to plain canonical UTF-8 JSON bytes, or name why the value does not fit the schema. */
 export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<Uint8Array> {
   const normalized = toWireJsonValue(schema, value);
@@ -357,21 +652,19 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
     return normalized;
   }
 
-  return schemaOk(UTF8_ENCODER.encode(JSON.stringify(normalized.value)));
+  // SAFETY: `toWireJsonValue` gives a value that `writeJsonText` takes: scalars, arrays and objects of them.
+  return schemaOk(UTF8_ENCODER.encode(writeJsonText(normalized.value as WireValue)));
 }
 
 /** Decode plain UTF-8 JSON bytes into a typed value validated against `schema`, or name why the bytes do not fit. */
 export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): SchemaResult<T> {
-  const text = UTF8_DECODER.decode(bytes);
-  let parsed: unknown;
+  const parsed = parseJsonText(UTF8_DECODER.decode(bytes));
 
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    return schemaFailed({ kind: "BYTES_NOT_JSON", message: error instanceof Error ? error.message : String(error) });
+  if (!parsed.ok) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: parsed.message });
   }
 
-  return fromWireJsonValue(schema, parsed);
+  return fromWireJsonValue(schema, parsed.value);
 }
 
 /** Validate plain UTF-8 JSON bytes against `schema`, returning `null` if valid or a mismatch description. */
@@ -1144,8 +1437,44 @@ export const h: hApi = Object.freeze({
   bool(): Schema<boolean> {
     return makeSchema<boolean>({ tag: "bool" });
   },
-  date(): Schema<Date> {
-    return makeSchema<Date>({ tag: "date" });
+  int64(): Schema<bigint> {
+    return makeSchema<bigint>({ tag: "int64" });
+  },
+  instant(): Schema<Instant> {
+    return makeSchema<Instant>({ tag: "instant" });
+  },
+  plainDate(): Schema<PlainDate> {
+    return makeSchema<PlainDate>({ tag: "plainDate" });
+  },
+  plainTime(): Schema<PlainTime> {
+    return makeSchema<PlainTime>({ tag: "plainTime" });
+  },
+  plainDateTime(): Schema<PlainDateTime> {
+    return makeSchema<PlainDateTime>({ tag: "plainDateTime" });
+  },
+  bytes(): Schema<Uint8Array> {
+    return makeSchema<Uint8Array>({ tag: "bytes" });
+  },
+  uuid(): Schema<Uuid> {
+    return makeSchema<Uuid>({ tag: "uuid" });
+  },
+  decimal(): Schema<Decimal> {
+    return makeSchema<Decimal>({ tag: "decimal" });
+  },
+  json(): Schema<JsonValue> {
+    return makeSchema<JsonValue>({ tag: "json" });
+  },
+  map<T>(value: Schema<T>): Schema<ReadonlyMap<string, T>> {
+    return makeSchema<ReadonlyMap<string, T>>({ tag: "map", value: asSchemaInternal(value) });
+  },
+  intEnumOf<const V extends readonly [number, ...number[]]>(values: V): Schema<V[number]> {
+    const refused = values.find((member) => !Number.isSafeInteger(member));
+
+    if (refused !== undefined) {
+      throw new HorsiesDefect("h.intEnumOf", `a member must be a safe integer, got ${String(refused)}`);
+    }
+
+    return makeSchema<V[number]>({ tag: "intEnum", values: [...values] });
   },
   none(): Schema<null> {
     return makeSchema<null>({ tag: "none" });

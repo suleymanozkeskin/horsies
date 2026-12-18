@@ -24,7 +24,7 @@ const wrongType = defineTask({ name: "live_wrong_type", input: h.int(), output: 
 const undeclared = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...options });
 const fractional = defineTask({ name: "live_fractional", input: h.int(), output: h.int(), ...options });
 const strictInput = defineTask({ name: "live_strict_input", input: h.int(), output: h.int(), ...options });
-const dated = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...options });
+const dated = defineTask({ name: "live_dated", input: h.instant(), output: h.int(), ...options });
 const listed = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...options });
 const implementations = [
   implement(echo, async (_attempt, input) => ok(input + 1)),
@@ -47,7 +47,7 @@ const FRACTIONAL = defineTask({ name: "live_fractional", input: h.int(), output:
 
 /** The sender names the input as text; the worker's schema is an integer, so the stored input does not read there. */
 const TEXT_INPUT = defineTask({ name: "live_strict_input", input: h.string(), output: h.int(), ...OPTIONS });
-const DATED = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...OPTIONS });
+const DATED = defineTask({ name: "live_dated", input: h.instant(), output: h.int(), ...OPTIONS });
 const LISTED = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...OPTIONS });
 
 const OPTION_WORKFLOW = defineDurableFunction({

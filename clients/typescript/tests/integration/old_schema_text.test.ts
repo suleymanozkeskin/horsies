@@ -80,8 +80,12 @@ describe("the values that an object refuses", () => {
 });
 
 describe("the numbers that h.int() reads", () => {
-  test("a whole number written with a fraction part of zero reads", () => {
-    assert.equal(read(h.int(), "7.0"), 7);
+  test("a whole number written with a fraction part of zero or an exponent is refused, as the core and Python refuse 7.0 for an integer", () => {
+    for (const text of ["7.0", "7e0", "-0.0", "1e2"]) {
+      assert.throws(() => read(h.int(), text), { name: "SchemaValidationError" }, text);
+    }
+
+    assert.equal(read(h.float(), "7.0"), 7);
   });
 
   test("a fraction and a whole number beyond the safe range are refused", () => {

@@ -5,12 +5,13 @@
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake, staticInputJsonOf } from "./graph.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { durableStepTargets } from "./wait_targets.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
+import { parseJsonText } from "./json_text.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { durationToMicros, MICROS_PER_SECOND } from "./units.ts";
@@ -853,7 +854,8 @@ function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplement
   }
 
   try {
-    const revivedInput = fromWireJsonValue(graph._signature.input, JSON.parse(run.inputJson));
+    const parsedInput = parseJsonText(run.inputJson);
+    const revivedInput = parsedInput.ok ? fromWireJsonValue(graph._signature.input, parsedInput.value) : parsedInput;
 
     if (!revivedInput.ok) {
       return "NOT_FOLLOWED";
@@ -910,8 +912,14 @@ function childNestingProblems(impls: readonly WorkflowImplementationInternal[]):
     }
 
     for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
+      const encodedInput = encodeSchemaBytes(graph._signature.input, checkInput);
+
+      if (!encodedInput.ok) {
+        continue; // `check` reports a check input that does not encode as GRAPH_CHECK_INPUT_DOES_NOT_ENCODE
+      }
+
       const walked = walkChildNesting(
-        { workflowName: graph.name, version: graph.version, inputJson: staticInputJsonOf(checkInput) },
+        { workflowName: graph.name, version: graph.version, inputJson: UTF8_DECODER.decode(encodedInput.value) },
         (run) => childStartsOfRun(run, impls),
       );
 

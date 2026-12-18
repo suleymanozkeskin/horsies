@@ -39,6 +39,7 @@ import {
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
+import { parseJsonText } from "./json_text.ts";
 import { notCompleted, completed } from "./schema.ts";
 import type { SchemaFailure } from "./schema.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
@@ -580,11 +581,9 @@ export function decodeRunEndFromWire<O, E>(
         >;
       }
 
-      try {
-        parsedData = JSON.parse(UTF8_DECODER.decode(unwrapped.bytes));
-      } catch {
-        parsedData = undefined;
-      }
+      const parsed = parseJsonText(UTF8_DECODER.decode(unwrapped.bytes));
+
+      parsedData = parsed.ok ? parsed.value : undefined;
     }
   } else if (isUntyped && declaredErrors.length === 0) {
     const isBuiltIn = isKnownBuiltInOrWfFailureCode(code);

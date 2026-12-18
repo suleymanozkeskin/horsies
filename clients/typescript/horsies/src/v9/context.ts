@@ -156,6 +156,7 @@ import {
   reviveFailedStep,
   unwrapStoredValueBytes,
 } from "./schema.ts";
+import { parseStoredJson } from "./json_text.ts";
 import { schemaOk } from "./schema.ts";
 import { storedStepOptionsText } from "./serialize.ts";
 import type { EndedFacts, SchemaResult } from "./schema.ts";
@@ -933,7 +934,7 @@ export function decodeStepOutcome<O, E>(
             : { ok: true as const, bytes: stripPlainHeader(ans.errorData) };
 
         if (plainData.ok && plainData.bytes.byteLength > 0) {
-          parsedData = JSON.parse(UTF8_DECODER.decode(plainData.bytes));
+          parsedData = parseStoredJson(UTF8_DECODER.decode(plainData.bytes), "ctx.step");
         }
       }
 
@@ -1100,7 +1101,7 @@ function seenOf<V>(value: V, token: ChangeToken): Seen<V> {
 
 /** The declared error data of a failed run (`ERROR_DATA` slot), parsed; `undefined` when the slot is empty. */
 function parseErrorData(bytes: Uint8Array): unknown {
-  return bytes.byteLength > 0 ? JSON.parse(UTF8_DECODER.decode(bytes)) : undefined;
+  return bytes.byteLength > 0 ? parseStoredJson(UTF8_DECODER.decode(bytes), "error data") : undefined;
 }
 
 function decodeObservedFact(

@@ -5,6 +5,8 @@ import type * as T from "./types.ts";
 
 export type Duration = T.Duration;
 
+export type Instant = T.Instant;
+
 export type TaskRunId = T.TaskRunId;
 
 export type WorkflowRunId = T.WorkflowRunId;
@@ -58,6 +60,7 @@ export type Horsies = T.Horsies;
 export type TestRuntime = T.TestRuntime;
 
 import { Duration as engine_Duration } from "../v9/units.ts";
+import { Instant as engine_Instant } from "../v9/value_kinds.ts";
 import { ok as engine_ok } from "../v9/results.ts";
 import { err as engine_err } from "../v9/results.ts";
 import { PROCESS_LOSS_CODES as engine_PROCESS_LOSS_CODES } from "../v9/results.ts";
@@ -106,6 +109,7 @@ import { TestRuntime as engine_TestRuntime } from "../v9/test_runtime.ts";
 export { HorsiesDefect } from "../v9/results.ts";
 
 export const Duration: T.DurationApi = engine_Duration;
+export const Instant: T.InstantApi = engine_Instant;
 export const ok: T.okApi = engine_ok;
 export const err: T.errApi = engine_err;
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
