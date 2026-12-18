@@ -1,231 +1,373 @@
 ---
 title: Schedule Config
 section: python
-summary: ScheduleConfig and TaskSchedule configuration models.
-related: [scheduler-overview, schedule-patterns]
-tags: [scheduling, configuration, TaskSchedule]
+summary: Declare a code schedule with Schedule and Scheduler, read its state and fires, and make, change, pause, fire and remove a data schedule.
+related: [scheduler-overview, schedule-patterns, ../quick-start/running-a-worker, ../monitoring/health-reads]
+tags: [scheduling, configuration, Schedule, Scheduler, schedules]
 ---
 
-## ScheduleConfig
+# Schedule Config
 
-Top-level scheduler configuration added to `AppConfig`.
+A `Schedule` names a target, an input and a pattern. The `Scheduler` of a worker makes a run of the target at each fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for the rules of a fire.
 
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
+## A Program with Two Code Schedules
+
+The target of a schedule is a task, a durable function or a graph. This program has one schedule for a task and one for a graph.
+
+`tasks.py`:
+
+```python title="tasks.py"
+from dataclasses import dataclass
 from datetime import timedelta
-from horsies import OutageTolerance
-from horsies.core.models.schedule import ScheduleConfig, TaskSchedule
 
-config = AppConfig(
-    database_outage_tolerance=OutageTolerance.none(),
-    idempotency_key_horizon=timedelta(days=1),
-    database=PostgresConfig(...),
-    schedule=ScheduleConfig(
-        enabled=True,
-        check_interval_seconds=1,
-        schedules=[...],
+import horsies
+from horsies import AsyncAttempt, Definitions, Execution, GraphBuilder, GraphEnd, Ok, TaskResult
+
+
+@dataclass(frozen=True)
+class DigestInput:
+    audience: str
+
+
+@dataclass(frozen=True)
+class RollupInput:
+    day_offset: int
+
+
+@horsies.task("send_digest", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def send_digest(attempt: AsyncAttempt, input: DigestInput) -> TaskResult[str]:
+    return Ok(f"digest for {input.audience}")
+
+
+@horsies.task("rollup_step", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+async def rollup_step(attempt: AsyncAttempt, input: RollupInput) -> TaskResult[int]:
+    return Ok(input.day_offset)
+
+
+@horsies.graph(
+    "nightly_rollup",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(minutes=5),
+    check_inputs=(RollupInput(day_offset=0),),
+)
+def nightly_rollup(g: GraphBuilder, input: RollupInput) -> GraphEnd[int]:
+    step = g.task("step", rollup_step, input)
+    return g.end(output=step, completes_when=horsies.AllOf(step))
+
+
+TASKS = (send_digest, rollup_step)
+WORKFLOWS = (nightly_rollup,)
+```
+
+`app.py`:
+
+```python title="app.py"
+import os
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from horsies import (
+    AsyncHorsies,
+    Database,
+    Definitions,
+    Err,
+    Ok,
+    Schedule,
+    SchedulePattern,
+    Scheduler,
+    SharedAsyncProcesses,
+    Worker,
+    WorkflowPolicy,
+)
+
+from tasks import TASKS, WORKFLOWS, DigestInput, RollupInput, nightly_rollup, send_digest
+
+UTC = ZoneInfo("UTC")
+
+DEFINITIONS = Definitions(
+    tasks=TASKS,
+    workflows=WORKFLOWS,
+    schedules=(
+        Schedule(
+            "digest_every_2s",
+            send_digest,
+            DigestInput(audience="all"),
+            pattern=SchedulePattern.interval(timedelta(seconds=2)),
+            timezone=UTC,
+            catch_up=1,
+        ),
+        Schedule(
+            "rollup_daily",
+            nightly_rollup,
+            RollupInput(day_offset=1),
+            pattern=SchedulePattern.daily(hour=2, minute=30),
+            timezone=ZoneInfo("Europe/Berlin"),
+            catch_up=3,
+        ),
     ),
 )
-```
 
-### Fields
-
-| Field | Type | Default | Description |
-| ----- | ---- | ------- | ----------- |
-| `enabled` | `bool` | `True` | Enable/disable scheduler |
-| `check_interval_seconds` | `int` | 1 | Seconds between schedule checks (1-60) |
-| `schedules` | `list[TaskSchedule]` | `[]` | Schedule definitions |
-
-## TaskSchedule
-
-Defines a single scheduled task.
-
-```python
-from horsies.core.models.schedule import TaskSchedule, DailySchedule
-from datetime import time
-
-TaskSchedule(
-    name="daily-report",
-    task_name="generate_report",
-    pattern=DailySchedule(time=time(9, 0, 0)),
-    kwargs={"format": "pdf"},
-    queue=None,  # Use task's default queue
-    enabled=True,
-    timezone="UTC",
-    catch_up_missed=False,
+WORKER = Worker(
+    "scheduling-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
+    workflows=WorkflowPolicy(wake_up_crash_limit=2),
 )
+
+
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+        scheduler=Scheduler(check_interval=timedelta(seconds=1)),
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+
+app = build_app()
 ```
 
-### Fields
+Run it:
 
-| Field | Type | Default | Description |
-| ----- | ---- | ------- | ----------- |
-| `name` | `str` | required | Unique schedule identifier |
-| `task_name` | `str` | required | Registered task name |
-| `pattern` | `SchedulePattern` | required | When to run |
-| `kwargs` | `dict` | `{}` | Keyword arguments passed to the task. Schedules are kwargs-only; `TaskSchedule` rejects any other field (including `args`) at construction. |
-| `queue` | `str` | `None` | Queue override (CUSTOM mode); `None` uses the task's queue |
-| `enabled` | `bool` | `True` | Enable/disable this schedule |
-| `timezone` | `str` | `"UTC"` | Timezone for schedule evaluation |
-| `catch_up_missed` | `bool` | `False` | `True`: replay missed runs on restart, except when the state row of the schedule was deleted: the scheduler then creates the row again and replays no backlog. `False`: drop missed runs, fire only the most recent due slot |
-| `max_catch_up_runs` | `int` | `100` | Maximum runs to enqueue per scheduler tick when `catch_up_missed=True` (range: 1–10000) |
-
-### Name
-
-Must be unique across all schedules. Used for state tracking:
-
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
-```python
-TaskSchedule(name="hourly-sync", ...)
-TaskSchedule(name="daily-cleanup", ...)
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+horsies check app:app
+horsies worker app:app
 ```
 
-### Task Name
+```text
+check passed: 5 definitions, 1 builders
+```
 
-Must match a registered `@app.task()`:
+The worker installs the schedules in the database, then fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
 
-<!-- check: skip elided -- pseudo-code or a signature, not valid Python -->
+## `Schedule`
+
 ```python
-@app.task("send_notification")
-def send_notification(*, user_id: int) -> Result[None, TaskError]:
-    ...
+Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, priority=None, deadline_after=None)
+```
 
-TaskSchedule(
-    name="notify-users",
-    task_name="send_notification",  # Must match
-    ...
+| Parameter | Meaning |
+|-----------|---------|
+| `name` | The name of the schedule. It is unique across code and data schedules. 1 to 255 bytes. |
+| `target` | A task, a durable function or a graph of the same `Definitions`. A target that `Definitions` does not list gives the check problem `DEFINITION_REFERENCED_NOT_LISTED`. |
+| `input` | The one input value of every run. The type checker holds it to the input type of the target. It is stored once, with the schedule. |
+| `pattern` | A [`SchedulePattern`](/horsies/scheduling/schedule-patterns/). |
+| `timezone` | A `ZoneInfo`. The pattern is read in this zone. |
+| `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
+| `retention` | The retention of the runs. The default is the retention of the target. |
+| `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
+| `deadline_after` | The time from the fire time to the deadline of the run. A task target only. The default is no deadline. |
+
+A schedule has no timeout, retry or execution of its own. The run takes them from its target.
+
+`Definitions(schedules=...)` takes up to 10,000 schedules.
+
+## `Scheduler`
+
+```python
+Scheduler(*, check_interval=timedelta(seconds=1))
+```
+
+`check_interval` is 1 to 60 seconds. Pass the scheduler to `AsyncHorsies.create(..., scheduler=Scheduler(...))` together with a `Worker`. `app.serve()` and `horsies worker` then run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
+
+An app with a `Scheduler` and no `Worker` does not serve. An app with no `Scheduler` fires nothing, but it can still read and change schedules.
+
+## Read a Schedule
+
+`read_schedules.py`:
+
+```python title="read_schedules.py"
+import asyncio
+import os
+
+from horsies import AsyncHorsies, Database, Err, FiredRun, Found, Ok
+
+from app import DEFINITIONS
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.schedules.state("digest_every_2s"):
+            case Found(state):
+                print(state.state.value, state.owner.value, state.target, state.next_fire_at is not None)
+            case other:
+                raise SystemExit(f"state not read: {other}")
+
+        match await app.schedules.fires("digest_every_2s", page_size=100):
+            case Found(page):
+                made_runs = [fire for fire in page.items if isinstance(fire, FiredRun)]
+                print("fires that made a run:", len(made_runs) > 0)
+            case other:
+                raise SystemExit(f"fires not read: {other}")
+
+
+asyncio.run(main())
+```
+
+```text
+FIRING CODE send_digest True
+fires that made a run: True
+```
+
+| Call | Returns |
+|------|---------|
+| `app.schedules.state(name)` | `Found(ScheduleState)` with `state` (`FIRING` or `PAUSED`), `owner` (`CODE` or `DATA`), `target` and `next_fire_at`. `NotRead` when no schedule has the name or the schedule was removed. |
+| `app.schedules.fires(name, page_size=..., after=None, from_at=None, to_at=None)` | `Found(Page[Fire])`. A `Fire` is `FiredRun(fire_time, run, skipped_before)` or `FireRefused(fire_time, code, skipped_before)`. `page_size` is 1 to 1,000. `from_at` and `to_at` bound the list in UTC. |
+
+## Data Schedules
+
+A data schedule is a schedule that a call makes. It needs no deploy.
+
+`manage.py`:
+
+```python title="manage.py"
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from horsies import (
+    AlreadyFired,
+    AlreadyInTargetState,
+    Applied,
+    AsyncHorsies,
+    Created,
+    Database,
+    Err,
+    Fired,
+    NotApplied,
+    Ok,
+    ScheduleNameTaken,
+    SchedulePattern,
 )
+
+from app import DEFINITIONS
+from tasks import DigestInput, send_digest
+
+UTC = ZoneInfo("UTC")
+
+
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
+    async with app:
+        match await app.schedules.create(
+            "digest_hourly",
+            send_digest,
+            DigestInput(audience="ops"),
+            pattern=SchedulePattern.hourly(minute=15),
+            timezone=UTC,
+            catch_up=1,
+            reason="ops asked for an hourly digest",
+        ):
+            case Created(schedule):
+                print(f"created {schedule.name}, first fire {schedule.first_fire_at.isoformat()}")
+            case ScheduleNameTaken():
+                print("digest_hourly exists already")
+            case other:
+                raise SystemExit(f"create refused: {other}")
+
+        match await app.schedules.change(
+            "digest_hourly",
+            send_digest,
+            DigestInput(audience="ops"),
+            pattern=SchedulePattern.hourly(minute=45),
+            timezone=UTC,
+            catch_up=2,
+            reason="move the digest to minute 45",
+        ):
+            case Applied():
+                print("changed to minute 45")
+            case other:
+                raise SystemExit(f"change refused: {other}")
+
+        match await app.schedules.pause("digest_hourly", reason="holiday"):
+            case Applied():
+                print("paused")
+            case AlreadyInTargetState():
+                print("was paused already")
+            case other:
+                raise SystemExit(f"pause refused: {other}")
+
+        match await app.schedules.resume("digest_hourly", reason="holiday is over"):
+            case Applied():
+                print("resumed")
+            case other:
+                raise SystemExit(f"resume refused: {other}")
+
+        fire_time = datetime.now(timezone.utc).replace(minute=45, second=0, microsecond=0) + timedelta(hours=1)
+        match await app.schedules.fire("digest_hourly", fire_time=fire_time, reason="send it now"):
+            case Fired(run, at):
+                print(f"fired {at.isoformat()} as {run.to_text()}")
+            case AlreadyFired(run, at):
+                print(f"fire time {at.isoformat()} had fired already as {run.to_text()}")
+            case other:
+                raise SystemExit(f"fire refused: {other}")
+
+        match await app.schedules.remove("digest_every_2s", reason="try to remove a code schedule"):
+            case NotApplied(reason):
+                print(f"refused: {reason.code.value}")
+            case other:
+                raise SystemExit(f"unexpected: {other}")
+
+        match await app.schedules.remove("digest_hourly", reason="done"):
+            case Applied():
+                print("removed")
+            case other:
+                raise SystemExit(f"remove refused: {other}")
+
+
+asyncio.run(main())
 ```
 
-### Arguments
-
-Pass arguments to the scheduled task via `kwargs`. Schedules are keyword-only: `TaskSchedule` has no `args` field, and passing one raises a validation error at construction.
-
-```python
-@app.task("process_region")
-def process_region(*, region: str, full_sync: bool) -> Result[None, TaskError]:
-    ...
-
-TaskSchedule(
-    name="sync-us-east",
-    task_name="process_region",
-    pattern=IntervalSchedule(every=timedelta(hours=1)),
-    kwargs={"region": "us-east", "full_sync": True},
-)
+```text
+created digest_hourly, first fire 2026-12-18T14:15:00+00:00
+changed to minute 45
+paused
+resumed
+fired 2026-12-18T14:45:00+00:00 as tr_...
+refused: SCHEDULE_OWNED_BY_CODE
+removed
 ```
 
-The kwargs are encoded once per scheduler start (see [Validation](/horsies/scheduling/scheduler-overview/#validation)). A kwargs model field with a `default_factory`, or a validator that reads the clock, runs once per start, not once per fire.
+Each call takes a `reason` of up to 1,024 bytes. The name of the schedule is the key of the call. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_AGAIN`, and the same call again is safe.
 
-### Task Options
+| Call | Outcomes |
+|------|----------|
+| `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Created(schedule)`, `ScheduleNameTaken`, `NotCreated`, `MaybeCreated`. |
+| `schedules.change(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Applied`, `AlreadyInTargetState`, `NotApplied` (`ScheduleOwnedByCode`, `ScheduleWasRemoved`, ...), `MaybeApplied`. |
+| `schedules.remove(name, *, reason)` | The same as `change`. |
+| `schedules.pause(name, *, reason)`, `schedules.resume(name, *, reason)` | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`. Both work on a code schedule. |
+| `schedules.fire(name, *, fire_time, reason)` | `Fired(run, fire_time)`, `AlreadyFired(run, fire_time)`, `NotFired`, `MaybeFired`. |
 
-`TaskSchedule` has no task options. A scheduled run stores the options that the task declares on `@app.task()` (`timeout_ms`, `retry_policy`, `execution`, `cancel_grace_ms`), as a plain `.send()` of the task does. See [Task Options](/horsies/scheduling/scheduler-overview/#task-options).
+- `fire_time` must be a fire time of the pattern in the time zone of the schedule, with a time zone of its own. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.
+- `fire` for a fire time that the scheduler fired already gives `AlreadyFired` with the same run.
+- The target of a data schedule must be registered in the database by a worker that has started. A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
+- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`. The refusal writes no fire record, so the scheduler can still fire that fire time.
 
-`@app.task()` encodes the options once, when the task is defined. If the options do not encode, `@app.task()` raises `ValueError` with the task name and the cause, and the task is not registered. `horsies scheduler` then exits 1 at startup: the startup check reports the module import with `MODULE_IMPORT_ERROR`, and `Scheduler.start()` refuses the schedule with `TASK_NOT_REGISTERED`.
+## Closed Codes
 
-### Queue Override
-
-In CUSTOM mode, override the task's default queue:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-@app.task("background_job", queue="normal")
-def background_job() -> Result[None, TaskError]:
-    ...
-
-TaskSchedule(
-    name="priority-job",
-    task_name="background_job",
-    pattern=...,
-    queue="critical",  # Override to higher priority queue
-)
-```
-
-### Timezone
-
-Schedule evaluated in specified timezone:
-
-```python
-# Runs at 9 AM New York time (EST/EDT)
-TaskSchedule(
-    name="morning-task",
-    task_name="...",
-    pattern=DailySchedule(time=time(9, 0, 0)),
-    timezone="America/New_York",
-)
-```
-
-`timezone` is an IANA name that Python `zoneinfo` reads. Common values:
-
-- `"UTC"` - Coordinated Universal Time
-- `"America/New_York"` - US Eastern
-- `"America/Los_Angeles"` - US Pacific
-- `"Europe/London"` - UK
-- `"Asia/Tokyo"` - Japan
-
-### Catch-Up
-
-When `catch_up_missed=True`, missed runs are executed:
-
-```python
-TaskSchedule(
-    name="hourly-sync",
-    task_name="sync_data",
-    pattern=IntervalSchedule(every=timedelta(hours=1)),
-    catch_up_missed=True,
-)
-```
-
-Use for:
-
-- Data synchronization (must process all intervals)
-- Compliance reporting (all periods must be covered)
-
-Avoid for:
-
-- Notifications (users don't want 24 emails at once)
-- Status updates (only latest matters)
-
-What happens with each setting is on [Catch-Up Logic](/horsies/scheduling/scheduler-overview/#catch-up-logic).
-
-## Disabling Schedules
-
-Disable individual schedules:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-TaskSchedule(
-    name="deprecated-job",
-    task_name="old_task",
-    pattern=...,
-    enabled=False,  # Won't run
-)
-```
-
-Disable entire scheduler:
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-ScheduleConfig(
-    enabled=False,  # No schedules run
-    schedules=[...],
-)
-```
-
-## Configuration Changes
-
-A changed schedule takes a new `next_run_at` at the next scheduler start. See [Configuration Changes](/horsies/scheduling/scheduler-overview/#configuration-changes).
-
-## Validation
-
-The scheduler validates each schedule at startup. The rules are on [Validation](/horsies/scheduling/scheduler-overview/#validation).
-
-<!-- check: skip elided -- ... stands for a config shown on other pages -->
-```python
-# Will fail at startup:
-TaskSchedule(
-    name="bad",
-    task_name="task_requiring_arg",  # def task_requiring_arg(required_param: str)
-    pattern=...,
-    # Missing: kwargs={"required_param": "value"}
-)
-```
+| Where | Code | Cause |
+|-------|------|-------|
+| `horsies check`, `AsyncHorsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
+| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
+| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
+| `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
+| `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
+| `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
+| `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |

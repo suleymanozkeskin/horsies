@@ -1,231 +1,205 @@
 ---
 title: Task Lifecycle
 section: shared
-summary: Task states and transitions from submission to completion.
-related: [result-handling, fencing-token, ../../workers/heartbeats-recovery, ../../tasks/retry-policy]
-tags: [concepts, tasks, states]
+summary: The states of a task run, how a run ends, what an attempt is, which failures start another attempt, and how a run reads back.
+related: [architecture, guarantees, fencing-token, queue-modes, ../workers/heartbeats-recovery]
+tags: [lifecycle, states, attempts, retry, task run]
 ---
 
-## Task States
+# Task Lifecycle
 
-<!-- members: TaskStatus -->
-| State | Description |
-|-------|-------------|
-| `PENDING` | Task is queued, waiting to be claimed |
-| `CLAIMED` | Worker has claimed the task, preparing to execute |
-| `RUNNING` | Task is actively executing in a worker process |
-| `COMPLETED` | Task finished successfully |
-| `FAILED` | Task failed (error returned or exception) |
-| `CANCELLED` | An operator cancelled the task: before it ran, or while it ran when the cancel asked for it |
-| `EXPIRED` | Task's `good_until` deadline passed before execution started |
+A send makes a **task run**. A run has one state at a time. A run goes through one or more **attempts**. A run ends once, with one end kind.
 
-**Terminal states:** `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED`.
+## States of a Task Run
 
-## Status Enum
+| State | Meaning |
+|-------|---------|
+| `WAITING` | The run is stored. No worker holds it. It waits for its due time, for a free place under a run limit, for its queue to resume, or for a worker. |
+| `WAITS_FOR_WORKFLOW_RUN` | The run is a step of a workflow run and waits for that workflow run. |
+| `CLAIMED` | A worker claimed the run. The attempt has not started. |
+| `RUNNING` | An attempt runs. |
+| `CANCELLING` | A cancel was recorded while an attempt runs. The body is asked to stop. |
+| `ENDED` | The run ended. The end kind is one of the four below. |
 
-`TaskStatus` values:
+| End kind | Meaning |
+|----------|---------|
+| `COMPLETED` | An attempt returned `Ok(value)`. |
+| `FAILED` | The last attempt ended with an error that no retry covers: a declared error that the task returned, or a built-in code (a timeout, an unhandled exception, the loss of the child process). |
+| `CANCELLED` | An operator cancelled the run. |
+| `DEADLINE_PASSED` | The deadline passed before an attempt began. |
 
-<!-- members: TaskStatus -->
-| Enum | Value | Terminal |
-|------|-------|----------|
-| `PENDING` | `"PENDING"` | No |
-| `CLAIMED` | `"CLAIMED"` | No |
-| `RUNNING` | `"RUNNING"` | No |
-| `COMPLETED` | `"COMPLETED"` | Yes |
-| `FAILED` | `"FAILED"` | Yes |
-| `CANCELLED` | `"CANCELLED"` | Yes |
-| `EXPIRED` | `"EXPIRED"` | Yes |
+`ENDED` is final. A run never leaves it. A rerun makes a new run whose origin names the source run.
 
-The Python client checks a status with `is_terminal` and holds the terminal statuses in `TASK_TERMINAL_STATES`: see [Terminal Statuses](/horsies/tasks/retrieving-results/#terminal-statuses) (Python).
+## Reads
 
-## State Transitions
+| Call | Gives |
+|------|-------|
+| `app.state(run)` | `Found(TaskRunState)`: the state, the end kind of an ended run, the queue, the origin, `sent_at`, `due_at`, the deadline, the keys, the priority and the place under a run limit. |
+| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a system failure, a cancel or a passed deadline, or `StillOpen(state)`. |
 
-<!-- todo:diagram-needed - State machine diagram -->
+## Attempts
 
-```
-                    ┌──────────────┐
-              ┌─────│   PENDING    │─────┐
-              │     └──────┬───────┘     │
-              │            │ Worker      │ good_until
-              │            │ claims      │ passed
-              │            ▼             ▼
-              │     ┌──────────────┐ ┌──────────┐
-    timeout   │     │   CLAIMED    │►│ EXPIRED  │
-   (requeue)◄─┼─────┤              │ └──────────┘
-              │     └──────┬───────┘  good_until
-              │            │ Execution  passed
-              │            │ starts
-              │            ▼
-              │     ┌──────────────┐
-              │     │   RUNNING    │
-              │     └──────┬───────┘
-              │            │
-              │ ┌──────────┼────────────┐
-              │ │          │            │
-              │ ▼          ▼            ▼
-              │ ┌──────────┐ ┌──────────┐  (retry)
-              │ │COMPLETED │ │  FAILED  │────┐
-              │ └──────────┘ └──────────┘    │
-              │                              │
-              └──────────────────────────────┘
+An attempt is one execution of the body. `attempt.number` counts from 1. A run has at most `max_attempts` attempts, up to 32,767.
+
+An attempt ends in one of four ways:
+
+| Attempt outcome | Cause |
+|-----------------|-------|
+| `COMPLETED` | The body returned `Ok(value)`. |
+| `FAILED` | The body returned `Err(error)` or raised, or a library check failed. |
+| `WORKER_FAILURE` | The process that ran the body was lost with no result. |
+| `CANCELLED` | An operator cancelled the run while the attempt ran. A cancel never retries. |
+
+After a failed attempt, the retry policy of the task decides. The default is `Retry.none()`: the first failed attempt ends the run.
+
+| Policy | Rule |
+|--------|------|
+| `Retry.none()` | No retry. |
+| `Retry.fixed(max_attempts=, delay=, on=, jitter_pct=0)` | A constant delay of at least 1 second. |
+| `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, changed by up to `jitter_pct` percent in both directions. |
+
+`on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. A policy that lists a code that its task cannot produce is refused by `horsies check`.
+
+The built-in codes of a failure that the library names include `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT` and `TASK_STUCK`. The codes of a lost process are `PROCESS_LOSS_CODES`:
+
+```text
+ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS, ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+ATTEMPT_LOST_WITH_WORKER, ATTEMPT_LOST_AT_WORKER_SHUTDOWN, ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+ATTEMPT_LOST_SEAT_DEFECT, NEIGHBOUR_BLOCKED_LOOP, NEIGHBOUR_STUCK
 ```
 
-Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
-`CANCELLED`, and a `RUNNING` task when the cancel asks for it. A start
-refused for good moves a `CLAIMED` task to `PENDING` (a charged retry) or to
-`FAILED`, and a start that is not confirmed returns it to `PENDING` with no
-attempt charged (see below).
+A process loss retries only when `on` lists the code. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/).
 
-## Transition Details
+## Example: Retry Until the Third Attempt
 
-### PENDING → CLAIMED
+`tasks.py`:
 
-- Worker executes claim query with `FOR UPDATE SKIP LOCKED`
-- Sets `status=CLAIMED`, `claimed_at=NOW()`, `claimed_by_worker_id` and `claim_expires_at`
-- Task is reserved for this worker
+```python title="tasks.py"
+from dataclasses import dataclass
+from datetime import timedelta
 
-### CLAIMED → RUNNING
+import horsies
+from horsies import AsyncAttempt, Definitions, Err, Execution, Ok, Retry, TaskResult
 
-- Task dispatched to one of the worker's child processes
-- Child process sets `status=RUNNING`, `started_at=NOW()`
-- The start writes no runner heartbeat. The worker process writes them while
-  the child holds the task; until the first one, the reaper counts from
-  `started_at`
-- Non-workflow tasks skip workflow-status preflight work; workflow tasks update
-  the workflow task row in the same start transaction
 
-### RUNNING → COMPLETED
+class FetchFailed(horsies.Error, code="FETCH_FAILED"):
+    reason: str
 
-- Task returns `Ok(value)`
-- Child marks the row with `finalizing_at` as it exits user code
-- One statement writes the `COMPLETED` attempt row and moves the task from `horsies_tasks` to `horsies_task_history`
-- The history row holds the serialized result in `result_payload` and the end time in `terminal_at`
 
-`COMPLETED` means the task succeeded (returned `Ok`). Execution that ends with `Err` or an exception is `FAILED`, not `COMPLETED`.
+@dataclass(frozen=True)
+class Fetch:
+    url: str
+    succeed_on_attempt: int
 
-### RUNNING → FAILED
 
-- Task returns `Err(TaskError(...))` **or**
-- Task raises unhandled exception **or**
-- A child process died (the worker sees it at once), or the worker died (detected via missing heartbeats)
-- The task moves to `horsies_task_history` with `status=FAILED`, `terminal_at`, `error_code` and the error in `result_payload`
-- Worker/process failures synthesize an error result (`TaskError`) where
-  possible so downstream workflow completion and capacity notifications still run
+RETRY_TWICE = Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=(FetchFailed,))
 
-### PENDING or CLAIMED → CANCELLED
 
-- An operator cancel: `cancel_task`, or `POST /api/tasks/{id}/cancel`
-- The task moves to history with the error code `TASK_CANCELLED`
-- No attempt row is written: no task code ran. The child of a claimed task
-  stops at its start write with `CLAIM_LOST`
+@horsies.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=15), retry=RETRY_TWICE)
+async def fetch(attempt: AsyncAttempt, input: Fetch) -> TaskResult[str, FetchFailed]:
+    if attempt.number < input.succeed_on_attempt:
+        return Err(FetchFailed(reason=f"attempt {attempt.number} of {input.url} failed"))
+    return Ok(f"{input.url} fetched on attempt {attempt.number}")
 
-### RUNNING → CANCELLED
 
-- An operator cancel with the policy `INCLUDE_RUNNING`
-- One statement writes the attempt row with outcome `CANCELLED` and moves the
-  task to history
-- The worker that holds the run gives the cancel to the task code. The code
-  stops at its next check; what it returns after the cancel is dropped
-- See [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task)
+DEFINITIONS = Definitions(tasks=(fetch,))
+```
 
-### RUNNING → PENDING (retry)
+`app.py`:
 
-- Only if retry policy configured and retries remaining
-- Sets `status=PENDING`, increments `retry_count`, and clears the claim and run columns
-- Sets `next_retry_at` based on retry policy intervals, and sets `enqueued_at` to the same time
-- A RUNNING row goes back to PENDING only with `retry_count + 1`, so the next attempt that runs has a greater [fencing token](/horsies/concepts/fencing-token/)
+```python title="app.py"
+import os
+from datetime import timedelta
 
-### CLAIMED → PENDING (unconfirmed start)
+from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
 
-- The start of the child is not confirmed, and no server refused it for
-  good: nothing reached the server (no connection, a refused login, a closed
-  pool), its reply was lost, or its cause may clear: SQLSTATE classes 08,
-  40, 53, 55, 57, and the answers of a server for its own state
-  (`read_only_sql_transaction` 25006, `idle_in_transaction_session_timeout`
-  25P03, `io_error` 58030)
-- The worker returns the row to the queue in one statement
-  (`horsies_release_unstarted_attempt`), from `CLAIMED`, or from `RUNNING`
-  when the start committed and its reply was lost; no attempt row is written
-- Sets `status=PENDING`, clears the claim and run columns, and sets
-  `next_retry_at` to now + the reclaim wait: 1 s and a jitter of up to 25 %,
-  so 1 s to 1.25 s. No claim takes the row before then
-- `enqueued_at` is kept (the row keeps its place in the queue order), and
-  `retry_count` is kept (no attempt is charged)
-- The worker wakes the queue when the wait ends, at most once per queue per
-  1.25 s
+from tasks import DEFINITIONS
 
-### CLAIMED → PENDING (retry) and CLAIMED → FAILED (start refused)
+WORKER = Worker(
+    "lifecycle-worker",
+    shared_async=SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=30)),
+)
 
-- The start of the child was refused for good: the server ran the start
-  statement, or the stop of a workflow task whose start missed, and refused
-  it with a permanent SQLSTATE, or its answer does not decode. No task code
-  ran
-- The worker charges the attempt with the error code `START_REFUSED`, as a
-  failed `RUNNING` attempt is charged: one `FAILED` attempt row, with the
-  worker process that holds the claim as its host and pid
-- When `retry_for` names `START_REFUSED` and retries remain: `status=PENDING`,
-  `retry_count + 1`, `next_retry_at` after the policy's backoff (at least
-  1 s), and `enqueued_at` set to the same time
-- Otherwise: the task moves to history with `status=FAILED`,
-  `terminalization_kind` `FAIL_RUNNING` and the error code `START_REFUSED`
-- A start that committed and whose answer does not decode leaves the row
-  `RUNNING`; it is charged the same way from `RUNNING`
 
-### PENDING → EXPIRED
+def build_app() -> AsyncHorsies:
+    match AsyncHorsies.create(
+        DEFINITIONS,
+        database=Database(url=os.environ["DATABASE_URL"]),
+        worker=WORKER,
+    ):
+        case Ok(app):
+            return app
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-- Task has `good_until` set and deadline has passed without being claimed
-- Reaper transitions to EXPIRED with `TASK_EXPIRED` outcome code
-- No attempt row is written (task never started)
-- The claim SQL also filters out expired tasks, preventing new claims after the deadline
 
-### CLAIMED → EXPIRED
+app = build_app()
+```
 
-- Task was claimed by a worker but `good_until` passed before execution started
-- Detected at two points: the preflight check and the ownership confirmation (`CLAIMED → RUNNING` transition)
-- Worker marks task EXPIRED with `TASK_EXPIRED` outcome code and a result payload containing `task_id` and `worker_id`
-- Claim metadata is preserved for forensics in the history row (`claimed_at`, `last_claimed_worker_id`)
-- No attempt row is written (user code never ran)
-- Takes precedence over workflow PAUSED/CANCELLED handling — an expired task is not put back to PENDING
+`producer.py` sends the task twice. The first run succeeds on attempt 3. The second run would succeed on attempt 4, and `max_attempts` is 3.
 
-### CLAIMED → PENDING (stale recovery)
+`producer.py`:
 
-- Claimer heartbeat missing for `claimed_stale_threshold_ms`
-- Reaper automatically requeues (safe - user code never ran)
-- Sets `status=PENDING` and clears `claimed_at`, `claimed_by_worker_id` and `claim_expires_at`
+```python title="producer.py"
+import asyncio
+import os
+from datetime import timedelta
 
-## Timestamps
+from horsies import AsyncHorsies, Completed, Database, Err, Found, NotCompleted, Ok, Sent
 
-Each task records timing information:
+from tasks import DEFINITIONS, Fetch, FetchFailed, fetch
 
-| Field | Set When |
-|-------|----------|
-| `sent_at` | Immutable call-site timestamp -- when `.send()` was called. Captured inside the `TaskSendResult` flow before enqueue. |
-| `enqueued_at` | When task becomes eligible for claiming (updated on retry) |
-| `claimed_at` | Worker claims task |
-| `started_at` | Execution begins in child process |
-| `next_retry_at` | The time before which no claim takes the row: a scheduled retry (with `retry_count + 1`), or the reclaim wait after an unconfirmed start (with `retry_count` unchanged) |
-| `terminal_at` | The task moved to history in a terminal status (`horsies_task_history`) |
 
-## Heartbeats
+async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
 
-Two types of heartbeats track task health:
+    async with app:
+        for succeed_on_attempt in (3, 4):
+            match await app.send(fetch, Fetch(url="https://example.test/data", succeed_on_attempt=succeed_on_attempt)):
+                case Sent(run):
+                    pass
+                case other:
+                    raise SystemExit(f"send refused: {other}")
 
-1. **Claimer heartbeat**: Worker sends for CLAIMED tasks (task not yet running)
-2. **Runner heartbeat**: Worker process writes for RUNNING tasks that its children hold
+            match await app.wait(run, max_wait=timedelta(seconds=30)):
+                case Completed(value):
+                    print("completed:", value)
+                case FetchFailed(reason=why):
+                    print("failed with FETCH_FAILED:", why)
+                case NotCompleted(reason):
+                    print("not completed:", reason.code.value, "-", reason.detail)
+                case other:
+                    raise SystemExit(f"wait gave {other}")
 
-Missing heartbeats trigger automatic recovery. See [Heartbeats & Recovery](../../workers/heartbeats-recovery).
+            match await app.state(run):
+                case Found(state):
+                    print("state:", state.state)
+                case other:
+                    raise SystemExit(f"state not read: {other}")
 
-The runner stale threshold is heartbeat-based, not duration-based. A long task
-can run past `running_stale_threshold_ms` as long as its child process holds it
-and the worker writes its runner heartbeats.
 
-## Task Expiry
+asyncio.run(main())
+```
 
-Tasks can have a `good_until` deadline, set at send time. The caller passes `good_until` as an absolute time, usually built from the clock of the producer host. The database compares it with its own clock, so a skew between the two moves the expiry by the same amount.
+With a worker running (`horsies worker app:app`):
 
-- **PENDING expiry:** If the task isn't claimed before `good_until`, the claim SQL skips it. The reaper periodically transitions unclaimed expired tasks to `EXPIRED`.
-- **CLAIMED expiry:** If the task was claimed but `good_until` passes before execution starts, the worker marks it `EXPIRED` directly instead of proceeding to `RUNNING`.
-- Both paths produce a `TASK_EXPIRED` outcome code. No attempt row is written since user code never ran.
-- `good_until` also caps retries — a retry scheduled at or past the deadline is rejected.
+```text
+completed: https://example.test/data fetched on attempt 3
+state: ENDED COMPLETED
+failed with FETCH_FAILED: attempt 3 of https://example.test/data failed
+state: ENDED FAILED
+```
 
-The API is on the client pages: [Set a Task Deadline](/horsies/tasks/sending-tasks/#set-a-task-deadline) (Python) and [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) (Rust), and [Send Options](/horsies/typescript/tasks/sending-tasks/#send-options) (TypeScript).
+## Time Limits and Deadlines
+
+- `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`.
+- A `Deadline` is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause.
+- `cancel_grace` is the time after a stop request before the child drains. The default is 5 seconds.
+
+## Workflow Runs
+
+A graph or a durable function is a workflow run. Its states are `ACTIVE`, `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED`, `ENDING`, `QUARANTINED_WHILE_ENDING` and `ENDED`. It ends with the same four end kinds. A task that runs as a step of a workflow run is a task run with its own states. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).

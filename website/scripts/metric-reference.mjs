@@ -19,7 +19,8 @@
  *
  * A label's values are a quoted list (a closed set), `declared <names>,
  * fallback "<text>"`, a quoted list then ` then declared <names>, fallback
- * "<text>"`, or `the <fact> of the process`.
+ * "<text>"`, either of the two declared forms followed by `, then` and a quoted
+ * list (values that follow the fallback), or `the <fact> of the process`.
  *
  * Output: `src/content/docs/observability/metric-reference.md`.
  *
@@ -60,7 +61,7 @@ const RECORDERS = Object.freeze(['worker', 'producer', 'fleet collector']);
 
 const FIELD_LINE = /^ {2}(prometheus|kind|unit|recorder|help|buckets): (.*)$/;
 const LABEL_LINE = /^ {2}label (\S+) \((\S+)\): (.*)$/;
-const DECLARED_VALUES = /^declared (.+), fallback "((?:[^"\\]|\\.)*)"$/;
+const DECLARED_VALUES = /^declared (.+?), fallback "((?:[^"\\]|\\.)*)"(?:, then ((?:"(?:[^"\\]|\\.)*"(?: |$))+))?$/;
 const PROCESS_FACT = /^the (.+) of the process$/;
 const QUOTED_VALUE = /"((?:[^"\\]|\\.)*)"/g;
 const DECLARED_TAIL = ' then declared ';
@@ -71,7 +72,7 @@ const DECLARED_TAIL = ' then declared ';
  * @typedef {'worker' | 'producer' | 'fleet collector'} Recorder
  * @typedef {(
  *   | { kind: 'closed', values: readonly string[] }
- *   | { kind: 'declared', fixed: readonly string[], names: string, fallback: string }
+ *   | { kind: 'declared', fixed: readonly string[], names: string, fallback: string, after: readonly string[] }
  *   | { kind: 'process-fact', fact: string }
  * )} LabelValues
  * @typedef {{ name: string, attribute: string, values: LabelValues }} Label
@@ -118,7 +119,9 @@ export function labelValues(text) {
 	if (declared !== null) {
 		const fixed = fixedText === undefined ? [] : quotedValues(fixedText);
 		if (fixed === undefined) return undefined;
-		return { kind: 'declared', fixed, names: declared[1], fallback: declared[2] };
+		const after = declared[3] === undefined ? [] : quotedValues(declared[3]);
+		if (after === undefined) return undefined;
+		return { kind: 'declared', fixed, names: declared[1], fallback: declared[2], after };
 	}
 	const closed = quotedValues(text);
 	if (closed === undefined || closed.length === 0) return undefined;
@@ -254,7 +257,8 @@ function valuesText(values) {
 			return values.values.map(code).join(', ');
 		case 'declared': {
 			const fixed = values.fixed.length === 0 ? '' : `${values.fixed.map(code).join(', ')}, then `;
-			return `${fixed}the declared ${values.names}; any other value is ${code(values.fallback)}`;
+			const after = values.after.length === 0 ? '' : `; the fixed ${values.after.length === 1 ? 'value' : 'values'} ${values.after.map(code).join(', ')} follow${values.after.length === 1 ? 's' : ''} the fallback`;
+			return `${fixed}the declared ${values.names}; any other value is ${code(values.fallback)}${after}`;
 		}
 		case 'process-fact':
 			return `The ${values.fact} of the process: one value`;

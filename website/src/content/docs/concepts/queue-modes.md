@@ -1,98 +1,57 @@
 ---
-title: Queue Modes
+title: Queues
 section: shared
-summary: DEFAULT vs CUSTOM queue modes, priorities, and per-queue concurrency.
-related: [../../configuration/app-config, ../../workers/concurrency]
-tags: [concepts, queues, mode, configuration]
+summary: Declare a queue with a priority and a cap, set the priority of one send, and read the claim order, the cap and the pause rules.
+related: [architecture, task-lifecycle, ../monitoring/broker-methods, ../workers/execution-modes]
+tags: [concepts, queues, priority, cap, claim order]
 ---
 
-# Queue Modes
+# Queues
 
-Horsies supports two queue modes: DEFAULT for simple single-queue setups, and CUSTOM for multiple named queues with priorities and concurrency limits.
+A queue is a named place where runs wait to be claimed. Every task run is on one queue. A definition that names none uses `Queue.DEFAULT`: the name `default`, priority 50, no cap. There are no queue modes: a queue is a value that a definition names.
 
-The API is on the client pages: [Queue Mode Configuration](/horsies/configuration/app-config/#queue-mode-configuration) (Python) and [Queues](/horsies/rust/configuration/app-config/#queues) (Rust), and [Queues](/horsies/typescript/configuration/app-config/#queues) (TypeScript).
+## Declare a Queue
 
-## DEFAULT Mode
+```python
+Queue(name, *, priority, cap=Cap.UNLIMITED)
+```
 
-The simplest configuration - all tasks go to a single "default" queue.
+| Parameter | Meaning |
+|-----------|---------|
+| `name` | The name of the queue. |
+| `priority` | 1 to 100. 1 is the highest. |
+| `cap` | `Cap.UNLIMITED`, or `Cap.at_most(n)` with `n` of at least 1: the most attempts and workflow wake-ups of this queue that are claimed or running at once. |
 
-Characteristics:
+A task, a durable function or a graph names its queue with `queue=`. A send can name another queue and another priority for one run: `app.send(task, input, queue=..., priority=...)`. A start and a schedule of a task take `priority=`.
 
-- Single queue named "default"
-- Tasks are claimed by priority (priority=100 --> means lowest), then by `enqueued_at`, within one execution class. Tasks with equal priority and equal `enqueued_at` are claimed in task id order, which is not send order
-- No per-queue concurrency limits
-- A task cannot name a queue
-- FIFO applies
+## Claim Order
 
-## CUSTOM Mode
+A worker claims the runs that it can serve in this order:
 
-Multiple named queues with individual priorities and concurrency limits.
-Queues limits are supported within the same deployed device, no need for deploying a separate device for each queue.
+1. The priority of the queue, lowest number first.
+2. The priority of the run, lowest number first. The default is the priority of the queue.
+3. The due time, earliest first.
+4. The run id, which is not the order of the sends.
 
-Each task names its queue. For example, three queues: `critical` (priority 1, at most 10 running), `normal` (priority 50, at most 5) and `low` (priority 100, at most 2), with one task on each. The Python example is in [CUSTOM Mode](/horsies/configuration/app-config/#custom-mode).
+A queue with a lower priority number is served first when both queues have runs that are due. A cap or a pause on a queue can hold its runs back while a queue of lower priority runs.
 
-## CustomQueueConfig
+The core test `claim_route_priority_order_and_concurrent_skip_locked_isolation` (`core/src/broker/claims/tests.rs`) holds this order: a queue with priority 30 is claimed before a queue with priority 50, and inside one queue a run with priority 10 is claimed before a run with priority 50.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | `str` | required | Unique queue identifier |
-| `priority` | `int` | 1 | Priority level (1=highest, 100=lowest) |
-| `max_concurrency` | `int \| None` | 5 | Max simultaneous RUNNING tasks in this queue; `None` = uncapped, `0` = pause claiming |
+## Caps
 
-## How Priority Works
+A cap bounds the attempts and the workflow wake-ups of one queue that are claimed or running at once, across all workers of the cluster. The check is part of the claim statement, so two workers do not both pass a cap that has one place left.
 
-Workers claim tasks in priority order:
+| Bound | Declared with | Counts |
+|-------|---------------|--------|
+| Queue cap | `Queue(cap=Cap.at_most(n))` | Claimed or running attempts and wake-ups of the queue. |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))`, in `Worker(cluster=...)` | Claimed or running attempts and wake-ups of all queues. |
+| Seats | `seats_per_process`, `count` | What one worker holds at once. |
+| Run limit | `RunLimit(...)` | Open runs that name the limit. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/). |
 
-1. All priority=1 queues checked first
-2. Then priority=2, priority=3, etc.
-3. Within same priority, FIFO by `enqueued_at`
+## Pause and Resume
 
-This means "critical" tasks (priority=1) are claimed before "low" tasks (priority=100) when both are pending, within one execution class. A cap on a queue (`max_concurrency`), or a queue with `max_concurrency=0`, can hold a "critical" row back while a "low" row runs. See [Operational Notes](/horsies/workers/concurrency/#operational-notes).
+`app.queues.pause(name, reason=...)` stops new claims from a queue. Running attempts go on. Sends still succeed, and the runs wait. `app.queues.resume(name, reason=...)` ends the pause. A run with a deadline can pass its deadline while its queue is paused: it ends as `DEADLINE_PASSED` with the cause `DEADLINE_PASSED_WHILE_QUEUE_PAUSED`.
 
-## Queue Concurrency
+## Which Queues a Worker Serves
 
-`max_concurrency` limits how many tasks from a queue can be RUNNING simultaneously **across the entire cluster**:
-
-- If `critical` has `max_concurrency=10`, at most 10 critical tasks run at once in hard cap mode (`prefetch_buffer=0`). In soft-cap mode (`prefetch_buffer > 0`), two workers that start rows in the same instant can pass the cap. A rolling deploy can overshoot it by one pass
-- This is checked during claiming, not just per-worker
-- Useful for rate-limiting external API calls or database-heavy operations
-- `max_concurrency=None` removes the per-queue limit entirely (worker and
-  cluster limits still apply) and skips the per-claim in-flight count for
-  that queue; `max_concurrency=0` pauses claiming from the queue
-
-## When to Use Each Mode
-
-**DEFAULT mode** when:
-
-- Simple application with uniform task priority
-- No need for per-queue rate limiting
-- Getting started / prototyping
-
-**CUSTOM mode** when:
-
-- Different task types need different priorities
-- Some operations need rate limiting (e.g., external API calls)
-- You want to prevent low-priority operations from blocking urgent tasks
-- Resource isolation is important
-
-## Validation
-
-Queue configuration is validated at multiple points:
-
-**At app creation**: Queue names must be unique, custom_queues required in CUSTOM mode
-
-**At task definition**: the queue of a task must match a configured queue (CUSTOM mode) or be omitted (DEFAULT mode)
-
-**At task send time**: Queue name re-validated against current configuration
-
-An unknown queue name is refused with `HRS-103`, and the error lists the configured queues. The Python example and its error text are in [Unknown Queue Names](/horsies/configuration/app-config/#unknown-queue-names).
-
-## Cluster-Wide Cap
-
-In addition to per-queue concurrency, `cluster_wide_cap` limits the total RUNNING tasks across all queues, for example to 50. The Python example is in [Cluster-Wide Concurrency](/horsies/configuration/app-config/#cluster-wide-concurrency).
-
-This is useful when:
-
-- Database or external service has connection limits
-- You want to cap overall resource usage
-- Running multiple worker instances
+A worker serves the queues of the definitions that it registers. A queue with no worker that serves it keeps its runs waiting. `horsies check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`) and a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.

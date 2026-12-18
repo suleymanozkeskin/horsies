@@ -6,7 +6,9 @@ related: [metrics, fleet-collector, metric-reference, deployment]
 tags: [observability, grafana, prometheus, alerts, dashboard]
 ---
 
-The repository holds a Grafana dashboard and a set of Prometheus alert rules for the metric catalog of the core. Both read the series of a Prometheus that scrapes the fleet collector and the metrics endpoint of each worker (`--metrics-listen`).
+# Dashboards and Alerts
+
+The repository holds a Grafana dashboard and a set of Prometheus alert rules for the metric catalog of the core. Both read the series of a Prometheus that scrapes the metrics endpoint of each worker and the `/metrics` route of the web UI.
 
 | File | Holds |
 |------|-------|
@@ -20,17 +22,19 @@ A test of the repository checks that each query, legend and variable of the dash
 
 - Grafana 12.2 or later: the file has `schemaVersion` 42.
 - Import it (Dashboards > New > Import), or provision it with a dashboard provider of type `file` whose `path` holds the file.
-- Select the Prometheus data source in the variable `Data source`. The variables `queue` and `task` take the values of `horsies_task_attempts_total`; "All" also matches the queues that have no attempt yet.
+- Select the Prometheus data source in the variable `Data source`. The variables `queue` and `task` take the queues of `horsies_task_queue_duration_seconds_count` and the tasks of `horsies_task_attempts_total`. "All" also matches the queues that have none yet.
 
 | Row | Source | Panels |
 |-----|--------|--------|
-| Fleet | The [fleet collector](/horsies/observability/fleet-collector/) | Live workers, unserved classes, oldest pending task, failing fleet queries, workers with telemetry down, schema version; oldest pending task age; live tasks by status; fleet seats; workers by state; workflows; time since the last run of each schedule; fleet query time and failures |
-| Tasks | The [worker endpoints](/horsies/observability/metrics/) | Attempts by outcome; not completed ratio by task; not completed attempts by error code; retries by error code; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
-| Workers | The worker endpoints | Worker seats; child slots down; children replaced by reason; child boot time; claim passes by result; claims released and starts refused; resident memory; recovery and outcome write retries; a table of the workers |
-| Telemetry | The worker endpoints | Events dropped; samples dropped at the series bound; event handler errors and drops |
+| Fleet | The [fleet metrics](/horsies/observability/fleet-collector/) | Live workers, unserved classes, oldest waiting task, failing fleet queries, workers with telemetry down, oldest waiting wake-up; oldest waiting task age; live tasks by status; fleet seats; workers by state; workflows; time since the last run of each schedule; fleet query time and failures |
+| Tasks | The [worker endpoints](/horsies/observability/metrics/) | Attempts by outcome; failed ratio; error codes of failed attempts; retries; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
+| Workers | The worker endpoints | Seats; child slots down; children replaced; child boot time; claim passes; released claims; memory; recovery; a table of the workers |
+| Telemetry | The worker endpoints | Notices dropped; samples dropped at the series bound; `on_notice` handler errors and drops |
+| Event feed | The worker endpoints | Feed events moved, by kind; groups moved; pending groups and the sequencer stall |
 
-- The fleet panels take `max` over the fleet collectors, so a second collector does not double a value. The worker panels add the workers up.
-- "Live tasks by status" shows "PENDING more than" with the lower bound for a queue and class past 1,000 pending tasks. Read the backlog from the age of the oldest pending task.
+- The fleet panels take `max` over the web processes, so a second web process does not double a value. The worker panels add the workers up.
+- The queue depth stops at 100,000 per queue and class. Past that, "Live tasks by status" shows "WAITING more than" with the lower bound. The backlog is the age of the oldest waiting task.
+- The attempt and run time panels have no `queue` label: the task names one queue.
 
 ## The Alert Rules
 
@@ -43,42 +47,66 @@ rule_files:
 
 | Alert | Fires when | For | Severity |
 |-------|------------|-----|----------|
-| `HorsiesOldestPendingTaskTooOld` | The oldest due `PENDING` task of a queue and execution class waits more than 300 s | 5m | warning |
-| `HorsiesTaskFailureRatioHigh` | More than 10% of the attempts of a task failed in 10 minutes, with at least 10 attempts | 5m | warning |
-| `HorsiesNoLiveWorker` | No worker has a snapshot inside the live window | 5m | critical |
-| `HorsiesUnservedClass` | A queue and execution class has `PENDING` tasks, and no live worker serves it | 5m | critical |
-| `HorsiesEventsDropped` | A worker dropped lifecycle events in the last 10 minutes | none | warning |
-| `HorsiesTelemetryDown` | Live workers have their metrics endpoint or their handler child down | 5m | warning |
-| `HorsiesFleetQueryFailed` | The last read of a query of the fleet collector failed or passed its time limit | 5m | warning |
+| `HorsiesOldestWaitingTaskTooOld` | The oldest due `WAITING` task of a queue and execution class waits more than 300 s | 5m | warning |
+| `HorsiesTaskFailureRatioHigh` | More than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
+| `HorsiesNoLiveWorker` | No worker row is alive | 5m | critical |
+| `HorsiesUnservedClass` | A queue and execution class has `WAITING` tasks or due wake-ups, and no live worker serves it | 5m | critical |
+| `HorsiesEventsDropped` | A worker dropped notices in the last 10 minutes | none | warning |
+| `HorsiesTelemetryDown` | Live workers have their metrics endpoint down | 5m | warning |
+| `HorsiesFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
+| `HorsiesWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
+| `HorsiesScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
+| `HorsiesHeldEndsRefused` | The held end store of a worker refused an end at a bound; the worker stops | none | critical |
+| `HorsiesReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
+| `HorsiesSeriesDropped` | A metric of a worker holds its greatest number of series | none | warning |
+| `HorsiesFeedSequencerStalled` | The oldest pending feed group waits more than 60 s | 1m | critical |
+| `HorsiesWorkerBeatsFailing` | A beat of a worker failed in the last 5 minutes | none | warning |
+| `HorsiesListenerStopped` | The notice listener of a worker stopped | none | critical |
 
 ### What Each Alert Means
 
-**`HorsiesOldestPendingTaskTooOld`**: a task of this queue and class is due, and no worker claimed it for more than 5 minutes. The workers that serve the class are full, too slow, or gone. Check their seats in use, and `HorsiesUnservedClass`. The expression is `max by (queue, execution) (horsies_queue_oldest_pending_age_seconds) > 300`.
+**`HorsiesOldestWaitingTaskTooOld`**: a task of this queue and class is due, and no worker claimed it for more than 5 minutes. The workers that serve the class are full, too slow, or gone. Check their seats in use, and `HorsiesUnservedClass`.
 
-**`HorsiesTaskFailureRatioHigh`**: more than 10% of at least 10 attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes. An attempt that an operator cancelled (`CANCELLED`) does not count as a failure. `horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}` by `error_code` shows the causes.
+**`HorsiesTaskFailureRatioHigh`**: more than 10% of at least 10 attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes. An attempt that an operator cancelled does not count. `horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}` by `error_code` shows the causes.
 
-**`HorsiesNoLiveWorker`**: no worker wrote a snapshot inside the live window (120 seconds). No task is claimed until a worker starts. The fleet collector still answers, so the database is reachable.
+**`HorsiesNoLiveWorker`**: no task is claimed until a worker starts. The web UI route still answers, so the database is reachable.
 
-**`HorsiesUnservedClass`**: these tasks stay `PENDING` until a worker whose profile serves the queue and the execution class starts.
+**`HorsiesUnservedClass`**: these tasks and wake-ups stay `WAITING` until a worker whose profile serves the queue and the execution class starts.
 
-**`HorsiesEventsDropped`**: the cause label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. Task outcomes do not change; the event handlers miss these events.
+**`HorsiesEventsDropped`**: the `cause` label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. Task outcomes do not change. The `on_notice` handlers miss these notices. See [Lifecycle Events](/horsies/observability/events/).
 
-**`HorsiesTelemetryDown`**: the part label tells which part. `endpoint`: the metrics endpoint of the worker does not serve. `handler_child`: the event handler child does not run. The workers still run their tasks.
+**`HorsiesTelemetryDown`**: the metrics endpoint of the worker does not serve. The workers still run their tasks.
 
-**`HorsiesFleetQueryFailed`**: the gauges of the query have no series while it fails, so the alerts on them stay quiet. The log of the fleet collector has the cause.
+**`HorsiesFleetQueryFailed`**: the gauges of the query have no series while it fails, so the alerts on them stay quiet. The log of the process of the web UI has the cause.
+
+**`HorsiesWorkflowRunQuarantined`**: a quarantined run waits for an operator. The history of the run names the reason. The `reason` label of the alert gives it too.
+
+**`HorsiesScheduleFireRefused`**: the schedule moves on and never fires the refused slot again. The `cause` label tells what to fix.
+
+**`HorsiesHeldEndsRefused`**: the worker stops by the liveness rule, and recovery writes the rows. Check the database and the size of the results.
+
+**`HorsiesReaperPassFailing`**: recovery of lost work waits until a pass finishes. The log of the worker has the cause.
+
+**`HorsiesFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers.
+
+**`HorsiesSeriesDropped`**: a worker drops the samples of new series. Aggregate over the `task` label or declare fewer names.
+
+**`HorsiesWorkerBeatsFailing`**: the worker stops itself when no beat commits for its self-stop time. Check the database and the network of the worker.
+
+**`HorsiesListenerStopped`**: the worker stops with its claim wake listener. Check the database connection of the worker.
 
 ### Rules of the File
 
-- The fleet series are aggregated with `max`, so two fleet collectors give one alert. The worker series are added up with `sum`.
-- The rules do not name your scrape jobs. A target that does not answer has `up == 0`; add that rule with your job names.
+- The fleet series are aggregated with `max`, so two web processes give one alert. The worker series are added up with `sum`.
+- The rules do not name your scrape jobs. A target that does not answer has `up == 0`. Add that rule with your job names.
 - The thresholds are starting points. To give a queue its own threshold, add a second rule for it, and remove the queue from the first rule:
 
 ```yaml
-- alert: HorsiesOldestPendingTaskTooOld
-  expr: max by (queue, execution) (horsies_queue_oldest_pending_age_seconds{queue!="reports"}) > 300
+- alert: HorsiesOldestWaitingTaskTooOld
+  expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue!="reports"}) > 300
   # for, labels and annotations as in horsies-alerts.yaml
-- alert: HorsiesOldestPendingTaskTooOld
-  expr: max by (queue, execution) (horsies_queue_oldest_pending_age_seconds{queue="reports"}) > 3600
+- alert: HorsiesOldestWaitingTaskTooOld
+  expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue="reports"}) > 3600
   # for, labels and annotations as in horsies-alerts.yaml
 ```
 
@@ -93,6 +121,6 @@ The test file has a firing case and a quiet case for each alert.
 
 ## Things to Avoid
 
-**Don't alert on `horsies_queue_tasks{status="PENDING"}`.** The count stops at 1,000 per queue and class. Alert on the oldest pending age, as `HorsiesOldestPendingTaskTooOld` does.
+**Don't alert on `horsies_queue_tasks{status="WAITING"}`.** The count stops at 100,000 per queue and class. Alert on the oldest waiting age, as `HorsiesOldestWaitingTaskTooOld` does.
 
-**Don't remove `max` from a fleet expression when you run two fleet collectors.** Each collector counts the whole fleet.
+**Don't remove `max` from a fleet expression when you run two web processes.** Each one counts the whole fleet.
