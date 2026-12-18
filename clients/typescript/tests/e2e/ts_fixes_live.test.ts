@@ -202,6 +202,44 @@ describe("a live worker ends and refuses as the spec says", () => {
     });
   }, TIMEOUT_MS);
 
+  test("a worker that another worker declared dead stops itself and exits with 5 (SELF_STOPPED_BY_LIVENESS)", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-liveness-"));
+
+    try {
+      await withTempDatabase("tsfix_liveness", async (databaseUrl) => {
+        const scriptPath = path.join(directory, "worker_script.ts");
+
+        writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE), "utf8");
+
+        const worker = spawnWorker([scriptPath], databaseUrl);
+        const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
+
+        assert.ok(created.kind === "OK");
+
+        const pg = new Client({ connectionString: databaseUrl });
+
+        try {
+          await untilLive(created.value, worker.stderr);
+          await pg.connect();
+
+          const declared = await pg.query("UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE dead_at IS NULL");
+
+          assert.ok((declared.rowCount ?? 0) >= 1);
+
+          const ended = await endedWithin(worker.ended);
+
+          assert.equal(ended.code, 5, worker.stderr());
+        } finally {
+          worker.child.kill("SIGKILL");
+          await pg.end();
+          await created.value.close();
+        }
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, TIMEOUT_MS);
+
   test("a caller transaction used after its commit or rollback sends nothing", async () => {
     await withLiveWorker("tsfix_tx", async (client, databaseUrl) => {
       const pg = new Client({ connectionString: databaseUrl });
