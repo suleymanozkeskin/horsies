@@ -2,12 +2,14 @@
 """Scenario CMP-01: batch fulfilment.
 
 Graph fulfil_batch prices the batch (a retry on a declared error), then runs one durable fulfil_order per order. Each
-order reserves stock, packs through a child graph pack_order (built from the order's items, one node per item), waits
+order reserves stock, packs through a child graph pack_order (built from the order's items, one node per item; a
+damaged item is packed after the sound ones), waits
 for an Approved signal of its order, and ships. A damaged item makes its child graph end EndJoinNotMet; the order then
 fails with the declared error PackFailed. The report node reads every order's outcome.
 
-`program(mode)` builds the definitions for one seat mode; `app_<mode>` is the worker app of that mode (locator
-`tests.e2e.scenarios.programs.fulfilment:app_<mode>`).
+`program(plan)` builds the definitions for one plan: every part on one seat mode, or the mixed plan (an isolated graph,
+a durable child on a thread seat, async child graphs and steps, isolated pack tasks); `app_<plan>` is the worker app of
+that plan (locator `tests.e2e.scenarios.programs.fulfilment:app_<plan>`).
 """
 
 from __future__ import annotations
@@ -130,11 +132,15 @@ class ItemDamaged(horsies.Error, code='ITEM_DAMAGED'):
     item: str
 
 
-class PackFailed(horsies.Error, code='PACK_FAILED'):
+PACK_FAILED: Final = 'PACK_FAILED'
+APPROVAL_EXPIRED: Final = 'APPROVAL_EXPIRED'
+
+
+class PackFailed(horsies.Error, code=PACK_FAILED):
     order_id: str
 
 
-class ApprovalExpired(horsies.Error, code='APPROVAL_EXPIRED'):
+class ApprovalExpired(horsies.Error, code=APPROVAL_EXPIRED):
     order_id: str
 
 
@@ -169,8 +175,10 @@ def report_of(summary: SummaryIn) -> BatchReport:
         match outcome:
             case horsies.Completed():
                 shipped.append(order_id)
-            case PackFailed() | ApprovalExpired():
-                failed.append((order_id, outcome.code))
+            case PackFailed():
+                failed.append((order_id, PACK_FAILED))
+            case ApprovalExpired():
+                failed.append((order_id, APPROVAL_EXPIRED))
             case horsies.NotCompleted(reason=reason):
                 failed.append((order_id, str(reason.code)))
             case horsies.NodeNotEnded():
@@ -179,10 +187,36 @@ def report_of(summary: SummaryIn) -> BatchReport:
 
 
 @dataclass(frozen=True)
-class Program:
-    """The definitions of one mode and the handles that the scenario test reads."""
+class Plan:
+    """The seat mode of each part of the program: one mode for every part, or a mix (catalog dimension mode_mix)."""
 
-    mode: Mode
+    label: str
+    graph: Mode
+    durable: Mode
+    child_graph: Mode
+    steps: Mode
+    packs: Mode
+
+
+def uniform(mode: Mode) -> Plan:
+    return Plan(label=mode.value, graph=mode, durable=mode, child_graph=mode, steps=mode, packs=mode)
+
+
+MIXED: Final = Plan(
+    label='mixed', graph=Mode.ISOLATED, durable=Mode.SHARED_THREAD, child_graph=Mode.SHARED_ASYNC,
+    steps=Mode.SHARED_ASYNC, packs=Mode.ISOLATED,
+)
+"""The mixed run of CMP-01: an isolated graph, a durable child on a thread seat (a def body), a child graph and the
+steps on shared async seats, the pack tasks isolated (mode_mix isolated_node_thread_durable_async_steps)."""
+
+PLANS: Final = (uniform(Mode.ISOLATED), uniform(Mode.SHARED_ASYNC), uniform(Mode.SHARED_THREAD), MIXED)
+
+
+@dataclass(frozen=True)
+class Program:
+    """The definitions of one plan and the handles that the scenario test reads."""
+
+    plan: Plan
     definitions: horsies.Definitions
     fulfil_batch: horsies.Graph[Batch, BatchReport]
     fulfil_order: horsies.DurableFunction[OrderIn, Shipment, OrderError]
@@ -191,6 +225,7 @@ class Program:
     pack_item: horsies.Task[PackItemIn, PackedItem, ItemDamaged]
     reserve_stock: horsies.Task[ReserveIn, Reservation, Any]
     ship_order: horsies.Task[ShipIn, Shipment, Any]
+    summarize: horsies.Task[SummaryIn, BatchReport, Any]
 
 
 def _tasks(mode: Mode) -> dict[str, Any]:
@@ -298,37 +333,48 @@ def _tasks(mode: Mode) -> dict[str, Any]:
 
 
 @functools.cache
-def program(mode: Mode) -> Program:
-    tasks = _tasks(mode)
-    price_batch = tasks['price_batch']
-    reserve_stock = tasks['reserve_stock']
-    pack_item = tasks['pack_item']
-    seal_box = tasks['seal_box']
-    ship_order = tasks['ship_order']
-    summarize = tasks['summarize']
+def program(plan: Plan) -> Program:
+    steps = _tasks(plan.steps)
+    price_batch = steps['price_batch']
+    reserve_stock = steps['reserve_stock']
+    seal_box = steps['seal_box']
+    ship_order = steps['ship_order']
+    summarize = steps['summarize']
+    pack_item = _tasks(plan.packs)['pack_item']
 
     @horsies.graph(
-        'cmp01_pack_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
-        check_inputs=(PackIn(order_id='check', items=('a', 'b'), damaged_item=None),),
+        'cmp01_pack_order', version=1, execution=plan.child_graph.execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(
+            PackIn(order_id='check', items=('a', 'b'), damaged_item=None),
+            PackIn(order_id='check', items=('a', 'b'), damaged_item='b'),
+        ),
     )
     def pack_order(g: horsies.GraphBuilder, value: PackIn) -> horsies.GraphEnd[Packed]:
-        packs = [
+        sound = [
+            g.task(f'pack_{item}', pack_item, PackItemIn(order_id=value.order_id, item=item, damaged=False))
+            for item in value.items
+            if item != value.damaged_item
+        ]
+        # A damaged item is packed after the sound ones: they complete first, then its failure ends the graph.
+        damaged = [
             g.task(
-                f'pack_{item}', pack_item,
-                PackItemIn(order_id=value.order_id, item=item, damaged=item == value.damaged_item),
+                f'pack_{item}', pack_item, PackItemIn(order_id=value.order_id, item=item, damaged=True),
+                waits_for=horsies.AllOf(*sound),
             )
             for item in value.items
+            if item == value.damaged_item
         ]
+        packs = sound + damaged
         seal = g.task(
             'seal', seal_box, SealIn(order_id=value.order_id, packed=horsies.values_of(packs)),
             waits_for=horsies.AllOf(*packs),
         )
         return g.end(output=seal, completes_when=horsies.AllOf(seal))
 
-    if mode.blocking:
+    if plan.durable.blocking:
 
         @horsies.durable_function(
-            'cmp01_fulfil_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+            'cmp01_fulfil_order', version=1, execution=plan.durable.execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
         )
         def fulfil_order(ctx: horsies.WorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Shipment, OrderError]:
             order_id = value.order.order_id
@@ -359,7 +405,7 @@ def program(mode: Mode) -> Program:
     else:
 
         @horsies.durable_function(
-            'cmp01_fulfil_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
+            'cmp01_fulfil_order', version=1, execution=plan.durable.execution, deadline=WORKFLOW_DEADLINE, signals=(Approved,),
         )
         async def fulfil_order(ctx: horsies.AsyncWorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Shipment, OrderError]:
             order_id = value.order.order_id
@@ -390,7 +436,7 @@ def program(mode: Mode) -> Program:
     check_batch = Batch(batch_id='check', orders=(Order(order_id='check', items=('a',), damaged_item=None),))
 
     @horsies.graph(
-        'cmp01_fulfil_batch', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
+        'cmp01_fulfil_batch', version=1, execution=plan.graph.execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(check_batch,),
     )
     def fulfil_batch(g: horsies.GraphBuilder, batch: Batch) -> horsies.GraphEnd[BatchReport]:
@@ -417,9 +463,9 @@ def program(mode: Mode) -> Program:
         workflows=(fulfil_batch, fulfil_order, pack_order),
     )
     return Program(
-        mode=mode, definitions=definitions, fulfil_batch=fulfil_batch, fulfil_order=fulfil_order,
+        plan=plan, definitions=definitions, fulfil_batch=fulfil_batch, fulfil_order=fulfil_order,
         pack_order=pack_order, price_batch=price_batch, pack_item=pack_item, reserve_stock=reserve_stock,
-        ship_order=ship_order,
+        ship_order=ship_order, summarize=summarize,
     )
 
 
@@ -428,22 +474,22 @@ SEATS_PER_SHARED_PROCESS: Final = 8
 ISOLATED_PROCESSES: Final = 4
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
-    worker = mixed_worker(f'cmp01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
-    return worker_app(program(mode).definitions, worker)
+def _app(plan: Plan) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'cmp01-{plan.label}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return worker_app(program(plan).definitions, worker)
 
 
-def _blocking_app(mode: Mode) -> horsies.Horsies:
-    worker = mixed_worker(f'cmp01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
-    return blocking_worker_app(program(mode).definitions, worker)
+def _blocking_app(plan: Plan) -> horsies.Horsies:
+    worker = mixed_worker(f'cmp01-{plan.label}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return blocking_worker_app(program(plan).definitions, worker)
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies | horsies.Horsies:
-    """`app_<mode>`: the async worker app (the command and serve_async entries); `blocking_app_<mode>`: the blocking
-    worker app (the serve_blocking entry)."""
-    for mode in Mode:
-        if name == f'app_{mode.value}':
-            return _app(mode)
-        if name == f'blocking_app_{mode.value}':
-            return _blocking_app(mode)
+    """`app_<plan>`: the async worker app (the command and serve_async entries); `blocking_app_<plan>`: the blocking
+    worker app (the serve_blocking entry). Plans: isolated, shared_async, shared_thread, mixed."""
+    for plan in PLANS:
+        if name == f'app_{plan.label}':
+            return _app(plan)
+        if name == f'blocking_app_{plan.label}':
+            return _blocking_app(plan)
     raise AttributeError(name)

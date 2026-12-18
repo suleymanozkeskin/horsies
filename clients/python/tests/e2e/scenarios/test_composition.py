@@ -18,14 +18,16 @@ from tests.e2e.scenarios.harness import (
     wait_until,
     when_range_open,
 )
-from tests.e2e.scenarios.programs.common import DEATH_SPAN, Mode
+from tests.e2e.scenarios.programs.common import DEATH_SPAN
 from tests.e2e.scenarios.programs.fulfilment import (
     PACK_GATE,
+    PLANS,
     Approved,
     Batch,
     BatchReport,
     Order,
     PackFailed,
+    Plan,
     Program,
     Shipment,
     program,
@@ -41,7 +43,7 @@ RECOVERY_BOUND: Final = DEATH_SPAN + 2 * REAPER_PASS_INTERVAL + timedelta(second
 STEP_BOUND: Final = timedelta(seconds=60)
 """How long a gated step, a node or a wait may take to show its state on a loaded machine."""
 
-MODES: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
+PLAN_PARAMS: Final = [pytest.param(plan, id=plan.label) for plan in PLANS]
 
 BATCH: Final = Batch(
     batch_id='b1',
@@ -138,12 +140,12 @@ async def pack_task_runs(app: horsies.AsyncHorsies, prog: Program, orders: dict[
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('plan', PLAN_PARAMS)
 async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill(
-    scenario: Scenario, mode: Mode
+    scenario: Scenario, plan: Plan
 ) -> None:
-    prog = program(mode)
-    locator = f'tests.e2e.scenarios.programs.fulfilment:app_{mode.value}'
+    prog = program(plan)
+    locator = f'tests.e2e.scenarios.programs.fulfilment:app_{plan.label}'
     first = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await worker_id_of(app, first.pid)
