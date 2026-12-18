@@ -1080,6 +1080,7 @@ export interface CtxSendAnsRefusedRefusalKeyConflict {
 export interface CtxSendAnsRefusedRefusalRunLimitFull {
   readonly kind: "run_limit_full";
   readonly runLimitId: number;
+  readonly limitName: string;
   readonly maxOpen: number;
   readonly limitKeyDigest: string;
 }
@@ -1307,6 +1308,7 @@ export interface CtxStartAnsRefusedRefusalKeyConflict {
 export interface CtxStartAnsRefusedRefusalRunLimitFull {
   readonly kind: "run_limit_full";
   readonly runLimitId: number;
+  readonly limitName: string;
   readonly maxOpen: number;
   readonly limitKeyDigest: string;
 }
@@ -1850,6 +1852,7 @@ export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict {
 export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull {
   readonly kind: "run_limit_full";
   readonly runLimitId: number;
+  readonly limitName: string;
   readonly maxOpen: number;
   readonly limitKeyDigest: string;
 }
@@ -7419,6 +7422,13 @@ function decCtxSendAnsRefusedRefusalRunLimitFull(raw: WireJson | undefined, dec:
   const rawRunLimitId = obj["run_limit_id"];
   const fRunLimitId = dec.expectInt(rawRunLimitId, "CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id");
 
+  if (!Object.hasOwn(obj, "limit_name")) {
+    throw new WireDecodeError("missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_name");
+  }
+
+  const rawLimitName = obj["limit_name"];
+  const fLimitName = dec.expectStr(rawLimitName, "CtxSendAnsRefusedRefusalRunLimitFull.limit_name");
+
   if (!Object.hasOwn(obj, "max_open")) {
     throw new WireDecodeError("missing member CtxSendAnsRefusedRefusalRunLimitFull.max_open");
   }
@@ -7436,6 +7446,7 @@ function decCtxSendAnsRefusedRefusalRunLimitFull(raw: WireJson | undefined, dec:
   return {
     kind: "run_limit_full",
     runLimitId: fRunLimitId,
+    limitName: fLimitName,
     maxOpen: fMaxOpen,
     limitKeyDigest: fLimitKeyDigest,
   };
@@ -8020,6 +8031,13 @@ function decCtxStartAnsRefusedRefusalRunLimitFull(raw: WireJson | undefined, dec
   const rawRunLimitId = obj["run_limit_id"];
   const fRunLimitId = dec.expectInt(rawRunLimitId, "CtxStartAnsRefusedRefusalRunLimitFull.run_limit_id");
 
+  if (!Object.hasOwn(obj, "limit_name")) {
+    throw new WireDecodeError("missing member CtxStartAnsRefusedRefusalRunLimitFull.limit_name");
+  }
+
+  const rawLimitName = obj["limit_name"];
+  const fLimitName = dec.expectStr(rawLimitName, "CtxStartAnsRefusedRefusalRunLimitFull.limit_name");
+
   if (!Object.hasOwn(obj, "max_open")) {
     throw new WireDecodeError("missing member CtxStartAnsRefusedRefusalRunLimitFull.max_open");
   }
@@ -8037,6 +8055,7 @@ function decCtxStartAnsRefusedRefusalRunLimitFull(raw: WireJson | undefined, dec
   return {
     kind: "run_limit_full",
     runLimitId: fRunLimitId,
+    limitName: fLimitName,
     maxOpen: fMaxOpen,
     limitKeyDigest: fLimitKeyDigest,
   };
@@ -9556,6 +9575,13 @@ function decCtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: WireJ
   const rawRunLimitId = obj["run_limit_id"];
   const fRunLimitId = dec.expectInt(rawRunLimitId, "CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.run_limit_id");
 
+  if (!Object.hasOwn(obj, "limit_name")) {
+    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_name");
+  }
+
+  const rawLimitName = obj["limit_name"];
+  const fLimitName = dec.expectStr(rawLimitName, "CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_name");
+
   if (!Object.hasOwn(obj, "max_open")) {
     throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.max_open");
   }
@@ -9573,6 +9599,7 @@ function decCtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: WireJ
   return {
     kind: "run_limit_full",
     runLimitId: fRunLimitId,
+    limitName: fLimitName,
     maxOpen: fMaxOpen,
     limitKeyDigest: fLimitKeyDigest,
   };

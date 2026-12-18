@@ -2022,6 +2022,7 @@ class CtxSendAnsRefusedRefusalKeyConflict:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSendAnsRefusedRefusalRunLimitFull:
     run_limit_id: int
+    limit_name: str
     max_open: int
     limit_key_digest: uuid.UUID
 
@@ -2245,6 +2246,7 @@ class CtxStartAnsRefusedRefusalKeyConflict:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxStartAnsRefusedRefusalRunLimitFull:
     run_limit_id: int
+    limit_name: str
     max_open: int
     limit_key_digest: uuid.UUID
 
@@ -2779,6 +2781,7 @@ class CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull:
     run_limit_id: int
+    limit_name: str
     max_open: int
     limit_key_digest: uuid.UUID
 
@@ -7815,6 +7818,10 @@ def _dec_CtxSendAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) -> 
         raise WireDecodeError(f'missing member CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id')
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.run_limit_id')
+    if 'limit_name' not in obj:
+        raise WireDecodeError(f'missing member CtxSendAnsRefusedRefusalRunLimitFull.limit_name')
+    raw_v = obj['limit_name']
+    f_limit_name = dec.expect_str(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.limit_name')
     if 'max_open' not in obj:
         raise WireDecodeError(f'missing member CtxSendAnsRefusedRefusalRunLimitFull.max_open')
     raw_v = obj['max_open']
@@ -7825,6 +7832,7 @@ def _dec_CtxSendAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) -> 
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxSendAnsRefusedRefusalRunLimitFull.limit_key_digest')
     return CtxSendAnsRefusedRefusalRunLimitFull(
         run_limit_id=f_run_limit_id,
+        limit_name=f_limit_name,
         max_open=f_max_open,
         limit_key_digest=f_limit_key_digest,
     )
@@ -8286,6 +8294,10 @@ def _dec_CtxStartAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) ->
         raise WireDecodeError(f'missing member CtxStartAnsRefusedRefusalRunLimitFull.run_limit_id')
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxStartAnsRefusedRefusalRunLimitFull.run_limit_id')
+    if 'limit_name' not in obj:
+        raise WireDecodeError(f'missing member CtxStartAnsRefusedRefusalRunLimitFull.limit_name')
+    raw_v = obj['limit_name']
+    f_limit_name = dec.expect_str(raw_v, 'CtxStartAnsRefusedRefusalRunLimitFull.limit_name')
     if 'max_open' not in obj:
         raise WireDecodeError(f'missing member CtxStartAnsRefusedRefusalRunLimitFull.max_open')
     raw_v = obj['max_open']
@@ -8296,6 +8308,7 @@ def _dec_CtxStartAnsRefusedRefusalRunLimitFull(raw: object, dec: WireDecoder) ->
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxStartAnsRefusedRefusalRunLimitFull.limit_key_digest')
     return CtxStartAnsRefusedRefusalRunLimitFull(
         run_limit_id=f_run_limit_id,
+        limit_name=f_limit_name,
         max_open=f_max_open,
         limit_key_digest=f_limit_key_digest,
     )
@@ -9474,6 +9487,10 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: object, 
         raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.run_limit_id')
     raw_v = obj['run_limit_id']
     f_run_limit_id = dec.expect_int(raw_v, 'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.run_limit_id')
+    if 'limit_name' not in obj:
+        raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_name')
+    raw_v = obj['limit_name']
+    f_limit_name = dec.expect_str(raw_v, 'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_name')
     if 'max_open' not in obj:
         raise WireDecodeError(f'missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.max_open')
     raw_v = obj['max_open']
@@ -9484,6 +9501,7 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: object, 
     f_limit_key_digest = dec.expect_uuid(raw_v, 'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull.limit_key_digest')
     return CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(
         run_limit_id=f_run_limit_id,
+        limit_name=f_limit_name,
         max_open=f_max_open,
         limit_key_digest=f_limit_key_digest,
     )

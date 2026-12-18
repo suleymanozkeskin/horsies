@@ -33,6 +33,9 @@ export const CLIENT_DEFAULTS = {
   workflow: {
     maxStepsPerSegment: 1000,
   },
+  queue: {
+    priority: 50,
+  },
 } as const;
 
 export const DATABASE_POOL_SIZE = 5;
@@ -74,6 +77,8 @@ export const WORKER_SHUTDOWN_WAIT_LIMIT_SECONDS = 300;
 export const SCHEDULER_CHECK_INTERVAL_SECONDS = 1;
 
 export const WORKFLOW_MAX_STEPS_PER_SEGMENT = 1000;
+
+export const QUEUE_DEFAULT_PRIORITY = 50;
 
 export const WIRE_META_MAXIMUM = 7_517_423;
 
