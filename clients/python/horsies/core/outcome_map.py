@@ -37,8 +37,18 @@ from horsies._outcomes import (
     NotSignaledOrStarted,
     NotStarted,
 )
-from horsies._reasons import CallName, HorsiesDefect, LostReply, Reason, RetryCondition
+from horsies._reasons import (
+    CallName,
+    DeployCode,
+    DeployError,
+    HorsiesDefect,
+    LostReply,
+    Reason,
+    ReasonSubject,
+    RetryCondition,
+)
 from horsies._runs import TaskRunId, WorkflowRunId
+from horsies.core.codec_failures import DecodeFailure
 from horsies.core.refusals import (
     KeyConflictWire,
     LostWriteWire,
@@ -192,6 +202,21 @@ def reason_of(refusal: WireRefusal, call: CallName) -> Reason:
 def not_read(refusal: WireRefusal, call: CallName) -> Any:
     """`NotRead(reason)` for a read or a wait that the core refused."""
     return NotRead(reason_of(refusal, call))
+
+
+def value_unreadable(call: CallName, failure: DecodeFailure) -> NotRead[DeployError[DeployCode]]:
+    """`NotRead(DeployError(RUN_VALUE_UNREADABLE))` for a stored value that does not decode into its declared type.
+
+    The value is in the database and is not changed. A deployment change (a type that fits the stored value) lets the
+    same read work.
+    """
+    return NotRead(
+        DeployError(
+            code=DeployCode.RUN_VALUE_UNREADABLE,
+            subject=ReasonSubject(call=call, target=None),
+            detail=failure.message,
+        )
+    )
 
 
 def caller_refusal(refusal: WireRefusal, call: str) -> Reason:

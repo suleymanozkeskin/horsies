@@ -19,12 +19,11 @@ import { unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreAttempt } from "./bridge.ts";
 import type { PublishedValueInternal } from "./definitions.ts";
 import { makeTaskRunIdFromWire, makeWorkerId, taskRunIdToUuid } from "./ids.ts";
-import { HorsiesDefect, refusalFromRecord } from "./results.ts";
+import { HorsiesDefect, makeValueUnreadable, refusalFromRecord } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
-  SchemaValidationError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
 import type {
@@ -221,19 +220,14 @@ class TaskAttemptRuntime implements Attempt {
   async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
-    let encodedValue: Uint8Array;
+    const encoded = encodeSchemaBytes(pub._schema, value);
 
-    try {
-      encodedValue = encodeSchemaBytes(pub._schema, value);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        throw new HorsiesDefect("attempt.publish", `the value does not match the schema of ${pub.name}: ${err.message}`);
-      }
-
-      throw err;
+    if (!encoded.ok) {
+      throw new HorsiesDefect("attempt.publish", `the value does not match the schema of ${pub.name}: ${encoded.error.message}`);
     }
 
     const retentionClass = requireRetentionClass(this.#retentionClassId, "attempt.publish");
+    const encodedValue = encoded.value;
 
     const call = encodePublishFromAttempt({
       run: { id: this.#taskRunUuid, retentionClass },
@@ -300,7 +294,13 @@ class TaskAttemptRuntime implements Attempt {
       return makeOutcome("NOT_READ", { reason: valueErased }, this.#ledger, subject);
     }
 
-    return makeOutcome("PUBLISHED", { value: decodeSchemaBytes(pub._schema, unwrapped.bytes) }, this.#ledger, subject);
+    const decoded = decodeSchemaBytes(pub._schema, unwrapped.bytes);
+
+    if (!decoded.ok) {
+      return makeOutcome("NOT_READ", { reason: makeValueUnreadable("READ_PUBLISHED", decoded.error) }, this.#ledger, subject);
+    }
+
+    return makeOutcome("PUBLISHED", { value: decoded.value }, this.#ledger, subject);
   }
 }
 

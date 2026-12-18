@@ -8,11 +8,13 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Final, cast
+from typing import Any, Final, cast, final
 
 import horsies._core as _core
 from horsies.core.wire_fields import required_field
+from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
 
 _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
 
@@ -83,6 +85,74 @@ def _driver_kind(conn: object) -> str:
         if inspect.iscoroutinefunction(getattr(conn, 'execute')):
             return 'asyncpg'
     return 'generic'
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class TransactionOpen:
+    """The connection has an open transaction (or a driver that starts one with the first statement and holds it for the caller)."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class TransactionNotOpen:
+    """The driver says that a statement on this connection would commit at once. `why` names the fact."""
+
+    why: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class TransactionStateUnknown:
+    """The driver of this connection cannot tell reliably. The connection is not checked."""
+
+    driver: str
+
+
+type TransactionState = TransactionOpen | TransactionNotOpen | TransactionStateUnknown
+
+_PSYCOPG_IDLE_STATUS: Final[int] = 0
+"""`psycopg.pq.TransactionStatus.IDLE`: no transaction is open on the connection."""
+
+
+def transaction_state_of(conn: object) -> TransactionState:
+    """The transaction state of a caller connection, asked of the driver. Does no I/O and changes nothing.
+
+    - psycopg (sync and async): not open when the connection is in autocommit and its transaction status is idle.
+      Without autocommit the driver starts a transaction with the first statement and keeps it for the caller.
+    - asyncpg: not open when `is_in_transaction()` is false (asyncpg commits each statement outside a transaction block).
+    - SQLAlchemy: the connection begins a transaction itself with the first statement, so a closed transaction does
+      not tell autocommit from not yet begun. Not checked.
+    - Any other connection: not checked.
+    """
+    kind = _driver_kind(conn)
+    if kind in ('psycopg_sync', 'psycopg_async'):
+        autocommit = bool(getattr(conn, 'autocommit', False))
+        status = int(getattr(getattr(conn, 'info'), 'transaction_status'))
+        if autocommit and status == _PSYCOPG_IDLE_STATUS:
+            return TransactionNotOpen('the psycopg connection is in autocommit and has no open transaction')
+        return TransactionOpen()
+    if kind == 'asyncpg':
+        if getattr(conn, 'is_in_transaction')():
+            return TransactionOpen()
+        return TransactionNotOpen('the asyncpg connection has no open transaction block')
+    return TransactionStateUnknown(kind)
+
+
+def refusal_if_transaction_not_open(conn: object, call: CallName) -> InvalidCall[Any] | None:
+    """`InvalidCall(CALLER_TRANSACTION_NOT_OPEN)` for a connection that would commit the horsies write at once, else
+    `None`. Nothing is written when it answers: the check is made before the first statement."""
+    state = transaction_state_of(conn)
+    match state:
+        case TransactionNotOpen(why=why):
+            return InvalidCall(
+                code=InvalidCallCode.CALLER_TRANSACTION_NOT_OPEN,
+                field='connection',
+                subject=ReasonSubject(call=call, target=None),
+                detail=f'{why}: the call would commit at once, and a rollback of the caller could not take it back',
+            )
+        case TransactionOpen() | TransactionStateUnknown():
+            return None
 
 
 def make_async_driver_runner(conn: object) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:

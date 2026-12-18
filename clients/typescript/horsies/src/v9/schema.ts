@@ -99,80 +99,99 @@ export function asSchemaInternal<T>(schema: Schema<T>): SchemaInternal<T> {
   return internal as SchemaInternal<T>;
 }
 
+/** A value or a stored text that does not fit a schema. One variant per state; `message` is the text for a refusal. */
+export type SchemaFailure =
+  | { readonly kind: "VALUE_DOES_NOT_FIT"; readonly path: string; readonly expected: string; readonly message: string }
+  | { readonly kind: "MEMBER_MISSING"; readonly path: string; readonly member: string; readonly message: string }
+  | { readonly kind: "BYTES_NOT_JSON"; readonly message: string }
+  | { readonly kind: "HOOK_INPUT_MALFORMED"; readonly message: string };
+
+/** The answer of a schema function: a value, or the failure that names why the input does not fit. */
+export type SchemaResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: SchemaFailure };
+
+export function schemaOk<T>(value: T): SchemaResult<T> {
+  return { ok: true, value };
+}
+
+export function schemaFailed<T = never>(error: SchemaFailure): SchemaResult<T> {
+  return { ok: false, error };
+}
+
+function doesNotFit<T = never>(path: string, expected: string): SchemaResult<T> {
+  return schemaFailed({ kind: "VALUE_DOES_NOT_FIT", path, expected, message: `${path}: expected ${expected}` });
+}
+
+function memberMissing<T = never>(path: string, member: string): SchemaResult<T> {
+  return schemaFailed({
+    kind: "MEMBER_MISSING",
+    path,
+    member,
+    message: `${path}.${member}: missing required field`,
+  });
+}
+
+function hookMalformed<T = never>(message: string): SchemaResult<T> {
+  return schemaFailed({ kind: "HOOK_INPUT_MALFORMED", message });
+}
+
 /** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. */
-export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): unknown {
+export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): SchemaResult<unknown> {
   const kind = asSchemaInternal(schema)._kind;
 
   switch (kind.tag) {
     case "string":
-      if (typeof value !== "string") {
-        throw new SchemaValidationError(`${path}: expected string`);
-      }
-
-      return value;
+      return typeof value === "string" ? schemaOk(value) : doesNotFit(path, "string");
     case "int":
-      if (typeof value !== "number" || !Number.isSafeInteger(value)) {
-        throw new SchemaValidationError(`${path}: expected safe integer`);
-      }
-
-      return value;
+      return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value) : doesNotFit(path, "safe integer");
     case "float":
-      if (typeof value !== "number" || !Number.isFinite(value)) {
-        throw new SchemaValidationError(`${path}: expected finite number`);
-      }
-
-      return value;
+      return typeof value === "number" && Number.isFinite(value) ? schemaOk(value) : doesNotFit(path, "finite number");
     case "bool":
-      if (typeof value !== "boolean") {
-        throw new SchemaValidationError(`${path}: expected boolean`);
-      }
-
-      return value;
+      return typeof value === "boolean" ? schemaOk(value) : doesNotFit(path, "boolean");
     case "date":
       if (value instanceof Date) {
-        if (Number.isNaN(value.getTime())) {
-          throw new SchemaValidationError(`${path}: invalid Date`);
-        }
-
-        return value.toISOString();
+        return Number.isNaN(value.getTime()) ? doesNotFit(path, "valid Date") : schemaOk(value.toISOString());
       }
 
       if (typeof value === "string" && !Number.isNaN(Date.parse(value))) {
-        return new Date(value).toISOString();
+        return schemaOk(new Date(value).toISOString());
       }
 
-      throw new SchemaValidationError(`${path}: expected Date`);
+      return doesNotFit(path, "Date");
     case "none":
-      if (value !== null) {
-        throw new SchemaValidationError(`${path}: expected null`);
-      }
-
-      return null;
+      return value === null ? schemaOk(null) : doesNotFit(path, "null");
     case "optional":
-      if (value === undefined) {
-        return null;
-      }
-
-      return toWireJsonValue(kind.inner, value, path);
+      return value === undefined ? schemaOk(null) : toWireJsonValue(kind.inner, value, path);
     case "enum":
       if (typeof value !== "string" || !kind.values.includes(value)) {
-        throw new SchemaValidationError(
-          `${path}: expected one of ${kind.values.join(", ")}, got ${JSON.stringify(value)}`,
-        );
+        return doesNotFit(path, `one of ${kind.values.join(", ")}, got ${JSON.stringify(value)}`);
       }
 
-      return value;
+      return schemaOk(value);
     case "array": {
       if (!Array.isArray(value)) {
-        throw new SchemaValidationError(`${path}: expected array`);
+        return doesNotFit(path, "array");
       }
 
-      return value.map((item, idx) => toWireJsonValue(kind.item, item, `${path}[${idx}]`));
+      const items: unknown[] = [];
+
+      for (const [idx, item] of value.entries()) {
+        const normalized = toWireJsonValue(kind.item, item, `${path}[${idx}]`);
+
+        if (!normalized.ok) {
+          return normalized;
+        }
+
+        items.push(normalized.value);
+      }
+
+      return schemaOk(items);
     }
 
     case "object": {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
-        throw new SchemaValidationError(`${path}: expected object`);
+        return doesNotFit(path, "object");
       }
 
       // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
@@ -186,112 +205,108 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
           continue;
         }
 
-        out[key] = toWireJsonValue(fieldSchema, fieldVal, `${path}.${key}`);
+        const normalized = toWireJsonValue(fieldSchema, fieldVal, `${path}.${key}`);
+
+        if (!normalized.ok) {
+          return normalized;
+        }
+
+        out[key] = normalized.value;
       }
 
-      return out;
+      return schemaOk(out);
     }
 
     case "nodeOutcome":
     case "runEndHookInput":
     case "stepEndHookInput":
-      return value;
+      return schemaOk(value);
   }
 }
 
 /** Validate and revive a parsed JSON value into its typed JS representation (reviving `Date`, `NodeOutcome`, etc.). */
-export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"): T {
+export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"): SchemaResult<T> {
   const kind = asSchemaInternal(schema)._kind;
 
   switch (kind.tag) {
     case "string":
-      if (typeof raw !== "string") {
-        throw new SchemaValidationError(`${path}: expected string`);
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return raw as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return typeof raw === "string" ? schemaOk(raw as T) : doesNotFit(path, "string");
     case "int":
-      if (typeof raw !== "number" || !Number.isSafeInteger(raw)) {
-        throw new SchemaValidationError(`${path}: expected safe integer`);
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return raw as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return typeof raw === "number" && Number.isSafeInteger(raw) ? schemaOk(raw as T) : doesNotFit(path, "safe integer");
     case "float":
-      if (typeof raw !== "number" || !Number.isFinite(raw)) {
-        throw new SchemaValidationError(`${path}: expected finite number`);
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return raw as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return typeof raw === "number" && Number.isFinite(raw) ? schemaOk(raw as T) : doesNotFit(path, "finite number");
     case "bool":
-      if (typeof raw !== "boolean") {
-        throw new SchemaValidationError(`${path}: expected boolean`);
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return raw as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return typeof raw === "boolean" ? schemaOk(raw as T) : doesNotFit(path, "boolean");
     case "date": {
       if (raw instanceof Date) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return raw as T;
+        // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+        return schemaOk(raw as T);
       }
 
       if (typeof raw === "string") {
         const ms = Date.parse(raw);
 
         if (!Number.isNaN(ms)) {
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return new Date(ms) as T;
+          // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+          return schemaOk(new Date(ms) as T);
         }
       }
 
       if (typeof raw === "number" && Number.isFinite(raw)) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return new Date(raw) as T;
+        // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+        return schemaOk(new Date(raw) as T);
       }
 
-      throw new SchemaValidationError(`${path}: expected ISO date string`);
+      return doesNotFit(path, "ISO date string");
     }
 
     case "none":
-      if (raw !== null && raw !== undefined) {
-        throw new SchemaValidationError(`${path}: expected null`);
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return null as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return raw === null || raw === undefined ? schemaOk(null as T) : doesNotFit(path, "null");
     case "optional":
       if (raw === null || raw === undefined) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return undefined as T;
+        // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+        return schemaOk(undefined as T);
       }
 
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      return fromWireJsonValue(kind.inner, raw, path) as T;
+      // SAFETY: the inner schema of an optional schema gives the value type of the schema.
+      return fromWireJsonValue(kind.inner, raw, path) as SchemaResult<T>;
     case "enum":
-      if (typeof raw !== "string" || !kind.values.includes(raw)) {
-        throw new SchemaValidationError(`${path}: expected one of ${kind.values.join(", ")}`);
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return raw as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return typeof raw === "string" && kind.values.includes(raw)
+        ? schemaOk(raw as T)
+        : doesNotFit(path, `one of ${kind.values.join(", ")}`);
     case "array": {
       if (!Array.isArray(raw)) {
-        throw new SchemaValidationError(`${path}: expected array`);
+        return doesNotFit(path, "array");
       }
 
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      return raw.map((item, idx) => fromWireJsonValue(kind.item, item, `${path}[${idx}]`)) as T;
+      const items: unknown[] = [];
+
+      for (const [idx, item] of raw.entries()) {
+        const revived = fromWireJsonValue(kind.item, item, `${path}[${idx}]`);
+
+        if (!revived.ok) {
+          return revived;
+        }
+
+        items.push(revived.value);
+      }
+
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return schemaOk(items as T);
     }
 
     case "object": {
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-        throw new SchemaValidationError(`${path}: expected object`);
+        return doesNotFit(path, "object");
       }
 
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
+      // SAFETY: the check above guarantees a plain object.
       const record = raw as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
@@ -302,61 +317,64 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
             continue;
           }
 
-          throw new SchemaValidationError(`${path}.${key}: missing required field`);
+          return memberMissing(path, key);
         }
 
-        out[key] = fromWireJsonValue(fieldSchema, record[key], `${path}.${key}`);
+        const revived = fromWireJsonValue(fieldSchema, record[key], `${path}.${key}`);
+
+        if (!revived.ok) {
+          return revived;
+        }
+
+        out[key] = revived.value;
       }
 
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return out as T;
+      // SAFETY: the runtime check and the wire contract guarantee the narrowed type.
+      return schemaOk(out as T);
     }
 
     case "nodeOutcome":
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      return reviveNodeOutcome(raw, kind.outputSchema, kind.errors) as T;
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return reviveNodeOutcome(raw, kind.outputSchema, kind.errors) as SchemaResult<T>;
     case "runEndHookInput":
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      return reviveRunEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as T;
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return reviveRunEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as SchemaResult<T>;
     case "stepEndHookInput":
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      return reviveStepEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as T;
+      // SAFETY: the schema of this kind revives the value type of the schema.
+      return reviveStepEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as SchemaResult<T>;
   }
 }
 
-export class SchemaValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SchemaValidationError";
-  }
-}
-
-/** Encode a typed value to plain canonical UTF-8 JSON bytes. */
-export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): Uint8Array {
+/** Encode a typed value to plain canonical UTF-8 JSON bytes, or name why the value does not fit the schema. */
+export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<Uint8Array> {
   const normalized = toWireJsonValue(schema, value);
-  const text = JSON.stringify(normalized);
 
-  return UTF8_ENCODER.encode(text);
+  if (!normalized.ok) {
+    return normalized;
+  }
+
+  return schemaOk(UTF8_ENCODER.encode(JSON.stringify(normalized.value)));
 }
 
-/** Decode plain UTF-8 JSON bytes into a typed value validated against `schema`. */
-export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): T {
+/** Decode plain UTF-8 JSON bytes into a typed value validated against `schema`, or name why the bytes do not fit. */
+export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): SchemaResult<T> {
   const text = UTF8_DECODER.decode(bytes);
-  const parsed: unknown = JSON.parse(text);
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return schemaFailed({ kind: "BYTES_NOT_JSON", message: error instanceof Error ? error.message : String(error) });
+  }
 
   return fromWireJsonValue(schema, parsed);
 }
 
 /** Validate plain UTF-8 JSON bytes against `schema`, returning `null` if valid or a mismatch description. */
 export function checkSchemaBytes(schema: Schema<unknown>, bytes: Uint8Array): string | null {
-  try {
-    const plain = stripPlainHeaderIfPresent(bytes);
-    decodeSchemaBytes(schema, plain);
+  const decoded = decodeSchemaBytes(schema, stripPlainHeaderIfPresent(bytes));
 
-    return null;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
+  return decoded.ok ? null : decoded.error.message;
 }
 
 /**
@@ -448,7 +466,7 @@ export function reviveDeclaredOrSystemError(
   endedAt: Date | undefined,
   ledger?: OutcomeLedger,
   call: CallName = "STEP",
-): unknown {
+): SchemaResult<unknown> {
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
       const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })._dataSchema;
@@ -457,12 +475,16 @@ export function reviveDeclaredOrSystemError(
       if (schema !== undefined && rawData !== undefined && rawData !== null) {
         const revived = fromWireJsonValue(schema, rawData);
 
-        if (revived !== null && typeof revived === "object" && !Array.isArray(revived)) {
-          return makeDeclaredError(code, /* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>, ledger, subject);
+        if (!revived.ok) {
+          return revived;
+        }
+
+        if (revived.value !== null && typeof revived.value === "object" && !Array.isArray(revived.value)) {
+          return schemaOk(makeDeclaredError(code, /* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived.value as Record<string, unknown>, ledger, subject));
         }
       }
 
-      return makeDeclaredError(code, {}, ledger, subject);
+      return schemaOk(makeDeclaredError(code, {}, ledger, subject));
     }
   }
 
@@ -471,7 +493,7 @@ export function reviveDeclaredOrSystemError(
   }
 
   // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt, call), ledger);
+  return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt, call), ledger));
 }
 
 /** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */
@@ -525,19 +547,19 @@ export function reviveFailedStep(
   declaredErrors: readonly AnyErrorDefinition[],
   facts: EndedFacts,
   ledger?: OutcomeLedger,
-): unknown {
+): SchemaResult<unknown> {
   if (declaredErrors.some((errDef) => errDef.code === code)) {
     return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger);
   }
 
   if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
-    return reviveCancelledStep(site, facts, ledger);
+    return schemaOk(reviveCancelledStep(site, facts, ledger));
   }
 
   // SAFETY: the core writes only catalog codes for a failure that is not declared.
   const failure = endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, requireEndedAt(site, `a failed step (${code})`, facts));
 
-  return notCompleted(failure, ledger);
+  return schemaOk(notCompleted(failure, ledger));
 }
 
 function parseDateOpt(raw: unknown): Date {
@@ -575,13 +597,47 @@ function nodeEndedFacts(obj: Record<string, unknown>): EndedFacts {
   };
 }
 
+/**
+ * The unmet end join of a failed child graph, read from the error object that the core writes for a node outcome:
+ * code `END_JOIN_NOT_MET`, and in `data` the members that did not complete (`not_completed_node_ids`) and how many
+ * (`total_not_completed`, past the cap too). `undefined` for any other code, or an error object with no such data.
+ */
+function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>): EndJoinNotMet | undefined {
+  const data = obj["data"];
+  const facts = nodeEndedFacts(obj);
+
+  if (code !== "END_JOIN_NOT_MET" || data === null || typeof data !== "object" || Array.isArray(data) || facts.endedAt === undefined) {
+    return undefined;
+  }
+
+  // SAFETY: the checks above guarantee a plain object.
+  const detail = data as Record<string, unknown>;
+  const ids = detail["not_completed_node_ids"];
+  const total = detail["total_not_completed"];
+
+  if (!Array.isArray(ids) || typeof total !== "number") {
+    return undefined;
+  }
+
+  return {
+    kind: "END_JOIN_NOT_MET",
+    code: "END_JOIN_NOT_MET",
+    retry: "NEVER",
+    subject: endReasonSubject("WAIT"),
+    detail: "every node ended and the completion join did not hold",
+    notCompleted: ids.map(String),
+    total,
+    endedAt: facts.endedAt,
+  };
+}
+
 function reviveNodeOutcome(
   raw: unknown,
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
-): RevivedOutcome {
+): SchemaResult<RevivedOutcome> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new SchemaValidationError("NodeOutcome: expected object");
+    return doesNotFit("NodeOutcome", "object");
   }
 
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
@@ -592,7 +648,7 @@ function reviveNodeOutcome(
   if (kind === "OK" || kind === "COMPLETED") {
     const value = fromWireJsonValue(outputSchema, obj["value"] ?? obj["output"]);
 
-    return completed(value);
+    return value.ok ? schemaOk(completed(value.value)) : value;
   }
 
   if (kind === "NODE_SKIPPED" || kind === "SKIPPED") {
@@ -605,12 +661,22 @@ function reviveNodeOutcome(
       node: String(obj["node"] ?? obj["node_id"] ?? ""),
     };
 
-    return notCompleted(skipped);
+    return schemaOk(notCompleted(skipped));
+  }
+
+  if (kind === "NOT_ENDED") {
+    const node = obj["node_id"] ?? obj["node"];
+
+    if (typeof node !== "string") {
+      return memberMissing("NodeOutcome", "node_id");
+    }
+
+    return schemaOk(makeOutcome("NODE_NOT_ENDED", { node }, undefined, "h.nodeOutcome"));
   }
 
   if (kind === "CANCELLED") {
     // SAFETY: the cancelled or deadline outcome belongs to the node outcome union.
-    return reviveCancelledStep("h.nodeOutcome", nodeEndedFacts(obj));
+    return schemaOk(reviveCancelledStep("h.nodeOutcome", nodeEndedFacts(obj)));
   }
 
   if (kind === "DEADLINE_PASSED") {
@@ -625,7 +691,7 @@ function reviveNodeOutcome(
     }
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", parseDateOpt(rawEndedAt)));
+    return schemaOk(notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", parseDateOpt(rawEndedAt))));
   }
 
   if (kind === "END_JOIN_NOT_MET") {
@@ -654,7 +720,7 @@ function reviveNodeOutcome(
     };
 
     // SAFETY: an unmet end join is a reason of the outcome of a graph run.
-    return notCompleted(joinNotMet);
+    return schemaOk(notCompleted(joinNotMet));
   }
 
   if (kind === "RELEASED") {
@@ -679,12 +745,17 @@ function reviveNodeOutcome(
     };
 
     // SAFETY: a released child step is a reason of the outcome of a child workflow node.
-    return notCompleted(released);
+    return schemaOk(notCompleted(released));
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
     const code = String(obj["error_code"] ?? obj["errorCode"] ?? obj["code"] ?? "UNHANDLED_EXCEPTION");
     const message = String(obj["error_message"] ?? obj["errorMessage"] ?? obj["message"] ?? "");
+    const unmet = endJoinNotMetOfErrorObject(code, obj);
+
+    if (unmet !== undefined) {
+      return schemaOk(notCompleted(unmet));
+    }
 
     // SAFETY: declared/system error union matches the validated error payload.
     return reviveFailedStep(
@@ -694,13 +765,13 @@ function reviveNodeOutcome(
       obj["error_data"] ?? obj["errorData"] ?? obj["data"],
       errors,
       nodeEndedFacts(obj),
-    ) as RevivedOutcome;
+    ) as SchemaResult<RevivedOutcome>;
   }
 
   // Already a declared error object `{ kind: "DECLINED", ... }`
   // SAFETY: declared/system error union matches the validated error payload.
   // SAFETY: a declared error or a built-in failure is an outcome that has a `kind`.
-  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors, nodeEndedFacts(obj).endedAt) as RevivedOutcome;
+  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors, nodeEndedFacts(obj).endedAt) as SchemaResult<RevivedOutcome>;
 }
 
 /** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`. */
@@ -741,31 +812,31 @@ const MICROSECOND_TIMESTAMP_THRESHOLD = 1e13;
 /** The version of the end hook input text that the core writes (`end_hook_input`). */
 const END_HOOK_INPUT_TEXT_VERSION = 2;
 
-function hookTextObject(raw: unknown, subject: "RUN_END" | "STEP_END"): Record<string, unknown> {
+function hookTextObject(raw: unknown, subject: "RUN_END" | "STEP_END"): SchemaResult<Record<string, unknown>> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new SchemaValidationError(`${subject} hook input: expected object`);
+    return hookMalformed(`${subject} hook input: expected object`);
   }
 
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = raw as Record<string, unknown>;
 
   if (obj["end_hook_input"] !== END_HOOK_INPUT_TEXT_VERSION || obj["subject"] !== subject) {
-    throw new SchemaValidationError(
+    return hookMalformed(
       `${subject} hook input: expected end_hook_input ${END_HOOK_INPUT_TEXT_VERSION} with subject ${subject}`,
     );
   }
 
-  return obj;
+  return schemaOk(obj);
 }
 
-function hookMemberText(obj: Record<string, unknown>, member: string): string {
+function hookMemberText(obj: Record<string, unknown>, member: string): SchemaResult<string> {
   const value = obj[member];
 
   if (typeof value !== "string") {
-    throw new SchemaValidationError(`end hook input: member ${member} is not text`);
+    return hookMalformed(`end hook input: member ${member} is not text`);
   }
 
-  return value;
+  return schemaOk(value);
 }
 
 /**
@@ -773,16 +844,16 @@ function hookMemberText(obj: Record<string, unknown>, member: string): string {
  * `COMPLETED`; a stored error is a failure with its code; no stored outcome is a cancel, a deadline or a failure by
  * command, named by `end_cause`.
  */
-function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): Record<string, unknown> {
+function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): SchemaResult<Record<string, unknown>> {
   const outcome = obj["outcome"];
   const cause = obj["end_cause"];
 
   if (outcome === null || typeof outcome !== "object" || Array.isArray(outcome)) {
-    throw new SchemaValidationError("end hook input: member outcome is not an object");
+    return hookMalformed("end hook input: member outcome is not an object");
   }
 
   if (cause === null || typeof cause !== "object" || Array.isArray(cause)) {
-    throw new SchemaValidationError("end hook input: member end_cause is not an object");
+    return hookMalformed("end hook input: member end_cause is not an object");
   }
 
   // SAFETY: runtime checks above.
@@ -793,9 +864,9 @@ function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): Record<string, 
 
   switch (storedOutcome["kind"]) {
     case "VALUE":
-      return { kind: "COMPLETED", value: storedOutcome["value"] };
+      return schemaOk({ kind: "COMPLETED", value: storedOutcome["value"] });
     case "ERROR":
-      return {
+      return schemaOk({
         kind: "FAILED",
         error_code: storedOutcome["code"],
         error_message: storedOutcome["message"] ?? "",
@@ -803,29 +874,44 @@ function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): Record<string, 
         ended_at: endedAt,
         cancel_cause: endCause["kind"] === "CANCEL" ? endCause["code"] : undefined,
         deadline_cause: endCause["kind"] === "DEADLINE" ? endCause["code"] : undefined,
-      };
+      });
     case "NONE":
       switch (endCause["kind"]) {
         case "CANCEL":
-          return { kind: "CANCELLED", cancel_cause: endCause["code"], ended_at: endedAt };
+          return schemaOk({ kind: "CANCELLED", cancel_cause: endCause["code"], ended_at: endedAt });
         case "DEADLINE":
-          return { kind: "CANCELLED", deadline_cause: endCause["code"], ended_at: endedAt };
+          return schemaOk({ kind: "CANCELLED", deadline_cause: endCause["code"], ended_at: endedAt });
         case "WORKFLOW_FAILURE":
-          return {
+          return schemaOk({
             kind: "FAILED",
             error_code: endCause["code"],
             error_message: endCause["reason"] ?? "",
             ended_at: endedAt,
-          };
+          });
         default:
-          throw new SchemaValidationError(
+          return hookMalformed(
             `end hook input: outcome NONE with end_cause ${String(endCause["kind"])} gives no ended outcome`,
           );
       }
 
     default:
-      throw new SchemaValidationError(`end hook input: unknown outcome kind ${String(storedOutcome["kind"])}`);
+      return hookMalformed(`end hook input: unknown outcome kind ${String(storedOutcome["kind"])}`);
   }
+}
+
+/** The node outcome that an end hook input holds, revived. */
+function reviveHookOutcome(
+  obj: Record<string, unknown>,
+  outputSchema: SchemaInternal<unknown>,
+  errors: readonly AnyErrorDefinition[],
+): SchemaResult<RevivedOutcome> {
+  const asNode = hookOutcomeAsNodeOutcome(obj);
+
+  if (!asNode.ok) {
+    return asNode;
+  }
+
+  return reviveNodeOutcome(asNode.value, outputSchema, errors);
 }
 
 function reviveRunEndHookInput(
@@ -833,29 +919,56 @@ function reviveRunEndHookInput(
   inputSchema: SchemaInternal<unknown>,
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
-): RunEndHookInput<unknown, unknown, unknown> {
-  const obj = hookTextObject(raw, "RUN_END");
+): SchemaResult<RunEndHookInput<unknown, unknown, unknown>> {
+  const text = hookTextObject(raw, "RUN_END");
+
+  if (!text.ok) {
+    return text;
+  }
+
+  const obj = text.value;
   const workflowVersion = obj["workflow_version"];
 
   if (typeof workflowVersion !== "number") {
-    throw new SchemaValidationError("end hook input: member workflow_version is not a number");
+    return hookMalformed("end hook input: member workflow_version is not a number");
+  }
+
+  const runId = hookMemberText(obj, "run_id");
+  const workflowName = hookMemberText(obj, "workflow_name");
+
+  if (!runId.ok) {
+    return runId;
+  }
+
+  if (!workflowName.ok) {
+    return workflowName;
   }
 
   const input = fromWireJsonValue(inputSchema, obj["input"]);
-  const outcome = reviveNodeOutcome(hookOutcomeAsNodeOutcome(obj), outputSchema, errors);
-  const endKind = deriveRunEndKind(outcome, obj["end_kind"]);
 
-  return {
+  if (!input.ok) {
+    return input;
+  }
+
+  const outcome = reviveHookOutcome(obj, outputSchema, errors);
+
+  if (!outcome.ok) {
+    return outcome;
+  }
+
+  const endKind = deriveRunEndKind(outcome.value, obj["end_kind"]);
+
+  return schemaOk({
     // SAFETY: a hook of a durable function and a hook of a graph take the same input; the form is not stored in it.
     run: makeWorkflowRunRef(
-      makeWorkflowRunIdFromWire(hookMemberText(obj, "run_id")),
-      { name: hookMemberText(obj, "workflow_name"), version: workflowVersion },
+      makeWorkflowRunIdFromWire(runId.value),
+      { name: workflowName.value, version: workflowVersion },
       true,
     ) as RunEndHookInput<unknown, unknown, unknown>["run"],
-    input,
-    end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as RunEndHookInput<unknown, unknown, unknown>["end"],
+    input: input.value,
+    end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as RunEndHookInput<unknown, unknown, unknown>["end"],
     endKind,
-  };
+  });
 }
 
 function reviveStepEndHookInput(
@@ -863,16 +976,32 @@ function reviveStepEndHookInput(
   inputSchema: SchemaInternal<unknown>,
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
-): StepEndHookInput<unknown, unknown, unknown> {
-  const obj = hookTextObject(raw, "STEP_END");
+): SchemaResult<StepEndHookInput<unknown, unknown, unknown>> {
+  const text = hookTextObject(raw, "STEP_END");
+
+  if (!text.ok) {
+    return text;
+  }
+
+  const obj = text.value;
   const step = obj["step_seq"];
 
   if (typeof step !== "number") {
-    throw new SchemaValidationError("end hook input: member step_seq is not a number");
+    return hookMalformed("end hook input: member step_seq is not a number");
   }
 
-  const run = makeWorkflowRunIdFromWire(hookMemberText(obj, "run_id"));
+  const runText = hookMemberText(obj, "run_id");
+
+  if (!runText.ok) {
+    return runText;
+  }
+
+  const run = makeWorkflowRunIdFromWire(runText.value);
   const input = fromWireJsonValue(inputSchema, obj["input"]);
+
+  if (!input.ok) {
+    return input;
+  }
 
   if (obj["step_state"] === "RELEASED") {
     const work = obj["work"];
@@ -882,10 +1011,10 @@ function reviveStepEndHookInput(
         ? String((/* SAFETY: runtime check above. */ work as Record<string, unknown>)["id"] ?? "")
         : "";
 
-    return {
+    return schemaOk({
       run,
       step,
-      input,
+      input: input.value,
       end: notCompleted({
         kind: "CHILD_STEP_RELEASED",
         code: "CHILD_STEP_RELEASED",
@@ -896,18 +1025,22 @@ function reviveStepEndHookInput(
         releasedAt: parseDateOpt(obj["ended_at"]),
       }),
       endKind: "CHILD_RELEASED",
-    };
+    });
   }
 
-  const outcome = reviveNodeOutcome(hookOutcomeAsNodeOutcome(obj), outputSchema, errors);
+  const outcome = reviveHookOutcome(obj, outputSchema, errors);
 
-  return {
+  if (!outcome.ok) {
+    return outcome;
+  }
+
+  return schemaOk({
     run,
     step,
-    input,
-    end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as StepEndHookInput<unknown, unknown, unknown>["end"],
-    endKind: deriveRunEndKind(outcome, undefined),
-  };
+    input: input.value,
+    end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as StepEndHookInput<unknown, unknown, unknown>["end"],
+    endKind: deriveRunEndKind(outcome.value, undefined),
+  });
 }
 
 function extractSignatureFromTarget(target: unknown): {

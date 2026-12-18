@@ -32,7 +32,10 @@ from horsies._outcomes import (
     MaybeStarted,
     NotApplied,
     NotCreated,
+    NotFired,
     NotRead,
+    NotRegistered,
+    NotRemoved,
     NotRerun,
     NotSent,
     NotSignaled,
@@ -71,7 +74,7 @@ from horsies._runs import (
     CreatedByNoRun,
     RunForm,
 )
-from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner
+from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open
 from horsies.core.outcome_map import WriteVerb
 from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
@@ -126,6 +129,7 @@ from horsies.core.wire_reads import (
     decode_workflow_run_of_id_reply,
     build_workflow_run_of_id_call,
 )
+from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
     build_rerun_call,
     build_rerun_in_caller_call,
@@ -208,10 +212,13 @@ def _has_running_loop() -> bool:
     return True
 
 
-class DbConnection(Protocol):
-    """A blocking driver connection in an open transaction."""
+from typing import LiteralString
 
-    def execute(self, query: str, params: Sequence[object], /) -> object: ...
+
+class DbConnection(Protocol):
+    """A blocking driver connection in an open transaction. The query is a literal text, as the query of psycopg is."""
+
+    def execute(self, query: LiteralString, params: Sequence[object], /) -> object: ...
 
 
 class _BlockingWire(Protocol):
@@ -742,7 +749,10 @@ class Horsies(NoWaitApp):
 
     def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | None = None) -> Any:
         _ = give_up_after
-        meta, values = build_rerun_call(source, reason=reason, key=None)
+        built = build_rerun_call(source, reason=reason, key=None)
+        if isinstance(built, InvalidCall):
+            return NotRerun(built)
+        meta, values = built
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_rerun_reply(answered, ans_meta, ans_values, source)
 
@@ -757,7 +767,10 @@ class Horsies(NoWaitApp):
 
     def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
         _ = give_up_after
-        meta, values = build_rerun_call(source, reason=reason, key=key)
+        built = build_rerun_call(source, reason=reason, key=key)
+        if isinstance(built, InvalidCall):
+            return NotRerun(built)
+        meta, values = built
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_rerun_reply(answered, ans_meta, ans_values, source)
 
@@ -801,7 +814,10 @@ class Horsies(NoWaitApp):
     def run_for_key[In, T](self, definition: Graph[In, T], key: str) -> RunForKeyOutcome[GraphRunRef[In, T]]: ...
 
     def run_for_key(self, definition: Any, key: str) -> Any:
-        meta, values = build_run_for_key_call(definition, key)
+        built = build_run_for_key_call(definition, key)
+        if isinstance(built, InvalidCall):
+            return NotRead(built)
+        meta, values = built
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)
 
@@ -1167,6 +1183,13 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
         return CallerTransaction(None, conn, database=None, step_tx=step_tx)
 
+    def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
+        """The refusal for a connection that has no open transaction, or `None`. A database step has its own transaction;
+        a driver that cannot tell is not checked."""
+        if self._step_tx is not None:
+            return None
+        return refusal_if_transaction_not_open(self._conn, call)
+
     def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
         if self._step_tx is not None:
             return self._step_tx.run_caller_wire_blocking(meta, values)
@@ -1174,10 +1197,16 @@ class CallerTransaction[C: DbConnection = DbConnection]:
             raise HorsiesDefect('CallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
         return self._core.run_caller_wire_blocking(meta, values, self._runner)
 
-    def _tx_run_sync(self, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
-        """Runs a built call on the caller connection."""
+    def _tx_run_sync(
+        self, call: CallName, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
+    ) -> Any:
+        """Runs a built call on the caller connection. A connection with no open transaction is refused first: the call
+        would commit at once, and a rollback of the caller could not take it back."""
         if isinstance(built, InvalidCall):
             return invalid(built)
+        refused = self._transaction_not_open(call)
+        if refused is not None:
+            return invalid(refused)
         answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode(answered, meta, values)
 
@@ -1194,6 +1223,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendOutcome[TaskRunRef[In, T, E]]:
         return self._tx_run_sync(
+            CallName.SEND,
             build_send_in_caller_call(self._database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=False),
@@ -1201,6 +1231,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]:
         return self._tx_run_sync(
+            CallName.SEND,
             build_send_in_caller_call(self._database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=True),
@@ -1208,6 +1239,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]:
         return self._tx_run_sync(
+            CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._database, task, items),
             NotSent,
             _decoder(decode_send_batch_in_caller_reply, task, keyed=False),
@@ -1215,6 +1247,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
         return self._tx_run_sync(
+            CallName.SEND_BATCH,
             build_send_batch_in_caller_call(self._database, task, items),
             NotSent,
             _decoder(decode_send_batch_in_caller_reply, task, keyed=True),
@@ -1237,6 +1270,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         retention: Retention | None = None,
     ) -> Any:
         return self._tx_run_sync(
+            CallName.START,
             build_start_in_caller_call(self._database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow),
@@ -1259,6 +1293,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         retention: Retention | None = None,
     ) -> Any:
         return self._tx_run_sync(
+            CallName.START,
             build_start_in_caller_call(self._database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow),
@@ -1272,6 +1307,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
         return self._tx_run_sync(
+            CallName.START_BATCH,
             build_start_batch_in_caller_call(self._database, workflow, items),
             NotStarted,
             _decoder(decode_start_batch_in_caller_reply, workflow),
@@ -1285,6 +1321,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
         return self._tx_run_sync(
+            CallName.START_BATCH,
             build_start_batch_in_caller_call(self._database, workflow, items),
             NotStarted,
             _decoder(decode_start_batch_in_caller_reply, workflow),
@@ -1300,6 +1337,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
     ) -> Any:
         return self._tx_run_sync(
+            CallName.SIGNAL,
             build_signal_in_caller_call(self._database, run, payload, match_key=match_key, dedup_key=dedup_key),
             NotSignaled,
             _decoder(decode_signal_in_caller_reply, run, payload),
@@ -1325,6 +1363,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         dedup_key: str | None = None,
     ) -> Any:
         return self._tx_run_sync(
+            CallName.SIGNAL_OR_START,
             build_signal_or_start_in_caller_call(
                 self._database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
             ),
@@ -1343,6 +1382,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def rerun(self, source: Any, *, reason: str) -> Any:
         return self._tx_run_sync(
+            CallName.RERUN,
             build_rerun_in_caller_call(self._database, source, reason=reason, key=None),
             NotRerun,
             _decoder(decode_rerun_in_caller_reply, source, keyed=False),
@@ -1359,6 +1399,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
 
     def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
         return self._tx_run_sync(
+            CallName.RERUN,
             build_rerun_in_caller_call(self._database, source, reason=reason, key=key),
             NotRerun,
             _decoder(decode_rerun_in_caller_reply, source, keyed=True),
@@ -1553,6 +1594,11 @@ class Schedules:
         priority: int | None = None,
         deadline_after: timedelta | None = None,
     ) -> Any:
+        refused_name = text_refusal(CallName.CREATE_SCHEDULE, 'name', name)
+        if refused_name is None:
+            refused_name = text_refusal(CallName.CREATE_SCHEDULE, 'reason', reason)
+        if refused_name is not None:
+            return NotCreated(cast('Any', refused_name))
         return _run_sync(
             self._core,
             build_schedule_create_or_change_call(
@@ -1595,6 +1641,11 @@ class Schedules:
         priority: int | None = None,
         deadline_after: timedelta | None = None,
     ) -> Any:
+        refused_name = text_refusal(CallName.CHANGE_SCHEDULE, 'name', name)
+        if refused_name is None:
+            refused_name = text_refusal(CallName.CHANGE_SCHEDULE, 'reason', reason)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
         return _run_sync(
             self._core,
             build_schedule_create_or_change_call(
@@ -1615,11 +1666,23 @@ class Schedules:
         )
 
     def remove(self, name: str, *, reason: str) -> ScheduleRemoveOutcome:
+        refused_name = text_refusal(CallName.REMOVE_SCHEDULE, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.REMOVE_SCHEDULE, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_remove_schedule(wo.RemoveScheduleReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_remove_schedule_answer)
 
     def pause(self, name: str, *, reason: str) -> SchedulePauseOutcome:
+        refused_name = text_refusal(CallName.PAUSE_SCHEDULE, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.PAUSE_SCHEDULE, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_pause_schedule(wo.PauseScheduleReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_schedule_answer)
@@ -1628,23 +1691,41 @@ class Schedules:
         """Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`:
                 the newest `catch_up` of them fire once each (oldest first); the older ones are skipped and counted. Later
                 fire times follow the pattern."""
+        refused_name = text_refusal(CallName.RESUME_SCHEDULE, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.RESUME_SCHEDULE, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_resume_schedule(wo.ResumeScheduleReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_schedule_answer)
 
     def fire(self, name: str, *, fire_time: datetime, reason: str) -> ScheduleFireOutcome:
         """Fires one fire time by hand; a fire time that fired already gives `AlreadyFired`."""
+        refused_name = text_refusal(CallName.FIRE_SCHEDULE, 'name', name)
+        if refused_name is not None:
+            return NotFired(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.FIRE_SCHEDULE, 'reason', reason)
+        if refused_reason is not None:
+            return NotFired(cast('Any', refused_reason))
         meta, values = wo.encode_fire_schedule(wo.FireScheduleReq(name=name, fire_time=fire_time, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_fire_schedule_reply(answered, ans_meta, ans_values)
 
     def state(self, name: str) -> ScheduleStateOutcome:
+        refused_name = text_refusal(CallName.SCHEDULE_STATE, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
         meta, values = wo.encode_read_schedule_state(wo.ReadScheduleStateReq(name=name))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_schedule_state_reply(answered, ans_meta, ans_values)
 
     def fires(self, name: str, *, page_size: int, after: PageCursor | None=None, from_at: datetime | None=None, to_at: datetime | None=None) -> ScheduleFiresOutcome:
         """The fire history (`page_size` 1 to 1,000; an optional UTC window `[from_at, to_at]`)."""
+        refused_name = text_refusal(CallName.SCHEDULE_FIRES, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
         meta, values = wo.encode_list_schedule_fires(
             wo.ListScheduleFiresReq(
                 name=name,
@@ -1667,17 +1748,32 @@ class Queues:
         self._core = core_client
 
     def state(self, name: str) -> QueueStateOutcome:
+        refused_name = text_refusal(CallName.QUEUE_STATE, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
         meta, values = wo.encode_read_queue_state(wo.ReadQueueStateReq(name=name))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_queue_state_reply(answered, ans_meta, ans_values)
 
     def pause(self, name: str, *, reason: str) -> QueueCommandOutcome:
         """Stops new claims from the queue; running attempts go on."""
+        refused_name = text_refusal(CallName.PAUSE_QUEUE, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.PAUSE_QUEUE, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_pause_queue(wo.PauseQueueReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_queue_answer)
 
     def resume(self, name: str, *, reason: str) -> QueueCommandOutcome:
+        refused_name = text_refusal(CallName.RESUME_QUEUE, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.RESUME_QUEUE, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_resume_queue(wo.ResumeQueueReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_queue_answer)
@@ -1694,11 +1790,20 @@ class Limits:
 
     def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
+        refused_name = text_refusal(CallName.SET_MAX_OPEN, 'name', name)
+        if refused_name is not None:
+            return NotApplied(cast('Any', refused_name))
+        refused_reason = text_refusal(CallName.SET_MAX_OPEN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_set_max_open(wo.SetMaxOpenReq(name=name, max_open=max_open, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_set_max_open_reply(answered, ans_meta, ans_values)
 
     def state(self, name: str) -> LimitStateOutcome:
+        refused_name = text_refusal(CallName.LIMIT_STATE, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
         meta, values = wo.encode_read_limit_state(wo.ReadLimitStateReq(name=name))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_limit_state_reply(answered, ans_meta, ans_values)
@@ -1706,6 +1811,12 @@ class Limits:
     def list_runs(self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None=None, key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None=None, page_size: int, after: PageCursor | None=None) -> LimitRunsOutcome:
         """The runs under a limit (`role` none: both). `key`: a text or an int is the value of the key field of a
                 `per_key` limit; a creating run id or `CreatedByNoRun.NO_RUN` selects runs of a `per_creating_run` limit."""
+        refused_name = text_refusal(CallName.LIMIT_RUNS, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
+        refused_key = text_refusal(CallName.LIMIT_RUNS, 'key', key if isinstance(key, str) else None)
+        if refused_key is not None:
+            return NotRead(cast('Any', refused_key))
         meta, values = build_list_limit_runs_call(name, role=role, key=key, page_size=page_size, after=after)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_list_limit_runs_reply(answered, ans_meta, ans_values, self._forms)
@@ -1724,11 +1835,17 @@ class Feed:
 
     def register(self, name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta) -> FeedRegisterOutcome:
         """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive, as `read(after=...)`."""
+        refused_name = text_refusal(CallName.REGISTER_FEED_READER, 'name', name)
+        if refused_name is not None:
+            return NotRegistered(cast('Any', refused_name))
         meta, values = build_register_feed_call(name, start=start, max_lag=max_lag)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_register_feed_reply(answered, ans_meta, ans_values)
 
     def unregister(self, name: str) -> FeedUnregisterOutcome:
+        refused_name = text_refusal(CallName.UNREGISTER_FEED_READER, 'name', name)
+        if refused_name is not None:
+            return NotRemoved(cast('Any', refused_name))
         meta, values = wo.encode_unregister_feed_reader(wo.UnregisterFeedReaderReq(name=name))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_unregister_feed_reply(answered, ans_meta, ans_values)
@@ -1736,6 +1853,9 @@ class Feed:
     def read(self, name: str, *, after: FeedPosition, max_wait: timedelta) -> FeedReadOutcome:
         """At most 1,000 events after `after`, in feed order; `after` acknowledges and moves the position of the
                 reader. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
+        refused_name = text_refusal(CallName.READ_FEED, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
         meta, values = wo.encode_read_feed(wo.ReadFeedReq(name=name, after=after.to_text(), max_wait=max_wait))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_read_feed_reply(answered, ans_meta, ans_values)
@@ -1784,6 +1904,9 @@ class Ops:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_drain_worker_answer)
 
     def registered_workflow(self, name: str, *, version: int | None=None) -> RegisteredWorkflowOutcome:
+        refused_name = text_refusal(CallName.REGISTERED_WORKFLOW, 'name', name)
+        if refused_name is not None:
+            return NotRead(cast('Any', refused_name))
         meta, values = wo.encode_read_registered_workflow(wo.ReadRegisteredWorkflowReq(name=name, version=version))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_registered_workflow_reply(answered, ans_meta, ans_values)

@@ -107,6 +107,20 @@ A `switch` over a union of literals has no `default` that returns a value. A `de
 is added later the answer of the old ones. A `default` that throws, returns nothing, or returns a value of type `never`
 (`const unreachable: never = x; return unreachable;`) is allowed. The rule needs type information.
 
+### `only-defects-thrown`
+
+The client's own source throws one class: `HorsiesDefect` (or a class that extends it). A function that can fail returns a
+result; only a defect throws, and a defect names its subject and its cause. The rule reports a `throw` of any other value,
+with the name of the enclosing function.
+
+It reads the type of the thrown value and the base classes of that type, so it needs type information as `no-dropped-result`
+does. A thrown value of an unknown type (a rethrow in a `catch`) is not a defect.
+
+Options: `{ defectClass: string; boundaries: { file: string; function: string; reason: string }[] }`. A boundary is a function
+that must throw something else; `file` is the end of its path, `function` its name, `reason` why no result can carry the throw
+(user code that a value cannot return through, the thrown-errors contract of the native bridge, a rethrow). The client turns the
+rule on for `horsies/src` in `lint-client.ts`, with its boundaries.
+
 ### `@typescript-eslint/switch-exhaustiveness-check`
 
 A rule of typescript-eslint, with its default options. A `switch` over a union (for example the `kind` of a

@@ -51,7 +51,6 @@ from horsies import (
     DurableRunRef,
 )
 from horsies.core.codec import (
-    CodecError,
     cancelled_end,
     deadline_passed_end,
     NodeBindingPlaceholder,
@@ -73,8 +72,51 @@ from horsies.core.codec import (
     to_json_native,
     unwrap_type,
 )
+from horsies.core.graph_mistake import GraphBuildMistake
+from horsies.core.codec_failures import (
+    BytesNotJson,
+    CoreRefusedValue,
+    DatetimeNotTimezoneAware,
+    DecodeFailure,
+    EncodeFailure,
+    MemberMissing,
+    NestingTooDeep,
+    NoUnionBranch,
+    NumberNotFinite,
+    ObjectKeyNotText,
+    TypeCannotCrossWire,
+    ValueRefused,
+    WrongJsonKind,
+)
 
 _T = TypeVar('_T')
+
+
+def _value[T](result: Ok[T] | Err[object]) -> T:
+    """The value of an `Ok`; any `Err` fails the test with its content."""
+    assert isinstance(result, Ok), result
+    return result.value
+
+
+def _enc(value: object) -> bytes:
+    return _value(encode_value(value))
+
+
+def _dec(raw: bytes, tp: object, **kw: Any) -> Any:
+    return _value(decode_bytes(raw, tp, **kw))
+
+
+def _dec_parsed(value: object, tp: object, **kw: Any) -> Any:
+    return _value(decode_parsed(value, tp, **kw))
+
+
+def _outcome(code: str, message: str | None, data: bytes | None, error_map: Any, **kw: Any) -> Any:
+    return _value(decode_error_outcome(code, message, data, error_map, **kw))
+
+
+def _payload(err: object) -> tuple[str, str | None, bytes | None]:
+    return _value(extract_declared_error_payload(err))
+
 UserId = NewType('UserId', str)
 type ScoreAlias = int | str
 type BoxAlias[T] = list[T]
@@ -228,9 +270,9 @@ _SAMPLE_WKID = WorkerId(12)
 )
 def test_codec_scalar_round_trip(value: object, tp: object) -> None:
     """Every supported scalar, enum, literal, NewType, and ID round-trips through JSON wire bytes."""
-    encoded = encode_value(value)
+    encoded = _enc(value)
     assert isinstance(encoded, bytes)
-    decoded = decode_bytes(encoded, tp)
+    decoded = _dec(encoded, tp)
     assert decoded == value
 
 
@@ -284,8 +326,8 @@ def test_codec_scalar_round_trip(value: object, tp: object) -> None:
 )
 def test_codec_container_and_structured_round_trip(value: object, tp: object) -> None:
     """Every container, TypedDict, generic alias, Union, Annotated, and nested dataclass round-trips."""
-    encoded = encode_value(value)
-    decoded = decode_bytes(encoded, tp)
+    encoded = _enc(value)
+    decoded = _dec(encoded, tp)
     assert decoded == value
 
 
@@ -293,48 +335,49 @@ def test_codec_task_and_workflow_run_refs_round_trip() -> None:
     """`TaskRunRef` and `DurableRunRef` serialize and decode with name and version intact."""
     tref = TaskRunRef(_SAMPLE_TID, task_name='pay')
     wref = DurableRunRef(_SAMPLE_WID, workflow_name='order', workflow_version=2)
-    assert decode_bytes(encode_value(tref), TaskRunRef[int, str, Never]) == tref
-    assert decode_bytes(encode_value(wref), DurableRunRef[int, str, Never]) == wref
+    assert _dec(_enc(tref), TaskRunRef[int, str, Never]) == tref
+    assert _dec(_enc(wref), DurableRunRef[int, str, Never]) == wref
 
 
 @pytest.mark.parametrize(
-    'bad_value',
+    ('bad_value', 'failure'),
     [
-        pytest.param(float('nan'), id='nan_float'),
-        pytest.param(float('inf'), id='pos_inf_float'),
-        pytest.param(float('-inf'), id='neg_inf_float'),
-        pytest.param(datetime(2026, 1, 1, 0, 0, 0), id='naive_datetime'),
-        pytest.param({1: 'bad'}, id='int_dict_key'),
-        pytest.param({(1, 2): 'bad'}, id='tuple_dict_key'),
-        pytest.param({None: 'bad'}, id='none_dict_key'),
-        pytest.param(complex(1, 2), id='complex_number'),
-        pytest.param(object(), id='plain_object'),
-        pytest.param(lambda x: x, id='function_object'),
-        pytest.param('\ud800', id='lone_high_surrogate'),
-        pytest.param('\udfff', id='lone_low_surrogate'),
+        pytest.param(float('nan'), NumberNotFinite, id='nan_float'),
+        pytest.param(float('inf'), NumberNotFinite, id='pos_inf_float'),
+        pytest.param(float('-inf'), NumberNotFinite, id='neg_inf_float'),
+        pytest.param(datetime(2026, 1, 1, 0, 0, 0), DatetimeNotTimezoneAware, id='naive_datetime'),
+        pytest.param({1: 'bad'}, ObjectKeyNotText, id='int_dict_key'),
+        pytest.param({(1, 2): 'bad'}, ObjectKeyNotText, id='tuple_dict_key'),
+        pytest.param({None: 'bad'}, ObjectKeyNotText, id='none_dict_key'),
+        pytest.param(complex(1, 2), TypeCannotCrossWire, id='complex_number'),
+        pytest.param(object(), TypeCannotCrossWire, id='plain_object'),
+        pytest.param(lambda x: x, TypeCannotCrossWire, id='function_object'),
+        pytest.param('\ud800', CoreRefusedValue, id='lone_high_surrogate'),
+        pytest.param('\udfff', CoreRefusedValue, id='lone_low_surrogate'),
     ],
 )
-def test_codec_encode_strict_rejections(bad_value: object) -> None:
-    """Strict encoder rejects non-finite floats, naive datetimes, non-str keys, lone surrogates, and opaque objects."""
-    with pytest.raises(CodecError):
-        encode_value(bad_value)
+def test_codec_encode_strict_rejections(bad_value: object, failure: type[EncodeFailure]) -> None:
+    """Strict encoder answers a named failure for non-finite floats, naive datetimes, non-str keys, lone surrogates and opaque objects."""
+    result = encode_value(bad_value)
+    assert isinstance(result, Err), result
+    assert type(result.error) is failure, result
 
 
 def test_codec_encode_rejects_circular_container() -> None:
-    """Self-referential circular list raises `CodecError` instead of recursing unboundedly."""
+    """A self-referential circular list ends at the depth bound with `NestingTooDeep`."""
     loop: list[object] = []
     loop.append(loop)
-    with pytest.raises(CodecError):
-        encode_value(loop)
+    result = encode_value(loop)
+    assert isinstance(result, Err) and isinstance(result.error, NestingTooDeep), result
 
 
 def test_codec_encode_rejects_excessive_nesting_depth() -> None:
-    """Nested container past the maximum wire depth raises `CodecError`."""
+    """A nested container past the maximum wire depth answers `NestingTooDeep`."""
     nested: object = 1
     for _ in range(320):
         nested = [nested]
-    with pytest.raises(CodecError):
-        encode_value(nested)
+    result = encode_value(nested)
+    assert isinstance(result, Err) and isinstance(result.error, NestingTooDeep), result
 
 
 # `MAX_VALUE_JSON_DEPTH` of the core (core/src/core/codec/user_value.rs): the levels of a value that user code builds.
@@ -361,45 +404,46 @@ def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in
     [
         pytest.param(b'{not json', dict[str, str], id='malformed_json'),
         pytest.param(b'\xff\xfe', str, id='invalid_utf8'),
-        pytest.param(encode_value(True), int, id='bool_for_int'),
-        pytest.param(encode_value(1), bool, id='int_for_bool'),
-        pytest.param(encode_value('123'), int, id='str_for_int'),
-        pytest.param(encode_value(123), str, id='int_for_str'),
-        pytest.param(encode_value(1.5), int, id='float_for_int'),
-        pytest.param(encode_value('bad'), float, id='str_for_float'),
-        pytest.param(encode_value('not-a-uuid'), uuid.UUID, id='invalid_uuid_str'),
-        pytest.param(encode_value('not-a-decimal'), Decimal, id='invalid_decimal_str'),
-        pytest.param(encode_value('2026-01-01T00:00:00'), datetime, id='naive_iso_datetime'),
-        pytest.param(encode_value('bad-date'), date, id='invalid_date_str'),
-        pytest.param(encode_value('bad-time'), time, id='invalid_time_str'),
-        pytest.param(encode_value('purple'), _Color, id='unknown_enum_value'),
-        pytest.param(encode_value('v999'), Literal['v1', 'v2'], id='literal_mismatch'),
-        pytest.param(encode_value([1, 2]), tuple[int, int, int], id='tuple_wrong_length'),
-        pytest.param(encode_value('not-list'), list[int], id='str_for_list'),
-        pytest.param(encode_value([1, 2]), dict[str, int], id='list_for_dict'),
-        pytest.param(encode_value({'city': 'Berlin'}), _NestedAddress, id='dataclass_missing_required_field'),
-        pytest.param(encode_value({'sku': 'A'}), _LineItem, id='typed_dict_missing_required_key'),
-        pytest.param(encode_value(123), _NestedAddress, id='scalar_for_dataclass'),
-        pytest.param(encode_value('tr_invalid'), TaskRunId, id='invalid_task_run_id'),
-        pytest.param(encode_value('wr_invalid'), WorkflowRunId, id='invalid_workflow_run_id'),
-        pytest.param(encode_value('qr_invalid'), QuarantineId, id='invalid_quarantine_id'),
-        pytest.param(encode_value('wk_invalid'), WorkerId, id='invalid_worker_id'),
+        pytest.param(_enc(True), int, id='bool_for_int'),
+        pytest.param(_enc(1), bool, id='int_for_bool'),
+        pytest.param(_enc('123'), int, id='str_for_int'),
+        pytest.param(_enc(123), str, id='int_for_str'),
+        pytest.param(_enc(1.5), int, id='float_for_int'),
+        pytest.param(_enc('bad'), float, id='str_for_float'),
+        pytest.param(_enc('not-a-uuid'), uuid.UUID, id='invalid_uuid_str'),
+        pytest.param(_enc('not-a-decimal'), Decimal, id='invalid_decimal_str'),
+        pytest.param(_enc('2026-01-01T00:00:00'), datetime, id='naive_iso_datetime'),
+        pytest.param(_enc('bad-date'), date, id='invalid_date_str'),
+        pytest.param(_enc('bad-time'), time, id='invalid_time_str'),
+        pytest.param(_enc('purple'), _Color, id='unknown_enum_value'),
+        pytest.param(_enc('v999'), Literal['v1', 'v2'], id='literal_mismatch'),
+        pytest.param(_enc([1, 2]), tuple[int, int, int], id='tuple_wrong_length'),
+        pytest.param(_enc('not-list'), list[int], id='str_for_list'),
+        pytest.param(_enc([1, 2]), dict[str, int], id='list_for_dict'),
+        pytest.param(_enc({'city': 'Berlin'}), _NestedAddress, id='dataclass_missing_required_field'),
+        pytest.param(_enc({'sku': 'A'}), _LineItem, id='typed_dict_missing_required_key'),
+        pytest.param(_enc(123), _NestedAddress, id='scalar_for_dataclass'),
+        pytest.param(_enc('tr_invalid'), TaskRunId, id='invalid_task_run_id'),
+        pytest.param(_enc('wr_invalid'), WorkflowRunId, id='invalid_workflow_run_id'),
+        pytest.param(_enc('qr_invalid'), QuarantineId, id='invalid_quarantine_id'),
+        pytest.param(_enc('wk_invalid'), WorkerId, id='invalid_worker_id'),
     ],
 )
 def test_codec_decode_strict_rejections(raw: bytes, tp: object) -> None:
     """Strict decoder rejects malformed JSON, invalid UTF-8, type mismatches, and missing required fields."""
-    with pytest.raises(CodecError):
-        decode_bytes(raw, tp)
+    result = decode_bytes(raw, tp)
+    assert isinstance(result, Err), result
+    assert isinstance(result.error, (BytesNotJson, WrongJsonKind, MemberMissing, ValueRefused, NoUnionBranch)), result
 
 
 def test_codec_json_helpers_and_type_predicates() -> None:
     """Helper functions (`parse_json_bytes`, `to_json_native`, `make_encoded_value`, `parse_iso_datetime`, predicates)."""
-    assert parse_json_bytes(b'{"a":1}') == {'a': 1}
-    assert to_json_native({'k': [1, True, None]}) == {'k': [1, True, None]}
+    assert _value(parse_json_bytes(b'{"a":1}')) == {'a': 1}
+    assert _value(to_json_native({'k': [1, True, None]})) == {'k': [1, True, None]}
     ev = make_encoded_value(b'{"ok":true}')
     assert ev.text == '{"ok":true}'
     assert ev.size_bytes == 11
-    dt = parse_iso_datetime('2026-06-15T12:30:45Z')
+    dt = _value(parse_iso_datetime('2026-06-15T12:30:45Z'))
     assert dt == datetime(2026, 6, 15, 12, 30, 45, tzinfo=timezone.utc)
     assert is_never_type(Never) is True
     assert is_never_type(int) is False
@@ -414,7 +458,7 @@ def test_codec_json_helpers_and_type_predicates() -> None:
 def test_codec_node_binding_placeholder_rejected_outside_graph_input() -> None:
     """`NodeBindingPlaceholder` raises `NODE_VALUE_USED_OUTSIDE_INPUT` if serialized directly."""
     ph = NodeBindingPlaceholder(kind='value', node_id='first', builder_id=1)
-    with pytest.raises(CodecError, match='NODE_VALUE_USED_OUTSIDE_INPUT'):
+    with pytest.raises(GraphBuildMistake, match='NODE_VALUE_USED_OUTSIDE_INPUT'):
         to_json_native({'x': ph})
 
 
@@ -423,17 +467,17 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
     err_map = extract_error_classes(_PaymentDeclined | _RateLimited)
     tp = NodeOutcome[_NestedAddress, _PaymentDeclined | _RateLimited]
 
-    ok_val = decode_parsed({'kind': 'ok', 'value': {'city': 'Paris', 'zip_code': '75001'}}, tp, error_map=err_map)
+    ok_val = _dec_parsed({'kind': 'ok', 'value': {'city': 'Paris', 'zip_code': '75001'}}, tp, error_map=err_map)
     assert ok_val == Completed(_NestedAddress(city='Paris', zip_code='75001'))
 
-    err_val = decode_parsed(
+    err_val = _dec_parsed(
         {'kind': 'err', 'code': 'PAYMENT_DECLINED', 'data': {'reason': 'limit', 'retryable': False}},
         tp,
         error_map=err_map,
     )
     assert err_val == _PaymentDeclined(reason='limit', retryable=False)
 
-    cancel_val = decode_parsed(
+    cancel_val = _dec_parsed(
         {
             'kind': 'cancelled',
             'code': 'STEP_CANCELLED',
@@ -449,7 +493,7 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
     assert cancel_val.reason.code is CancelCause.CANCELLED_BY_OPERATOR
     assert cancel_val.reason.ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
 
-    skipped_val = decode_parsed({'kind': 'skipped', 'node_id': 'n1'}, tp, error_map=err_map)
+    skipped_val = _dec_parsed({'kind': 'skipped', 'node_id': 'n1'}, tp, error_map=err_map)
     assert isinstance(skipped_val, NotCompleted)
     assert isinstance(skipped_val.reason, NodeSkipped)
     assert skipped_val.reason.node == 'n1'
@@ -461,7 +505,7 @@ def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_tim
 
     tp = NodeOutcome[_NestedAddress, _PaymentDeclined] | NotCompleted[ChildStepReleased]
     child = uuid.UUID(int=0x5EED)
-    released = decode_parsed(
+    released = _dec_parsed(
         {
             'kind': 'released',
             'code': 'CHILD_STEP_RELEASED',
@@ -478,7 +522,7 @@ def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_tim
     assert released.reason.child == WorkflowRunId(child)
     assert released.reason.released_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
     with pytest.raises(horsies.HorsiesDefect):
-        decode_parsed({'kind': 'released', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
+        _dec_parsed({'kind': 'released', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
 
 
 def test_codec_declared_errors_extraction_and_round_trip() -> None:
@@ -487,10 +531,10 @@ def test_codec_declared_errors_extraction_and_round_trip() -> None:
     assert err_map == {'PAYMENT_DECLINED': _PaymentDeclined, 'RATE_LIMITED': _RateLimited}
 
     err = _PaymentDeclined(reason='insufficient_funds', retryable=False)
-    code, _msg, data = extract_declared_error_payload(err)
+    code, _msg, data = _payload(err)
     assert code == 'PAYMENT_DECLINED'
     assert data is not None
-    assert decode_error_outcome(code, None, data, err_map) == err
+    assert _outcome(code, None, data, err_map) == err
 
 
 @pytest.mark.parametrize(
@@ -505,7 +549,7 @@ def test_codec_declared_errors_extraction_and_round_trip() -> None:
         pytest.param(
             WorkflowFailureCause.END_JOIN_NOT_MET.value,
             None,
-            encode_value({'not_completed': ['n2'], 'total': 3}),
+            _enc({'not_completed_node_ids': ['n2'], 'total_not_completed': 3}),
             EndJoinNotMet,
             id='workflow_end_join_not_met',
         ),
@@ -516,7 +560,7 @@ def test_codec_decode_error_outcome_variants(
     code: str, message: str | None, data: bytes | None, expected_cls: type[object]
 ) -> None:
     """Built-in failure codes, cancel causes, deadline causes, and `EndJoinNotMet` decode cleanly."""
-    outcome = decode_error_outcome(code, message, data, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
+    outcome = _outcome(code, message, data, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
     assert isinstance(outcome, NotCompleted)
     reason = outcome.reason
     assert isinstance(reason, expected_cls)
@@ -567,7 +611,7 @@ def test_codec_run_end_hook_input_decode(
         'input': {'city': 'Paris', 'zip_code': '75001'},
         'ended_at': _SAMPLE_DT_UTC.isoformat(),
     }
-    decoded = decode_parsed(
+    decoded = _dec_parsed(
         wire,
         RunEndHookInput[_NestedAddress, _NestedAddress, _PaymentDeclined],
         error_map=err_map,
@@ -588,7 +632,7 @@ def test_codec_step_end_hook_input_decode() -> None:
         'ended_at': _SAMPLE_DT_UTC.isoformat(),
         'outcome': {'value': {'city': 'Lyon', 'zip_code': '69001'}},
     }
-    decoded = decode_parsed(
+    decoded = _dec_parsed(
         wire,
         StepEndHookInput[_NestedAddress, _NestedAddress, _PaymentDeclined],
         error_map=err_map,
@@ -708,7 +752,7 @@ _ENDED_AT = datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
 def test_codec_graph_cancelled_outcome_with_deadline_cause_is_deadline_passed() -> None:
     """A graph `cancelled` outcome that carries a `deadline_cause` decodes to `DeadlinePassed` with its instant."""
     tp = NodeOutcome[int, Never]
-    outcome = decode_parsed(
+    outcome = _dec_parsed(
         {
             'kind': 'cancelled',
             'ended_at': _ENDED_AT_TEXT,
@@ -727,7 +771,7 @@ def test_codec_graph_cancelled_outcome_with_deadline_cause_is_deadline_passed() 
 def test_codec_graph_err_outcome_carries_ended_at() -> None:
     """A graph `err` outcome that maps to a built-in failure takes its `ended_at` from the core fact."""
     tp = NodeOutcome[int, Never]
-    outcome = decode_parsed(
+    outcome = _dec_parsed(
         {'kind': 'err', 'code': BuiltInCode.TASK_TIMEOUT.value, 'message': 'late', 'data': None, 'ended_at': _ENDED_AT_TEXT},
         tp,
         error_map={},
@@ -754,20 +798,20 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
 def test_codec_graph_outcome_missing_core_fact_is_a_defect(raw: dict[str, object]) -> None:
     """A graph node outcome without a fact that its type needs raises a `HorsiesDefect` that names the missing fact."""
     with pytest.raises(HorsiesDefect, match='core fact missing'):
-        decode_parsed(raw, NodeOutcome[int, Never], error_map={})
+        _dec_parsed(raw, NodeOutcome[int, Never], error_map={})
 
 
 def test_codec_declared_error_needs_no_ended_at() -> None:
     """A declared error carries no instant, so a missing `ended_at` is not a defect for it."""
     err_map = extract_error_classes(_PaymentDeclined)
-    code, _msg, data = extract_declared_error_payload(_PaymentDeclined(reason='x', retryable=False))
-    assert decode_error_outcome(code, None, data, err_map) == _PaymentDeclined(reason='x', retryable=False)
+    code, _msg, data = _payload(_PaymentDeclined(reason='x', retryable=False))
+    assert _outcome(code, None, data, err_map) == _PaymentDeclined(reason='x', retryable=False)
 
 
 def test_codec_built_in_failure_without_ended_at_is_a_defect() -> None:
     """A built-in failure carries an instant, so a missing `ended_at` raises a `HorsiesDefect`."""
     with pytest.raises(HorsiesDefect, match='core fact missing'):
-        decode_error_outcome(BuiltInCode.TASK_TIMEOUT.value, 'late', None, {})
+        _outcome(BuiltInCode.TASK_TIMEOUT.value, 'late', None, {})
 
 
 @pytest.mark.parametrize('hook', ['run', 'step'])
@@ -796,4 +840,17 @@ def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
         }
         tp = StepEndHookInput[int, int, Never]
     with pytest.raises(HorsiesDefect, match='core fact missing'):
-        decode_parsed(raw, tp, error_map={})
+        _dec_parsed(raw, tp, error_map={})
+
+
+def test_a_node_that_has_not_ended_decodes_as_node_not_ended_and_names_the_node() -> None:
+    """The core writes `{"kind": "not_ended", "node_id": ...}` for a member that an any-of join left unended."""
+    tp = horsies.NodeOutcome[int, Never]
+    decoded = _dec_parsed({'kind': 'not_ended', 'node_id': 'slow'}, tp)
+    assert decoded == horsies.NodeNotEnded(node='slow')
+    assert _dec_parsed({'kind': 'ok', 'value': 3}, tp) == Completed(3)
+
+
+def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> None:
+    result = decode_parsed({'kind': 'not_ended'}, horsies.NodeOutcome[int, Never])
+    assert isinstance(result, Err) and isinstance(result.error, MemberMissing), result

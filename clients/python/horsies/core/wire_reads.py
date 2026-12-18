@@ -22,6 +22,7 @@ from horsies._catalog.catalog import (
     WorkflowRunStateCode,
 )
 from horsies._outcomes import (
+    Err,
     Ok,
     AlreadyFired,
     AlreadyInTargetState,
@@ -70,6 +71,7 @@ from horsies._reasons import (
     CheckProblemCode,
     ChildStepReleased,
     DeployCode,
+    DeployError,
     DeadlineCause,
     HorsiesDefect,
     InvalidCall,
@@ -176,7 +178,6 @@ from horsies._runs import (
     WorkflowRunState,
 )
 from horsies.core.codec import (
-    CodecError,
     decode_bytes,
     cancelled_end,
     deadline_passed_end,
@@ -186,8 +187,9 @@ from horsies.core.codec import (
     make_encoded_value,
     system_failure_end,
 )
+from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_feed_event_raw, decode_workflow_run_event_raw
-from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of
+from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
 from horsies.core.refusals import LostWriteWire, ScheduleNameTakenWire, decode_refusal
 
 from horsies._definitions import retention_of
@@ -213,6 +215,29 @@ def _limit_place_from_wire(raw: str) -> LimitPlace:
 
 def _expected_name(name: str) -> str | None:
     return name if name else None
+
+
+def _decoded_or_unreadable(decoded: Ok[object] | Err[DecodeFailure], call: CallName) -> Ok[object] | NotRead[DeployError[DeployCode]]:
+    """The decoded value, or the `NotRead` answer for a stored value that does not decode."""
+    if isinstance(decoded, Err):
+        return value_unreadable(call, decoded.error)
+    return decoded
+
+
+def _completed_or_unreadable(
+    decoded: Ok[object] | Err[DecodeFailure], call: CallName
+) -> Completed[object] | NotRead[DeployError[DeployCode]]:
+    """`Completed(value)`, or the `NotRead` answer for a stored value that does not decode."""
+    if isinstance(decoded, Err):
+        return value_unreadable(call, decoded.error)
+    return Completed(decoded.value)
+
+
+def _outcome_or_unreadable(decoded: Ok[object] | Err[DecodeFailure], call: CallName) -> object:
+    """The decoded end of a failed run, or the `NotRead` answer for stored error data that does not decode."""
+    if isinstance(decoded, Err):
+        return value_unreadable(call, decoded.error)
+    return decoded.value
 
 
 def _value_erased(call: CallName) -> NotRead[ValueErased]:
@@ -433,7 +458,10 @@ def decode_input_reply(
     in_tp, _, _, return_encoded = _ref_types(run)
     if return_encoded:
         return Found(make_encoded_value(raw))
-    return Found(decode_bytes(raw, in_tp))
+    stored = _decoded_or_unreadable(decode_bytes(raw, in_tp), CallName.INPUT)
+    if isinstance(stored, NotRead):
+        return stored
+    return Found(stored.value)
 
 
 def build_published_call(
@@ -464,7 +492,10 @@ def decode_published_reply(
     )
     if isinstance(ans, (wo.ReadTaskPublishedAnsNotPublishedYet, wo.ReadWorkflowPublishedAnsNotPublishedYet)):
         return NotPublishedYet()
-    return Published(decode_bytes(ans.value, published._value_type))
+    stored = _decoded_or_unreadable(decode_bytes(ans.value, published._value_type), CallName.PUBLISHED)
+    if isinstance(stored, NotRead):
+        return stored
+    return Published(stored.value)
 
 
 def _attempt_worker(worker_id: int | None) -> WorkerId:
@@ -713,17 +744,19 @@ def _decode_step_outcome_wire(
         case wo.ReadStepAnsOutcomeSucceeded(value=v):
             if isinstance(v, wo.ReadStepAnsOutcomeSucceededValueErased):
                 return _value_erased(CallName.STEP)
-            return Completed(decode_bytes(v.value, ok_tp, error_map=error_map))
+            return _completed_or_unreadable(decode_bytes(v.value, ok_tp, error_map=error_map), CallName.STEP)
         case wo.ReadStepAnsOutcomeFailed(code=code, message=msg, data=data):
             if isinstance(data, wo.ReadStepAnsOutcomeFailedDataErased):
                 return _value_erased(CallName.STEP)
             data_bytes = data.value if isinstance(data, wo.ReadStepAnsOutcomeFailedDataDecoded) else None
-            return decode_error_outcome(code, msg, data_bytes, error_map, ended_at=ended_at())
+            return _outcome_or_unreadable(
+                decode_error_outcome(code, msg, data_bytes, error_map, ended_at=ended_at()), CallName.STEP
+            )
         case wo.ReadStepAnsOutcomeSignalConsumed(payload=p):
             if isinstance(p, wo.ReadStepAnsOutcomeSignalConsumedPayloadErased):
                 return _value_erased(CallName.STEP)
             if isinstance(p, wo.ReadStepAnsOutcomeSignalConsumedPayloadDecoded):
-                return Completed(decode_bytes(p.value, ok_tp))
+                return _completed_or_unreadable(decode_bytes(p.value, ok_tp), CallName.STEP)
             return Completed(None)
         case wo.ReadStepAnsOutcomeSystemFailure(code=c, message=msg):
             if isinstance(c, wo.ReadStepAnsOutcomeSystemFailureCodeBuiltIn):
@@ -836,7 +869,9 @@ def _decode_task_wait_end(
         if not isinstance(end.result, wo.WaitTaskRunAnsEndedEndResultDecoded):
             raise HorsiesDefect('wire.wait', f'core fact missing: the completed task run {end.task_run_id} has no result')
         raw = end.result.value
-        return Completed(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
+        if return_encoded:
+            return Completed(make_encoded_value(raw))
+        return _completed_or_unreadable(decode_bytes(raw, ok_tp, error_map=error_map), CallName.WAIT)
     if end.outcome == 'CANCELLED':
         if not isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseCancel):
             raise HorsiesDefect('wire.wait', f'core fact missing: the cancelled task run {end.task_run_id} has no cancel cause')
@@ -849,13 +884,16 @@ def _decode_task_wait_end(
         return _value_erased(CallName.WAIT)
     data_bytes = end.error_data.value if isinstance(end.error_data, wo.WaitTaskRunAnsEndedEndErrorDataDecoded) else None
     if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseDeclaredError):
-        return decode_error_outcome(
-            end.cause.error.code,
-            end.error_message,
-            data_bytes,
-            error_map,
-            ended_at=end.ended_at,
-            return_encoded=return_encoded,
+        return _outcome_or_unreadable(
+            decode_error_outcome(
+                end.cause.error.code,
+                end.error_message,
+                data_bytes,
+                error_map,
+                ended_at=end.ended_at,
+                return_encoded=return_encoded,
+            ),
+            CallName.WAIT,
         )
     if isinstance(end.cause, wo.WaitTaskRunAnsEndedEndCauseBuiltIn):
         return system_failure_end(BuiltInCode(end.cause.code), end.error_message or '', end.ended_at)
@@ -881,13 +919,16 @@ def _decode_workflow_wait_end(
             if not isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded):
                 raise HorsiesDefect('wire.wait', f'core fact missing: the completed workflow run {run.workflow_run_id} has no value')
             raw = val.value
-            return Completed(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
+            if return_encoded:
+                return Completed(make_encoded_value(raw))
+            return _completed_or_unreadable(decode_bytes(raw, ok_tp, error_map=error_map), CallName.WAIT)
         case wo.WaitWorkflowRunAnsEndedDetailEndFailed(code=code, message=msg, data=data, ended_at=at):
             if isinstance(data, wo.WaitWorkflowRunAnsEndedDetailEndFailedDataErased):
                 return _value_erased(CallName.WAIT)
             data_bytes = data.value if isinstance(data, wo.WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded) else None
-            return decode_error_outcome(
-                code, msg, data_bytes, error_map, ended_at=at, return_encoded=return_encoded
+            return _outcome_or_unreadable(
+                decode_error_outcome(code, msg, data_bytes, error_map, ended_at=at, return_encoded=return_encoded),
+                CallName.WAIT,
             )
         case wo.WaitWorkflowRunAnsEndedDetailEndSystemFailure(code=sf_code, message=msg, ended_at=at):
             code_val: BuiltInCode | WorkflowFailureCause = (
@@ -997,7 +1038,10 @@ def decode_wait_published_reply(
         )
         if isinstance(t_ans, (wo.WaitTaskPublishedAnsTimedOut, wo.WaitTaskPublishedAfterAnsTimedOut)):
             return NoNewValueYet(state=TaskRunStateCode(t_ans.last_state))
-        return Seen(decode_bytes(t_ans.value, published._value_type), ChangeToken._from_raw(t_ans.token), t_ans.skipped)
+        stored = _decoded_or_unreadable(decode_bytes(t_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
+        if isinstance(stored, NotRead):
+            return stored
+        return Seen(stored.value, ChangeToken._from_raw(t_ans.token), t_ans.skipped)
     w_ans: wo.WaitWorkflowPublishedAns | wo.WaitWorkflowPublishedAfterAns = (
         wo.decode_wait_workflow_published_after_answer(meta, values)
         if has_after
@@ -1005,7 +1049,10 @@ def decode_wait_published_reply(
     )
     if isinstance(w_ans, (wo.WaitWorkflowPublishedAnsTimedOut, wo.WaitWorkflowPublishedAfterAnsTimedOut)):
         return NoNewValueYet(state=WorkflowRunStateCode(w_ans.state))
-    return Seen(decode_bytes(w_ans.value, published._value_type), ChangeToken._from_raw(w_ans.token), w_ans.skipped)
+    stored_w = _decoded_or_unreadable(decode_bytes(w_ans.value, published._value_type), CallName.WAIT_PUBLISHED)
+    if isinstance(stored_w, NotRead):
+        return stored_w
+    return Seen(stored_w.value, ChangeToken._from_raw(w_ans.token), w_ans.skipped)
 
 
 def required_dedup_digest(sent: SignalAwaitingReply[Any], subject: str) -> uuid.UUID:
@@ -1037,7 +1084,10 @@ def decode_wait_signal_reply(answered: bool, meta: bytes, values: bytes, sent: S
         return not_read(decode_refusal(meta), CallName.WAIT_REPLY)
     ans = wo.decode_wait_reply_answer(meta, values)
     if isinstance(ans, wo.WaitReplyAnsReplied):
-        return Replied(decode_bytes(ans.value, sent._reply_type_hint))
+        reply = _decoded_or_unreadable(decode_bytes(ans.value, sent._reply_type_hint), CallName.WAIT_REPLY)
+        if isinstance(reply, NotRead):
+            return reply
+        return Replied(reply.value)
     if isinstance(ans, wo.WaitReplyAnsNotComing):
         return ReplyNotComing(cause=ReplyNotComingCause(ans.cause), receiver_end=RunEndKind(ans.receiver_end))
     return StillOpen(state=WorkflowRunStateCode(ans.receiver_state))
@@ -1117,15 +1167,15 @@ def build_schedule_create_or_change_call(
     from horsies._definitions import Task
 
     call = CallName.CHANGE_SCHEDULE if is_change else CallName.CREATE_SCHEDULE
-    try:
-        plain_input = encode_value(input_val)
-    except (CodecError, ValueError, TypeError) as err:
+    encoded_input = encode_value(input_val)
+    if isinstance(encoded_input, Err):
         return InvalidCall(
             code=InvalidCallCode.INPUT_REFUSED,
             field='input',
             subject=ReasonSubject(call=call, target=None),
-            detail=str(err),
+            detail=encoded_input.error.message,
         )
+    plain_input = encoded_input.value
     ret = retention if retention is not None else retention_of(target)
     if not is_change:
         t_wire: wo.CreateScheduleReqTarget = (
@@ -1286,7 +1336,13 @@ def build_list_limit_runs_call(
             run=wo.ListLimitRunsReqKeyCreatingRunRun(kind='workflow', id=key._uuid)
         )
     else:
-        wire_key = wo.ListLimitRunsReqKeyInputValue(value=encode_value(key))
+        encoded_key = encode_value(key)
+        if isinstance(encoded_key, Err):
+            raise HorsiesDefect(
+                'limits.list_runs',
+                f'the key cannot cross the wire ({encoded_key.error.message}); a text that UTF-8 cannot encode is refused first',
+            )
+        wire_key = wo.ListLimitRunsReqKeyInputValue(value=encoded_key.value)
     wire_role: Literal['HOLDS_PLACE', 'WAITS_FOR_PLACE'] | None = None if role is None else role.value
     return wo.encode_list_limit_runs(
         wo.ListLimitRunsReq(
@@ -1465,7 +1521,7 @@ def _worker_state_code(st: object) -> WorkerStateCode:
 
 def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if not answered:
-        return decode_refusal(meta)
+        return not_read(decode_refusal(meta), CallName.HEALTH)
     ans = wo.decode_read_health_answer(meta, values)
     workers: list[WorkerFacts | WorkerWithoutSnapshot] = []
     for item in ans.workers.workers:

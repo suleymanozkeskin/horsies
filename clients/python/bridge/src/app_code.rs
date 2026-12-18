@@ -1183,6 +1183,9 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
                 .and_then(|v| v.cast::<PyBytes>().ok().map(|b| b.as_bytes().to_vec()))
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .and_then(|s| JsonText::parse(&s).ok());
+            if let Some(built_in) = horsies_core::catalog::BuiltInCode::from_str_code(&code) {
+                return body_built_in_end(built_in, message);
+            }
             match CustomCode::parse(code) {
                 Ok(custom) => RawTaskResult::Err(TaskError {
                     exception: None,
@@ -1435,6 +1438,22 @@ fn classify_durable_py_err(py: Python<'_>, err: &PyErr) -> HostBodyEnd {
         error_type: BoundedText::new(&ty_name),
         message: BoundedText::new(&msg),
     }
+}
+
+/// The end of a body that names a built-in code in its `DECLARED_ERROR` answer: the core decides it
+/// (`task_body_built_in_end`). The client's own encoder always names the message of such an end; none is a
+/// client defect.
+fn body_built_in_end(
+    code: horsies_core::catalog::BuiltInCode,
+    message: Option<String>,
+) -> RawTaskResult {
+    let message = message.unwrap_or_else(|| {
+        panic!(
+            "client defect: the body end {} names no message",
+            code.as_str()
+        )
+    });
+    horsies_core::host::task_body_built_in_end(code, message)
 }
 
 fn task_unhandled(message: &str) -> RawTaskResult {

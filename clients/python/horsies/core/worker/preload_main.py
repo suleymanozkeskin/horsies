@@ -10,9 +10,11 @@ import array
 import os
 import socket
 import sys
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Any, Final, final
 
 import horsies._core as _core
+from horsies._reasons import HorsiesDefect
 from horsies.core.logging import configure_logging
 from horsies.core.worker import load_app_object
 from horsies.core.worker.child_main import install_child_signal_handlers, run_child_with_app
@@ -24,42 +26,75 @@ _PID_READ_BYTES: Final[int] = 32
 _FD_CMSG_SPACE: Final[int] = socket.CMSG_SPACE(array.array('i').itemsize)
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class ParentClosed:
+    """The worker closed the preload socket."""
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class BadParentFrame:
+    """The worker sent bytes that are not a spawn request or an init frame. `cause` names what was wrong."""
+
+    cause: str
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class SpawnRequest:
+    """The worker asked for one child. `child_fd` is the socket that the child serves."""
+
+    child_fd: int
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class ForkFailed:
+    """The intermediate process of a double fork reported no grandchild pid."""
+
+    cause: str
+
+
 def _send_all(sock: socket.socket, data: bytes) -> None:
     view = memoryview(data)
     sent = 0
     while sent < len(data):
         n = sock.send(view[sent:])
         if n <= 0:
-            raise OSError('preload socket closed while writing')
+            raise HorsiesDefect('preload', 'the preload socket accepted no bytes while the parent still waited')
         sent += n
 
 
-def _read_init_frame(sock: socket.socket) -> dict[str, object]:
+def _read_init_frame(sock: socket.socket) -> dict[str, object] | ParentClosed | BadParentFrame:
     reader = _core.PreloadFrameReader()
     while True:
-        frame = reader.next_frame()
-        if frame is not None:
-            meta, body = frame
-            return _core.decode_init_frame(meta, body)
-        chunk = sock.recv(_READ_CHUNK_BYTES)
-        if not chunk:
-            raise EOFError('worker closed preload socket before InitFrame')
-        reader.push_bytes(chunk)
+        try:
+            frame = reader.next_frame()
+            if frame is not None:
+                meta, body = frame
+                return _core.decode_init_frame(meta, body)
+            chunk = sock.recv(_READ_CHUNK_BYTES)
+            if not chunk:
+                return ParentClosed()
+            reader.push_bytes(chunk)
+        except ValueError as err:  # the extension refuses bytes that are no frame
+            return BadParentFrame(str(err))
 
 
-def _recv_spawn_request(sock: socket.socket, expected_byte: int) -> int | None:
+def _recv_spawn_request(sock: socket.socket, expected_byte: int) -> SpawnRequest | ParentClosed | BadParentFrame:
     fds = array.array('i')
     msg, ancdata, _flags, _addr = sock.recvmsg(1, _FD_CMSG_SPACE)
     if not msg:
-        return None
+        return ParentClosed()
     if msg[0] != expected_byte:
-        raise ValueError(f'unexpected spawn request byte {msg[0]!r}')
+        return BadParentFrame(f'unexpected spawn request byte {msg[0]!r}')
     for cmsg_level, cmsg_type, cmsg_data in ancdata:
         if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
             fds.frombytes(cmsg_data[: len(cmsg_data) - (len(cmsg_data) % fds.itemsize)])
     if len(fds) != 1:
-        raise ValueError(f'expected 1 SCM_RIGHTS fd, received {len(fds)}')
-    return int(fds[0])
+        return BadParentFrame(f'expected 1 SCM_RIGHTS fd, received {len(fds)}')
+    return SpawnRequest(int(fds[0]))
 
 
 def _double_fork_child(
@@ -69,8 +104,12 @@ def _double_fork_child(
     worker_pid: int,
     app_obj: Any,
     reparent_failed_exit_code: int,
-) -> int:
-    """Double-fork so the grandchild is reparented to the worker parent (subreaper)."""
+) -> int | ForkFailed:
+    """Double-fork so the grandchild is reparented to the worker parent (subreaper).
+
+    Answers the grandchild pid, or `ForkFailed` when the intermediate process reported no pid. A failure of
+    `os.fork` itself closes the pipe and raises its `OSError` to the caller.
+    """
     r_fd, w_fd = os.pipe()
     try:
         mid_pid = os.fork()
@@ -128,7 +167,7 @@ def _double_fork_child(
         except ChildProcessError:
             pass
     if not pid_bytes:
-        raise OSError('intermediate fork failed before reporting grandchild pid')
+        return ForkFailed('intermediate fork failed before reporting grandchild pid')
     return int(pid_bytes.decode('ascii'))
 
 
@@ -164,6 +203,10 @@ def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
     os.close(socket_fd)
     try:
         init = _read_init_frame(sock)
+        if isinstance(init, ParentClosed):
+            return nums.parent_gone_exit_code
+        if isinstance(init, BadParentFrame):
+            return nums.bad_parent_frame_exit_code
         log_level = str(init.get('log_level', 'INFO'))
         configure_logging(log_level)
 
@@ -184,9 +227,12 @@ def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
         _send_all(sock, _core.encode_preload_ready(os.getpid()))
 
         while True:
-            child_fd = _recv_spawn_request(sock, nums.spawn_request_byte)
-            if child_fd is None:
+            request = _recv_spawn_request(sock, nums.spawn_request_byte)
+            if isinstance(request, ParentClosed):
                 return 0
+            if isinstance(request, BadParentFrame):
+                return nums.bad_parent_frame_exit_code
+            child_fd = request.child_fd
             try:
                 if _core.core_state() != 'not_started':
                     os.close(child_fd)
@@ -200,6 +246,9 @@ def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
                     reparent_failed_exit_code=nums.reparent_failed_exit_code,
                 )
                 os.close(child_fd)
+                if isinstance(grand_pid, ForkFailed):
+                    _send_all(sock, _core.encode_fork_failed(grand_pid.cause))
+                    continue
                 _send_all(sock, _core.encode_child_forked(grand_pid))
             except BaseException as exc:
                 try:
@@ -207,10 +256,6 @@ def run_preload_loop(socket_fd: int, worker_pid: int, app_locator: str) -> int:
                 except OSError:
                     pass
                 _send_all(sock, _core.encode_fork_failed(str(exc)))
-    except EOFError:
-        return nums.parent_gone_exit_code
-    except ValueError:
-        return nums.bad_parent_frame_exit_code
     finally:
         sock.close()
 

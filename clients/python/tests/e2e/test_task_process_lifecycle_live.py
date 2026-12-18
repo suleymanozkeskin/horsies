@@ -47,14 +47,23 @@ async def _until_running(app: horsies.AsyncHorsies, run: Any, *, seconds: float 
     raise AssertionError('the task did not reach RUNNING')
 
 
-async def _kill_parent_and_time_the_exit_of(child_pid: int, worker: subprocess.Popen[str]) -> float:
-    """SIGKILL the worker parent; the seconds until `child_pid` is gone."""
+def _kill_parent(worker: subprocess.Popen[str]) -> float:
+    """SIGKILL the worker parent; the instant after it is dead."""
     worker.kill()
     worker.wait(timeout=5)
-    started = time.monotonic()
-    while _alive(child_pid) and time.monotonic() - started < 30:
+    return time.monotonic()
+
+
+async def _seconds_until_gone(child_pid: int, since: float) -> float:
+    """The seconds from `since` until `child_pid` is gone (at most 30 s of waiting)."""
+    while _alive(child_pid) and time.monotonic() - since < 30:
         await asyncio.sleep(0.05)
-    return time.monotonic() - started
+    return time.monotonic() - since
+
+
+async def _kill_parent_and_time_the_exit_of(child_pid: int, worker: subprocess.Popen[str]) -> float:
+    """SIGKILL the worker parent; the seconds until `child_pid` is gone."""
+    return await _seconds_until_gone(child_pid, _kill_parent(worker))
 
 
 @pytest.mark.e2e
@@ -66,9 +75,10 @@ async def test_an_idle_child_stops_when_the_worker_parent_dies(db_url: str) -> N
             await app.wait((await _sent(app, apps.double, 1)), max_wait=timedelta(seconds=20))
             children = [child.pid for child in _descendants(worker)]
             assert children, 'the worker has no child process'
-            waited = [await _kill_parent_and_time_the_exit_of(pid, worker) for pid in children[:1]]
+            killed_at = _kill_parent(worker)
+            waited = [await _seconds_until_gone(pid, killed_at) for pid in children]
             leftovers = [pid for pid in children if _alive(pid)]
-    assert leftovers == [] and waited[0] <= CHILD_EXIT_BOUND_S, (leftovers, waited)
+    assert leftovers == [] and all(seconds <= CHILD_EXIT_BOUND_S for seconds in waited), (leftovers, waited)
 
 
 @pytest.mark.e2e

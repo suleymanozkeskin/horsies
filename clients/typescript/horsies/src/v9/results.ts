@@ -1,10 +1,12 @@
 // Results (`ok`, `err`), `HorsiesDefect`, `PROCESS_LOSS_CODES`, `OutcomeUnknown`,
 // and wire refusal-record decoding into the closed 60-member v9 `Refusal` union.
 
+import { HorsiesDefect } from "../defect.ts";
 import { BuiltInCode, PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES } from "../_catalog/catalog.ts";
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import type { RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import { makeErr, makeOk } from "../api/outcomes.ts";
+import type { SchemaFailure } from "./schema.ts";
 import { brand } from "./types.ts";
 import type {
   RetryableBuiltInCode,
@@ -33,17 +35,18 @@ import type {
   WorkflowRunStateCode,
 } from "./types.ts";
 
-/** A defect of the code or a catastrophic failure. It is thrown at once, never returned. */
-export class HorsiesDefect extends Error {
-  readonly subject: string;
-  override readonly cause: string;
+export { HorsiesDefect };
 
-  constructor(subject: string, cause: string) {
-    super(`${subject}: ${cause}`);
-    this.name = "HorsiesDefect";
-    this.subject = subject;
-    this.cause = cause;
-  }
+/** The reason of a read whose stored value does not decode into the declared type: `RUN_VALUE_UNREADABLE`. The
+ * value in the database is unchanged; a deployment change (a type that fits it) lets the same read work. */
+export function makeValueUnreadable(call: CallName, failure: SchemaFailure): DeployError<"RUN_VALUE_UNREADABLE"> {
+  return {
+    kind: "DEPLOY_ERROR",
+    code: "RUN_VALUE_UNREADABLE",
+    retry: "AFTER_DEPLOYMENT_CHANGE",
+    subject: { call },
+    detail: failure.message,
+  };
 }
 
 /** Facts of `RunAlreadyEnded` that the core may not have sent. */

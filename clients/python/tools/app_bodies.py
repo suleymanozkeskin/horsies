@@ -42,7 +42,10 @@ from horsies._outcomes import (
     MaybeStarted,
     NotApplied,
     NotCreated,
+    NotFired,
     NotRead,
+    NotRegistered,
+    NotRemoved,
     NotRerun,
     NotSent,
     NotSignaled,
@@ -81,7 +84,7 @@ from horsies._runs import (
     CreatedByNoRun,
     RunForm,
 )
-from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner
+from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open
 from horsies.core.outcome_map import WriteVerb
 from horsies.core.wire_reads import (
     build_end_hooks_call,
@@ -135,6 +138,7 @@ from horsies.core.wire_reads import (
     decode_workflow_run_of_id_reply,
     build_workflow_run_of_id_call,
 )
+from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
     build_rerun_call,
     build_rerun_in_caller_call,
@@ -328,6 +332,7 @@ async def {name}(
 def _tx_send(key: str, keyed: str) -> str:
     return f"""\
 return await self._tx_run(
+    CallName.SEND,
     build_send_in_caller_call(self._database, task, input, key={key}, {SEND_ARGS}),
     NotSent,
     _decoder(decode_send_in_caller_reply, task, keyed={keyed}),
@@ -337,6 +342,7 @@ return await self._tx_run(
 def _tx_send_batch(keyed: str) -> str:
     return f"""\
 return await self._tx_run(
+    CallName.SEND_BATCH,
     build_send_batch_in_caller_call(self._database, task, items),
     NotSent,
     _decoder(decode_send_batch_in_caller_reply, task, keyed={keyed}),
@@ -356,6 +362,7 @@ async def {name}(
     retention: Retention | None = None,
 ) -> Any:
     return await self._tx_run(
+        CallName.START,
         build_start_in_caller_call(self._database, workflow, input, key={key_value}, {START_ARGS}),
         NotStarted,
         _decoder(decode_start_in_caller_reply, workflow),
@@ -366,6 +373,7 @@ def _tx_start_batch_impl(name: str, item_type: str) -> str:
     return f'''\
 async def {name}(self, workflow: WorkflowDefinition, items: Sequence[{item_type}[Any]]) -> Any:
     return await self._tx_run(
+        CallName.START_BATCH,
         build_start_batch_in_caller_call(self._database, workflow, items),
         NotStarted,
         _decoder(decode_start_batch_in_caller_reply, workflow),
@@ -377,6 +385,7 @@ async def signal(
     self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
 ) -> Any:
     return await self._tx_run(
+        CallName.SIGNAL,
         build_signal_in_caller_call(self._database, run, payload, match_key=match_key, dedup_key=dedup_key),
         NotSignaled,
         _decoder(decode_signal_in_caller_reply, run, payload),
@@ -394,6 +403,7 @@ async def signal_or_start(
     dedup_key: str | None = None,
 ) -> Any:
     return await self._tx_run(
+        CallName.SIGNAL_OR_START,
         build_signal_or_start_in_caller_call(
             self._database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
         ),
@@ -406,6 +416,7 @@ def _tx_rerun_impl(name: str, key_param: str, key_value: str, keyed: str) -> str
     return f'''\
 async def {name}(self, source: Any, *, reason: str, {key_param}) -> Any:
     return await self._tx_run(
+        CallName.RERUN,
         build_rerun_in_caller_call(self._database, source, reason=reason, key={key_value}),
         NotRerun,
         _decoder(decode_rerun_in_caller_reply, source, keyed={keyed}),
@@ -609,18 +620,27 @@ for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('limit
 APP_BODIES[(_H, 'rerun')] = '''\
 async def rerun(self, source: Any, *, reason: str, give_up_after: timedelta | None = None) -> Any:
     _ = give_up_after
-    meta, values = build_rerun_call(source, reason=reason, key=None)
+    built = build_rerun_call(source, reason=reason, key=None)
+    if isinstance(built, InvalidCall):
+        return NotRerun(built)
+    meta, values = built
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_rerun_reply(answered, ans_meta, ans_values, source)'''
 APP_BODIES[(_H, 'rerun_keyed')] = '''\
 async def rerun_keyed(self, source: Any, *, reason: str, key: Once, give_up_after: timedelta | None = None) -> Any:
     _ = give_up_after
-    meta, values = build_rerun_call(source, reason=reason, key=key)
+    built = build_rerun_call(source, reason=reason, key=key)
+    if isinstance(built, InvalidCall):
+        return NotRerun(built)
+    meta, values = built
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_rerun_reply(answered, ans_meta, ans_values, source)'''
 APP_BODIES[(_H, 'run_for_key')] = '''\
 async def run_for_key(self, definition: Any, key: str) -> Any:
-    meta, values = build_run_for_key_call(definition, key)
+    built = build_run_for_key_call(definition, key)
+    if isinstance(built, InvalidCall):
+        return NotRead(built)
+    meta, values = built
     answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
     return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)'''
 APP_BODIES[(_H, 'transaction')] = '''\
@@ -852,6 +872,11 @@ async def {name}(
     priority: int | None = None,
     deadline_after: timedelta | None = None,
 ) -> Any:
+    refused_name = text_refusal(CallName.{'CREATE_SCHEDULE' if not is_change else 'CHANGE_SCHEDULE'}, 'name', name)
+    if refused_name is None:
+        refused_name = text_refusal(CallName.{'CREATE_SCHEDULE' if not is_change else 'CHANGE_SCHEDULE'}, 'reason', reason)
+    if refused_name is not None:
+        return {'NotCreated' if not is_change else 'NotApplied'}(cast('Any', refused_name))
     return await _run(
         self._core,
         build_schedule_create_or_change_call(
@@ -1000,6 +1025,35 @@ from horsies.core.web import AsgiWebUi
 return AsgiWebUi(self._core, allow_commands=allow_commands)'''
 
 # ---------------------------------------------------------------------------------------------- extras (constructors)
+
+# A name or a reason text that UTF-8 cannot encode is refused with `InvalidCall(TEXT_NOT_UTF8)` before the call is built.
+_TEXT_GUARDS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
+    (_S, 'remove'): ('REMOVE_SCHEDULE', 'NotApplied', ('name', 'reason')),
+    (_S, 'pause'): ('PAUSE_SCHEDULE', 'NotApplied', ('name', 'reason')),
+    (_S, 'resume'): ('RESUME_SCHEDULE', 'NotApplied', ('name', 'reason')),
+    (_S, 'fire'): ('FIRE_SCHEDULE', 'NotFired', ('name', 'reason')),
+    (_S, 'state'): ('SCHEDULE_STATE', 'NotRead', ('name',)),
+    (_S, 'fires'): ('SCHEDULE_FIRES', 'NotRead', ('name',)),
+    (_Q, 'state'): ('QUEUE_STATE', 'NotRead', ('name',)),
+    (_Q, 'pause'): ('PAUSE_QUEUE', 'NotApplied', ('name', 'reason')),
+    (_Q, 'resume'): ('RESUME_QUEUE', 'NotApplied', ('name', 'reason')),
+    (_L, 'set_max_open'): ('SET_MAX_OPEN', 'NotApplied', ('name', 'reason')),
+    (_L, 'state'): ('LIMIT_STATE', 'NotRead', ('name',)),
+    (_L, 'list_runs'): ('LIMIT_RUNS', 'NotRead', ('name', 'key')),
+    (_F, 'register'): ('REGISTER_FEED_READER', 'NotRegistered', ('name',)),
+    (_F, 'unregister'): ('UNREGISTER_FEED_READER', 'NotRemoved', ('name',)),
+    (_F, 'read'): ('READ_FEED', 'NotRead', ('name',)),
+    (_O, 'registered_workflow'): ('REGISTERED_WORKFLOW', 'NotRead', ('name',)),
+}
+for (_class, _member), (_call, _failure, _fields) in _TEXT_GUARDS.items():
+    _guard = ''.join(
+        f"refused_{_field} = text_refusal(CallName.{_call}, '{_field}', {_field if _field != 'key' else 'key if isinstance(key, str) else None'})\n"
+        f"if refused_{_field} is not None:\n    return {_failure}(cast('Any', refused_{_field}))\n"
+        for _field in _fields
+    )
+    APP_BODIES[(_class, _member)] = _guard + APP_BODIES[(_class, _member)]
+
+
 APP_EXTRAS: dict[str, str] = {
     'AsyncCallerTransaction': '''\
 __slots__ = ('_core', '_conn', '_runner', '_database', '_step_tx')
@@ -1022,6 +1076,13 @@ def __init__(
 def _for_database_step(conn: AsyncStepConnection, step_tx: _core.CoreStepTx) -> AsyncCallerTransaction[Any]:
     return AsyncCallerTransaction(None, conn, database=None, step_tx=step_tx)
 
+def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
+    """The refusal for a connection that has no open transaction, or `None`. A database step has its own transaction;
+    a driver that cannot tell is not checked."""
+    if self._step_tx is not None:
+        return None
+    return refusal_if_transaction_not_open(self._conn, call)
+
 async def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
     if self._step_tx is not None:
         return await self._step_tx.run_caller_wire_async(meta, values)
@@ -1030,11 +1091,15 @@ async def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, byte
     return await self._core.run_caller_wire_async(meta, values, self._runner)
 
 async def _tx_run(
-    self, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
+    self, call: CallName, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
 ) -> Any:
-    """Runs a built call on the caller connection."""
+    """Runs a built call on the caller connection. A connection with no open transaction is refused first: the call
+    would commit at once, and a rollback of the caller could not take it back."""
     if isinstance(built, InvalidCall):
         return invalid(built)
+    refused = self._transaction_not_open(call)
+    if refused is not None:
+        return invalid(refused)
     answered, meta, values = await self._run_caller_wire(built[0], built[1])
     return decode(answered, meta, values)''',
     'AsyncOutboxTransaction': '''\
@@ -1205,10 +1270,13 @@ BLOCKING_PRELUDE = PRELUDE.replace(
     return True
 
 
-class DbConnection(Protocol):
-    """A blocking driver connection in an open transaction."""
+from typing import LiteralString
 
-    def execute(self, query: str, params: Sequence[object], /) -> object: ...
+
+class DbConnection(Protocol):
+    """A blocking driver connection in an open transaction. The query is a literal text, as the query of psycopg is."""
+
+    def execute(self, query: LiteralString, params: Sequence[object], /) -> object: ...
 
 
 class _BlockingWire(Protocol):
@@ -1256,7 +1324,7 @@ class _ClientWire:
         return invalid(built)
     answered, meta, values = core.run_wire_blocking(built[0], built[1])
     return decode(answered, meta, values)''',
-).replace('from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner').replace('from collections.abc import Awaitable, Callable, Mapping, Sequence', 'from collections.abc import Callable, Mapping, Sequence').replace('        AsyncDbConnection,\n', '')
+).replace('from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Mapping, Sequence', 'from collections.abc import Callable, Mapping, Sequence').replace('        AsyncDbConnection,\n', '')
 
 BLOCKING_BODIES: dict[tuple[str, str], str] = {}
 BLOCKING_BODIES[('Horsies', 'serve')] = '''\
@@ -1313,6 +1381,13 @@ def __init__(
 def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
     return CallerTransaction(None, conn, database=None, step_tx=step_tx)
 
+def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
+    """The refusal for a connection that has no open transaction, or `None`. A database step has its own transaction;
+    a driver that cannot tell is not checked."""
+    if self._step_tx is not None:
+        return None
+    return refusal_if_transaction_not_open(self._conn, call)
+
 def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
     if self._step_tx is not None:
         return self._step_tx.run_caller_wire_blocking(meta, values)
@@ -1320,10 +1395,16 @@ def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, byt
         raise HorsiesDefect('CallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
     return self._core.run_caller_wire_blocking(meta, values, self._runner)
 
-def _tx_run_sync(self, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
-    """Runs a built call on the caller connection."""
+def _tx_run_sync(
+    self, call: CallName, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
+) -> Any:
+    """Runs a built call on the caller connection. A connection with no open transaction is refused first: the call
+    would commit at once, and a rollback of the caller could not take it back."""
     if isinstance(built, InvalidCall):
         return invalid(built)
+    refused = self._transaction_not_open(call)
+    if refused is not None:
+        return invalid(refused)
     answered, meta, values = self._run_caller_wire(built[0], built[1])
     return decode(answered, meta, values)''',
     'OutboxTransaction': '''\

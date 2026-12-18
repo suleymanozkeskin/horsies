@@ -5,6 +5,7 @@ import manifest from "../package.json" with { type: "json" };
 import { noDefaultValueOnClosedUnion } from "./no-default-value-on-closed-union.ts";
 import { noDroppedResult } from "./no-dropped-result.ts";
 import { noMadeUpFact } from "./no-made-up-fact.ts";
+import { onlyDefectsThrown } from "./only-defects-thrown.ts";
 
 /**
  * The published type of the plugin object: its `meta` only, as typescript-eslint types its own plugin
@@ -24,6 +25,7 @@ const pluginObject = {
     "no-dropped-result": noDroppedResult,
     "no-made-up-fact": noMadeUpFact,
     "no-default-value-on-closed-union": noDefaultValueOnClosedUnion,
+    "only-defects-thrown": onlyDefectsThrown,
   },
 };
 

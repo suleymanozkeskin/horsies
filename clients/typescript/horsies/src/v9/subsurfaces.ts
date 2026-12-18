@@ -114,6 +114,7 @@ import {
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
+import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, makeLostReply, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
@@ -1097,13 +1098,25 @@ export function createSchedules(
 ): Schedules {
   return {
     async create(declaration) {
+      const notUtf8 = firstTextNotUtf8({ name: declaration.name, reason: declaration.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "CREATE_SCHEDULE", notUtf8.message, notUtf8.field),
+          "NOT_CREATED",
+          "MAYBE_CREATED",
+          ledger,
+          "schedules.create",
+        );
+      }
+
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const target = declaration.target as unknown as ScheduleTargetDef;
       let inputBytes: Uint8Array;
 
-      try {
-        inputBytes = encodeSchemaBytes(target._signature.input, declaration.input);
-      } catch (err) {
+      const encodedInput = encodeSchemaBytes(target._signature.input, declaration.input);
+
+      if (!encodedInput.ok) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
         "NOT_CREATED",
@@ -1111,7 +1124,7 @@ export function createSchedules(
             reason: makeInvalidCall(
               "INPUT_REFUSED",
               "CREATE_SCHEDULE",
-              err instanceof Error ? err.message : String(err),
+              encodedInput.error.message,
               "input",
             ),
           },
@@ -1119,6 +1132,8 @@ export function createSchedules(
           "schedules.create",
         ) as never;
       }
+
+      inputBytes = encodedInput.value;
 
       const deadlineAfterMicros =
         declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
@@ -1181,13 +1196,25 @@ export function createSchedules(
     },
 
     async change(declaration) {
+      const notUtf8 = firstTextNotUtf8({ name: declaration.name, reason: declaration.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "CHANGE_SCHEDULE", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.change",
+        );
+      }
+
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const target = declaration.target as unknown as ScheduleTargetDef;
       let inputBytes: Uint8Array;
 
-      try {
-        inputBytes = encodeSchemaBytes(target._signature.input, declaration.input);
-      } catch (err) {
+      const encodedInput = encodeSchemaBytes(target._signature.input, declaration.input);
+
+      if (!encodedInput.ok) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
         "NOT_APPLIED",
@@ -1195,7 +1222,7 @@ export function createSchedules(
             reason: makeInvalidCall(
               "INPUT_REFUSED",
               "CHANGE_SCHEDULE",
-              err instanceof Error ? err.message : String(err),
+              encodedInput.error.message,
               "input",
             ),
           },
@@ -1203,6 +1230,8 @@ export function createSchedules(
           "schedules.change",
         ) as never;
       }
+
+      inputBytes = encodedInput.value;
 
       const deadlineAfterMicros =
         declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
@@ -1258,6 +1287,18 @@ export function createSchedules(
     },
 
     async remove(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "REMOVE_SCHEDULE", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.remove",
+        );
+      }
+
       const call = encodeRemoveSchedule({ name, reason: options.reason });
 
       const reply = await unwrapAsync("schedules.remove", () =>
@@ -1273,6 +1314,18 @@ export function createSchedules(
     },
 
     async pause(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "PAUSE_SCHEDULE", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.pause",
+        );
+      }
+
       const call = encodePauseSchedule({ name, reason: options.reason });
 
       const reply = await unwrapAsync("schedules.pause", () =>
@@ -1288,6 +1341,18 @@ export function createSchedules(
     },
 
     async resume(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "RESUME_SCHEDULE", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "schedules.resume",
+        );
+      }
+
       const call = encodeResumeSchedule({ name, reason: options.reason });
 
       const reply = await unwrapAsync("schedules.resume", () =>
@@ -1303,6 +1368,18 @@ export function createSchedules(
     },
 
     async fire(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "FIRE_SCHEDULE", notUtf8.message, notUtf8.field),
+          "NOT_FIRED",
+          "MAYBE_FIRED",
+          ledger,
+          "schedules.fire",
+        );
+      }
+
       const call = encodeFireSchedule({
         name,
         fireTime: dateToMicros(options.fireTime),
@@ -1338,6 +1415,18 @@ export function createSchedules(
     },
 
     async state(name) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "SCHEDULE_STATE", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "schedules.state",
+        );
+      }
+
       const call = encodeReadScheduleState({ name });
 
       const reply = await unwrapAsync("schedules.state", () =>
@@ -1362,6 +1451,18 @@ export function createSchedules(
     },
 
     async fires(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "SCHEDULE_FIRES", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "schedules.fires",
+        );
+      }
+
       const call = encodeListScheduleFires({
         name,
         pageSize: options.pageSize,
@@ -1430,6 +1531,18 @@ export function createSchedules(
 export function createQueues(client: NativeCoreClient, ledger?: LedgerSlot): Queues {
   return {
     async state(name) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "QUEUE_STATE", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "queues.state",
+        );
+      }
+
       const call = encodeReadQueueState({ name });
 
       const reply = await unwrapAsync("queues.state", () =>
@@ -1453,6 +1566,18 @@ export function createQueues(client: NativeCoreClient, ledger?: LedgerSlot): Que
     },
 
     async pause(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "PAUSE_QUEUE", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "queues.pause",
+        );
+      }
+
       const call = encodePauseQueue({ name, reason: options.reason });
 
       const reply = await unwrapAsync("queues.pause", () =>
@@ -1468,6 +1593,18 @@ export function createQueues(client: NativeCoreClient, ledger?: LedgerSlot): Que
     },
 
     async resume(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "RESUME_QUEUE", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "queues.resume",
+        );
+      }
+
       const call = encodeResumeQueue({ name, reason: options.reason });
 
       const reply = await unwrapAsync("queues.resume", () =>
@@ -1513,6 +1650,18 @@ function encodeLimitKey(
 export function createLimits(client: NativeCoreClient, ledger?: LedgerSlot, definitions?: Definitions): Limits {
   return {
     async setMaxOpen(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "SET_MAX_OPEN", notUtf8.message, notUtf8.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "limits.setMaxOpen",
+        );
+      }
+
       const call = encodeSetMaxOpen({
         name,
         maxOpen: options.maxOpen,
@@ -1539,6 +1688,18 @@ export function createLimits(client: NativeCoreClient, ledger?: LedgerSlot, defi
     },
 
     async state(name) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "LIMIT_STATE", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "limits.state",
+        );
+      }
+
       const call = encodeReadLimitState({ name });
 
       const reply = await unwrapAsync("limits.state", () =>
@@ -1562,6 +1723,18 @@ export function createLimits(client: NativeCoreClient, ledger?: LedgerSlot, defi
     },
 
     async listRuns(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name, key: typeof options.key === "string" ? options.key : undefined });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "LIMIT_RUNS", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "limits.listRuns",
+        );
+      }
+
       const call = encodeListLimitRuns({
         name,
         key: encodeLimitKey(options.key),
@@ -1613,6 +1786,18 @@ function encodeFeedStart(start: FeedStart | FeedPosition): RegisterFeedReaderReq
 export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed {
   return {
     async register(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "REGISTER_FEED_READER", notUtf8.message, notUtf8.field),
+          "NOT_REGISTERED",
+          "MAYBE_REGISTERED",
+          ledger,
+          "feed.register",
+        );
+      }
+
       const maxLag = wholeMicrosOrRefusal(options.maxLag, "maxLag");
 
       if (maxLag instanceof DurationNotWholeMicroseconds) {
@@ -1650,6 +1835,18 @@ export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed 
     },
 
     async unregister(name) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "UNREGISTER_FEED_READER", notUtf8.message, notUtf8.field),
+          "NOT_REMOVED",
+          "MAYBE_REMOVED",
+          ledger,
+          "feed.unregister",
+        );
+      }
+
       const call = encodeUnregisterFeedReader({ name });
 
       const reply = await unwrapAsync("feed.unregister", () =>
@@ -1669,6 +1866,18 @@ export function createFeed(client: NativeCoreClient, ledger?: LedgerSlot): Feed 
     },
 
     async read(name, options) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "READ_FEED", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          "MAYBE_READ",
+          ledger,
+          "feed.read",
+        );
+      }
+
       const maxWait = wholeMicrosOrRefusal(options.maxWait, "maxWait");
 
       if (maxWait instanceof DurationNotWholeMicroseconds) {
@@ -2008,6 +2217,18 @@ export function createOps(
     },
 
     async registeredWorkflow(name, wfOptions) {
+      const notUtf8 = firstTextNotUtf8({ name });
+
+      if (notUtf8 !== undefined) {
+        return failedOutcome(
+          makeInvalidCall("TEXT_NOT_UTF8", "REGISTERED_WORKFLOW", notUtf8.message, notUtf8.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "ops.registeredWorkflow",
+        );
+      }
+
       const call = encodeReadRegisteredWorkflow({
         name,
         version: wfOptions?.version ?? null,

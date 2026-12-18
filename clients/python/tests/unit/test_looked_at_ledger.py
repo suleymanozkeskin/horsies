@@ -174,7 +174,7 @@ def test_the_codec_encodes_a_made_value_as_it_encodes_a_public_class_one() -> No
 
     made = horsies.NotCompleted(5)  # type: ignore[arg-type]
     user_made = _public_class_instance(horsies.NotCompleted, reason=5)
-    assert encode_value(made) == encode_value(user_made) == b'{"reason":5}'
+    assert encode_value(made) == encode_value(user_made) == horsies.Ok(b'{"reason":5}')
     declared = _Declined(reason='no funds')
     assert encode_value(declared) == encode_value(_public_class_instance(_Declined, reason='no funds'))
 
@@ -259,7 +259,7 @@ def test_the_end_of_a_task_body_names_the_core_end_kinds() -> None:
     ledger, token = begin_ledger()
     try:
         _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'WAIT')  # type: ignore[arg-type]
-        assert _encode_task_end(None, ledger) == {
+        assert _encode_task_end(None, ledger, object) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
             'call': 'WAIT',
             'outcome': 'NotCompleted',
