@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../horsies/src/v9/schema.ts";
+import { h } from "../../horsies/src/v9/schema.ts";
+import { decodeSchemaBytes, encodeSchemaBytes } from "../support/schema_throwing.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 

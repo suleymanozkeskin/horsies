@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { decodeSchemaBytes, encodeSchemaBytes, h, SchemaValidationError } from "../../horsies/src/v9/schema.ts";
+import { decodeSchemaBytes as decodeSchemaBytesResult, h } from "../../horsies/src/v9/schema.ts";
+import { decodeSchemaBytes, encodeSchemaBytes, SchemaValidationError } from "../support/schema_throwing.ts";
 import type { Schema } from "../../horsies/src/v9/types.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -111,13 +112,16 @@ describe("other kinds", () => {
 
   it("h.date() writes a Date as an ISO text with a Z and refuses an invalid Date and a text that is no date", () => {
     assert.equal(text(encodeSchemaBytes(h.date(), new Date(Date.UTC(2026, 11, 18)))), '"2026-12-18T00:00:00.000Z"');
-    assert.equal(encodeRefusal(h.date(), new Date(Number.NaN)), "$: invalid Date");
+    assert.equal(encodeRefusal(h.date(), new Date(Number.NaN)), "$: expected valid Date");
     assert.equal(decodeRefusal(h.date(), '"yesterday"'), "$: expected ISO date string");
   });
 
-  it("text that is not JSON is a SyntaxError of the reader, not a schema refusal", () => {
-    assert.throws(() => decodeSchemaBytes(h.int(), bytes("{{")), SyntaxError);
-    assert.throws(() => decodeSchemaBytes(h.int(), bytes("")), SyntaxError);
+  it("text that is not JSON is refused by the reader as BYTES_NOT_JSON", () => {
+    for (const text of ["{{", ""]) {
+      const refused = decodeSchemaBytesResult(h.int(), bytes(text));
+
+      assert.ok(!refused.ok && refused.error.kind === "BYTES_NOT_JSON", text);
+    }
   });
 
   it("a deep array of 300 levels is read and written by the schema itself (the depth bound is the core's)", () => {
