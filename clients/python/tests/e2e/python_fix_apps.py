@@ -1,0 +1,109 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""The tasks and the worker app of the live tests of the Python client fixes (`HORSIES_APP_LOCATOR` entry point).
+
+One input record per task. The record `Order` has a `ClassVar` (no field), a `Literal`, an optional int, a date, an
+enum and a nested model, so one stored input that does not read can hit each read of the codec.
+"""
+
+from __future__ import annotations
+
+import datetime
+import enum
+import os
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, ClassVar, Literal
+
+import pydantic
+
+import horsies
+
+SECOND = timedelta(seconds=1)
+HOLD_QUEUE = horsies.Queue('fix_hold', priority=3)
+
+
+class Color(enum.Enum):
+    RED = 'red'
+
+
+class Line(pydantic.BaseModel):
+    quantity: int
+
+
+@dataclass(frozen=True)
+class Order:
+    kind: ClassVar[str] = 'order'
+    mode: Literal['a', 'b']
+    count: int | None
+    day: datetime.date
+    color: Color
+    line: Line
+
+
+def order_of(count: int | None) -> Order:
+    return Order(mode='a', count=count, day=datetime.date(2026, 1, 1), color=Color.RED, line=Line(quantity=2))
+
+
+@dataclass(frozen=True)
+class Echo:
+    text: str
+
+
+def _options(execution: horsies.Execution) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        'execution': execution,
+        'queue': HOLD_QUEUE,
+        'timeout': 10 * SECOND,
+        'retry': horsies.Retry.none(),
+        'retention': horsies.Retention.days(1),
+    }
+    if execution is horsies.Execution.ISOLATED:
+        options['cancel_grace'] = SECOND
+        options['on_stop_request'] = horsies.OnStopRequest.KILL_AFTER_GRACE
+    return options
+
+
+@horsies.task('fix_order_async', **_options(horsies.Execution.SHARED))
+async def order_async(attempt: horsies.AsyncAttempt, order: Order) -> horsies.TaskResult[str]:
+    return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+
+
+@horsies.task('fix_order_thread', **_options(horsies.Execution.SHARED))
+def order_thread(attempt: horsies.Attempt, order: Order) -> horsies.TaskResult[str]:
+    return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+
+
+@horsies.task('fix_order_isolated', **_options(horsies.Execution.ISOLATED))
+def order_isolated(attempt: horsies.Attempt, order: Order) -> horsies.TaskResult[str]:
+    return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+
+
+@horsies.task('fix_echo', **_options(horsies.Execution.SHARED))
+async def echo(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[str]:
+    return horsies.Ok(value.text)
+
+
+DEFINITIONS = horsies.Definitions(tasks=(order_async, order_thread, order_isolated, echo))
+
+
+def _build() -> horsies.AsyncHorsies:
+    worker = horsies.Worker(
+        'fix-worker',
+        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
+        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
+        isolated=horsies.IsolatedProcesses(count=1),
+        shutdown_wait_limit=10 * SECOND,
+    )
+    created = horsies.AsyncHorsies.create(
+        DEFINITIONS, database=horsies.Database(url=os.environ['DATABASE_URL']), worker=worker
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+def __getattr__(name: str) -> Any:
+    match name:
+        case 'fix_app':
+            return _build()
+        case _:
+            raise AttributeError(name)
