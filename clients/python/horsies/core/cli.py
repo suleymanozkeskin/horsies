@@ -148,19 +148,27 @@ def _cmd_worker(locator: str) -> int:
         case Ok(stopped):
             sys.stdout.write(f'worker stopped ({stopped.cause.value}) at {stopped.stopped_at.isoformat()}\n')
             return EXIT_OK
-        case Err(TransientError() as reason):
+        case Err(reason):
+            return _worker_exit_of_refusal(reason)
+
+
+def _worker_exit_of_refusal(reason: InvalidCall | DeployError | TransientError) -> int:
+    """The exit status of `horsies worker` for the refusal of `serve`, as `WorkerExitCode` names it. Writes the
+    refusal to stderr."""
+    match reason:
+        case TransientError():
             sys.stderr.write(f'worker transient error ({reason.code.value}): {reason.detail}\n')
             return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DATABASE_UNREACHABLE]
-        case Err(DeployError() as reason):
+        case DeployError():
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
             return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.DEPLOYMENT_PROBLEM]
-        case Err(InvalidCall() as reason):
+        case InvalidCall():
             sys.stderr.write(f'worker refused ({reason.code.value}): {reason.detail}\n')
             if reason.code.value == 'WORKER_CONFIG_MISSING':
                 return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_CONFIG_MISSING]
             return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
         case _:
-            assert_never(res)
+            assert_never(reason)
 
 
 def _cmd_installation_reset(locator: str, current_text: str) -> int:
