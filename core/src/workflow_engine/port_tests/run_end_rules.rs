@@ -671,3 +671,75 @@ async fn a_paused_graph_run_whose_deadline_passes_ends_expired() {
     assert!(ended.run.ended_at.is_some());
     h.teardown().await;
 }
+
+/// A run that is ending by its deadline, with a running task, has no wake-up
+/// due: the deadline is spent, so a release does not set its next due time to
+/// the deadline in the past.
+#[tokio::test]
+async fn a_run_ending_by_its_deadline_has_no_wake_up_due() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "running",
+                GraphTaskNodeSpec::new("t.slow"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1)]),
+        })
+    });
+    let mut item = crate::broker::workflow_start::WorkflowStartItem::new(
+        "wf.main",
+        Some(1),
+        h.workflow_class_id,
+        b"{}".to_vec(),
+    );
+    item.deadline =
+        crate::broker::workflow_start::WorkflowStartDeadline::AfterDue(Duration::from_secs(30));
+    let prepared = crate::broker::workflow_start::prepare_workflow_start(
+        &item,
+        &crate::broker::workflow_start::PrepareWorkflowStartConfig::default(),
+    )
+    .expect("a valid start");
+    let started = crate::broker::workflow_start::start_workflow(
+        &h.pool,
+        crate::broker::core_rows::StatementLog::Off,
+        crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
+        &prepared,
+        crate::broker::workflow_start::StartMode::Fresh,
+    )
+    .await
+    .expect("the start");
+    let crate::broker::workflow_start::StartWorkflowItemOutcome::Started {
+        workflow_run_id: run,
+        ..
+    } = started.item
+    else {
+        panic!("expected a started run");
+    };
+    let report = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(report.running_attempts.len(), 1);
+
+    h.advance_clock(31).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Ending
+    );
+    let client = crate::test_support::connect(h.db.url()).await;
+    let due: i64 = client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1 AND due_at <= horsies.horsies_now()",
+            &[&run],
+        )
+        .await
+        .expect("count the due wake-ups")
+        .get(0);
+    assert_eq!(due, 0, "no wake-up of an ending run is due");
+    h.teardown().await;
+}
