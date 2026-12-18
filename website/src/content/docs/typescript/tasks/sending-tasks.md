@@ -240,6 +240,10 @@ A call keeps repeating a lost write, always with the same run id, for the `giveU
 
 Switch on `kind`. End the switch with `satisfies never`, so that the type checker finds a missing case.
 
+## Sends That Are Refused
+
+A send is refused with `NOT_SENT` when the deployment cannot take it. A deploy reason has `retry` `AFTER_DEPLOYMENT_CHANGE`. For example, `RETENTION_CLASS_NOT_REGISTERED` says that no worker has registered the retention of the task, and `TASK_NOT_REGISTERED` says that no worker has registered the task. Start a worker with the definitions, then send again. An input that does not fit its schema gives `INVALID_CALL` with the code `INPUT_REFUSED`. See [Wire Types](/horsies/typescript/tasks/wire-types/).
+
 ## Keys
 
 `Once(key, { keep })` names one request. A key has 1 to 255 bytes. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. A different input under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. `Once.forever(key)` never frees the key.

@@ -1,195 +1,323 @@
 ---
 title: Cancellation
-summary: How a cancel and a deadline reach a task body through runtime.signal and runtime.cancelState(), what happens to a body that does not stop, the cancel grace, and the work that runtime.spawn tracks.
-related: [defining-tasks, errors, ../operations/testing, ../../workers/shared-async-tasks, ../../workers/execution-modes, ../../monitoring/action-semantics]
-tags: [typescript, cancel, cancellation, deadline, timeout, signal, AbortSignal, cancelState, spawn, cancelGraceMs]
+summary: Cancel a task run with app.cancel, choose its scope, and write a body that sees a stop request. Covers the three ways a running body stops and the outcomes of the call.
+related: [defining-tasks, retry-policy, retrieving-results, errors, ../../workers/heartbeats-recovery]
+tags: [typescript, tasks, cancel, stop request, cancelGrace, onStopRequest]
 ---
 
 # Cancellation
 
-A cancel reaches a task body through its runtime: `runtime.signal` fires, and `runtime.cancelState()` names the cause. JavaScript cannot stop a Promise from outside. A body stops only where it passes the signal to the calls that it awaits, or where it reads the cancel state between its steps.
+`app.cancel(run, { reason, scope })` cancels a task run. A run that has not started ends cancelled at once. A run whose body runs gets a stop request. The scope says which of the two cases the call may act on.
 
-## When the Signal Fires
+A cancelled run ends with `NOT_COMPLETED`. Its `reason.kind` is `CANCELLED` and its `reason.code` is `TASK_RUN_CANCELLED_BY_OPERATOR`. Work that the body did before the stop stays done: horsies undoes nothing. A cancelled attempt is not retried.
 
-<!-- members: CancelCause -->
+## A Complete Example
 
-| Cause | When | Classes |
-|-------|------|---------|
-| `"OPERATOR"` | An operator cancels the running task: `app.monitoring.cancelTask` with the policy `"includeRunning"`, or the web UI. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/) | Every class |
-| `"DEADLINE"` | The run reaches its `timeoutMs` | `SHARED_ASYNC`, `SHARED_THREAD` |
-| `"CLAIM_LOST"` | The claim of the run is lost: recovery or another worker took the task while it ran. What the body returns is dropped; an `ISOLATED` run is killed `cancelGraceMs` after the signal when the task declares a grace, else at once. Until the body stops, an effect that no [fencing token](/horsies/concepts/fencing-token/) guards can overlap the new attempt, for up to `cancelGraceMs`; a write fenced with the token is refused | Every class |
+`tasks.ts` defines four tasks and the `quick` task. Each long task has a different way to stop.
 
-- The reason of the signal is `{ cause }`. The first cause stays: a deadline after an operator cancel does not change it.
-- An operator cancel moves the task to `CANCELLED` at once. What the body returns after the cancel is dropped. A cancel that comes before the body starts: the body does not run. The rules of each task status are on [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task).
-- At its deadline an `ISOLATED` run gets no signal: the worker kills its child and stores `TASK_TIMEOUT`.
-- A `SHARED_ASYNC` run whose deadline fired ends as `TASK_TIMEOUT`, whatever the body returns after the signal.
-- A `SHARED_THREAD` run gets the signal and the cancel state in its seat isolate. The main thread of the child writes the cause into a shared cell of the seat, so a sync body reads it with `cancelState()` with no turn of its event loop. A run whose deadline fired ends as `TASK_TIMEOUT`, whatever the body returns after it. See [Thread Seats](/horsies/typescript/workers/thread-seats/#write-a-thread-task).
+- `cooperative` runs on an async seat and reads `attempt.stopRequest()` between short steps.
+- `sleeper` runs on an async seat and never looks.
+- `stubborn` is isolated with `onStopRequest: "KILL_AFTER_GRACE"` and never looks.
+- `tidy` is isolated with `onStopRequest: "LEAVE_TO_BODY"` and returns the stop request after it cleans up.
 
-## Pass the Signal
+```ts title="tasks.ts"
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, Retry, type TaskResult } from "horsies";
 
-Give `runtime.signal` to each call that takes an `AbortSignal`: `fetch`, `setTimeout` of `node:timers/promises`, and the clients that take a signal. The call then rejects with the signal's reason, and the body ends.
+const sleep = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-The second argument of a body holds the members of the runtime (`signal`, `cancelState`, `spawn`) and `ok` and `err`. A body can destructure it.
+const RETENTION = Retention.days(1);
 
-```ts
-import { setTimeout as sleep } from "node:timers/promises";
-import { defineTask, h, Horsies, OutageTolerance } from "horsies";
-
-const syncFeed = defineTask({
-  name: "sync_feed",
+/** A shared async body that looks for a stop request between two short steps. */
+export const cooperative = defineTask({
+  name: "cooperative",
+  input: h.none(),
+  output: h.string(),
   execution: "SHARED_ASYNC",
-  timeoutMs: 30_000,
-  cancelGraceMs: 2_000,
-  input: { feedUrl: h.string(), pages: h.int() },
-  output: h.int(),
+  timeout: Duration.minutes(1),
+  cancelGrace: Duration.seconds(5),
+  retention: RETENTION,
+  retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: ["UNHANDLED_EXCEPTION"] }),
 });
 
-const importBatches = defineTask({
-  name: "import_batches",
-  timeoutMs: 600_000,
-  cancelGraceMs: 5_000,
-  input: { batchIds: h.array(h.string()) },
-  output: h.int(),
+/** An isolated body that never looks: the child process is killed when cancelGrace passes. */
+export const stubborn = defineTask({
+  name: "stubborn",
+  input: h.none(),
+  output: h.string(),
+  execution: "ISOLATED",
+  timeout: Duration.minutes(1),
+  cancelGrace: Duration.seconds(2),
+  onStopRequest: "KILL_AFTER_GRACE",
+  retention: RETENTION,
 });
 
-const warmCaches = defineTask({
-  name: "warm_caches",
+/** An isolated body that decides: it sees the stop request, cleans up and returns it. */
+export const tidy = defineTask({
+  name: "tidy",
+  input: h.none(),
+  output: h.string(),
+  execution: "ISOLATED",
+  timeout: Duration.minutes(1),
+  cancelGrace: Duration.seconds(5),
+  onStopRequest: "LEAVE_TO_BODY",
+  retention: RETENTION,
+});
+
+/** A shared async body that never looks at a stop request. */
+export const sleeper = defineTask({
+  name: "sleeper",
+  input: h.none(),
+  output: h.string(),
   execution: "SHARED_ASYNC",
-  timeoutMs: 60_000,
-  input: { urls: h.array(h.string()) },
-  output: h.int(),
-  errorCodes: ["TOO_MUCH_WORK"],
+  timeout: Duration.minutes(1),
+  cancelGrace: Duration.seconds(2),
+  retention: RETENTION,
 });
 
-const created = Horsies.create({
-  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
-  databaseOutageTolerance: OutageTolerance.none(),
-  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  tasks: [syncFeed, importBatches, warmCaches],
+export const quick = defineTask({
+  name: "quick",
+  input: h.none(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(15),
+  retention: RETENTION,
 });
 
-if (!created.ok) {
-  throw new Error(created.error.refusals.map((refusal) => refusal.message).join("\n"));
+export const cooperativeBody = implement(cooperative, async (attempt): Promise<TaskResult<string>> => {
+  for (let step = 0; step < 600; step += 1) {
+    const stop = attempt.stopRequest();
+
+    if (stop.kind === "STOP_REQUESTED") {
+      return stop;
+    }
+
+    await sleep(100);
+  }
+
+  return ok(`finished on attempt ${attempt.number}`);
+});
+
+export const stubbornBody = implement(stubborn, async (): Promise<TaskResult<string>> => {
+  await sleep(60_000);
+  return ok("finished");
+});
+
+export const tidyBody = implement(tidy, async (attempt): Promise<TaskResult<string>> => {
+  for (let step = 0; step < 600; step += 1) {
+    const stop = attempt.stopRequest();
+
+    if (stop.kind === "STOP_REQUESTED") {
+      // Clean up here, then hand the stop request back.
+      return stop;
+    }
+
+    await sleep(100);
+  }
+
+  return ok("finished");
+});
+
+export const sleeperBody = implement(sleeper, async (): Promise<TaskResult<string>> => {
+  await sleep(60_000);
+  return ok("finished");
+});
+
+export const quickBody = implement(quick, async (): Promise<TaskResult<string>> => ok("done"));
+
+export const definitions = Definitions({ tasks: [cooperativeBody, stubbornBody, tidyBody, sleeperBody, quickBody] });
+```
+
+`app.ts` is the app of the worker, as in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/):
+
+```ts title="app.ts"
+import { Duration, Horsies } from "horsies";
+
+import { definitions } from "./tasks.ts";
+
+export { definitions };
+
+const created = Horsies.create(definitions, {
+  database: { url: process.env["DATABASE_URL"] ?? "" },
+  worker: {
+    name: "docs-worker",
+    sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
+    isolated: { count: 2 },
+  },
+});
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+}
+
+export const app = created.value;
+```
+
+`producer.ts` cancels a waiting run, then each running run with each scope.
+
+```ts title="producer.ts"
+import { Duration, Horsies, type TaskDefinition, type TaskRunRef } from "horsies";
+
+import { cooperative, definitions, quick, sleeper, stubborn, tidy } from "./tasks.ts";
+
+const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+
+if (created.kind !== "OK") {
+  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
+const sleep = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-app.implement(syncFeed, async ({ feedUrl, pages }, { ok, signal }) => {
-  let items = 0;
+/** Sends a task with no input and waits until a worker runs it. */
+async function sendRunning(task: TaskDefinition<null, string, never>): Promise<TaskRunRef<null, string, never>> {
+  const sent = await app.send(task, null);
 
-  for (let page = 1; page <= pages; page += 1) {
-    const response = await fetch(`${feedUrl}?page=${page}`, { signal });
-    const body: unknown = await response.json();
-
-    items += Array.isArray(body) ? body.length : 0;
-    await sleep(100, undefined, { signal });
+  if (sent.kind !== "SENT") {
+    throw new Error(`send refused: ${sent.kind}`);
   }
 
-  return ok(items);
-});
-```
+  for (let poll = 0; poll < 100; poll += 1) {
+    const state = await app.state(sent.run);
 
-A body that holds the thread between steps reads `runtime.cancelState()`. It reads the cause with no turn of the event loop:
+    if (state.kind === "FOUND" && state.value.state.kind === "OPEN" && state.value.state.code === "RUNNING") {
+      return sent.run;
+    }
 
-```ts
-function importBatch(batchId: string): void {
-  void batchId; // stands in for one step of the work
+    await sleep(100);
+  }
+
+  throw new Error("the run did not start");
 }
 
-app.implement(importBatches, ({ batchIds }, { ok, cancelState }) => {
-  let done = 0;
+/** Says how a run ended. */
+async function endOf(run: TaskRunRef<null, string, never>): Promise<string> {
+  const end = await app.wait(run, { maxWait: Duration.seconds(30) });
 
-  for (const batchId of batchIds) {
-    const state = cancelState();
-
-    switch (state.kind) {
-      case "requested":
-        // What the task returns after an operator cancel is dropped.
-        return ok(done);
-      case "notRequested":
-        importBatch(batchId);
-        done += 1;
-        break;
-    }
+  switch (end.kind) {
+    case "COMPLETED":
+      return `completed: ${end.value}`;
+    case "NOT_COMPLETED":
+      return `${end.reason.kind} ${end.reason.code}`;
+    case "STILL_OPEN":
+      return `still open: ${end.state}`;
+    case "NOT_READ":
+      return `not read: ${end.reason.code}`;
+    default:
+      return end satisfies never;
   }
+}
 
-  return ok(done);
-});
-```
-
-| `cancelState()` | Means |
-|-----------------|-------|
-| `{ kind: "notRequested" }` | No cancel and no deadline yet |
-| `{ kind: "requested", cause }` | The signal fired; `cause` is `"OPERATOR"`, `"DEADLINE"` or `"CLAIM_LOST"` |
-
-## A Body That Does Not Stop
-
-`cancelGraceMs` is the time that a body gets to stop after the signal. It is from 100 to 10,000 ms.
-
-- **`ISOLATED`**: the body runs until it returns, or until the kill at its `timeoutMs`. With `cancelGraceMs`, the worker kills the child `cancelGraceMs` after an operator cancel when the body has not ended; the task stays `CANCELLED`. Without it, an operator cancel kills nothing.
-- **`SHARED_ASYNC`** (default grace 1,000 ms): a body that has not settled `cancelGraceMs` after the signal keeps its seat. Its child takes no new task, and the worker kills the child when no run in it has time left. No retry runs next to the live body. The steps, and the stored `cancel_end`, are on [Shared Async Tasks](/horsies/workers/shared-async-tasks/#the-timeout) and [An Operator Cancel](/horsies/workers/shared-async-tasks/#an-operator-cancel).
-- **`SHARED_THREAD`** takes no `cancelGraceMs`. A body that does not stop keeps its seat. At its deadline the child takes no new task, and the worker kills the child when no run in it has time left. After an operator cancel the body runs until it returns. The steps are on [Shared Thread Tasks](/horsies/workers/shared-thread-tasks/#the-timeout).
-
-So a `SHARED_ASYNC` body stops at its deadline only where it passes `runtime.signal`. Many I/O libraries take no signal. Declare a task whose libraries take no signal `ISOLATED`, the default: at the deadline the worker kills its child, and the task never holds a shared seat past its deadline.
-
-## Tracked Work
-
-`runtime.spawn(name, work)` starts work that belongs to the run. `work` is a function that takes its own signal and returns a Promise. `spawn` gives `Result<Promise<T>, SpawnRefused>`: the Promise settles with the work.
-
-```ts
-app.implement(warmCaches, async ({ urls }, { ok, err, spawn }) => {
-  const started: Promise<Response>[] = [];
-
-  for (const url of urls) {
-    const spawned = spawn(`warm ${url}`, (signal) => fetch(url, { signal }));
-
-    if (!spawned.ok) {
-      return err({ code: "TOO_MUCH_WORK", message: spawned.error.kind });
-    }
-
-    started.push(spawned.value);
-  }
-
-  const responses = await Promise.allSettled(started);
-
-  return ok(responses.filter((response) => response.status === "fulfilled").length);
-});
-```
-
-- The signal of the work fires at the deadline, at an operator cancel, and at the stop of left work, with the reason `{ cause: "LEFT_WORK" }`.
-- The run waits for its work after the body returns: 1 s in an `ISOLATED` child, `cancelGraceMs` in a shared async child. Then the work gets the `LEFT_WORK` signal. The outcome stays what the body returned. See [A Return That Leaves Work](/horsies/workers/shared-async-tasks/#a-return-that-leaves-work).
-- Work that does not end after its signal keeps the run's seat until it ends or the child is replaced.
-- Work may spawn more work after the body returned: it belongs to the same run.
-- A Promise that the body starts with no `spawn` and does not await is not tracked: the run does not wait for it, and its signal is not the run's.
-
-| `SpawnRefused` | Cause | Nothing starts |
-|----------------|-------|----------------|
-| `{ kind: "runEnded" }` | The run is over: its body returned and its work ended or was stopped | Yes |
-| `{ kind: "tooMuchWork", bound }` | The run holds `bound` (10,000) pieces of work | Yes |
-
-`ThreadTaskRuntime`, the runtime of a `SHARED_THREAD` body, has no `spawn`: a call fails typecheck.
-
-## In a Test
-
-`TaskRuntime.forTest` gives a runtime whose signal never fires: `cancelState()` is `{ kind: "notRequested" }`, and `spawn` runs the work at once and is never refused. See [Testing](/horsies/typescript/operations/testing/).
-
-## Things to Avoid
-
-**Don't catch the abort to go on working.** The run still ends as `TASK_TIMEOUT` or `CANCELLED`, and in a shared async child the body holds its seat past the grace.
-
-<!-- ts-check: skip elided -- a Wrong / Correct pair of statements -->
-```ts
-// Wrong: the body goes on after the signal
 try {
-  await fetch(url, { signal: runtime.signal });
-} catch {
-  await fetch(url);
-}
+  // A run that no worker has claimed yet: cancel it while it waits. It is delayed, so it cannot start first.
+  const delayed = await app.send(quick, null, { delay: Duration.minutes(10) });
 
-// Correct: let the rejection end the body
-await fetch(url, { signal: runtime.signal });
+  if (delayed.kind !== "SENT") {
+    throw new Error(`send refused: ${delayed.kind}`);
+  }
+
+  const cancelWaiting = await app.cancel(delayed.run, { reason: "not needed", scope: "ONLY_IF_NOT_RUNNING" });
+  console.log("waiting run, cancel:", cancelWaiting.kind, "->", await endOf(delayed.run));
+
+  // A running run, with the scope that refuses to stop a body.
+  const running = await sendRunning(cooperative);
+  const refused = await app.cancel(running, { reason: "try", scope: "ONLY_IF_NOT_RUNNING" });
+  console.log("running run, ONLY_IF_NOT_RUNNING:", refused.kind, refused.kind === "NOT_APPLIED" ? refused.reason.code : "");
+
+  // The same run with STOP_IF_RUNNING: the body sees the stop request and returns it.
+  const stopped = await app.cancel(running, { reason: "stop it", scope: "STOP_IF_RUNNING" });
+  const stoppedAgain = await app.cancel(running, { reason: "stop it again", scope: "STOP_IF_RUNNING" });
+  console.log("running run, STOP_IF_RUNNING:", stopped.kind, "| again:", stoppedAgain.kind, "->", await endOf(running));
+
+  const attempts = await app.attempts(running);
+  console.log("attempts of the cancelled run:", attempts.kind === "FOUND" ? attempts.value.length : attempts.kind);
+
+  // A body that never looks: the child process is killed after cancelGrace.
+  const stubbornRun = await sendRunning(stubborn);
+  const started = Date.now();
+  await app.cancel(stubbornRun, { reason: "stop it", scope: "STOP_IF_RUNNING" });
+  const stubbornEnd = await endOf(stubbornRun);
+  console.log("isolated, KILL_AFTER_GRACE:", stubbornEnd, "| waited at least cancelGrace:", Date.now() - started >= 2000);
+
+  // A shared async body that never looks: the end that horsies writes when cancelGrace passes.
+  const sleeperRun = await sendRunning(sleeper);
+  await app.cancel(sleeperRun, { reason: "stop it", scope: "STOP_IF_RUNNING" });
+  console.log("shared async, never looks:", await endOf(sleeperRun));
+
+  // A body that decides what to do at the stop request.
+  const tidyRun = await sendRunning(tidy);
+  await app.cancel(tidyRun, { reason: "stop it", scope: "STOP_IF_RUNNING" });
+  console.log("isolated, LEAVE_TO_BODY:", await endOf(tidyRun));
+
+  // A run that ended: a cancel changes nothing.
+  const done = await app.send(quick, null);
+
+  if (done.kind === "SENT") {
+    await app.wait(done.run, { maxWait: Duration.seconds(30) });
+    const late = await app.cancel(done.run, { reason: "late", scope: "STOP_IF_RUNNING" });
+    console.log("ended run, cancel:", late.kind, late.kind === "NOT_APPLIED" ? late.reason.code : "");
+  }
+} finally {
+  await app.close();
+}
 ```
 
-**Don't start work with no `spawn` and no `await`.** The run does not wait for it and does not signal it, so it runs on into the next task of the child.
+```bash
+export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/horsies
+horsies check app.ts
+horsies worker app.ts
+bun producer.ts
+```
 
-**Don't declare `SHARED_ASYNC` for a body that cannot pass the signal.** Keep it `ISOLATED`.
+```text
+horsies check passed (5 definitions, 0 builders run)
+waiting run, cancel: APPLIED -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
+running run, ONLY_IF_NOT_RUNNING: NOT_APPLIED CANCEL_REFUSED_TASK_RUNNING
+running run, STOP_IF_RUNNING: APPLIED | again: ALREADY_IN_TARGET_STATE -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
+attempts of the cancelled run: 1
+isolated, KILL_AFTER_GRACE: CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR | waited at least cancelGrace: true
+shared async, never looks: CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
+isolated, LEAVE_TO_BODY: CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
+ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
+```
+
+## The Scope
+
+| `scope` | A run that waits | A run whose body runs |
+|---------|------------------|-----------------------|
+| `"ONLY_IF_NOT_RUNNING"` | Ends cancelled: `APPLIED`. | `NOT_APPLIED` with `CANCEL_REFUSED_TASK_RUNNING`. Nothing changes. |
+| `"STOP_IF_RUNNING"` | Ends cancelled: `APPLIED`. | Sends a stop request to the attempt: `APPLIED`. The run ends cancelled when the attempt stops. |
+
+`reason` is a text of 1 to 1,024 UTF-8 bytes. It names the operator or the cause.
+
+## The Outcomes
+
+| Outcome | Meaning |
+|---------|---------|
+| `APPLIED` | The cancel was recorded. |
+| `ALREADY_IN_TARGET_STATE` | A cancel of the run was already recorded and the body is stopping. Nothing was written. |
+| `NOT_APPLIED` | Nothing changed. `reason.code` says why: `RUN_ALREADY_ENDED`, `CANCEL_REFUSED_TASK_RUNNING`, `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN` (command the workflow run instead), or a call fault. |
+| `MAYBE_APPLIED` | The reply was lost. A cancel sets a state, so the same call again is safe. |
+
+## How a Running Body Stops
+
+`attempt.stopRequest()` returns `NO_STOP_REQUEST`, or `STOP_REQUESTED` with a `cause` and `requestedAt`. The causes are `TASK_RUN_CANCEL`, `TASK_RUN_CANCEL_BY_RUN`, `WORKFLOW_RUN_ENDING`, `STOPPED_BY_WORKFLOW_CODE`, `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT`, `WORKER_DRAINING` and `CLAIM_LOST`.
+
+A body that sees `STOP_REQUESTED` cleans up and returns that value as its result. The end follows the cause. The four cancel causes end the run cancelled. `WORKER_DRAINING` releases the attempt: the run waits for the next claim, with no failure and no retry. `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT` and `CLAIM_LOST` keep the end that horsies writes for them.
+
+| Task | At a stop request |
+|------|-------------------|
+| `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its shared child process drains. A body that never looks ends with the run cancelled. |
+| `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
+| `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | horsies does not kill the child process. The body reads `attempt.stopRequest()` and decides. |
+
+`cancelGrace` is a `Duration` above zero. The `timeout` of the task and a worker drain also send a stop request.
+
+## Cancel in a Workflow
+
+A task run that is a step of a workflow run takes no cancel of its own: `app.cancel` gives `NOT_APPLIED` with `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run with `runningSteps`: `"STOP_RUNNING_STEPS"` sends a stop request to each running step, and `"LET_RUNNING_STEPS_FINISH"` lets them end. See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/).
+
+## Next Steps
+
+- [Retry Policy](/horsies/typescript/tasks/retry-policy/)
+- [Retrieving Results](/horsies/typescript/tasks/retrieving-results/)
+- [Errors Reference](/horsies/typescript/tasks/errors/)
