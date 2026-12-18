@@ -16,7 +16,12 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
-from tests.e2e.scenarios.programs import claims
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.harness import wait_until, when_range_open
+from tests.e2e.scenarios.programs import claims, notifications
+from tests.e2e.scenarios.programs.notifications import OrderIn, Release
+from tests.e2e.scenarios.test_composition import STEP_BOUND
+from tests.e2e.scenarios.test_hooks import wait_wait_open
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.test_control import drive_claim_one, drive_claim_three, drive_claim_two, wait_end
 
@@ -70,3 +75,42 @@ async def test_ctl_05_bug_a_stopped_stubborn_shared_async_body_stalls_the_wake_u
         await asyncio.gather(
             drive_claim_one(app, prog, url), drive_claim_two(app, prog, url), drive_claim_three(app, prog, url)
         )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        'EndHookNotStartedEvent.hook of a refused run end hook is 3 where the run has two run end hooks and the refused '
+        'one is the second (the event says the 1-based position of the hook in its list; the core unit test expects 2 '
+        'for the second). Suspected: the index that core/src/workflow_engine/hooks/start.rs writes for a durable '
+        'run, or the list that the Python client sends for a definition with `end_hooks` (all three clients share the core).'
+    ),
+)
+async def test_hok_01_bug_the_refused_end_hook_event_names_its_position_in_the_list(scenario: Scenario) -> None:
+    prog = notifications.program(Mode.SHARED_ASYNC)
+    scenario.workers.start('tests.e2e.scenarios.programs.notifications:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        first = await when_range_open(lambda: app.start(prog.order_flow, OrderIn(order_id='o1')))
+        assert isinstance(first, horsies.Started), first
+        await wait_wait_open(app, first.run, 'o1: the Release wait open')
+        released = await app.signal(first.run, Release(reason='paid'), match_key='o1')
+        assert isinstance(released, horsies.Signaled), released
+        await app.wait(first.run, max_wait=STEP_BOUND)
+
+        async def standing() -> bool | None:
+            return True if ledger.body_starts(scenario.url, 'slow_hook') else None
+
+        await wait_until(standing, bound=STEP_BOUND, what='o1: slow_hook holds the one place')
+        second = await app.start(prog.order_flow, OrderIn(order_id='o2'))
+        assert isinstance(second, horsies.Started), second
+        await wait_wait_open(app, second.run, 'o2: the Release wait open')
+        cancelled = await app.cancel(second.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        await app.wait(second.run, max_wait=STEP_BOUND)
+        refused = inv.events_of(await inv.history(app, second.run), horsies.EndHookNotStartedEvent)
+        assert [(e.step, e.hook, e.code) for e in refused] == [(None, 2, 'RUN_LIMIT_FULL')], refused
+        ledger.open_gate(scenario.url, notifications.HOOK_GATE)
