@@ -2626,6 +2626,12 @@ export function createHorsiesApp(
       return notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field);
     }
 
+    const startOptionRefusal = firstSendOptionRefusal(startOptions);
+
+    if (startOptionRefusal !== undefined) {
+      return notWritten(spec, startOptionRefusal.code, "START", startOptionRefusal.message, startOptionRefusal.field);
+    }
+
     let inputBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
 
@@ -2716,6 +2722,12 @@ export function createHorsiesApp(
         return notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field);
       }
 
+      const optionRefusal = firstSendOptionRefusal(item);
+
+      if (optionRefusal !== undefined) {
+        return notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items");
+      }
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -2794,6 +2806,12 @@ export function createHorsiesApp(
 
       if (notUtf8 !== undefined) {
         return notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field);
+      }
+
+      const optionRefusal = firstSendOptionRefusal(item);
+
+      if (optionRefusal !== undefined) {
+        return notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items");
       }
 
       try {

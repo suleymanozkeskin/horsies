@@ -104,6 +104,7 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
+import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros } from "./wire_convert.ts";
@@ -1036,6 +1037,22 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       : this.#notDone(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
   }
 
+  /** The refusal of a call whose priority, retention or delay the wire cannot carry, or `undefined`. The call is not
+   * written and the transaction can only roll back. */
+  #optionRefusal<K extends string>(
+    kind: K,
+    call: CallName,
+    subject: string,
+    options: Parameters<typeof firstSendOptionRefusal>[0],
+    fieldOverride: string | undefined,
+  ): { readonly kind: K; readonly reason: Reason } | undefined {
+    const refused = firstSendOptionRefusal(options);
+
+    return refused === undefined
+      ? undefined
+      : this.#notDone(kind, subject, makeInvalidCall(refused.code, call, refused.message, fieldOverride ?? refused.field));
+  }
+
   /** A failed call: the transaction can only roll back from now on. */
   #notDone<K extends string>(kind: K, subject: string, reason: Reason): { readonly kind: K; readonly reason: Reason } {
     this.#state.failed = true;
@@ -1098,6 +1115,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return notUtf8;
     }
 
+    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options, undefined);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let built: SchemaResult<SendTaskInCallerReqCallItem>;
@@ -1157,6 +1180,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     if (notUtf8 !== undefined) {
       return notUtf8;
+    }
+
+    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options, undefined);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
     }
 
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1492,6 +1521,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         return notUtf8;
       }
 
+      const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND_BATCH", subject, it, "items");
+
+      if (optionRefusal !== undefined) {
+        return optionRefusal;
+      }
+
       let built: SchemaResult<SendTaskInCallerReqCallItem>;
 
       try {
@@ -1569,6 +1604,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
       if (notUtf8 !== undefined) {
         return notUtf8;
+      }
+
+      const optionRefusal = this.#optionRefusal("NOT_STARTED", "START_BATCH", subject, it, "items");
+
+      if (optionRefusal !== undefined) {
+        return optionRefusal;
       }
 
       let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
