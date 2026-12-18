@@ -9,6 +9,7 @@ import { describe, test } from "bun:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineTask, Horsies, HorsiesDefect, implement, Retention } from "../../horsies/src/index.ts";
+import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
 import { ok } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
 import { Duration } from "../../horsies/src/v9/units.ts";
@@ -74,7 +75,7 @@ describe("a value outside its closed union, and a text with a lone surrogate", (
 
   test("the defect of a lone surrogate holds no part of the text", () => {
     try {
-      Horsies.create(DEFINITIONS, { database: { url: `postgresql://user:${PASSWORD}\ud800@127.0.0.1:55433/x` } });
+      ignoreOutcome(Horsies.create(DEFINITIONS, { database: { url: `postgresql://user:${PASSWORD}\ud800@127.0.0.1:55433/x` } }));
       assert.fail("create did not raise");
     } catch (cause) {
       assert.ok(cause instanceof HorsiesDefect);

@@ -82,6 +82,24 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "throws the `ClientDefect` (a `CoreDefect` of the native bridge) at the end of an exhaustive switch.",
   },
   {
+    file: "tools/command-line.ts",
+    function: "parseToolFlags",
+    reason:
+      "rethrows an error of the flag parser that is not a usage refusal; it can only be a defect.",
+  },
+  {
+    file: "tools/docs.ts",
+    function: "packageVersionOf",
+    reason:
+      "rethrows an error of the manifest read that is not an I/O refusal; it can only be a defect.",
+  },
+  {
+    file: "tools/files.ts",
+    function: "ioCauseOf",
+    reason:
+      "rethrows a caught value that is not an I/O error with a code; it can only be a defect.",
+  },
+  {
     file: "v9/caller_tx.ts",
     function: "encodeStepParam",
     reason:

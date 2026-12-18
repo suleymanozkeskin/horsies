@@ -31,24 +31,6 @@ interface AllowedMarker {
 }
 
 const ALLOWED: readonly AllowedMarker[] = [
-  {
-    file: "v9/attempt.ts",
-    marker: "waits for the core",
-    lines: 1,
-    reason: "OPEN: the failure of a `publish` or `output.write` is kept in the attempt until the core has a progress record.",
-  },
-  {
-    file: "v9/test_runtime.ts",
-    marker: "waits for the core",
-    lines: 2,
-    reason: "OPEN: `loseReplyUntilGiveUp` is a defect until the test runtime of the core can lose every reply of a call until `giveUpAfter`.",
-  },
-  {
-    file: "v9/wire_convert.ts",
-    marker: "waits for the core",
-    lines: 1,
-    reason: "OPEN: the core's answer does not tell an inline step run from a database step run.",
-  },
 ];
 
 /** The hand-written `.ts` files under `folder`, as paths relative to `sourceFolder` with `/` as separator, sorted. */

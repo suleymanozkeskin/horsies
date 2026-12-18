@@ -1,5 +1,7 @@
 // The result of a call of the tool modules: the value, or one error of a closed union. Used only inside `src/tools`.
 
+import { HorsiesDefect } from "../defect.ts";
+
 /** The value of a call that succeeded. */
 export type Ok<T> = { readonly ok: true; readonly value: T };
 
@@ -20,9 +22,9 @@ export function err<E>(error: E): Err<E> {
 }
 
 /** A defect of the tool modules themselves (a wrong flag table, an impossible exit state). Never an expected failure. */
-export class ToolDefect extends Error {
+export class ToolDefect extends HorsiesDefect {
   constructor(args: { readonly subject: string; readonly rule: string }) {
-    super(`${args.subject}: ${args.rule}`);
+    super(args.subject, args.rule);
     this.name = "ToolDefect";
   }
 }

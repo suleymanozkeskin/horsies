@@ -33,14 +33,19 @@ function devAddonFile(): string | undefined {
   return existsSync(candidate) ? candidate : undefined;
 }
 
-/** Add this file to `BUN_OPTIONS` once. */
-function passToChildren(): void {
-  const flag = `--preload=${PRELOAD_FILE}`;
-  const current = process.env["BUN_OPTIONS"] ?? "";
+/** Add `flag` to the option variable `name` once. */
+function addOption(name: "BUN_OPTIONS" | "NODE_OPTIONS", flag: string): void {
+  const current = process.env[name] ?? "";
 
   if (!current.includes(flag)) {
-    process.env["BUN_OPTIONS"] = current.length === 0 ? flag : `${current} ${flag}`;
+    process.env[name] = current.length === 0 ? flag : `${current} ${flag}`;
   }
+}
+
+/** Add this file to `BUN_OPTIONS` (bun children) and `NODE_OPTIONS` (node children) once. */
+function passToChildren(): void {
+  addOption("BUN_OPTIONS", `--preload=${PRELOAD_FILE}`);
+  addOption("NODE_OPTIONS", `--import=${PRELOAD_FILE}`);
 }
 
 const file = devAddonFile();

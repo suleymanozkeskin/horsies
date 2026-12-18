@@ -61,6 +61,7 @@ export default defineConfig({
         "horsies/src/v9/context.ts",
         "horsies/src/v9/subsurfaces.ts",
         "horsies/src/tools/bin.ts",
+        "horsies/src/tools/result.ts",
         // The end-of-body judge reads the unparsed return value of a user body; the body scan reads the nodes of an
         // injected parser; the write outcomes read the plan of a repaired call. Each narrows at its own boundary.
         "horsies/src/v9/body_end.ts",

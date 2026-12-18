@@ -133,7 +133,10 @@ bun tests/docs-check/run.ts
 # the N-API addon, codec/schema, IDs, definitions, graph builder, config validation,
 # CLI binary, and TypeScript compiler checks under Node's runtime.
 print_step_title "Run the unit, typing, and package tool tests on Node"
-node --test tests/unit/*.test.ts tests/typing/*.test.ts tests/packages/*.test.ts
+# The loader tests (tests/loader) check a fresh process that has loaded no addon: node runs them without the dev addon
+# preload, and bun never runs them (its bunfig preload loads the addon first).
+node --test tests/loader/*.test.ts
+node --import ./tests/support/dev_addon_preload.ts --test tests/unit/*.test.ts tests/typing/*.test.ts tests/packages/*.test.ts
 
 # The lint rule package (eslint-plugin/) runs in ESLint, on Node: its
 # RuleTester cases, and ESLint and tsc of TypeScript 7 on its fixture project.

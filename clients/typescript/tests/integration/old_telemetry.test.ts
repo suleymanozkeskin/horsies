@@ -17,6 +17,7 @@ import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { Definitions, defineGraph, defineTask, implement, Retention, AllOf } from "../../horsies/src/index.ts";
 import { err, ok } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
+import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
 import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
 import { Duration } from "../../horsies/src/v9/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -183,7 +184,7 @@ describe("the producer metrics of the catalog", () => {
 
   test.failing("a send has a point of horsies.task.send.duration with the bucket bounds of the catalog (no metric is recorded)", async () => {
     await withRuntime("oldtel5", async (runtime) => {
-      await runtime.app.send(Work, 1 as never);
+      ignoreOutcome(await runtime.app.send(Work, 1 as never));
       assert.ok(metricNames(await collected()).includes("horsies.task.send.duration"));
     });
   });

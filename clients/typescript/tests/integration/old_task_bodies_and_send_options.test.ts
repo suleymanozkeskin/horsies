@@ -91,12 +91,15 @@ const BODIES = [
     throw new Error("boom");
   }),
   implement(ThrowsText, async () => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error -- the test throws a value that is not an Error
     throw "just text"; // oxlint-disable-line no-throw-literal -- the test throws a value that is not an Error
   }),
   implement(ThrowsNumber, async () => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error -- the test throws a value that is not an Error
     throw 42; // oxlint-disable-line no-throw-literal -- the test throws a value that is not an Error
   }),
   implement(ThrowsNull, async () => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error -- the test throws a value that is not an Error
     throw null; // oxlint-disable-line no-throw-literal -- the test throws a value that is not an Error
   }),
   implement(NotAResult, async () => 5 as never),

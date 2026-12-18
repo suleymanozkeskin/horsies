@@ -97,7 +97,7 @@ describe("an array with a hole", () => {
   });
 
   test("a hole is refused as the type of the item, like an item that is undefined (it is written as null)", () => {
-    // eslint-disable-next-line no-sparse-arrays
+    // oxlint-disable-next-line no-sparse-arrays -- the test passes an array with a hole
     assert.throws(() => write(h.array(h.int()), [1, , 3]), { name: "SchemaValidationError" });
   });
 });

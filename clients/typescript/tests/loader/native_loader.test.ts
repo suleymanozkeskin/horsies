@@ -154,7 +154,7 @@ describe("requireDevAddon", () => {
     delete process.env[DEV_ADDON_PATH_VARIABLE];
 
     try {
-      assert.throws(() => requireDevAddon(), { message: devLoadFailureText({ kind: "pathNotSet" }) });
+      assert.throws(() => requireDevAddon(), { subject: "native addon", cause: devLoadFailureText({ kind: "pathNotSet" }) });
     } finally {
       if (before !== undefined) {
         process.env[DEV_ADDON_PATH_VARIABLE] = before;

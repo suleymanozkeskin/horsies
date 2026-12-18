@@ -52,6 +52,7 @@ const BODIES = [
     throw thrown;
   }),
   implement(TextThrows, async () => {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error -- the test throws a value that is not an Error
     throw {
       toString(): string {
         throw new Error("the text of this value cannot be made");
