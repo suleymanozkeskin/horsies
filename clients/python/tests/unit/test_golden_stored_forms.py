@@ -39,8 +39,8 @@ from horsies._catalog.catalog import QuarantineReason, WorkflowRunStateCode
 from horsies._outcomes import NotCompleted
 from horsies._reasons import SystemFailure
 from horsies._runs import EncodedError
+from horsies._outcomes import Err, Ok
 from horsies.core.codec import (
-    CodecError,
     decode_error_outcome,
     decode_parsed,
     parse_json_bytes,
@@ -52,6 +52,15 @@ FIXTURES: Final[Path] = Path(__file__).resolve().parents[4] / 'core' / 'tests' /
 ENDED_AT: Final[dt.datetime] = dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc)
 
 type Row = dict[str, object]
+
+
+def _unwrap(result: Ok[Any] | Err[Any]) -> Any:
+    """The value of an `Ok`; an `Err` fails the test with its text."""
+    match result:
+        case Ok(value):
+            return value
+        case Err(failure):
+            raise AssertionError(f'the client refused the vector: {failure!r}')
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -233,7 +242,7 @@ def _assert_same_value(got: object, expected: object, what: str) -> None:
 
 def _decode_typed(typed: Row, raw: object, what: str) -> None:
     type_name = _text(typed, 'type')
-    got = decode_parsed(raw, _annotation(type_name))
+    got = _unwrap(decode_parsed(raw, _annotation(type_name)))
     _assert_same_value(got, _expected(type_name, typed['value']), what)
 
 
@@ -245,7 +254,7 @@ _TASK_INPUT = _load('stored_forms/task_input.json')
 
 @pytest.mark.parametrize('vector', _cases('task_input', _rows(_TASK_INPUT, 'vectors')))
 def test_task_input_each_member_decodes_to_its_value(vector: Row) -> None:
-    parsed = parse_json_bytes(_text(vector, 'text').encode('utf-8'))
+    parsed = _unwrap(parse_json_bytes(_text(vector, 'text').encode('utf-8')))
     assert isinstance(parsed, dict)
     members = cast('dict[str, object]', parsed)
     parameters = _rows(vector, 'parameters')
@@ -257,7 +266,7 @@ def test_task_input_each_member_decodes_to_its_value(vector: Row) -> None:
 
 @pytest.mark.parametrize('refused', _rows(_TASK_INPUT, 'typed_refused_texts'), ids=lambda row: _text(row, 'name'))
 def test_task_input_text_that_does_not_fit_its_type_is_refused(refused: Row) -> None:
-    parsed = parse_json_bytes(_text(refused, 'text').encode('utf-8'))
+    parsed = _unwrap(parse_json_bytes(_text(refused, 'text').encode('utf-8')))
     assert isinstance(parsed, dict)
     members = cast('dict[str, object]', parsed)
     parameters = _rows(refused, 'parameters')
@@ -270,11 +279,7 @@ def test_task_input_text_that_does_not_fit_its_type_is_refused(refused: Row) -> 
 
 
 def _refuses(type_name: str, raw: object) -> bool:
-    try:
-        decode_parsed(raw, _annotation(type_name))
-    except CodecError:
-        return True
-    return False
+    return isinstance(decode_parsed(raw, _annotation(type_name)), Err)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -293,9 +298,9 @@ def _check_decoded_error(error: Row, stored_data: object) -> None:
     data = stored_data if stored_data is not None else error['data']
     code = cast('str', notation['built_in'] if 'built_in' in notation else notation['user'])
     declared = 'user' in notation
-    outcome = decode_error_outcome(
+    outcome = _unwrap(decode_error_outcome(
         code, message, _error_data_bytes(data), {}, ended_at=ENDED_AT, return_encoded=declared
-    )
+    ))
     if declared:
         assert isinstance(outcome, EncodedError), f'{code}: decoded {outcome!r}'
         assert outcome.code == code
@@ -313,7 +318,7 @@ _RESULT_ENVELOPE = _load('stored_forms/result_envelope.json')
 
 @pytest.mark.parametrize('vector', _cases('result_envelope', _rows(_RESULT_ENVELOPE, 'vectors')))
 def test_result_envelope_ok_value_or_error_decodes(vector: Row) -> None:
-    parsed = parse_json_bytes(_text(vector, 'text').encode('utf-8'))
+    parsed = _unwrap(parse_json_bytes(_text(vector, 'text').encode('utf-8')))
     assert isinstance(parsed, dict)
     envelope = cast('dict[str, object]', parsed)
     match vector:
@@ -378,11 +383,11 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
         assert unwrapped == raw[1:]
         data = unwrapped
     if code in _DECLARED_CODES_OF_V57:
-        outcome = decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT, return_encoded=True)
+        outcome = _unwrap(decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT, return_encoded=True))
         assert isinstance(outcome, EncodedError)
         assert outcome.code == code
         return
-    outcome = decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT)
+    outcome = _unwrap(decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT))
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
     reason = cast('Any', outcome.reason)
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'
