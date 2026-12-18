@@ -159,8 +159,6 @@ pub enum ReasonCode {
     TimeZoneMissing,
     NameInvalid,
     TextFormMalformed,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     TextOfAnotherKind,
     TextFromNewerFormat,
     TextOfAnotherDefinition,
@@ -377,8 +375,6 @@ impl ReasonCode {
         ReasonCode::TimeZoneMissing,
         ReasonCode::NameInvalid,
         ReasonCode::TextFormMalformed,
-        ReasonCode::CallerTransactionNotOpen,
-        ReasonCode::TextNotUtf8,
         ReasonCode::TextOfAnotherKind,
         ReasonCode::TextFromNewerFormat,
         ReasonCode::TextOfAnotherDefinition,
@@ -607,8 +603,6 @@ impl ReasonCode {
             ReasonCode::TimeZoneMissing => "TIME_ZONE_MISSING",
             ReasonCode::NameInvalid => "NAME_INVALID",
             ReasonCode::TextFormMalformed => "TEXT_FORM_MALFORMED",
-            ReasonCode::CallerTransactionNotOpen => "CALLER_TRANSACTION_NOT_OPEN",
-            ReasonCode::TextNotUtf8 => "TEXT_NOT_UTF8",
             ReasonCode::TextOfAnotherKind => "TEXT_OF_ANOTHER_KIND",
             ReasonCode::TextFromNewerFormat => "TEXT_FROM_NEWER_FORMAT",
             ReasonCode::TextOfAnotherDefinition => "TEXT_OF_ANOTHER_DEFINITION",
@@ -924,8 +918,6 @@ into_reason_code!(InvalidCallCode {
     TimeZoneMissing,
     NameInvalid,
     TextFormMalformed,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     TextOfAnotherKind,
     TextFromNewerFormat,
     TextOfAnotherDefinition,
@@ -1245,12 +1237,11 @@ pub enum ApplyRefusedInvalid {
     PayloadRefused,
     ValueTooLarge,
     NameInvalid,
-    TextNotUtf8,
     SignalNotDeclared,
 }
 
 code_set!(ApplyRefusedInvalid => InvalidCallCode {
-    InputRefused, PayloadRefused, ValueTooLarge, NameInvalid, TextNotUtf8, SignalNotDeclared,
+    InputRefused, PayloadRefused, ValueTooLarge, NameInvalid, SignalNotDeclared,
 });
 
 /// The `DeployError` codes of the calls of profile `call_answer`.
@@ -1399,11 +1390,10 @@ code_set!(CommandDeploy => DeployCode {
 pub enum CommandInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(CommandInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `DeployError` codes of the calls of profile `command_move_version`.
@@ -1440,11 +1430,10 @@ pub enum CommandMoveVersionInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(CommandMoveVersionInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `command_move_version`.
@@ -1504,13 +1493,12 @@ pub enum CommandRequestEndInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(CommandRequestEndInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `command_request_end`.
@@ -1594,13 +1582,12 @@ code_set!(FeedReadDeploy => DeployCode {
 pub enum FeedReadInvalid {
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(FeedReadInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `feed_read`.
@@ -1658,15 +1645,13 @@ code_set!(FeedRegisterDeploy => DeployCode {
 pub enum FeedRegisterInvalid {
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     FeedStartPositionOutOfRange,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(FeedRegisterInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, FeedStartPositionOutOfRange,
-    DurationNotWholeMicroseconds,
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, FeedStartPositionOutOfRange, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `feed_register`.
@@ -1723,11 +1708,10 @@ code_set!(FeedUnregisterDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FeedUnregisterInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(FeedUnregisterInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `feed_unregister`.
@@ -1805,11 +1789,10 @@ pub enum LimitCommandInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(LimitCommandInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `limit_command`.
@@ -1868,14 +1851,13 @@ pub enum LimitListInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     CursorOfAnotherList,
     RunLimitHasNoKeyField,
     RunLimitNotKeyedByCreatingRun,
 }
 
 code_set!(LimitListInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextNotUtf8, CursorOfAnotherList, RunLimitHasNoKeyField,
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid, CursorOfAnotherList, RunLimitHasNoKeyField,
     RunLimitNotKeyedByCreatingRun,
 });
 
@@ -1934,11 +1916,10 @@ code_set!(LimitReadDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LimitReadInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(LimitReadInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `limit_read`.
@@ -1997,15 +1978,13 @@ pub enum ListRunsInvalid {
     CountOutOfRange,
     TimeZoneMissing,
     NameInvalid,
-    TextNotUtf8,
     CursorOfAnotherList,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
 }
 
 code_set!(ListRunsInvalid => InvalidCallCode {
-    CountOutOfRange, TimeZoneMissing, NameInvalid, TextNotUtf8, CursorOfAnotherList, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
+    CountOutOfRange, TimeZoneMissing, NameInvalid, CursorOfAnotherList, TimeBeforeMinimum, TimeNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `list_runs`.
@@ -2141,11 +2120,10 @@ code_set!(OpsDrainDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpsDrainInvalid {
     TextSizeOutOfRange,
-    TextNotUtf8,
 }
 
 code_set!(OpsDrainInvalid => InvalidCallCode {
-    TextSizeOutOfRange, TextNotUtf8,
+    TextSizeOutOfRange,
 });
 
 /// The `TransientError` codes of the calls of profile `ops_drain`.
@@ -2255,11 +2233,10 @@ code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
 pub enum OpsRegisteredWorkflowInvalid {
     CountOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(OpsRegisteredWorkflowInvalid => InvalidCallCode {
-    CountOutOfRange, NameInvalid, TextNotUtf8,
+    CountOutOfRange, NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `ops_registered_workflow`.
@@ -2349,8 +2326,6 @@ pub enum OutboxCallInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     SignalNotDeclared,
     DurationOverMaximum,
     AppDatabaseNotInConfig,
@@ -2363,9 +2338,9 @@ pub enum OutboxCallInvalid {
 
 code_set!(OutboxCallInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, CallerTransactionNotOpen, TextNotUtf8,
-    SignalNotDeclared, DurationOverMaximum, AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid, SignalNotDeclared, DurationOverMaximum,
+    AppDatabaseNotInConfig, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `InvalidCall` codes of the calls of profile `parse_deferred`.
@@ -2439,11 +2414,10 @@ code_set!(QueueCommandDeploy => DeployCode {
 pub enum QueueCommandInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(QueueCommandInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `queue_command`.
@@ -2500,11 +2474,10 @@ code_set!(QueueReadDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QueueReadInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(QueueReadInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `queue_read`.
@@ -2615,13 +2588,12 @@ code_set!(ReadEndHooksDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadEndHooksInvalid {
     NameInvalid,
-    TextNotUtf8,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
 }
 
 code_set!(ReadEndHooksInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun,
+    NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun,
 });
 
 /// The `TransientError` codes of the calls of profile `read_end_hooks`.
@@ -2683,12 +2655,11 @@ code_set!(ReadPagesDeploy => DeployCode {
 pub enum ReadPagesInvalid {
     CountOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     CursorOfAnotherList,
 }
 
 code_set!(ReadPagesInvalid => InvalidCallCode {
-    CountOutOfRange, NameInvalid, TextNotUtf8, CursorOfAnotherList,
+    CountOutOfRange, NameInvalid, CursorOfAnotherList,
 });
 
 /// The `TransientError` codes of the calls of profile `read_pages`.
@@ -2749,12 +2720,11 @@ code_set!(ReadPublishedDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadPublishedInvalid {
     NameInvalid,
-    TextNotUtf8,
     PublishedValueNotDeclared,
 }
 
 code_set!(ReadPublishedInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8, PublishedValueNotDeclared,
+    NameInvalid, PublishedValueNotDeclared,
 });
 
 /// The `TransientError` codes of the calls of profile `read_published`.
@@ -2815,11 +2785,10 @@ code_set!(ReadStateDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadStateInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(ReadStateInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `read_state`.
@@ -2880,13 +2849,12 @@ code_set!(ReadStepDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadStepInvalid {
     NameInvalid,
-    TextNotUtf8,
     StepOfAnotherDefinition,
     NodeIdOnDurableFunctionRun,
 }
 
 code_set!(ReadStepInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun,
+    NameInvalid, StepOfAnotherDefinition, NodeIdOnDurableFunctionRun,
 });
 
 /// The `TransientError` codes of the calls of profile `read_step`.
@@ -2947,11 +2915,10 @@ code_set!(ReadValueDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadValueInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(ReadValueInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `read_value`.
@@ -2984,11 +2951,10 @@ code_set!(ReadValueTransient => TransientCode {
 pub enum RecordedCommandInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(RecordedCommandInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_move_version`.
@@ -2997,34 +2963,31 @@ pub enum RecordedMoveVersionInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(RecordedMoveVersionInvalid => InvalidCallCode {
-    CountOutOfRange, TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    CountOutOfRange, TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_published`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecordedPublishedInvalid {
     NameInvalid,
-    TextNotUtf8,
     PublishedValueNotDeclared,
 }
 
 code_set!(RecordedPublishedInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8, PublishedValueNotDeclared,
+    NameInvalid, PublishedValueNotDeclared,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecordedReadInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(RecordedReadInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_request_end`.
@@ -3033,13 +2996,12 @@ pub enum RecordedRequestEndInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(RecordedRequestEndInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_send`.
@@ -3074,7 +3036,6 @@ pub enum RecordedSendKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    TextNotUtf8,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -3083,7 +3044,7 @@ pub enum RecordedSendKeyedInvalid {
 
 code_set!(RecordedSendKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, TextNotUtf8, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
 });
 
@@ -3094,12 +3055,11 @@ pub enum RecordedSignalInvalid {
     ValueTooLarge,
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     SignalNotDeclared,
 }
 
 code_set!(RecordedSignalInvalid => InvalidCallCode {
-    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, TextNotUtf8, SignalNotDeclared,
+    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_signal_or_start`.
@@ -3113,7 +3073,6 @@ pub enum RecordedSignalOrStartInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     DurationOutOfRange,
-    TextNotUtf8,
     SignalNotDeclared,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
@@ -3121,8 +3080,7 @@ pub enum RecordedSignalOrStartInvalid {
 
 code_set!(RecordedSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TextNotUtf8, SignalNotDeclared, DurationOverMaximum,
-    DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, SignalNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `InvalidCall` codes of the calls of profile `recorded_value`.
@@ -3684,11 +3642,10 @@ code_set!(RerunTaskDeploy => DeployCode {
 pub enum RerunTaskInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(RerunTaskInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `DeployError` codes of the calls of profile `rerun_task_keyed`.
@@ -3738,13 +3695,12 @@ pub enum RerunTaskKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(RerunTaskKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `rerun_task_keyed`.
@@ -3840,11 +3796,10 @@ code_set!(RerunWorkflowDeploy => DeployCode {
 pub enum RerunWorkflowInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(RerunWorkflowInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `DeployError` codes of the calls of profile `rerun_workflow_keyed`.
@@ -3892,13 +3847,12 @@ pub enum RerunWorkflowKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(RerunWorkflowKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `rerun_workflow_keyed`.
@@ -3985,11 +3939,10 @@ code_set!(RunForKeyDeploy => DeployCode {
 pub enum RunForKeyInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(RunForKeyInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `run_for_key`.
@@ -4061,14 +4014,13 @@ pub enum ScheduleChangeInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(ScheduleChangeInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, CountOutOfRange, TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid,
-    TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_change`.
@@ -4129,11 +4081,10 @@ code_set!(ScheduleCommandDeploy => DeployCode {
 pub enum ScheduleCommandInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(ScheduleCommandInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_command`.
@@ -4203,14 +4154,13 @@ pub enum ScheduleCreateInvalid {
     DurationOutOfRange,
     TimeZoneMissing,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(ScheduleCreateInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, CountOutOfRange, TextSizeOutOfRange, DurationOutOfRange, TimeZoneMissing, NameInvalid,
-    TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_create`.
@@ -4277,14 +4227,13 @@ pub enum ScheduleFireInvalid {
     TextSizeOutOfRange,
     TimeZoneMissing,
     NameInvalid,
-    TextNotUtf8,
     NotAFireTimeOfPattern,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
 }
 
 code_set!(ScheduleFireInvalid => InvalidCallCode {
-    TextSizeOutOfRange, TimeZoneMissing, NameInvalid, TextNotUtf8, NotAFireTimeOfPattern, TimeBeforeMinimum,
+    TextSizeOutOfRange, TimeZoneMissing, NameInvalid, NotAFireTimeOfPattern, TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
 });
 
@@ -4347,15 +4296,13 @@ pub enum ScheduleFiresInvalid {
     CountOutOfRange,
     TimeZoneMissing,
     NameInvalid,
-    TextNotUtf8,
     CursorOfAnotherList,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
 }
 
 code_set!(ScheduleFiresInvalid => InvalidCallCode {
-    CountOutOfRange, TimeZoneMissing, NameInvalid, TextNotUtf8, CursorOfAnotherList, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds,
+    CountOutOfRange, TimeZoneMissing, NameInvalid, CursorOfAnotherList, TimeBeforeMinimum, TimeNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_fires`.
@@ -4415,11 +4362,10 @@ code_set!(ScheduleReadDeploy => DeployCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleReadInvalid {
     NameInvalid,
-    TextNotUtf8,
 }
 
 code_set!(ScheduleReadInvalid => InvalidCallCode {
-    NameInvalid, TextNotUtf8,
+    NameInvalid,
 });
 
 /// The `TransientError` codes of the calls of profile `schedule_read`.
@@ -4565,7 +4511,6 @@ pub enum SendBatchKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    TextNotUtf8,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -4576,8 +4521,8 @@ pub enum SendBatchKeyedInvalid {
 
 code_set!(SendBatchKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, TextNotUtf8, DurationOverMaximum, KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `send_batch_keyed`.
@@ -4743,7 +4688,6 @@ pub enum SendKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    TextNotUtf8,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -4752,7 +4696,7 @@ pub enum SendKeyedInvalid {
 
 code_set!(SendKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, TextNotUtf8, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
 });
 
@@ -4937,12 +4881,11 @@ pub enum SignalInvalid {
     ValueTooLarge,
     TextSizeOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     SignalNotDeclared,
 }
 
 code_set!(SignalInvalid => InvalidCallCode {
-    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, TextNotUtf8, SignalNotDeclared,
+    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared,
 });
 
 /// The `DeployError` codes of the calls of profile `signal_or_start`.
@@ -4995,7 +4938,6 @@ pub enum SignalOrStartInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     DurationOutOfRange,
-    TextNotUtf8,
     SignalNotDeclared,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
@@ -5003,8 +4945,7 @@ pub enum SignalOrStartInvalid {
 
 code_set!(SignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, TextNotUtf8, SignalNotDeclared, DurationOverMaximum,
-    DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, SignalNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `signal_or_start`.
@@ -5172,7 +5113,6 @@ pub enum StartBatchKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    TextNotUtf8,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -5183,8 +5123,8 @@ pub enum StartBatchKeyedInvalid {
 
 code_set!(StartBatchKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, TextNotUtf8, DurationOverMaximum, KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `start_batch_keyed`.
@@ -5346,7 +5286,6 @@ pub enum StartKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    TextNotUtf8,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -5355,7 +5294,7 @@ pub enum StartKeyedInvalid {
 
 code_set!(StartKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, TextNotUtf8, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
 });
 
@@ -5887,12 +5826,10 @@ code_set!(TxRerunDeploy => DeployCode {
 pub enum TxRerunInvalid {
     TextSizeOutOfRange,
     NameInvalid,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
 }
 
 code_set!(TxRerunInvalid => InvalidCallCode {
-    TextSizeOutOfRange, NameInvalid, CallerTransactionNotOpen, TextNotUtf8,
+    TextSizeOutOfRange, NameInvalid,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_rerun_keyed`.
@@ -5961,15 +5898,12 @@ pub enum TxRerunKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     NameInvalid,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(TxRerunKeyedInvalid => InvalidCallCode {
-    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, CallerTransactionNotOpen, TextNotUtf8, DurationOverMaximum,
-    DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch`.
@@ -6050,7 +5984,6 @@ pub enum TxSendBatchInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -6061,8 +5994,8 @@ pub enum TxSendBatchInvalid {
 
 code_set!(TxSendBatchInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
-    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition, TimeBeforeMinimum,
+    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_batch_keyed`.
@@ -6145,8 +6078,6 @@ pub enum TxSendBatchKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -6157,8 +6088,8 @@ pub enum TxSendBatchKeyedInvalid {
 
 code_set!(TxSendBatchKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, TextNotUtf8, DurationOverMaximum, KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send`.
@@ -6237,7 +6168,6 @@ pub enum TxSendInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6246,8 +6176,7 @@ pub enum TxSendInvalid {
 
 code_set!(TxSendInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
+    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_send_keyed`.
@@ -6329,8 +6258,6 @@ pub enum TxSendKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6339,8 +6266,8 @@ pub enum TxSendKeyedInvalid {
 
 code_set!(TxSendKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, TextNotUtf8, DurationOverMaximum, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal`.
@@ -6408,14 +6335,11 @@ pub enum TxSignalInvalid {
     ValueTooLarge,
     TextSizeOutOfRange,
     NameInvalid,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     SignalNotDeclared,
 }
 
 code_set!(TxSignalInvalid => InvalidCallCode {
-    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, CallerTransactionNotOpen, TextNotUtf8,
-    SignalNotDeclared,
+    PayloadRefused, ValueTooLarge, TextSizeOutOfRange, NameInvalid, SignalNotDeclared,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_signal_or_start`.
@@ -6493,8 +6417,6 @@ pub enum TxSignalOrStartInvalid {
     CountOutOfRange,
     TextSizeOutOfRange,
     DurationOutOfRange,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     SignalNotDeclared,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
@@ -6502,8 +6424,7 @@ pub enum TxSignalOrStartInvalid {
 
 code_set!(TxSignalOrStartInvalid => InvalidCallCode {
     InputRefused, PayloadRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange,
-    TextSizeOutOfRange, DurationOutOfRange, CallerTransactionNotOpen, TextNotUtf8, SignalNotDeclared,
-    DurationOverMaximum, DurationNotWholeMicroseconds,
+    TextSizeOutOfRange, DurationOutOfRange, SignalNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_batch`.
@@ -6582,8 +6503,6 @@ pub enum TxStartBatchInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     DurationOverMaximum,
     KeyRepeatedInBatch,
     BatchItemOfAnotherDefinition,
@@ -6594,8 +6513,8 @@ pub enum TxStartBatchInvalid {
 
 code_set!(TxStartBatchInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, TextNotUtf8, DurationOverMaximum, KeyRepeatedInBatch,
-    BatchItemOfAnotherDefinition, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, KeyRepeatedInBatch, BatchItemOfAnotherDefinition,
+    TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start`.
@@ -6672,7 +6591,6 @@ pub enum TxStartInvalid {
     CountOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6681,8 +6599,7 @@ pub enum TxStartInvalid {
 
 code_set!(TxStartInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, DurationOutOfRange,
-    TimeZoneMissing, CallerTransactionNotOpen, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
-    DurationNotWholeMicroseconds,
+    TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
 });
 
 /// The `CallerTransactionFailed` codes of the calls of profile `tx_start_keyed`.
@@ -6761,8 +6678,6 @@ pub enum TxStartKeyedInvalid {
     TextSizeOutOfRange,
     DurationOutOfRange,
     TimeZoneMissing,
-    CallerTransactionNotOpen,
-    TextNotUtf8,
     DurationOverMaximum,
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
@@ -6771,8 +6686,8 @@ pub enum TxStartKeyedInvalid {
 
 code_set!(TxStartKeyedInvalid => InvalidCallCode {
     InputRefused, ValueTooLarge, DeadlineNotAfterDueTime, DueTimeOverMaximum, CountOutOfRange, TextSizeOutOfRange,
-    DurationOutOfRange, TimeZoneMissing, CallerTransactionNotOpen, TextNotUtf8, DurationOverMaximum, TimeBeforeMinimum,
-    TimeNotWholeMicroseconds, DurationNotWholeMicroseconds,
+    DurationOutOfRange, TimeZoneMissing, DurationOverMaximum, TimeBeforeMinimum, TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 });
 
 /// The `DeployError` codes of the calls of profile `wait_change`.
@@ -6809,13 +6724,12 @@ code_set!(WaitChangeDeploy => DeployCode {
 pub enum WaitChangeInvalid {
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(WaitChangeInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `wait_change`.
@@ -6877,13 +6791,12 @@ code_set!(WaitOutputDeploy => DeployCode {
 pub enum WaitOutputInvalid {
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(WaitOutputInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `wait_output`.
@@ -6945,15 +6858,13 @@ code_set!(WaitPublishedDeploy => DeployCode {
 pub enum WaitPublishedInvalid {
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     PublishedValueNotDeclared,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(WaitPublishedInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextNotUtf8, PublishedValueNotDeclared, DurationOverMaximum,
-    DurationNotWholeMicroseconds,
+    DurationOutOfRange, NameInvalid, PublishedValueNotDeclared, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `wait_published`.
@@ -7081,13 +6992,12 @@ code_set!(WaitRunDeploy => DeployCode {
 pub enum WaitRunInvalid {
     DurationOutOfRange,
     NameInvalid,
-    TextNotUtf8,
     DurationOverMaximum,
     DurationNotWholeMicroseconds,
 }
 
 code_set!(WaitRunInvalid => InvalidCallCode {
-    DurationOutOfRange, NameInvalid, TextNotUtf8, DurationOverMaximum, DurationNotWholeMicroseconds,
+    DurationOutOfRange, NameInvalid, DurationOverMaximum, DurationNotWholeMicroseconds,
 });
 
 /// The `TransientError` codes of the calls of profile `wait_run`.

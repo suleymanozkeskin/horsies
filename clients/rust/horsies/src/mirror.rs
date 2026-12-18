@@ -2620,8 +2620,6 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::TextFormMalformed => {
             Some(horsies_core::refusal::RefusalCode::TextFormMalformed)
         }
-        ReasonCode::CallerTransactionNotOpen => None,
-        ReasonCode::TextNotUtf8 => None,
         ReasonCode::TextOfAnotherKind => {
             Some(horsies_core::refusal::RefusalCode::TextOfAnotherKind)
         }
