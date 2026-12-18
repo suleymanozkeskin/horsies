@@ -423,21 +423,16 @@ fn foreign_write_flow() -> Arc<dyn DurableBody> {
 pub(super) static STOP_FLOW_FIRST_STEP_RECORDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub(super) static STOP_FLOW_GO_ON: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// A durable function that records a database step, waits at a gate inside
-/// its wake-up, then makes a second recorded call and returns.
+/// A durable function that records a sleep that is due, waits at a gate
+/// inside its wake-up, then makes a second recorded call and returns.
 fn stop_flow() -> Arc<dyn DurableBody> {
     durable(|ctx| {
         Box::pin(async move {
-            let step = || DatabaseStepCall {
-                task_name: WRITE_STEP.to_owned(),
-                plain_input: b"1".to_vec(),
-                config: DatabaseStepConfig::default(),
-                end_hooks: Vec::new(),
-            };
-            let _first = ctx.run_database_step(step()).await?;
+            let past = || DurableSleepRequest::until(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
+            ctx.sleep(past()).await?;
             STOP_FLOW_FIRST_STEP_RECORDED.notify_one();
             STOP_FLOW_GO_ON.notified().await;
-            let _second = ctx.run_database_step(step()).await?;
+            ctx.sleep(past()).await?;
             Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
         })
     })
