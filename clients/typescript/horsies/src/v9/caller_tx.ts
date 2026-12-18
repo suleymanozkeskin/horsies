@@ -104,6 +104,7 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
+import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { dateToMicros } from "./wire_convert.ts";
 
@@ -986,6 +987,21 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     });
   }
 
+  /** The refusal of a call that holds a key or a name text that UTF-8 cannot encode, or `undefined` when every text
+   * can be encoded. The call is not written and the transaction can only roll back. */
+  #textNotUtf8<K extends string>(
+    kind: K,
+    call: CallName,
+    subject: string,
+    texts: Readonly<Record<string, string | null | undefined>>,
+  ): { readonly kind: K; readonly reason: Reason } | undefined {
+    const refused = firstTextNotUtf8(texts);
+
+    return refused === undefined
+      ? undefined
+      : this.#notDone(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
+  }
+
   /** A failed call: the transaction can only roll back from now on. */
   #notDone<K extends string>(kind: K, subject: string, reason: Reason): { readonly kind: K; readonly reason: Reason } {
     this.#state.failed = true;
@@ -1034,6 +1050,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     keyed: boolean,
   ): Promise<unknown> {
     const subject = keyed ? "tx.sendKeyed" : "tx.send";
+    const notUtf8 = this.#textNotUtf8("NOT_SENT", "SEND", subject, { key: onceKeyText(options?.key) });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let built: SchemaResult<SendTaskInCallerReqCallItem>;
@@ -1089,6 +1111,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     keyed: boolean,
   ): Promise<unknown> {
     const subject = keyed ? "tx.startKeyed" : "tx.start";
+    const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START", subject, { key: onceKeyText(options?.key) });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
@@ -1133,6 +1161,16 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     options: SignalOptions | undefined,
   ): Promise<unknown> {
     const subject = "tx.signal";
+
+    const notUtf8 = this.#textNotUtf8("NOT_SIGNALED", "SIGNAL", subject, {
+      matchKey: options?.matchKey,
+      dedupKey: options?.dedupKey,
+    });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
     const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
@@ -1182,6 +1220,17 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     options: SignalOrStartOptions,
   ): Promise<unknown> {
     const subject = "tx.signalOrStart";
+
+    const notUtf8 = this.#textNotUtf8("NOT_SIGNALED_OR_STARTED", "SIGNAL_OR_START", subject, {
+      key: onceKeyText(options.key),
+      matchKey: options.matchKey,
+      dedupKey: options.dedupKey,
+    });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -1258,6 +1307,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
   ): Promise<unknown> {
     const keyed = key !== undefined;
     const subject = keyed ? "tx.rerunKeyed" : "tx.rerun";
+    const notUtf8 = this.#textNotUtf8("NOT_RERUN", "RERUN", subject, { reason: options.reason, key: onceKeyText(key) });
+
+    if (notUtf8 !== undefined) {
+      return notUtf8;
+    }
+
     let encodedKey: SendTaskInCallerReqCallItemKey | null;
 
     try {
@@ -1389,6 +1444,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
+      const notUtf8 = this.#textNotUtf8("NOT_SENT", "SEND_BATCH", subject, { items: onceKeyText(it.key) });
+
+      if (notUtf8 !== undefined) {
+        return notUtf8;
+      }
+
       let built: SchemaResult<SendTaskInCallerReqCallItem>;
 
       try {
@@ -1460,6 +1521,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
       if (keyed && it.key === undefined) {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
+      }
+
+      const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START_BATCH", subject, { items: onceKeyText(it.key) });
+
+      if (notUtf8 !== undefined) {
+        return notUtf8;
       }
 
       let built: SchemaResult<StartWorkflowInCallerReqCallItem>;

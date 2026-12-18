@@ -292,6 +292,7 @@ import type {
   WorkflowRunStateCode,
 } from "./types.ts";
 import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
+import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
@@ -2233,6 +2234,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: SendOptions | KeyedSendOptions | undefined,
   ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
+
+    if (notUtf8 !== undefined) {
+      return this.#notSent(makeInvalidCall("TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
@@ -2345,6 +2352,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     input: NoInfer<I>,
     options: (StartOptions | KeyedStartOptions) | undefined,
   ): Promise<unknown> {
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options !== undefined && "key" in options ? options.key : undefined) });
+
+    if (notUtf8 !== undefined) {
+      return this.#notStarted(makeInvalidCall("TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const encodedPlainInput = encodeSchemaBytes(def._signature.input, input);
@@ -2440,6 +2453,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options?: SignalOptions,
   ): Promise<unknown> {
+    const notUtf8 = firstTextNotUtf8({ matchKey: options?.matchKey, dedupKey: options?.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return this.#notSignaled(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
     const encodedPayloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
@@ -2531,6 +2550,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     payload: unknown,
     options: SignalOrStartOptions,
   ): Promise<unknown> {
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(options.key), matchKey: options.matchKey, dedupKey: options.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return this.#notSignaledOrStarted(makeInvalidCall("TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field));
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.

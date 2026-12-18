@@ -210,6 +210,7 @@ import {
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
+import { firstTextNotUtf8, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
@@ -1359,6 +1360,16 @@ function notReadOfRefusal(meta: Uint8Array, call: string, ledger: LedgerSlot): N
 }
 
 /** `NOT_READ` of a read whose length of time has a part below one microsecond: the reason is `InvalidCall`. */
+/** `NOT_READ` of a read whose key or name text UTF-8 cannot encode: the reason is `InvalidCall(TEXT_NOT_UTF8)`. */
+function notReadOfTextNotUtf8(refused: TextNotUtf8, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
+  return makeOutcome(
+    "NOT_READ",
+    { reason: makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field) },
+    ledger,
+    subject,
+  );
+}
+
 function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
   return makeOutcome(
     "NOT_READ",
@@ -2414,6 +2425,12 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field);
+    }
+
     let inputBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
 
@@ -2491,6 +2508,12 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field);
+    }
 
     let inputBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
@@ -2576,6 +2599,12 @@ export function createHorsiesApp(
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
     for (const item of items) {
+      const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
+
+      if (notUtf8 !== undefined) {
+        return notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field);
+      }
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -2650,6 +2679,12 @@ export function createHorsiesApp(
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
     for (const item of items) {
+      const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
+
+      if (notUtf8 !== undefined) {
+        return notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field);
+      }
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -2739,6 +2774,12 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const notUtf8 = firstTextNotUtf8({ matchKey: sigOptions?.matchKey, dedupKey: sigOptions?.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "SIGNAL", notUtf8.message, notUtf8.field);
+    }
+
     let payloadBytes: Uint8Array;
 
     try {
@@ -2808,6 +2849,12 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(sosOptions.key), matchKey: sosOptions.matchKey, dedupKey: sosOptions.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field);
+    }
 
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
@@ -2922,6 +2969,12 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
+    const notUtf8 = firstTextNotUtf8({ reason: rerunOptions.reason, key: onceKeyText(rerunOptions.key) });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "RERUN", notUtf8.message, notUtf8.field);
+    }
 
     const rerunKey = encodingDurations(() => encodeOnceOption(rerunOptions.key));
 
@@ -3129,6 +3182,12 @@ export function createHorsiesApp(
       key: string,
     ): Promise<never> {
       const isTask = definition.kind === "TASK";
+      const notUtf8 = firstTextNotUtf8({ key });
+
+      if (notUtf8 !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfTextNotUtf8(notUtf8, "RUN_FOR_KEY", "app.runForKey", ledger) as never;
+      }
 
       const call = isTask
         ? encodeTaskRunForKey({ task: definition.name, key })
