@@ -9,11 +9,11 @@ import { decodeSchemaBytes, h } from "../../horsies/src/v9/schema.ts";
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 
 describe("what a read gives for a stored value", () => {
-  test.failing("the integer text -0 reads as the number 0 (it reads as -0, which Object.is tells from 0)", () => {
+  test("the integer text -0 reads as the number 0 (it reads as -0, which Object.is tells from 0)", () => {
     assert.ok(Object.is(decodeSchemaBytes(h.int(), bytes("-0")), 0));
   });
 
-  test.failing("an optional member that is absent has no own key (it has the key with the value undefined)", () => {
+  test("an optional member that is absent has no own key (it has the key with the value undefined)", () => {
     const value = decodeSchemaBytes(h.object({ a: h.int(), b: h.optional(h.string()) }), bytes('{"a":1}'));
 
     assert.equal(Object.hasOwn(value, "b"), false);

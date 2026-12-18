@@ -137,7 +137,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         return value.toISOString();
       }
 
-      if (typeof value === "string" && !Number.isNaN(Date.parse(value))) {
+      if (typeof value === "string" && INSTANT_TEXT.test(value) && !Number.isNaN(Date.parse(value))) {
         return new Date(value).toISOString();
       }
 
@@ -217,8 +217,9 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         throw new SchemaValidationError(`${path}: expected safe integer`);
       }
 
+      // The text `-0` is the number 0: adding 0 turns -0 into 0.
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return raw as T;
+      return (raw + 0) as T;
     case "float":
       if (typeof raw !== "number" || !Number.isFinite(raw)) {
         throw new SchemaValidationError(`${path}: expected finite number`);
@@ -294,7 +295,6 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
       for (const [key, fieldSchema] of Object.entries(kind.fields)) {
         if (!Object.hasOwn(record, key) || record[key] === undefined) {
           if (fieldSchema._kind.tag === "optional") {
-            out[key] = undefined;
             continue;
           }
 
@@ -319,6 +319,9 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
       return reviveStepEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as T;
   }
 }
+
+/** A text that names an instant: a date, a time and an offset (`Z` or `+hh:mm`); a text with no offset has no instant. */
+const INSTANT_TEXT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 export class SchemaValidationError extends Error {
   constructor(message: string) {

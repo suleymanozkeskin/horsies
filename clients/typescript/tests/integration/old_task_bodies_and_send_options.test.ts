@@ -422,13 +422,13 @@ describe("the values of an input", () => {
     });
   });
 
-  test.failing("a date given as a text with no offset is refused (the text is read in the time zone of the machine)", async () => {
+  test("a date given as a text with no offset is refused (the text is read in the time zone of the machine)", async () => {
     await withRuntime("oldvalue4", async (runtime) => {
       assert.equal((await sendValue(runtime, InstantInput, "2026-12-18T10:00:00")).kind, "NOT_SENT");
     });
   });
 
-  test.failing("a date given as a date with no time is refused (it is read as midnight UTC)", async () => {
+  test("a date given as a date with no time is refused (it is read as midnight UTC)", async () => {
     await withRuntime("oldvalue5", async (runtime) => {
       assert.equal((await sendValue(runtime, InstantInput, "2026-12-18")).kind, "NOT_SENT");
     });
