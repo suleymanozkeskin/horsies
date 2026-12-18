@@ -16,7 +16,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::task_origin::TaskOrigin;
+use super::run_workflow::RunWorkflow;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
 use crate::core::task::ExecutionMode;
@@ -128,7 +128,6 @@ pub struct WorkerEndedSpanFrame {
     /// The trace carrier that the send stored on the task row: the parent of
     /// the span.
     pub trace: RunTrace,
-    /// Whether the task is a plain task or a node of a graph. The worker
-    /// knows no more of a graph node: its span has no workflow attribute.
-    pub origin: TaskOrigin,
+    /// The workflow node of the task: the claim of the attempt knows it.
+    pub workflow: RunWorkflow,
 }

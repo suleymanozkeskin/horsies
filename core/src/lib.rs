@@ -164,7 +164,6 @@ pub(crate) use crate::db::listener::GAP_NOTICE_PAYLOAD;
 
 pub(crate) use crate::core::history::enqueue::SendPart;
 /// The origin of a claimed task row.
-pub(crate) use crate::worker::executor::protocol::{TaskOrigin, UnknownTaskOrigin};
 
 // The fencing token of a run and the attempt facts.
 pub(crate) use crate::core::task::{

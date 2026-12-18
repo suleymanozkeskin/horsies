@@ -6,7 +6,7 @@
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use super::body_scope::BodyScope;
+use super::body_scope::{BodyScope, BodyScopeSource};
 use super::host::{ChildHostFacts, ChildLogSetup};
 use super::host_core::HostCoreWatch;
 use super::link::{read_frame, FrameWriter};
@@ -50,12 +50,13 @@ pub(crate) async fn run_isolated_in_process_scoped(
         host: Arc::new(ChildHostFacts {
             hostname: IN_PROCESS_HOSTNAME.to_owned(),
             log_setup: ChildLogSetup::NoSetup,
-            body_scope,
+            body_scope: BodyScopeSource::Scope(body_scope.clone()),
             handler_child: super::HandlerChildApp::without_handlers(),
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
         }),
+        body_scope,
         relay: super::relay::ChildRelay::new(writer.clone()),
         writer,
         held_runs: super::run_lease::HeldRuns::default(),

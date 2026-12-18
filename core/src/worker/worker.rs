@@ -1586,7 +1586,7 @@ mod tests {
                     retention_class_id: attempt.retention_class_id,
                     origin: attempt.origin,
                     execution: crate::core::task::ExecutionMode::SharedAsync,
-                    task_origin: crate::worker::executor::slots::TaskOrigin::Plain,
+                    workflow: crate::worker::executor::slots::RunWorkflow::NotInWorkflow,
                     retry: crate::worker::executor::slots::RetryFacts {
                         retry_count: 0,
                         max_retries: 2,
@@ -2226,7 +2226,7 @@ mod tests {
             retention_class_id: attempt.retention_class_id,
             origin: attempt.origin,
             execution: crate::core::task::ExecutionMode::SharedAsync,
-            task_origin: crate::worker::executor::slots::TaskOrigin::Plain,
+            workflow: crate::worker::executor::slots::RunWorkflow::NotInWorkflow,
             retry: crate::worker::executor::slots::RetryFacts {
                 retry_count: 0,
                 max_retries: i32::from(max_attempts - 1),

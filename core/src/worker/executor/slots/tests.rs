@@ -42,7 +42,7 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
         retention_class_id: 1,
         origin: 1,
         execution,
-        task_origin: TaskOrigin::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 2,
@@ -597,6 +597,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             operation_chain_root: claimed.tree_root.uuid(),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: claimed.origin,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,

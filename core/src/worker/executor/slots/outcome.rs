@@ -690,7 +690,7 @@ mod unit_tests {
     use crate::events::{AttemptStart, RunTrace};
     use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::worker::executor::protocol::{
-        FailureDetail, ResultEnvelopeText, RunEnd, TaskOrigin, TaskTimeoutMicros,
+        FailureDetail, ResultEnvelopeText, RunEnd, RunWorkflow, TaskTimeoutMicros,
     };
     use crate::worker::executor::slots::dispatch::{
         ExecutionMode, ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
@@ -710,7 +710,7 @@ mod unit_tests {
             retention_class_id: 1,
             origin: 1,
             execution: ExecutionMode::Isolated,
-            task_origin: TaskOrigin::Plain,
+            workflow: RunWorkflow::NotInWorkflow,
             retry: RetryFacts {
                 retry_count: 0,
                 max_retries: 0,

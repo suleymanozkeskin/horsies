@@ -273,7 +273,7 @@ fn span_frame() -> crate::worker::executor::protocol::WorkerEndedSpanFrame {
         started_at: Utc::now(),
         ended_at: Utc::now(),
         trace: crate::events::RunTrace::NoCarrier,
-        origin: crate::worker::executor::protocol::TaskOrigin::Plain,
+        workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
     }
 }
 

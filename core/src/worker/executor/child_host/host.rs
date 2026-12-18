@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::args::{ChildArgs, CHILD_MODE_ARGUMENT};
-use super::body_scope::BodyScope;
+use super::body_scope::{BodyScope, BodyScopeSource};
 use super::event_loop::{EventLoopWatch, HostLoopWatched};
 use super::handler_host::boot_and_serve_handlers;
 use super::handlers::HandlerChildApp;
@@ -36,6 +36,7 @@ use crate::db::KeptOpen;
 use crate::host::AppCode;
 use crate::manifest::PoolRecycle;
 use crate::process_exit::ProcessExit;
+use crate::telemetry::otlp::OtlpTraceError;
 use crate::process_runtime::{
     process_runtime, shape_process_runtime, OsErrorCode, ProcessRuntimeRefusal, RuntimeShape,
     ShapeOutcome, ThreadStart,
@@ -49,6 +50,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::{ChildCommand, MailboxBound};
 use crate::worker::executor::wake_up_host::{BodyHosting, SeatThreadRefused, SeatThreads};
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -91,8 +93,9 @@ pub struct ChildHostFacts {
     /// What the child does with the log level of its init frame.
     pub log_setup: ChildLogSetup,
     /// What the child does around each task body: nothing, or the span that
-    /// the client opens for the run ([`super::BodySpans`]).
-    pub body_scope: BodyScope,
+    /// the client opens for the run ([`super::BodySpans`]), or the span that
+    /// the setting of the worker describes ([`BodyScopeSource`]).
+    pub body_scope: BodyScopeSource,
     /// What a handler child runs: the app's event handlers and the start
     /// hooks of the handler child. A task child reads neither. The handlers
     /// are not part of `AppCode`: `on_notice` registers them after create.
@@ -924,6 +927,26 @@ fn boot_and_serve(
     }
 }
 
+/// The body scope of a task child: the scope of the host, or the one that
+/// `worker_setting` (the init frame) describes. The exporter starts on
+/// `runtime`.
+///
+/// Errors: [`OtlpTraceError`] when the exporter of the worker's endpoint
+/// cannot be built. The cause repeats, so the boot fails.
+fn body_scope_of(
+    runtime: &tokio::runtime::Runtime,
+    source: &BodyScopeSource,
+    worker_setting: &WorkerEndedSpans,
+) -> Result<BodyScope, OtlpTraceError> {
+    match source {
+        BodyScopeSource::Scope(scope) => Ok(scope.clone()),
+        BodyScopeSource::WorkerSetting => {
+            let _entered = runtime.enter();
+            BodyScope::from_manifest(worker_setting)
+        }
+    }
+}
+
 /// Boot a task child of `kind` and serve its runs until the stop frame or
 /// the end of the parent. Its start hooks get the facts of `kind`.
 fn boot_and_serve_tasks(
@@ -938,6 +961,17 @@ fn boot_and_serve_tasks(
         Ok(runtime) => runtime,
         Err((cause, detail)) => {
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
+        }
+    };
+    let body_scope = match body_scope_of(runtime, &app.host.body_scope, &init.ended_spans) {
+        Ok(scope) => scope,
+        Err(error) => {
+            return boot_failed(
+                socket,
+                ReportedBootCause::AppLoadFailed,
+                "SpanExporterUnusable",
+                &error.to_string(),
+            );
         }
     };
     let wake_ups = match wake_up_database_of(runtime, init, kind) {
@@ -981,12 +1015,14 @@ fn boot_and_serve_tasks(
     let context = HostContext {
         code: Arc::new(code),
         host: Arc::new(host),
+        body_scope,
         writer,
         relay,
         held_runs,
         wake_ups,
         body_hosting: serving.body_hosting(),
     };
+    let scope_at_stop = context.body_scope.clone();
     let end = runtime.block_on(async move {
         match serving {
             Serving::Isolated => serve_isolated(context, &mut frames).await,
@@ -998,6 +1034,7 @@ fn boot_and_serve_tasks(
             }
         }
     });
+    scope_at_stop.finish();
     // The process runtime is never shut down: the binary exits with the
     // code, so work that still runs (a stuck body) does not hold the exit.
     match end {

@@ -23,6 +23,7 @@ use BodyOutcome
 use BodyRun
 use BodyRunKey
 use BodyScope
+use BodyScopeSource
 use BodySeal
 use BodySpans
 use BuiltInTaskCode
@@ -103,7 +104,6 @@ use EndRunCancelled
 use EndedAttempt
 use EndedSpanMaker
 use EndedSpanScope
-use EndedWorkflow
 use EndingFailure
 use EventHandlerRefused
 use EventHandlerSet
@@ -172,6 +172,7 @@ use NoAttemptInScope
 use NodeInputBinding
 use ObservedFact
 use OperationalCode
+use OtlpBodySpans
 use OtlpEndedSpanMaker
 use OtlpTraceError
 use OutcomeCode

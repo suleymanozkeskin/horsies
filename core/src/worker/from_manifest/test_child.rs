@@ -33,7 +33,7 @@ use crate::host::{
 use crate::process_exit::ProcessExit;
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::{
-    child_mode, run_child_host, BodyScope, ChildApp, ChildHostFacts, ChildLogSetup, ChildMode,
+    child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts, ChildLogSetup, ChildMode,
     ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerSet, EventLoopWatch,
     HandlerChildApp, HandlerError, HandlerSpanSource, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
@@ -262,7 +262,7 @@ fn test_app() -> ChildApp {
         host: ChildHostFacts {
             hostname: "core-test-child".to_owned(),
             log_setup: ChildLogSetup::NoSetup,
-            body_scope: BodyScope::NoScope,
+            body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
             handler_child: HandlerChildApp {
                 handlers: recording_handlers(),
                 start_hook: ChildStartHook::NoHook,

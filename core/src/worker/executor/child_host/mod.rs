@@ -120,12 +120,13 @@ mod tests;
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{
-    BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans, NegativeWorkflowNodeIndex,
+    BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans,
+    NegativeWorkflowNodeIndex,
     RunWorkflow, WorkflowNodeIndex,
 };
 pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use ended_spans::{
-    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, HandlerSpanSource,
+    EndedAttempt, EndedSpanMaker, EndedSpanScope, HandlerSpanSource,
 };
 pub use event_loop::{EventLoopWatch, HostLoop, LoopSpanDefect, HOST_LOOP_TURN_TICK};
 pub use handle_setup::{child_handle_setup, ChildHandleRefused, ChildHandleSetup};

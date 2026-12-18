@@ -184,7 +184,7 @@ use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimRead, ClaimedTask, NotRunCause, Placed, RetryFacts, RetryPlacement,
-    Settlement, TaskOrigin, TerminalState, WakeUpEnd, WrittenEnd,
+    Settlement, RunWorkflow, TerminalState, WakeUpEnd, WrittenEnd,
 };
 use crate::worker::recovery::ReaperPassReport;
 
@@ -203,7 +203,7 @@ fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
         retention_class_id: 1,
         origin: 1,
         execution,
-        task_origin: TaskOrigin::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 2,
             max_retries: 3,

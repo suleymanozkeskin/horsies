@@ -748,6 +748,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         operation_chain_root: uuid::Uuid::from_u128(0x7007),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
+        workflow: RunWorkflow::NotInWorkflow,
         work: IsolatedWork::Run,
         trace: carrier_trace(),
         input: TaskInputText::new("{}".to_owned()),

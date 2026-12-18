@@ -114,6 +114,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
+                workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run,
                 trace: carrier_trace(),
                 input: TaskInputText::new("{}".to_owned()),
@@ -150,6 +151,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
+                workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: SharedWork::ThreadTask {
                     timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
                 },
@@ -334,6 +336,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
+                workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: IsolatedWork::Run,
                 trace: RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
@@ -368,6 +371,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
                 lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
+                workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
                 work: SharedWork::ThreadTask {
                     timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
                 },
@@ -411,6 +415,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -433,6 +438,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: SharedWork::ThreadTask {
                 timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
             },

@@ -1319,7 +1319,7 @@ mod settlement_log_tests {
     use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::test_support::LogCapture;
     use crate::worker::executor::slots::{
-        ClaimedTask, RetryFacts, Settlement, TaskOrigin, TerminalState, WrittenEnd,
+        ClaimedTask, RetryFacts, Settlement, RunWorkflow, TerminalState, WrittenEnd,
     };
     use crate::worker::retry::read_stored_options;
 
@@ -1340,7 +1340,7 @@ mod settlement_log_tests {
             retention_class_id: 1,
             origin: 1,
             execution: ExecutionMode::Isolated,
-            task_origin: TaskOrigin::Plain,
+            workflow: RunWorkflow::NotInWorkflow,
             retry: RetryFacts {
                 retry_count: 0,
                 max_retries: 0,

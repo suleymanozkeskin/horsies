@@ -34,6 +34,7 @@ fn run_with(run_lease: RunLease) -> ParentFrame {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run,
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
@@ -60,6 +61,7 @@ fn shared_run_with(run_lease: RunLease) -> ParentFrame {
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: SharedWork::ThreadTask {
                 timeout_micros: TaskTimeoutMicros::new(5_000_000).unwrap(),
             },

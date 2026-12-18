@@ -36,8 +36,17 @@ class _WireTrace(Protocol):
 _TraceT = TypeVar('_TraceT', bound=_WireTrace)
 
 
-def trace_of(trace_type: type[_TraceT]) -> _TraceT | None:
-    """The context of the active OpenTelemetry span as `trace_type`, or None when there is none.
+class _ContextWireTrace(Protocol):
+    """A durable context wire `...Trace` type: the trace id and the carrier text."""
+
+    def __init__(self, *, trace_id: uuid.UUID, trace_carrier: str) -> None: ...
+
+
+_ContextTraceT = TypeVar('_ContextTraceT', bound=_ContextWireTrace)
+
+
+def _active_trace() -> tuple[uuid.UUID, str] | None:
+    """The trace id and the carrier text of the active OpenTelemetry span, or None when there is none.
 
     None: OpenTelemetry is not installed, no span is active, or the propagator writes nothing.
     The carrier is one JSON object of texts with sorted keys, as the core stores it.
@@ -55,7 +64,25 @@ def trace_of(trace_type: type[_TraceT]) -> _TraceT | None:
     if not carrier:
         return None
     text = json.dumps(carrier, sort_keys=True, separators=(',', ':'))
-    return trace_type(trace_id=uuid.UUID(int=span_context.trace_id), carrier=text.encode('ascii'))
+    return uuid.UUID(int=span_context.trace_id), text
+
+
+def trace_of(trace_type: type[_TraceT]) -> _TraceT | None:
+    """The context of the active OpenTelemetry span as the send wire type `trace_type` (`trace_id`, `carrier` bytes), or None."""
+    active = _active_trace()
+    if active is None:
+        return None
+    trace_id, text = active
+    return trace_type(trace_id=trace_id, carrier=text.encode('ascii'))
+
+
+def context_trace_of(trace_type: type[_ContextTraceT]) -> _ContextTraceT | None:
+    """The context of the active OpenTelemetry span as the durable context wire type `trace_type` (`trace_id`, `trace_carrier` text), or None."""
+    active = _active_trace()
+    if active is None:
+        return None
+    trace_id, text = active
+    return trace_type(trace_id=trace_id, trace_carrier=text)
 
 
 def _result_label(outcome: object) -> str:

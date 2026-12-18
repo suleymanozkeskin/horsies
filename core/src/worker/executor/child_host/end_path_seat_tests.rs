@@ -335,9 +335,7 @@ where
 {
     let (task_id, begun_at) = begun_attempt();
     let (mut context, child) = context_with(task);
-    Arc::get_mut(&mut context.host)
-        .expect("the host facts of a new context have no other holder")
-        .body_scope = scope;
+    context.body_scope = scope;
     let run = RunRef {
         dispatch: dispatch(1),
         task_id,

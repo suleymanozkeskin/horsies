@@ -733,6 +733,7 @@ impl SharedPool {
                         operation_chain_root: task.operation_chain_root,
                         lineage: task.lineage.clone(),
                         origin: task.origin,
+                        workflow: task.workflow,
                         work,
                         trace: task.trace.clone(),
                         input,

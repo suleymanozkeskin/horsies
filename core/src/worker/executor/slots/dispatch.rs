@@ -35,7 +35,7 @@ pub use crate::core::task::ExecutionMode;
 
 /// Whether a task is a node of a workflow: one type with the frames. A
 /// workflow task owes phase 2 after its terminal write.
-pub use crate::worker::executor::protocol::TaskOrigin;
+pub use crate::worker::executor::protocol::RunWorkflow;
 
 /// The retry facts of a claimed row. They cannot change inside one claim
 /// generation: only the two retry writers change `retry_count`, and both end
@@ -105,7 +105,9 @@ pub struct ClaimedTask {
     pub origin: i16,
     /// The class of the row. The budget that claimed it decides the child.
     pub execution: ExecutionMode,
-    pub task_origin: TaskOrigin,
+    /// The workflow node that the task run is, from its claim: its frames
+    /// and its span carry it.
+    pub workflow: RunWorkflow,
     pub retry: RetryFacts,
     pub options: StoredOptions,
     /// The trace carrier that the send stored on the row. The run frame

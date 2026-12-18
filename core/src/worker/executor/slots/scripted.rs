@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::board::{ChildLayout, DrainingChild, PoolBoard, SlotPhase};
-use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, TaskOrigin};
+use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow};
 use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
@@ -90,7 +90,7 @@ pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
         retention_class_id: 1,
         origin: 1,
         execution,
-        task_origin: TaskOrigin::Plain,
+        workflow: RunWorkflow::NotInWorkflow,
         retry: RetryFacts {
             retry_count: 0,
             max_retries: 0,
@@ -214,6 +214,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             operation_chain_root: task.operation_chain_root,
             lineage: task.lineage.clone(),
             origin: task.origin,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             work: IsolatedWork::Run,
             input: input(),
             trace: crate::events::RunTrace::NoCarrier,

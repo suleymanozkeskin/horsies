@@ -23,9 +23,10 @@ use crate::core::task::fencing::operation_chain_root;
 use crate::events::{RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::claim_pass::PreparedBegunAttempt;
+use crate::core::value_codec::CodecRoot;
 use crate::worker::executor::protocol::is_carrier_object;
-use crate::worker::executor::protocol::TaskInputText;
-use crate::worker::executor::slots::{Claimed, ClaimedTask, ExecutionMode, RetryFacts, TaskOrigin};
+use crate::worker::executor::protocol::{TaskInputText, WorkflowNodeIndex};
+use crate::worker::executor::slots::{Claimed, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow};
 use crate::worker::retry::{read_stored_options, StoredOptions};
 
 /// The names of the queues that the worker registered, by queue id. Only
@@ -111,7 +112,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
         retention_class_id: attempt.retention_class_id,
         origin: attempt.origin,
         execution: attempt.execution_mode,
-        task_origin: task_origin_of(attempt),
+        workflow: run_workflow_of(attempt),
         retry: RetryFacts {
             retry_count: i32::from(attempt.attempt) - 1,
             max_retries: i32::from(attempt.max_attempts) - 1,
@@ -131,12 +132,36 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
     }
 }
 
-/// Whether the attempt is a step of a workflow run: a task run that names
-/// a workflow run is a graph node. Pure.
-fn task_origin_of(attempt: &PreparedBegunAttempt) -> TaskOrigin {
-    match attempt.workflow_run_id {
-        Some(_) => TaskOrigin::GraphNode,
-        None => TaskOrigin::Plain,
+/// The workflow node that the attempt is: a task run that names a workflow
+/// run is a node of it, with the step number of its claim and the root
+/// workflow run of its tree. Pure.
+///
+/// Defect (panics with its subject and cause): a claim that names a
+/// workflow run with no step number, with a negative one, or with a tree
+/// that no workflow run roots, or that names a step number with no workflow
+/// run. The claim statement writes the two columns together, and a node's
+/// tree is rooted at a workflow run.
+fn run_workflow_of(attempt: &PreparedBegunAttempt) -> RunWorkflow {
+    match (attempt.workflow_run_id, attempt.step_seq, attempt.tree_root) {
+        (None, None, _) => RunWorkflow::NotInWorkflow,
+        (Some(workflow_id), Some(step_seq), CodecRoot::WorkflowRun(root)) => {
+            let node_index = WorkflowNodeIndex::try_from(step_seq).unwrap_or_else(|refused| {
+                panic!(
+                    "claim of task run {}: step number of its workflow node: {refused}",
+                    attempt.task_run_id
+                )
+            });
+            RunWorkflow::InWorkflow {
+                workflow_id,
+                node_index,
+                root_workflow_id: root.uuid(),
+            }
+        }
+        (workflow_run_id, step_seq, tree_root) => panic!(
+            "claim of task run {}: workflow run {workflow_run_id:?}, step number {step_seq:?} and \
+             tree root {tree_root:?} do not describe one workflow node",
+            attempt.task_run_id
+        ),
     }
 }
 

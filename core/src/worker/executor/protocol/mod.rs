@@ -14,7 +14,17 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 17 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 18 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 17, and carries the workflow node of a run. The run frames `run`
+//! and `shared_run` and the frame `worker_ended_span` have a member
+//! `workflow`: `{"kind":"not_in_workflow"}` or `{"kind":"in_workflow",
+//! "workflow_id":..,"node_index":..,"root_workflow_id":..}`. The member
+//! `origin` of `worker_ended_span` is gone: `workflow` says more. The task
+//! child reads the member `ended_spans` of the init frame as the handler
+//! child does: it exports the span of each attempt that it ends. A peer of
+//! version 17 is refused at boot.
+//!
+//! Version 17 ([`PROTOCOL_VERSION`] before version 18) keeps the framing and the content of
 //! version 16, and adds the member `ended_spans` to the init frame: the
 //! setting of the worker for the spans of the attempts that it ends,
 //! `{"kind":"make_spans","endpoint":...}` or `{"kind":"no_spans"}`. The
@@ -180,8 +190,6 @@
 //!   `stopped_before_running` with a named reason, or `worker_failure` with
 //!   a detail. Version 1 sent `ok` and one free text field for both a
 //!   reason and a detail.
-//! - The run frames do not carry `task_origin`: the start statement
-//!   reads it from the locked row.
 //! - The init frame names the child program (`python` with the import
 //!   facts, or `rust`), a closed log level, and no driver option map: the
 //!   connection settings of the parent's config are the typed `connection`
@@ -208,7 +216,7 @@ mod notice_frames;
 mod parent_frames;
 mod preload_frames;
 mod reader;
-mod task_origin;
+mod run_workflow;
 mod timing;
 mod values;
 
@@ -271,7 +279,7 @@ pub use reader::{
     next_step, plan_read, FrameReader, FrameStep, RawFrame, ReadPlan, DIRECT_BODY_BYTES,
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
-pub use task_origin::{TaskOrigin, UnknownTaskOrigin};
+pub use run_workflow::{NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex};
 pub use timing::{
     END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, ISOLATED_LEFTOVER_GRACE, LOOP_BLOCK_LIMIT,
     STUCK_REPORT_DELAY,
@@ -286,4 +294,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;

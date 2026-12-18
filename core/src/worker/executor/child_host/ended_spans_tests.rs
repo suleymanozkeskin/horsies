@@ -17,9 +17,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::body_scope::{BodyCarrier, RunWorkflow};
+use super::body_scope::{BodyCarrier, RunWorkflow, WorkflowNodeIndex};
 use super::ended_spans::{
-    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans, EndedWorkflow,
+    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedSpanStep, EndedSpans,
 };
 use super::handler_host::{serve_handlers, HandlerChildTimes};
 use super::handlers::EventHandlerSet;
@@ -45,7 +45,7 @@ use crate::worker::executor::handler_child::{
     WorkerEndedSpans,
 };
 use crate::worker::executor::protocol::{
-    BoundedText, EventBatch, EventsFrame, ParentFrame, TaskOrigin, WireEvent, WorkerEndedSpanFrame,
+    BoundedText, EventBatch, EventsFrame, ParentFrame, WireEvent, WorkerEndedSpanFrame,
 };
 use crate::worker::executor::slots::scripted::claimed_task_for_tests;
 use crate::worker::executor::slots::{ClaimedTask, RetryFacts};
@@ -95,13 +95,21 @@ fn hex_bytes(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A claimed task of attempt 2 with the origin `origin` and the trace
-/// `trace`.
-fn claimed(origin: TaskOrigin, trace: RunTrace) -> ClaimedTask {
+/// The workflow node of the graph node tasks of these tests.
+fn graph_node() -> RunWorkflow {
+    RunWorkflow::InWorkflow {
+        workflow_id: Uuid::from_u128(0x61),
+        node_index: WorkflowNodeIndex::try_from(3).unwrap(),
+        root_workflow_id: Uuid::from_u128(0x62),
+    }
+}
+
+/// A claimed task of attempt 2 that is `workflow` and has the trace `trace`.
+fn claimed(workflow: RunWorkflow, trace: RunTrace) -> ClaimedTask {
     let mut task = claimed_task_for_tests(7, ExecutionMode::SharedThread);
     task.task_name = TASK_NAME.to_owned();
     task.queue_name = QUEUE_NAME.to_owned();
-    task.task_origin = origin;
+    task.workflow = workflow;
     task.trace = trace;
     task.retry = RetryFacts {
         retry_count: 1,
@@ -137,7 +145,7 @@ struct MadeSpan {
     attempt: u32,
     worker_id: String,
     execution: ExecutionMode,
-    workflow: EndedWorkflow,
+    workflow: RunWorkflow,
     carrier: BodyCarrier,
     seat_end: SeatEndCode,
     error_code: BuiltInCode,
@@ -293,7 +301,7 @@ impl Serving {
     }
 }
 
-fn expected_span(workflow: EndedWorkflow, trace: &RunTrace) -> MadeSpan {
+fn expected_span(workflow: RunWorkflow, trace: &RunTrace) -> MadeSpan {
     let carrier = match trace {
         RunTrace::Carrier { .. } => BodyCarrier::Carrier(BTreeMap::from([(
             "traceparent".to_owned(),
@@ -321,7 +329,7 @@ fn expected_span(workflow: EndedWorkflow, trace: &RunTrace) -> MadeSpan {
 async fn a_span_frame_makes_one_span_with_the_facts_of_its_attempt() {
     let (seen_tx, seen) = channel::<Seen>();
     let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
-    let task = claimed(TaskOrigin::Plain, step_trace());
+    let task = claimed(RunWorkflow::NotInWorkflow, step_trace());
 
     serving.send_span(frame_of(&task)).await;
     let values = tokio::task::block_in_place(|| next_values(&seen, 1));
@@ -330,7 +338,7 @@ async fn a_span_frame_makes_one_span_with_the_facts_of_its_attempt() {
     assert_eq!(
         values,
         vec![Seen::Span(expected_span(
-            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
+            RunWorkflow::NotInWorkflow,
             &task.trace
         ))]
     );
@@ -338,10 +346,10 @@ async fn a_span_frame_makes_one_span_with_the_facts_of_its_attempt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_span_of_a_graph_node_task_has_no_workflow_attribute() {
+async fn the_span_of_a_graph_node_task_names_its_workflow_node_and_root() {
     let (seen_tx, seen) = channel::<Seen>();
     let serving = Serving::start(recording_spans(seen_tx.clone()), seen_tx);
-    let task = claimed(TaskOrigin::GraphNode, RunTrace::NoCarrier);
+    let task = claimed(graph_node(), RunTrace::NoCarrier);
 
     serving.send_span(frame_of(&task)).await;
     let values = tokio::task::block_in_place(|| next_values(&seen, 1));
@@ -350,7 +358,7 @@ async fn the_span_of_a_graph_node_task_has_no_workflow_attribute() {
     assert_eq!(
         values,
         vec![Seen::Span(expected_span(
-            EndedWorkflow::WorkflowNotKnown,
+            graph_node(),
             &RunTrace::NoCarrier
         ))]
     );
@@ -461,7 +469,7 @@ async fn an_incident_reaches_its_handler_with_every_suspect_group() {
 #[test]
 fn a_scope_with_no_spans_calls_no_client() {
     let spans = EndedSpans::of_this_process(EndedSpanScope::NoSpans);
-    let frame = frame_of(&claimed(TaskOrigin::Plain, RunTrace::NoCarrier));
+    let frame = frame_of(&claimed(RunWorkflow::NotInWorkflow, RunTrace::NoCarrier));
     assert_eq!(spans.make(&frame), EndedSpanStep::SpansOff);
 }
 
@@ -474,7 +482,7 @@ fn a_client_that_panics_is_caught_and_the_next_span_is_made() {
     let spans = EndedSpans::of_this_process(EndedSpanScope::MakeSpans(
         Arc::clone(&maker) as Arc<dyn EndedSpanMaker>
     ));
-    let frame = frame_of(&claimed(TaskOrigin::Plain, RunTrace::NoCarrier));
+    let frame = frame_of(&claimed(RunWorkflow::NotInWorkflow, RunTrace::NoCarrier));
 
     assert_eq!(spans.make(&frame), EndedSpanStep::Panicked);
     assert_eq!(spans.make(&frame), EndedSpanStep::Panicked);
@@ -493,7 +501,7 @@ async fn worker_ended_attempt_span_closes() {
         link: link.clone(),
         worker_id: worker_id(),
     };
-    let task = claimed(TaskOrigin::Plain, step_trace());
+    let task = claimed(RunWorkflow::NotInWorkflow, step_trace());
 
     let sent = parent.attempt_ended(&task, timed_out_at_kill());
     assert_eq!(sent, SpanSent::Offered(SpanOffer::Queued));
@@ -521,7 +529,7 @@ async fn worker_ended_attempt_span_closes() {
 /// A worker whose app exports no traces builds and sends no frame.
 #[test]
 fn a_worker_with_no_trace_endpoint_sends_no_span_frame() {
-    let task = claimed(TaskOrigin::Plain, step_trace());
+    let task = claimed(RunWorkflow::NotInWorkflow, step_trace());
     let sent = WorkerEndedSpans::NoSpans.attempt_ended(&task, timed_out_at_kill());
     assert_eq!(sent, SpanSent::NotWanted);
     assert!(no_spans().take_waiting().is_empty());
@@ -541,7 +549,7 @@ async fn otel_run_wakeup_step_child_span_tree() {
     };
     // The child task of the step: its row stores the carrier of the step
     // span, whose trace is the trace of the run and its wake-up.
-    let child = claimed(TaskOrigin::GraphNode, step_trace());
+    let child = claimed(graph_node(), step_trace());
     let _sent = parent.attempt_ended(&child, timed_out_at_kill());
     let frame = queue.take_waiting().remove(0);
     let RunTrace::Carrier { text } = &frame.trace else {
@@ -568,5 +576,5 @@ async fn otel_run_wakeup_step_child_span_tree() {
             traceparent(STEP_SPAN_ID)
         )]))
     );
-    assert_eq!(span.workflow, EndedWorkflow::WorkflowNotKnown);
+    assert_eq!(span.workflow, graph_node());
 }

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use horsies_core::host::{
-    child_mode as core_child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs,
+    child_mode as core_child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs,
     ChildHostFacts, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreState, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
@@ -165,7 +165,7 @@ pub fn serve_child<'env>(
         let facts = ChildHostFacts {
             hostname: hostname.unwrap_or_else(default_hostname),
             log_setup: child_log_setup(),
-            body_scope: BodyScope::NoScope,
+            body_scope: BodyScopeSource::WorkerSetting,
             handler_child: HandlerChildApp {
                 handlers: notice_set,
                 start_hook: handler_start_hook,

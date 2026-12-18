@@ -283,6 +283,7 @@ fn launch_of(manifest: &WorkerManifest, connection: ChildConnection) -> ChildLau
             EventHandlers::Handlers { .. } => NoticeForwarding::Forwarded,
             EventHandlers::NoHandlers => NoticeForwarding::NotForwarded,
         },
+        ended_spans: manifest.worker_ended_spans.clone(),
     }
 }
 

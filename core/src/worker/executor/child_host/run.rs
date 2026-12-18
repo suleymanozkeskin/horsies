@@ -15,6 +15,7 @@ use tracing::instrument::Instrumented;
 use tracing::Instrument;
 use uuid::Uuid;
 
+use super::body_scope::BodyScope;
 use super::end_path::BlockingLatch;
 use super::host::ChildHostFacts;
 use super::link::FrameWriter;
@@ -50,6 +51,9 @@ pub(super) struct HostContext {
     pub(super) code: Arc<AppCode>,
     /// The facts of the host program.
     pub(super) host: Arc<ChildHostFacts>,
+    /// What the child does around each task body, as its boot resolved it from
+    /// [`ChildHostFacts::body_scope`].
+    pub(super) body_scope: BodyScope,
     pub(super) writer: FrameWriter,
     /// The relay of the attempt calls of the bodies.
     pub(super) relay: super::relay::ChildRelay,

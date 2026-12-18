@@ -26,6 +26,7 @@ fn run_frame(lineage: AttemptLineage) -> ParentFrame {
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
             origin: 3,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             lineage,
             work: IsolatedWork::Run,
             trace: crate::events::RunTrace::NoCarrier,
@@ -172,6 +173,7 @@ fn the_lineage_of_each_origin_round_trips_through_the_run_frame_and_the_shared_r
             tree_root: run.tree_root,
             operation_chain_root: run.operation_chain_root,
             origin: run.origin,
+            workflow: crate::worker::executor::protocol::RunWorkflow::NotInWorkflow,
             lineage: AttemptLineage::new(
                 epoch(9),
                 AttemptOrigin::RerunOf { source: task(7) },

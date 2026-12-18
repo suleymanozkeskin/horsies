@@ -25,7 +25,7 @@ use super::metadata::{
     ProtocolCheck, ProtocolMismatch,
 };
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
-use super::task_origin::TaskOrigin;
+use super::run_workflow::{RunWorkflow, WorkflowNodeIndex};
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
 use crate::broker::registries::WorkflowForm;
@@ -368,6 +368,8 @@ pub struct RunFrame {
     pub operation_chain_root: Uuid,
     /// Task run origin (`1..=8`).
     pub origin: i16,
+    /// The workflow node that the task run is: the claim knows it.
+    pub workflow: RunWorkflow,
     /// The rerun epoch, the origin and the root origin of the task run.
     pub lineage: AttemptLineage,
     pub work: IsolatedWork,
@@ -434,6 +436,8 @@ pub struct SharedRunFrame {
     pub operation_chain_root: Uuid,
     /// As [`RunFrame::origin`].
     pub origin: i16,
+    /// As [`RunFrame::workflow`].
+    pub workflow: RunWorkflow,
     /// As [`RunFrame::lineage`].
     pub lineage: AttemptLineage,
     pub work: SharedWork,
@@ -711,6 +715,7 @@ enum ParentWire<'a> {
         tree_root: Uuid,
         operation_chain_root: Uuid,
         origin: i16,
+        workflow: WorkflowWire,
         lineage: LineageWire<'a>,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
@@ -730,6 +735,7 @@ enum ParentWire<'a> {
         tree_root: Uuid,
         operation_chain_root: Uuid,
         origin: i16,
+        workflow: WorkflowWire,
         lineage: LineageWire<'a>,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
@@ -825,7 +831,7 @@ enum ParentWire<'a> {
         started_at: String,
         ended_at: String,
         trace: TraceWire<'a>,
-        origin: &'static str,
+        workflow: WorkflowWire,
     },
     Stop,
 }
@@ -945,6 +951,17 @@ enum ChildKindWire {
         database_step_connections: u64,
     },
     Handler,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkflowWire {
+    NotInWorkflow,
+    InWorkflow {
+        workflow_id: Uuid,
+        node_index: i32,
+        root_workflow_id: Uuid,
+    },
 }
 
 #[derive(Serialize)]
@@ -1080,6 +1097,21 @@ fn child_kind_wire(kind: ChildKind) -> ChildKindWire {
     }
 }
 
+fn workflow_wire(workflow: RunWorkflow) -> WorkflowWire {
+    match workflow {
+        RunWorkflow::NotInWorkflow => WorkflowWire::NotInWorkflow,
+        RunWorkflow::InWorkflow {
+            workflow_id,
+            node_index,
+            root_workflow_id,
+        } => WorkflowWire::InWorkflow {
+            workflow_id,
+            node_index: node_index.as_i32(),
+            root_workflow_id,
+        },
+    }
+}
+
 fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
     match spans {
         WorkerEndedSpans::MakeSpans { endpoint } => EndedSpansWire::MakeSpans {
@@ -1203,6 +1235,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 tree_root: run.tree_root,
                 operation_chain_root: run.operation_chain_root,
                 origin: run.origin,
+                workflow: workflow_wire(run.workflow),
                 lineage: lineage_wire(&run.lineage),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
@@ -1225,6 +1258,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 tree_root: run.tree_root,
                 operation_chain_root: run.operation_chain_root,
                 origin: run.origin,
+                workflow: workflow_wire(run.workflow),
                 lineage: lineage_wire(&run.lineage),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
@@ -1572,6 +1606,26 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
     })
 }
 
+fn decode_workflow(workflow: &Fields<'_>) -> Result<RunWorkflow, MalformedFrame> {
+    match workflow.kind()? {
+        "not_in_workflow" => {
+            workflow.only(&["kind"])?;
+            Ok(RunWorkflow::NotInWorkflow)
+        }
+        "in_workflow" => {
+            workflow.only(&["kind", "workflow_id", "node_index", "root_workflow_id"])?;
+            let node_index = WorkflowNodeIndex::try_from(workflow.non_negative_i32("node_index")?)
+                .map_err(|_negative| workflow.out_of_bounds("node_index"))?;
+            Ok(RunWorkflow::InWorkflow {
+                workflow_id: workflow.task_id("workflow_id")?,
+                node_index,
+                root_workflow_id: workflow.task_id("root_workflow_id")?,
+            })
+        }
+        other => Err(workflow.unknown_kind(other)),
+    }
+}
+
 fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedFrame> {
     match spans.kind()? {
         "make_spans" => {
@@ -1610,7 +1664,7 @@ fn encode_worker_ended_span(
             started_at: time_text(&span.started_at),
             ended_at: time_text(&span.ended_at),
             trace: trace_wire(&span.trace),
-            origin: span.origin.as_str(),
+            workflow: workflow_wire(span.workflow),
         },
         NO_BODY,
     )
@@ -1646,7 +1700,7 @@ fn decode_worker_ended_span(fields: &Fields<'_>) -> Result<WorkerEndedSpanFrame,
         "started_at",
         "ended_at",
         "trace",
-        "origin",
+        "workflow",
     ])?;
     let attempt = u32::try_from(fields.whole("attempt")?)
         .ok()
@@ -1666,8 +1720,7 @@ fn decode_worker_ended_span(fields: &Fields<'_>) -> Result<WorkerEndedSpanFrame,
         started_at: fields.time("started_at")?,
         ended_at: fields.time("ended_at")?,
         trace: decode_trace(&fields.object("trace")?)?,
-        origin: TaskOrigin::parse(fields.text("origin")?)
-            .map_err(|_unknown| fields.broken_rule("origin", "is not PLAIN or GRAPH_NODE"))?,
+        workflow: decode_workflow(&fields.object("workflow")?)?,
     })
 }
 
@@ -1981,6 +2034,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "tree_root",
         "operation_chain_root",
         "origin",
+        "workflow",
         "lineage",
         "work",
         "trace",
@@ -1999,6 +2053,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         tree_root: fields.task_id("tree_root")?,
         operation_chain_root: fields.task_id("operation_chain_root")?,
         origin: decode_origin(fields)?,
+        workflow: decode_workflow(&fields.object("workflow")?)?,
         lineage: decode_lineage(fields)?,
         work: decode_isolated_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
@@ -2022,6 +2077,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "tree_root",
         "operation_chain_root",
         "origin",
+        "workflow",
         "lineage",
         "work",
         "trace",
@@ -2041,6 +2097,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         tree_root: fields.task_id("tree_root")?,
         operation_chain_root: fields.task_id("operation_chain_root")?,
         origin: decode_origin(fields)?,
+        workflow: decode_workflow(&fields.object("workflow")?)?,
         lineage: decode_lineage(fields)?,
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
