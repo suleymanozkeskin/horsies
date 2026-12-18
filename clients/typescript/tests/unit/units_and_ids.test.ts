@@ -155,7 +155,9 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
   const sampleChangeToken = encodeOpaqueTextForm("ct_", 1, 6, Uint8Array.from([1, 2, 3, 4]));
   const samplePageCursor = encodeOpaqueTextForm("pc_", 1, 7, Uint8Array.from([5, 6, 7, 8]));
-  const sampleDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
+  // The current form of a held call text (version 4) with a storage tag that no storage has, and a newer form.
+  const sampleDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([4, 99, 1]));
+  const newerDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
 
   it("round-trips TaskRunId and rejects malformed or wrong-kind text", () => {
     assert.ok(formattedTaskRunId.startsWith("tr_"));
@@ -301,12 +303,19 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
-  it("round-trips DeferredCall and rejects malformed or wrong-kind text", () => {
-    const parsed = DeferredCall.parse(sampleDeferredCall);
+  // A held call text names its verb and the definition of its runs, so a text that the core reads comes from a real
+  // held call: `tests/integration/caller_tx_and_subsurfaces.test.ts` reads real texts back. A framed text with a made-up
+  // payload is refused, and so are a malformed text and a text of another kind.
+  it("rejects a made-up, a malformed and a wrong-kind DeferredCall text", () => {
+    const madeUp = DeferredCall.parse(sampleDeferredCall);
 
-    assert.equal(parsed.kind, "OK");
-    assert.throws(() => parsed.value.kind, /names no verb/);
-    assert.equal(parsed.value.toText(), sampleDeferredCall);
+    assert.equal(madeUp.kind, "ERR");
+    assert.equal(madeUp.error.code, "TEXT_FORM_MALFORMED");
+
+    const newer = DeferredCall.parse(newerDeferredCall);
+
+    assert.equal(newer.kind, "ERR");
+    assert.equal(newer.error.code, "TEXT_FROM_NEWER_FORMAT");
 
     const malformed = DeferredCall.parse("dc_broken");
 

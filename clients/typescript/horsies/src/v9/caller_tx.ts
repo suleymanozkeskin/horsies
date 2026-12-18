@@ -61,7 +61,13 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import type { DeferredVerb, TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
+import { makeHeldDeferredCall } from "./ids.ts";
+import type {
+  HeldRunsOf,
+  TaskRunRefInternal,
+  WireHeldCall,
+  WorkflowRunRefInternal,
+} from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { HorsiesDefect, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
@@ -137,28 +143,6 @@ const CONNECTION_ERROR_CODES: ReadonlySet<string> = new Set([
   "CONNECTION_DESTROYED",
   "CONNECTION_CONNECT_TIMEOUT",
 ]);
-
-// ---- DeferredCall helper ----
-
-function createDeferredCall<K extends DeferredVerb>(
-  kind: K,
-  text: string,
-  targetDef?: unknown,
-  signalDef?: unknown,
-): { readonly kind: K; toText(): string } {
-  const deferred = {
-    kind,
-    _text: text,
-    _targetDef: targetDef,
-    _signalDef: signalDef,
-    toText(): string {
-      return text;
-    },
-  };
-
-  // SAFETY: the object has the `kind` and `toText` of the per-verb deferred call; the other fields are internal.
-  return Object.freeze(deferred);
-}
 
 // ---- Ref & definition encoding helpers ----
 
@@ -878,10 +862,25 @@ function newTransactionState(): TransactionState {
 }
 
 /** The part of a wire call record that every answer holds: its text and the runs that it pre-assigned. */
-interface WireCallFacts {
-  readonly text: string;
+interface WireCallFacts extends WireHeldCall {
   readonly runs: ReadonlyArray<{ readonly kind: string; readonly run?: string | undefined }>;
 }
+
+/** What the runs of a call of the task `name` are runs of. */
+function runsOfTask(name: string): HeldRunsOf {
+  return { kind: "TASK", taskName: name };
+}
+
+/** What the runs of a call of the workflow `definition` (or of a run of it) are runs of. */
+function runsOfWorkflow(name: string, version: number, form: "GRAPH" | "DURABLE_FUNCTION"): HeldRunsOf {
+  return { kind: "WORKFLOW", workflowName: name, workflowVersion: version, form };
+}
+
+function runsOfWorkflowDefinition(def: AnyWorkflowDefInternal): HeldRunsOf {
+  return runsOfWorkflow(def.name, def.version, def.kind === "GRAPH" ? "GRAPH" : "DURABLE_FUNCTION");
+}
+
+const RUNS_OF_SIGNAL_TARGET: HeldRunsOf = { kind: "SIGNAL_TARGET" };
 
 /** The pre-assigned run ids of a held call, in call order. A run that the core did not pre-assign is a defect. */
 function preAssignedRuns(call: WireCallFacts, subject: string): readonly string[] {
@@ -1101,7 +1100,9 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     const run = this.#taskRun(task, onlyRun(preAssignedRuns(call, subject), subject));
 
-    return makeOutcome("SEND_HELD", { run, call: createDeferredCall(keyed ? "SEND_KEYED" : "SEND", call.text, task) }, this.#env.ledger, subject);
+    const held = makeHeldDeferredCall(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
+
+    return makeOutcome("SEND_HELD", { run, call: held }, this.#env.ledger, subject);
   }
 
   async start<I, O, E>(
@@ -1151,7 +1152,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
     const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    return makeOutcome("START_HELD", { run, call: createDeferredCall(keyed ? "START_KEYED" : "START", ans.call.text, workflow) }, this.#env.ledger, subject);
+    const held = makeHeldDeferredCall(
+      ans.call,
+      { verb: keyed ? "START_KEYED" : "START", runsOf: runsOfWorkflowDefinition(def) },
+      subject,
+      workflow,
+    );
+
+    return makeOutcome("START_HELD", { run, call: held }, this.#env.ledger, subject);
   }
 
   async signal<N extends string, P, R>(
@@ -1204,12 +1212,9 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     const ans = decodeSignalWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    return makeOutcome(
-      "SIGNAL_HELD",
-      { call: createDeferredCall("SIGNAL", ans.call.text, undefined, signal) },
-      this.#env.ledger,
-      subject,
-    );
+    const held = makeHeldDeferredCall(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
+
+    return makeOutcome("SIGNAL_HELD", { call: held }, this.#env.ledger, subject);
   }
 
   async signalOrStart<I, O, E, N extends string, P, R>(
@@ -1294,7 +1299,16 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     return makeOutcome(
       "SIGNAL_OR_START_HELD",
-      { run, call: createDeferredCall("SIGNAL_OR_START", ans.call.text, workflow, signal) },
+      {
+        run,
+        call: makeHeldDeferredCall(
+          ans.call,
+          { verb: "SIGNAL_OR_START", runsOf: runsOfWorkflowDefinition(def) },
+          subject,
+          workflow,
+          signal,
+        ),
+      },
       this.#env.ledger,
       subject,
     );
@@ -1361,9 +1375,13 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         "RERUN_HELD",
         {
           run,
-          call: createDeferredCall(
-            keyed ? "RERUN_KEYED" : "RERUN",
-            ans.call.text,
+          call: makeHeldDeferredCall(
+            ans.call,
+            {
+              verb: keyed ? "RERUN_KEYED" : "RERUN",
+              runsOf: runsOfWorkflow(source.workflowName, source.workflowVersion, source.form),
+            },
+            subject,
             (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition,
           ),
         },
@@ -1412,9 +1430,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       "RERUN_HELD",
       {
         run,
-        call: createDeferredCall(
-          keyed ? "RERUN_KEYED" : "RERUN",
-          call.text,
+        call: makeHeldDeferredCall(
+          call,
+          { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: runsOfTask(source.taskName) },
+          subject,
           (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<unknown, unknown, unknown>)._definition,
         ),
       },
@@ -1499,7 +1518,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const call = ans.kind === "queued" ? ans.call : ans.outcome.call;
     const runs = preAssignedRuns(call, subject).map((uuid) => this.#taskRun(task, uuid));
 
-    return makeOutcome("SEND_BATCH_HELD", { runs, call: createDeferredCall(keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", call.text, task) }, this.#env.ledger, subject);
+    const held = makeHeldDeferredCall(
+      call,
+      { verb: keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", runsOf: runsOfTask(def.name) },
+      subject,
+      task,
+    );
+
+    return makeOutcome("SEND_BATCH_HELD", { runs, call: held }, this.#env.ledger, subject);
   }
 
   async startBatch<I, O, E>(
@@ -1572,7 +1598,15 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
     return makeOutcome(
       "START_BATCH_HELD",
-      { runs, call: createDeferredCall(keyed ? "START_BATCH_KEYED" : "START_BATCH", ans.call.text, workflow) },
+      {
+        runs,
+        call: makeHeldDeferredCall(
+          ans.call,
+          { verb: keyed ? "START_BATCH_KEYED" : "START_BATCH", runsOf: runsOfWorkflowDefinition(def) },
+          subject,
+          workflow,
+        ),
+      },
       this.#env.ledger,
       subject,
     );

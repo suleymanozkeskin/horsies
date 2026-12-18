@@ -159,6 +159,7 @@ import {
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunIdFromWire,
+  makeTaskRunRef,
   makeWorkflowRunRef,
   TaskRunRef as TaskRunRefValue,
   taskRunIdToUuid,
@@ -189,6 +190,7 @@ import {
 import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
+import type { WireRefusal } from "./results.ts";
 import {
   checkSchemaBytes,
   completed,
@@ -1870,6 +1872,146 @@ function notKindOfVerb(verb: DeferredVerb): string {
   }
 }
 
+function maybeKindOfVerb(verb: DeferredVerb): string {
+  switch (verb) {
+    case "SEND":
+    case "SEND_KEYED":
+      return "MAYBE_SENT";
+    case "SEND_BATCH":
+    case "SEND_BATCH_KEYED":
+      return "MAYBE_BATCH_SENT";
+    case "START":
+    case "START_KEYED":
+      return "MAYBE_STARTED";
+    case "START_BATCH":
+    case "START_BATCH_KEYED":
+      return "MAYBE_BATCH_STARTED";
+    case "SIGNAL":
+      return "MAYBE_SIGNALED";
+    case "SIGNAL_OR_START":
+      return "MAYBE_SIGNALED_OR_STARTED";
+    case "RERUN":
+    case "RERUN_KEYED":
+      return "MAYBE_RERUN";
+  }
+}
+
+/** The held verbs that name an earlier run under the key of the call: their apply can answer `KEY_CONFLICT`. */
+function verbHasKeyConflict(verb: DeferredVerb): boolean {
+  switch (verb) {
+    case "SEND_KEYED":
+    case "START_KEYED":
+    case "RERUN_KEYED":
+    case "SIGNAL_OR_START":
+      return true;
+    case "SEND":
+    case "SEND_BATCH":
+    case "SEND_BATCH_KEYED":
+    case "START":
+    case "START_BATCH":
+    case "START_BATCH_KEYED":
+    case "SIGNAL":
+    case "RERUN":
+      return false;
+  }
+}
+
+/**
+ * The refs that the answer of a held call makes. A call that this client made has the typed refs of the definition of
+ * its target (and the reply type of its signal); a parsed call has encoded refs that carry the definition that the
+ * text of the call records.
+ */
+function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
+  // SAFETY: a deferred call keeps the definition of its target and of its signal as internal fields.
+  const target = call._targetDef as
+    | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
+    | undefined;
+
+  // SAFETY: a deferred call keeps the definition of its signal as an internal field.
+  const replySchema = (call._signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
+
+  if (target !== undefined && typeof target.ref === "function") {
+    const typedRef = target.ref.bind(target);
+
+    return {
+      // SAFETY: the ref is the typed ref of the target definition when the target is a task, else the encoded ref.
+      task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
+      workflow: (id) =>
+        // SAFETY: the ref is the typed ref of the target definition when the target is a workflow, else the encoded ref.
+        (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
+      replySchema,
+    };
+  }
+
+  const runsOf = call._runsOf;
+
+  switch (runsOf.kind) {
+    case "TASK":
+      return {
+        task: (id) =>
+          makeTaskRunRef(id.kind === "TASK_RUN_ID" ? id : failWrite("a task run id is due"), undefined, true, runsOf.taskName),
+        workflow: () => failWrite("a held call of task runs names a workflow run"),
+        replySchema,
+      };
+    case "WORKFLOW":
+      return {
+        task: () => failWrite("a held call of workflow runs names a task run"),
+        workflow: (id) =>
+          // SAFETY: the form names which run ref the workflow run has.
+          makeWorkflowRunRef(
+            id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due"),
+            undefined,
+            true,
+            runsOf.form,
+            { workflowName: runsOf.workflowName, workflowVersion: runsOf.workflowVersion },
+          ) as AnyWorkflowRunRef,
+        replySchema,
+      };
+    case "SIGNAL_TARGET":
+      return {
+        task: () => failWrite("a held signal makes no run ref"),
+        workflow: () => failWrite("a held signal makes no run ref"),
+        replySchema,
+      };
+  }
+}
+
+/**
+ * The answer of the verb of a held call for the refusal that its apply stored: `KEY_CONFLICT`, the `MAYBE_...` of a
+ * record that retention swept, or the `NOT_...` of the reason.
+ */
+function heldRefusalOutcome(
+  call: DeferredCallInternal,
+  wire: WireRefusal,
+  refs: WriteRefs,
+  ledger: LedgerSlot,
+  subject: string,
+): object {
+  const verb = call.kind;
+  const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
+
+  const spec: FailedWriteSpec = {
+    kinds: { not: notKindOfVerb(verb), maybe: maybeKindOfVerb(verb) },
+    keyed: false,
+    subject,
+    ledger,
+    maybeFields: (runs) => {
+      switch (maybeKindOfVerb(verb)) {
+        case "MAYBE_BATCH_SENT":
+        case "MAYBE_BATCH_STARTED":
+          return { runs: runs.map(refOf) };
+        case "MAYBE_SIGNALED":
+          return {};
+        default:
+          return { run: refOf(onlyRun(runs, subject)) };
+      }
+    },
+    keyConflict: verbHasKeyConflict(verb) ? (run) => ({ run: refOf(run) }) : undefined,
+  };
+
+  return failedWrite(wire, spec);
+}
+
 /** `NOT_...` kind and the data of the `MAYBE_...` kind of a lost write that the client parsed from text. */
 function parsedRepeatPlan(maybe: { readonly kind: string }, ledger: LedgerSlot): RepeatPlan {
   const subject = "app.repeat";
@@ -1923,20 +2065,54 @@ function notKindOfMaybe(maybeKind: string): string {
   }
 }
 
+/** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
+function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
+  switch (verb) {
+    case "SEND":
+      return ["task_sent"];
+    case "SEND_KEYED":
+      return ["task_sent", "task_key_replayed"];
+    case "SEND_BATCH":
+    case "SEND_BATCH_KEYED":
+      return ["task_batch_applied"];
+    case "START":
+      return ["workflow_started"];
+    case "START_KEYED":
+      return ["workflow_started", "workflow_key_replayed"];
+    case "START_BATCH":
+    case "START_BATCH_KEYED":
+      return ["workflow_batch_applied"];
+    case "RERUN":
+      return ["task_rerun_applied", "workflow_rerun_applied"];
+    case "RERUN_KEYED":
+      return ["task_rerun_applied", "workflow_rerun_applied", "task_key_replayed", "workflow_key_replayed"];
+    case "SIGNAL":
+      return ["signal_sent"];
+    case "SIGNAL_OR_START":
+      return ["run_started_with_signal", "signaled_open_run"];
+  }
+}
+
 /**
  * The v10 outcome of an applied held call (the wire answer of `app.callAnswer`). A caller transaction gives its
  * deferred calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
  */
-export function decodeAppliedHeldOutcome(outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
+export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
   const subject = "app.callAnswer";
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
   const workflowRef = (uuid: string): AnyWorkflowRunRef => refs.workflow(makeWorkflowRunIdFromUuid(uuid));
+
+  if (!appliedKindsOfVerb(verb).includes(outcome.kind)) {
+    throw new HorsiesDefect(subject, `the core gave the applied outcome ${outcome.kind}, which no apply of ${verb} makes`);
+  }
 
   switch (outcome.kind) {
     case "task_sent":
       return sentOutcome(taskRef(outcome.run), false);
     case "task_key_replayed":
-      return sentOutcome(taskRef(outcome.run), true);
+      return verb === "RERUN_KEYED"
+        ? makeOutcome("RERUN", { run: taskRef(outcome.run), alreadyRerun: true }, undefined, subject)
+        : sentOutcome(taskRef(outcome.run), true);
     case "task_rerun_applied":
       return makeOutcome("RERUN", { run: taskRef(outcome.run), alreadyRerun: false }, undefined, subject);
     case "task_batch_applied":
@@ -1944,7 +2120,9 @@ export function decodeAppliedHeldOutcome(outcome: CallAnswerAnsAppliedOutcome, r
     case "workflow_started":
       return makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: false }, undefined, subject);
     case "workflow_key_replayed":
-      return makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: true }, undefined, subject);
+      return verb === "RERUN_KEYED"
+        ? makeOutcome("RERUN", { run: workflowRef(outcome.run), alreadyRerun: true }, undefined, subject)
+        : makeOutcome("STARTED", { run: workflowRef(outcome.run), alreadyStarted: true }, undefined, subject);
     case "workflow_rerun_applied":
       return makeOutcome("RERUN", { run: workflowRef(outcome.run), alreadyRerun: false }, undefined, subject);
     case "workflow_batch_applied":
@@ -3229,19 +3407,24 @@ export function createHorsiesApp(
 
     async callAnswer(callRef: DeferredCall): Promise<never> {
       const subject = "app.callAnswer";
+      // SAFETY: every deferred call (made by this client or parsed from a text) is a `DeferredCallInternal`.
+      const call = callRef as unknown as DeferredCallInternal;
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
       const reply = await unwrapAsync(subject, () => client.runWire(wireCall.meta, wireCall.values));
 
       if (!reply.answered) {
         const wire = refusalFromWireMeta(reply.meta);
 
-        if (wire.kind === "APPLY_REFUSED") {
-          // SAFETY: the apply of the held call was refused: the answer of its verb is its `NOT_...` outcome.
-          return makeOutcome(notKindOfVerb(callRef.kind), { reason: wire }, ledger, subject) as never;
+        switch (wire.kind) {
+          case "TRANSIENT_ERROR":
+          case "DEPLOY_ERROR":
+          case "INVALID_CALL":
+            // SAFETY: a refusal of the call itself (transient, deployment, an invalid text) is the reason of the read.
+            return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as never;
+          default:
+            // SAFETY: any other refusal is the refusal that the apply stored; the outcome of the verb reads it.
+            return heldRefusalOutcome(call, wire, refsOfHeldCall(call), ledger, subject) as never;
         }
-
-        // SAFETY: any other refusal is a reason of the read `NOT_READ`.
-        return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as never;
       }
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
@@ -3259,39 +3442,9 @@ export function createHorsiesApp(
         case "not_committed":
           return pending("CALL_NOT_COMMITTED");
         case "applied":
-          break;
+          // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer of its verb.
+          return decodeAppliedHeldOutcome(call.kind, ans.outcome, refsOfHeldCall(call)) as never;
       }
-
-      // SAFETY: a deferred call that this client made holds the decode of its verb; a parsed call has none.
-      const internal = callRef as unknown as Partial<DeferredCallInternal<never>>;
-
-      if (typeof internal._decodeOutcome === "function") {
-        return internal._decodeOutcome(ans.outcome);
-      }
-
-      // A held call of the caller transaction names its definition: its answer holds refs typed by it.
-      // SAFETY: a deferred call keeps the definition of its target as an internal field.
-      const target = (callRef as unknown as { readonly _targetDef?: unknown })._targetDef as
-        | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
-        | undefined;
-
-      if (target !== undefined && typeof target.ref === "function") {
-        const typedRef = target.ref.bind(target);
-
-        const typed: WriteRefs = {
-          // SAFETY: the ref is the typed ref of the target definition when the target is a task, else the encoded ref.
-          task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
-          workflow: (id) =>
-            // SAFETY: the ref is the typed ref of the target definition when the target is a workflow, else the encoded ref.
-            (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
-        };
-
-        // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer `A` of that call.
-        return decodeAppliedHeldOutcome(ans.outcome, typed) as never;
-      }
-
-      // SAFETY: the applied outcome of a parsed call is decoded with encoded refs; its type is the held answer.
-      return decodeAppliedHeldOutcome(ans.outcome, ENCODED_WRITE_REFS) as never;
     },
 
     async wait<I, O, E>(
