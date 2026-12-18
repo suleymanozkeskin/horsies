@@ -190,8 +190,11 @@ impl Stepper<'_> {
     /// each due schedule by the fire rules of the worker, on the clock of the
     /// database, which is the test clock.
     ///
-    /// Errors: [`StepError::Engine`] when the due scan failed or a schedule
-    /// failed to fire; what the tick committed stays.
+    /// A schedule that fails to fire is logged by the tick and stays due, as in
+    /// a worker's scheduler loop: it does not fail the step.
+    ///
+    /// Errors: [`StepError::Engine`] when the due scan failed; what the tick
+    /// committed stays.
     async fn schedule_turn(&self) -> Result<StepWork, StepError> {
         let scheduler = SchedulerService::new(
             Arc::clone(&self.worker.pool),
@@ -209,16 +212,6 @@ impl Stepper<'_> {
             .tick()
             .await
             .map_err(|error| broker_error("schedule fire pass", &error))?;
-        if let Some(failure) = report.failures.first() {
-            return Err(StepError::Engine {
-                stage: "schedule fire pass",
-                cause: format!(
-                    "schedule {} failed to fire: {}",
-                    failure.schedule_name_id, failure.error
-                ),
-                retryable: false,
-            });
-        }
         Ok(
             match report.slots_fired.saturating_add(report.slots_refused) {
                 0 => StepWork::NothingDue,
