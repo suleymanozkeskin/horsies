@@ -903,6 +903,7 @@ fn boot_on_a_socket_with(
     let exit = boot_and_serve_handlers_on(
         &runtime,
         app,
+        &crate::worker_manifest::WorkerEndedSpans::NoSpans,
         &ours,
         FrameReader::new(),
         ProcessExit::Standard,
@@ -949,7 +950,7 @@ fn the_handler_child_boots_runs_the_hook_serves_and_stops() {
             HandlerChildApp {
                 handlers,
                 start_hook: ChildStartHook::Run(vec![hook]),
-                ended_spans: EndedSpanScope::NoSpans,
+                ended_spans: HandlerSpanSource::Scope(EndedSpanScope::NoSpans),
             }
         },
         &[
@@ -1017,7 +1018,7 @@ fn a_failed_boot_of_the_handler_child_sends_no_ready_frame() {
     let app = HandlerChildApp {
         handlers: EventHandlerSet::new(),
         start_hook: ChildStartHook::Run(vec![failing]),
-        ended_spans: EndedSpanScope::NoSpans,
+        ended_spans: HandlerSpanSource::Scope(EndedSpanScope::NoSpans),
     };
     let (exit, parent) = boot_on_a_socket_with(|_parent| app, &[]);
     assert_eq!(exit, ChildHostExit::ChildHookFailed);

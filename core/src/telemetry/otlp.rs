@@ -1059,7 +1059,7 @@ mod tests {
                     &carrier,
                     started_at,
                     ended_at,
-                    EndedWorkflow::WorkflowNotKnown,
+                    RunWorkflow::NotInWorkflow,
                 )
             };
             let span = span_made_for(&attempt);
@@ -1089,27 +1089,22 @@ mod tests {
             &carrier,
             started_at,
             ended_at,
-            EndedWorkflow::WorkflowNotKnown,
+            RunWorkflow::NotInWorkflow,
         );
         let span = span_made_for(&attempt);
         assert_eq!(span.parent_span_id, opentelemetry::trace::SpanId::INVALID);
     }
 
     #[test]
-    fn a_workflow_not_known_and_a_task_outside_a_workflow_give_no_workflow_attribute() {
+    fn an_ended_attempt_of_a_task_outside_a_workflow_gives_no_workflow_attribute() {
         let carrier = sample_carrier();
         let (started_at, ended_at) = times();
-        for workflow in [
-            EndedWorkflow::WorkflowNotKnown,
-            EndedWorkflow::Known(RunWorkflow::NotInWorkflow),
-        ] {
-            let attempt = sample_attempt(&carrier, started_at, ended_at, workflow);
-            let keys = attribute_keys(&span_made_for(&attempt));
-            assert!(
-                keys.iter().all(|key| !key.starts_with("horsies.workflow")),
-                "{workflow:?}: {keys:?}"
-            );
-        }
+        let attempt = sample_attempt(&carrier, started_at, ended_at, RunWorkflow::NotInWorkflow);
+        let keys = attribute_keys(&span_made_for(&attempt));
+        assert!(
+            keys.iter().all(|key| !key.starts_with("horsies.workflow")),
+            "{keys:?}"
+        );
     }
 
     fn carrier_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1130,7 +1125,7 @@ mod tests {
             &carrier,
             started_at,
             ended_at,
-            EndedWorkflow::WorkflowNotKnown,
+            RunWorkflow::NotInWorkflow,
         );
         let span = span_made_for(&attempt);
         assert_eq!(
