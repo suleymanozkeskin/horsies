@@ -1,0 +1,112 @@
+// The cases of `only-defects-thrown`, one per outcome of the rule. Each case is linted as tests/fixtures/file.ts in the
+// project of tests/fixtures/tsconfig.json. Runs on Node (`node --test`).
+
+import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { RuleTester } from "@typescript-eslint/rule-tester";
+
+import { onlyDefectsThrown } from "../src/only-defects-thrown.ts";
+
+RuleTester.afterAll = after;
+
+RuleTester.describe = describe;
+
+RuleTester.it = it;
+
+RuleTester.itOnly = it.only;
+
+const fixtureFolder = fileURLToPath(new URL("fixtures/", import.meta.url));
+
+const ruleTester = new RuleTester({
+  languageOptions: {
+    parserOptions: { project: "./tsconfig.json", tsconfigRootDir: fixtureFolder },
+  },
+});
+
+const classes = `
+class HorsiesDefect extends Error {
+  constructor(readonly subject: string, readonly why: string) {
+    super(subject + ": " + why);
+  }
+}
+class WireDecodeError extends HorsiesDefect {}
+class DeeperDefect extends WireDecodeError {}
+class Unrelated extends Error {}
+`;
+
+const noBoundary = [{ defectClass: "HorsiesDefect", boundaries: [] }] as const;
+
+const suspendBoundary = [
+  {
+    defectClass: "HorsiesDefect",
+    boundaries: [{ file: "fixtures/file.ts", function: "suspend", reason: "unwinds the body of the user at a wait" }],
+  },
+] as const;
+
+ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
+  valid: [
+    { name: "the defect class", code: `${classes}export function f(): never { throw new HorsiesDefect("s", "c"); }`, options: noBoundary },
+    { name: "a subclass of the defect class", code: `${classes}export function f(): never { throw new WireDecodeError("s", "c"); }`, options: noBoundary },
+    { name: "a subclass of a subclass", code: `${classes}export function f(): never { throw new DeeperDefect("s", "c"); }`, options: noBoundary },
+    {
+      name: "a function that returns a defect",
+      code: `${classes}function why(): HorsiesDefect { return new HorsiesDefect("s", "c"); }\nexport function f(): never { throw why(); }`,
+      options: noBoundary,
+    },
+    {
+      name: "an Error thrown in a named boundary function",
+      code: `${classes}export function suspend(): never { throw new Unrelated("unwind"); }`,
+      options: suspendBoundary,
+    },
+    {
+      name: "a rethrow in a named boundary method",
+      code: `${classes}export const holder = { suspend() { try { return 1; } catch (err) { throw err; } } };`,
+      options: suspendBoundary,
+    },
+  ],
+  invalid: [
+    {
+      name: "an Error",
+      code: `${classes}export function f(): never { throw new Error("no"); }`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a TypeError",
+      code: `${classes}export function f(): never { throw new TypeError("no"); }`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a class that does not extend the defect class",
+      code: `${classes}export function f(): never { throw new Unrelated("no"); }`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a rethrow of a caught value",
+      code: `${classes}export function f(): void { try { return; } catch (err) { throw err; } }`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a string",
+      code: `${classes}export function f(): never { throw "no"; }`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a union of a defect and an Error",
+      code: `${classes}declare const either: HorsiesDefect | Error;\nexport function f(): never { throw either; }`,
+      options: noBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+    {
+      name: "a boundary of another function name",
+      code: `${classes}export function other(): never { throw new Unrelated("no"); }`,
+      options: suspendBoundary,
+      errors: [{ messageId: "notADefect" }],
+    },
+  ],
+});

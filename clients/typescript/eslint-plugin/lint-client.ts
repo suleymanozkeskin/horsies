@@ -13,7 +13,9 @@ import { fileURLToPath } from "node:url";
 import { ESLint, type Linter } from "eslint";
 import ts from "typescript";
 
+import horsies from "./src/index.ts";
 import { lintConfig } from "./lint-config.ts";
+import type { ThrowBoundary } from "./src/only-defects-thrown.ts";
 
 const WORKSPACE_DIR = fileURLToPath(new URL("../", import.meta.url));
 
@@ -39,10 +41,136 @@ const BOUNDARY_PARSERS: readonly string[] = [
   "horsies/src/v9/schema.ts",
 ];
 
+/**
+ * The functions of the client's source that may throw something other than a `HorsiesDefect`. Each one has a reason
+ * that no result can carry.
+ */
+const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
+  {
+    file: "native/call/addon.ts",
+    function: "addonOrThrow",
+    reason:
+      "throws the `CoreError`/`CoreDefect` of the thrown-errors contract that the native bridge shares (`thrown-errors.ts`): the call could not use the core in this process.",
+  },
+  {
+    file: "native/call/defect.ts",
+    function: "raiseDefect",
+    reason:
+      "throws the `CoreDefect` of the native bridge after the defect rule has reported it; in a worker process the throw is not reached.",
+  },
+  {
+    file: "native/call/envelope.ts",
+    function: "envelopeValue",
+    reason:
+      "throws the `CoreError` or `CoreDefect` that an addon call answered, after the defect rule.",
+  },
+  {
+    file: "native/load.ts",
+    function: "unreachable",
+    reason:
+      "throws the `ClientDefect` (a `CoreDefect` of the native bridge) at the end of an exhaustive switch.",
+  },
+  {
+    file: "native/platform-open/bun.ts",
+    function: "openPlatformPackage",
+    reason:
+      "throws the `ClientDefect` (a `CoreDefect` of the native bridge) at the end of an exhaustive switch.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "encodeStepParam",
+    reason:
+      "refuses a database step parameter with the error class that a driver uses; the step connection works like the driver of the user.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "query",
+    reason:
+      "rethrows what the statement of the user raised, as the driver does.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "send",
+    reason:
+      "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "start",
+    reason:
+      "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "signalOrStart",
+    reason:
+      "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "rerun",
+    reason:
+      "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "sendBatch",
+    reason:
+      "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "startBatch",
+    reason:
+      "rethrows an error that is not a refusal of the call (`DurationNotWholeMicroseconds` is answered); it can only be a defect.",
+  },
+  {
+    file: "v9/caller_tx.ts",
+    function: "runInTransaction",
+    reason:
+      "rolls the transaction back and rethrows the error of the body of the user.",
+  },
+  {
+    file: "v9/context.ts",
+    function: "handleUnanswered",
+    reason:
+      "throws `HorsiesSuspendSignal`: it unwinds the durable body of the user at a wait that the core has not answered yet. A value cannot return through the frames of user code.",
+  },
+  {
+    file: "v9/context.ts",
+    function: "record",
+    reason:
+      "rethrows the error of the function `compute` of the user after the failure is recorded.",
+  },
+  {
+    file: "v9/units.ts",
+    function: "durationToMicros",
+    reason:
+      "throws `DurationNotWholeMicroseconds` to the two chokepoints (`wholeMicrosOrRefusal`, `encodingDurations`), which answer it as `DURATION_NOT_WHOLE_MICROSECONDS`; no throw leaves a call.",
+  },
+  {
+    file: "v9/units.ts",
+    function: "wholeMicrosOrRefusal",
+    reason:
+      "rethrows an error that is not `DurationNotWholeMicroseconds`; it can only be a defect.",
+  },
+  {
+    file: "v9/units.ts",
+    function: "encodingDurations",
+    reason:
+      "rethrows an error that is not `DurationNotWholeMicroseconds`; it can only be a defect.",
+  },
+];
+
 /** The config of README.md for the client's projects, and the rule option of the boundary parsers. Pure. */
 function clientConfig(): Linter.Config[] {
   return [
     ...lintConfig({ kind: "projects", rootDir: WORKSPACE_DIR, tsconfigFiles: CLIENT_PROJECTS }),
+    {
+      files: ["horsies/src/**/*.ts"],
+      plugins: { horsies },
+      rules: { "horsies/only-defects-thrown": ["error", { defectClass: "HorsiesDefect", boundaries: [...THROW_BOUNDARIES] }] },
+    },
     {
       files: [...BOUNDARY_PARSERS],
       rules: { "@typescript-eslint/switch-exhaustiveness-check": ["error", { considerDefaultExhaustiveForUnions: true }] },

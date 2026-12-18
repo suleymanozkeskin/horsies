@@ -1097,9 +1097,9 @@ export function createSchedules(
       const target = declaration.target as unknown as ScheduleTargetDef;
       let inputBytes: Uint8Array;
 
-      try {
-        inputBytes = encodeSchemaBytes(target._signature.input, declaration.input);
-      } catch (err) {
+      const encodedInput = encodeSchemaBytes(target._signature.input, declaration.input);
+
+      if (!encodedInput.ok) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
         "NOT_CREATED",
@@ -1107,7 +1107,7 @@ export function createSchedules(
             reason: makeInvalidCall(
               "INPUT_REFUSED",
               "CREATE_SCHEDULE",
-              err instanceof Error ? err.message : String(err),
+              encodedInput.error.message,
               "input",
             ),
           },
@@ -1115,6 +1115,8 @@ export function createSchedules(
           "schedules.create",
         ) as never;
       }
+
+      inputBytes = encodedInput.value;
 
       const deadlineAfterMicros =
         declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
@@ -1181,9 +1183,9 @@ export function createSchedules(
       const target = declaration.target as unknown as ScheduleTargetDef;
       let inputBytes: Uint8Array;
 
-      try {
-        inputBytes = encodeSchemaBytes(target._signature.input, declaration.input);
-      } catch (err) {
+      const encodedInput = encodeSchemaBytes(target._signature.input, declaration.input);
+
+      if (!encodedInput.ok) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
         "NOT_APPLIED",
@@ -1191,7 +1193,7 @@ export function createSchedules(
             reason: makeInvalidCall(
               "INPUT_REFUSED",
               "CHANGE_SCHEDULE",
-              err instanceof Error ? err.message : String(err),
+              encodedInput.error.message,
               "input",
             ),
           },
@@ -1199,6 +1201,8 @@ export function createSchedules(
           "schedules.change",
         ) as never;
       }
+
+      inputBytes = encodedInput.value;
 
       const deadlineAfterMicros =
         declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");

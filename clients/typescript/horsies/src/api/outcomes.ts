@@ -8,6 +8,7 @@
 // An outcome made outside a body (an HTTP handler) has no ledger; the ESLint rule `horsies/no-dropped-result` is the
 // check for that code.
 
+import { HorsiesDefect } from "../defect.ts";
 import type { Err, Ok, Reason } from "./types.ts";
 
 /** The outcome kinds that are failures of a call (fact `err`, `ended`, `not_read`, `not` or `maybe` of the model). A
@@ -105,7 +106,7 @@ export function makeOutcome<K extends string, F extends object>(
 ): { readonly kind: K } & F {
   for (const key of Object.keys(fields)) {
     if (MARK_KEYS.has(key)) {
-      throw new TypeError(`an outcome field is named ${key}`);
+      throw new HorsiesDefect("makeOutcome", `an outcome field is named ${key}`);
     }
   }
 

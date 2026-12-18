@@ -14,7 +14,7 @@ import {
   encodeTestRunUntilIdle,
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
-import { createHorsiesApp, createHostCallbacks, encodeTaskResultToNativeAnswer } from "./app.ts";
+import { createHorsiesApp, createHostCallbacks, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -235,7 +235,12 @@ function buildTestRuntimeInstance(
 
         try {
           const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-          const result = await dbStandIn(tx, decodedInput);
+
+          if (!decodedInput.ok) {
+            return storedInputUnreadableAnswer(decodedInput.error);
+          }
+
+          const result = await dbStandIn(tx, decodedInput.value);
 
           return encodeTaskResultToNativeAnswer(
             result,
@@ -269,7 +274,12 @@ function buildTestRuntimeInstance(
 
       try {
         const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-        const result = await taskStandIn(attempt, decodedInput);
+
+        if (!decodedInput.ok) {
+          return storedInputUnreadableAnswer(decodedInput.error);
+        }
+
+        const result = await taskStandIn(attempt, decodedInput.value);
 
         return encodeTaskResultToNativeAnswer(
           result,

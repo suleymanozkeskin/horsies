@@ -1,5 +1,6 @@
 // Duration value object and unit conversions of API v10. A `Duration` holds microseconds.
 
+import { HorsiesDefect } from "../defect.ts";
 import { brand } from "./types.ts";
 import type { Duration as DurationType, DurationApi } from "./types.ts";
 
@@ -32,7 +33,7 @@ export class DurationNotWholeMicroseconds extends Error {
  * (`DURATION_NOT_WHOLE_MICROSECONDS`, see `durationToMicros`). */
 function makeDuration(micros: number): DurationType {
   if (!Number.isFinite(micros)) {
-    throw new RangeError(`Duration must be a finite number of microseconds, got ${micros}`);
+    throw new HorsiesDefect("Duration", `a length must be a finite number of microseconds, got ${micros}`);
   }
 
   const nearest = Math.round(micros);
@@ -40,7 +41,7 @@ function makeDuration(micros: number): DurationType {
   const kept = whole ? nearest : micros;
 
   if (Math.abs(kept) > Number.MAX_SAFE_INTEGER) {
-    throw new RangeError(`Duration microseconds ${kept} outside safe integer range`);
+    throw new HorsiesDefect("Duration", `${kept} microseconds are outside the safe integer range`);
   }
 
   const value: DurationType = { [brand]: "Duration", microseconds: kept };
@@ -57,7 +58,7 @@ export function durationToMicros(value: DurationType, field: string): number {
   const micros: unknown = value.microseconds;
 
   if (typeof micros !== "number" || !Number.isFinite(micros)) {
-    throw new TypeError("expected a Duration built with Duration.microseconds / milliseconds / seconds / minutes / hours / days");
+    throw new HorsiesDefect("Duration", "expected a Duration built with Duration.microseconds / milliseconds / seconds / minutes / hours / days");
   }
 
   if (!Number.isInteger(micros)) {
