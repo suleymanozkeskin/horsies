@@ -2,6 +2,7 @@
 // task/workflow/notice host callbacks with a 100 ms event-loop heartbeat.
 
 import { childFlagIndex } from "./child_flag.ts";
+import { installDetachedFailureHandlers } from "./detached_failures.ts";
 import { createHostCallbacks } from "./app.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
@@ -123,6 +124,8 @@ export async function serveChildProcess(options: {
           }
         })
       : null;
+
+  installDetachedFailureHandlers();
 
   const timer = setInterval(() => {
     try {

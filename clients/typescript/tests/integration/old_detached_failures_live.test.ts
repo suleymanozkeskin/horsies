@@ -63,7 +63,7 @@ describe("a failure that nobody handles while an attempt runs", () => {
     ["a promise that rejects with nobody to handle it", DETACHED_REJECTION, 5],
     ["an error thrown from a timer", DETACHED_THROW, 5],
   ] as const) {
-    test.failing(`${label}: the run ends as the body returned, and the worker serves the next run`, async () => {
+    test(`${label}: the run ends as the body returned, and the worker serves the next run`, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-detached-"));
 
       try {

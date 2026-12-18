@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { childLaunchArguments } from "./child_flag.ts";
+import { whileRunning } from "./detached_failures.ts";
 import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
@@ -756,9 +757,11 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
           const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
+          const taskRunId = unwrapSync("attemptMetadata", () => inv.attempt.metadata()).taskRunId;
+
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-            const result = await impl._body(attempt, decodedInput);
+            const result = await whileRunning(taskRunId, () => impl._body(attempt, decodedInput));
 
             return encodeTaskResultToNativeAnswer(
               result,

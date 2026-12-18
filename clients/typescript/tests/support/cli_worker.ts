@@ -92,8 +92,8 @@ export async function endedWithin(ended: Promise<{ code: number | null; signal: 
 
 
 /**
- * The source of a script that is its own worker and its own child: with two numeric arguments (the socket descriptor and
- * the worker pid, which the worker appends to its own arguments) it serves as a task child; otherwise it serves as the
+ * The source of a script that is its own worker and its own child: started with the child flag, the socket descriptor and
+ * the worker pid (which the worker appends to its own arguments) it serves as a task child; otherwise it serves as the
  * worker. `tasksSource` defines `implementations`; the script exports nothing.
  */
 export function workerScriptSource(tasksSource: string): string {
@@ -101,12 +101,12 @@ export function workerScriptSource(tasksSource: string): string {
 
   return [
     `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { serveChildProcess } from ${JSON.stringify(childHostUrl)};`,
+    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(childHostUrl)};`,
     tasksSource,
     `const definitions = Definitions({ tasks: implementations });`,
-    `const rawArgs = process.argv.slice(2);`,
-    `if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {`,
-    `  const code = await serveChildProcess({ socketFd: Number.parseInt(rawArgs[0], 10), workerPid: Number.parseInt(rawArgs[1], 10), definitions });`,
+    `const childMode = checkChildMode(process.argv);`,
+    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
+    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
     `  process.exit(code);`,
     `}`,
     `const created = Horsies.create(definitions, {`,
