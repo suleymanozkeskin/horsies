@@ -50,7 +50,7 @@ describe("the worker command: stop signals", () => {
 });
 
 describe("the worker command: a worker that cannot serve, and a usage error", () => {
-  test("a worker whose database does not exist exits with 1 and writes its refusal", async () => {
+  test("a worker whose database does not exist exits with 3 (DEPLOYMENT_PROBLEM) and writes its refusal", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-refused-"));
 
     try {
@@ -62,8 +62,8 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
       const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing);
       const end = await endedWithin(worker.ended);
 
-      assert.equal(end.code, 1, worker.stderr());
-      assert.match(worker.stderr(), /horsies worker refused \[[A-Z_]+\]: /u);
+      assert.equal(end.code, 3, worker.stderr());
+      assert.match(worker.stderr(), /horsies worker refused \[DATABASE_DROPPED\]: /u);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
