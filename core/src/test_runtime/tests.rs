@@ -65,6 +65,7 @@ pub(super) const TASK_FLOW: &str = "wf.task";
 pub(super) const PARENT_FLOW: &str = "wf.parent";
 pub(super) const SLEEP_FLOW: &str = "wf.sleep";
 pub(super) const WRITE_FLOW: &str = "wf.write";
+pub(super) const FOREIGN_WRITE_FLOW: &str = "wf.foreign_write";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
 pub(super) const GRAPH_FLOW: &str = "wf.graph";
 pub(super) const HOOK_TASK: &str = "t.hook";
@@ -126,13 +127,14 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 10] = [
+const DURABLE_FLOWS: [&str; 11] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
     TASK_FLOW,
     SLEEP_FLOW,
     WRITE_FLOW,
+    FOREIGN_WRITE_FLOW,
     PANIC_FLOW,
     REPLAY_FLOW,
     REPLAY_FLOW_TWO,
@@ -391,6 +393,29 @@ fn write_flow() -> Arc<dyn DurableBody> {
     })
 }
 
+/// [`write_flow`] whose call runs on a task that the body starts: the shape
+/// of a body of a foreign client, whose calls come from a thread of its own
+/// that carries no crash plan, and whose bridge turns the unwind of a call
+/// into an error that the body ignores.
+fn foreign_write_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|handle: DurableContextHandle| -> HostBodyFuture {
+        Box::pin(async move {
+            let call = tokio::spawn(async move {
+                handle
+                    .dispatch_wire(ContextCall::RunDatabaseStep(DatabaseStepCall {
+                        task_name: WRITE_STEP.to_owned(),
+                        plain_input: b"1".to_vec(),
+                        config: DatabaseStepConfig::default(),
+                        end_hooks: Vec::new(),
+                    }))
+                    .await
+            });
+            let _ignored = call.await;
+            Ok(DurableBodyResult::Completed(FLOW_OUTPUT.to_vec()))
+        })
+    })
+}
+
 /// A durable function that fails with the code `FAKE`.
 fn fail_flow() -> Arc<dyn DurableBody> {
     durable(|_ctx| {
@@ -499,6 +524,7 @@ pub(super) fn code_with_hooks(
     register(&mut code, SLEEP_FLOW, sleep_flow());
     register_version(&mut code, SLEEP_FLOW, 2, sleep_flow());
     register(&mut code, WRITE_FLOW, write_flow());
+    register(&mut code, FOREIGN_WRITE_FLOW, foreign_write_flow());
     register(&mut code, PANIC_FLOW, panic_flow());
     register(&mut code, FAIL_FLOW, fail_flow());
     register(&mut code, REPLAY_FLOW, replay_flow(first));

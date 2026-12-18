@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::tests::{
     app_call, end_outcome, idle, runtime_on, send_args, send_echo, start_flow, workflow_state,
-    ECHO, PANIC_FLOW, TASK_FLOW, WRITE_FLOW,
+    ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
 use crate::catalog::WorkflowRunState;
@@ -160,6 +160,14 @@ async fn assert_point(point: CrashPoint) {
         Scenario::DatabaseStep => assert_flow_point(point, WRITE_FLOW).await,
         Scenario::Quarantine => assert_quarantine_point(point).await,
     }
+}
+
+/// A crash that a call raises, where the body's own task made the call and
+/// ignored its failure, still ends the pass as a crash: the engine settles
+/// the body end with the crash, and the flow completes after the recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_in_a_call_that_a_foreign_task_of_the_body_made_ends_the_pass_as_a_crash() {
+    assert_flow_point(CrashPoint::BeforeDatabaseStepCommit, FOREIGN_WRITE_FLOW).await;
 }
 
 macro_rules! crash_point_test {

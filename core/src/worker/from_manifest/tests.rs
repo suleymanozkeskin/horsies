@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::boot::{capabilities_of, plan_of};
+use super::boot::{capabilities_of, end_batch_options_of, plan_of};
 use super::claimed::{child_run_of, claimed_task_of, ChildRun, QueueNames};
 use super::*;
 use crate::broker::claims::ReplacedAttempt;
@@ -563,6 +563,27 @@ fn the_capabilities_name_the_modes_of_the_children() {
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     assert_eq!(capabilities_of(&plan.selected), vec![1]);
+}
+
+/// The attempt-end writes of the worker carry the stored value limit that
+/// the cluster registered, not the engine maximum: a worker registered with
+/// 64 KiB ends a larger result as `RESULT_TOO_LARGE`.
+#[test]
+fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {
+    const REGISTERED_LIMIT: i64 = 65_536;
+    let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
+    let mut registered = definitions();
+    registered.cluster_settings.stored_value_limit = REGISTERED_LIMIT;
+    let plan = plan_of(
+        &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
+        &registered,
+    )
+    .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
+    let options = end_batch_options_of(&plan);
+    assert_eq!(
+        options.effective_stored_value_limit(),
+        usize::try_from(REGISTERED_LIMIT).expect("the limit is positive")
+    );
 }
 
 fn begun_attempt() -> PreparedBegunAttempt {

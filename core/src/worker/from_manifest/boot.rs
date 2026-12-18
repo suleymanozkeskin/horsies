@@ -631,13 +631,19 @@ fn coordinator_of(
             max_claim_renew_age: plan.max_claim_renew_age,
             end_batch_flushers: END_BATCH_FLUSHERS,
             end_batch_queue_capacity: finalize_queue_bound(profile, plan.prefetch_buffer).get(),
-            end_batch_options: EndBatchOptions::default(),
+            end_batch_options: end_batch_options_of(plan),
             held_ends,
             owner_death_span: plan.timing.death_span(),
             reaper_options: ReaperPassOptions::default(),
             live_wake_ups,
         },
     )
+}
+
+/// The options of the attempt-end writes of the worker: the stored value
+/// limit that the cluster registered. Pure.
+pub(super) fn end_batch_options_of(plan: &BootPlan) -> EndBatchOptions {
+    EndBatchOptions::of_registered_limit(plan.stored_value_limit.get())
 }
 
 /// The serving parts of a booted worker: the coordinator (with the relays

@@ -179,9 +179,25 @@ pub struct ContextCell {
     suspend: SuspendFlag,
     seal: StdMutex<SealRecord>,
     held_record: StdMutex<HeldRecordSlot>,
+    /// The crash plan of the test runtime that runs the wake-up, read where
+    /// the wake-up made the context. A body calls from its own thread or
+    /// task, which has no plan of its own; each call task takes this one.
+    crash_plan: Option<crate::test_runtime::CrashPlan>,
+    /// The crash that a call of the body raised. A body of a foreign client
+    /// calls through a bridge that turns an unwind into an error of the
+    /// call, so the unwind never reaches the engine; the engine reads this
+    /// record when the body ends and raises the crash itself
+    /// ([`DurableContextHandle::raise_recorded_crash`]).
+    recorded_crash: StdMutex<Option<crate::test_runtime::CrashUnwind>>,
 }
 
 impl ContextCell {
+    fn recorded_crash_slot(&self) -> StdMutexGuard<'_, Option<crate::test_runtime::CrashUnwind>> {
+        self.recorded_crash
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn seal_record(&self) -> StdMutexGuard<'_, SealRecord> {
         // A poisoned lock means a panic while it was held; the record is still
         // a valid value.
@@ -290,6 +306,8 @@ impl DurableContextHandle {
                 suspend: SuspendFlag::new(),
                 seal: StdMutex::new(SealRecord::default()),
                 held_record: StdMutex::new(HeldRecordSlot::default()),
+                crash_plan: crate::test_runtime::current_crash_plan(),
+                recorded_crash: StdMutex::new(None),
             }),
         }
     }
@@ -511,9 +529,12 @@ impl DurableContextHandle {
         R: Send + 'static,
         F: for<'a> FnOnce(&'a mut DurableContext) -> CallFuture<'a, R> + Send + 'static,
     {
+        if self.recorded_crash().is_some() {
+            return Err(CallError::ClientClosed);
+        }
         let in_flight = self.begin_call()?;
         let cell = Arc::clone(&self.inner);
-        let crash_plan = crate::test_runtime::current_crash_plan();
+        let crash_plan = self.inner.crash_plan.clone();
         let task = tokio::spawn(crate::test_runtime::with_crash_plan(
             crash_plan,
             async move {
@@ -526,9 +547,27 @@ impl DurableContextHandle {
         match task.await {
             Ok(result) => result.map_err(CallError::Body),
             Err(failed) => match failed.try_into_panic() {
-                Ok(payload) => std::panic::resume_unwind(payload),
+                Ok(payload) => {
+                    if let Some(crash) = payload.downcast_ref::<crate::test_runtime::CrashUnwind>()
+                    {
+                        *self.inner.recorded_crash_slot() = Some(*crash);
+                    }
+                    std::panic::resume_unwind(payload)
+                }
                 Err(_cancelled) => Err(CallError::ClientClosed),
             },
+        }
+    }
+
+    fn recorded_crash(&self) -> Option<crate::test_runtime::CrashUnwind> {
+        *self.inner.recorded_crash_slot()
+    }
+
+    /// Raises the crash that a call of the body recorded, as the unwind of a
+    /// crash of the test runtime; with none recorded, it does nothing.
+    pub(crate) fn raise_recorded_crash(&self) {
+        if let Some(crash) = self.recorded_crash() {
+            std::panic::resume_unwind(Box::new(crash));
         }
     }
 }

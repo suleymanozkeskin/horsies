@@ -116,6 +116,12 @@ impl Needs {
         &self.error_codes
     }
 
+    /// The ids of the signal names that the window needs.
+    #[cfg(test)]
+    pub(crate) fn signal_name_ids(&self) -> &BTreeSet<i32> {
+        &self.signal_names
+    }
+
     /// The needs of the workflow versions `ids` alone.
     pub(crate) fn of_workflow_versions(ids: BTreeSet<i32>) -> Needs {
         Needs {
@@ -178,6 +184,7 @@ pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEv
             }
             FeedEventKind::WorkflowRunEvent => {
                 needs.signal_names.extend(consumed_signal_name_id(event));
+                needs.signal_names.extend(unconsumed_signal_name_id(event));
                 needs.signal_names.extend(refused_signal_name_id(event));
                 needs.workflow_versions.extend(moved_to_version_id(event));
                 needs.error_codes.extend(ended_error_code_id(event));
@@ -195,6 +202,15 @@ fn consumed_signal_name_id(event: &PackedEvent) -> Option<i32> {
     let (body, _) = split_workflow_event_data(&event.data)?;
     let name_id = i32_at(body, 0)?;
     is_consumed.then_some(name_id)
+}
+
+/// The signal name id of a kind 8 event of the kind "signal not consumed at
+/// the end" (its data starts with it). Pure.
+fn unconsumed_signal_name_id(event: &PackedEvent) -> Option<i32> {
+    let is_unconsumed = event.code == WorkflowEventKind::UnconsumedSignalAtEnd.to_db_code();
+    let (body, _) = split_workflow_event_data(&event.data)?;
+    let name_id = i32_at(body, 0)?;
+    is_unconsumed.then_some(name_id)
 }
 
 /// The signal name id of a refused version move whose difference is a

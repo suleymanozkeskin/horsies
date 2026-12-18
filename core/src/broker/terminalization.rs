@@ -442,6 +442,20 @@ impl Default for EndBatchOptions {
 }
 
 impl EndBatchOptions {
+    /// The options of a worker of a cluster whose registered stored value
+    /// limit is `limit_bytes` (registration keeps it from
+    /// `STORED_VALUE_MIN_BYTES` to [`STORED_VALUE_MAXIMUM`]).
+    ///
+    /// Defect: a `limit_bytes` that does not fit `usize`; registration
+    /// never lets one through.
+    pub fn of_registered_limit(limit_bytes: u64) -> Self {
+        Self {
+            stored_value_limit: usize::try_from(limit_bytes)
+                .expect("a registered stored value limit fits usize"),
+            ..Self::default()
+        }
+    }
+
     /// Returns the effective stored-value byte cap clamped to `1..=STORED_VALUE_MAXIMUM`.
     pub fn effective_stored_value_limit(self) -> usize {
         self.stored_value_limit.clamp(1, STORED_VALUE_MAXIMUM)
@@ -1870,6 +1884,19 @@ mod tests {
                 "replay item {i} must be AlreadyApplied, got {outcome:?}"
             );
         }
+    }
+
+    /// The options of a registered limit carry that limit, and keep the
+    /// pool class of the default.
+    #[test]
+    fn options_of_a_registered_limit_carry_the_limit() {
+        let options = EndBatchOptions::of_registered_limit(65_536);
+        assert_eq!(options.stored_value_limit, 65_536);
+        assert_eq!(options.effective_stored_value_limit(), 65_536);
+        assert_eq!(
+            options.checkout_class,
+            EndBatchOptions::default().checkout_class
+        );
     }
 
     #[tokio::test]

@@ -356,6 +356,25 @@ fn the_stored_workflow_run_events_decode_by_their_event_kind() {
     ));
 }
 
+/// A signal that no wait consumed at the run's end names its signal in the
+/// needs of the window, so the event decodes with the name.
+#[test]
+fn the_unconsumed_signal_event_needs_its_signal_name_and_decodes_with_it() {
+    let unconsumed = stored_event(4, 0, 105, 51_i32.to_be_bytes().to_vec());
+    assert_eq!(
+        needs_of([&unconsumed]).signal_name_ids(),
+        &std::collections::BTreeSet::from([51])
+    );
+    assert!(matches!(
+        decoded(&unconsumed),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::SignalNotConsumedAtEnd {
+            event_seq: 105,
+            signal: ref name,
+            ..
+        }) if name == "approval"
+    ));
+}
+
 #[test]
 fn an_incident_packs_its_facts_and_its_row_gives_its_suspects_and_a_swept_row_is_dropped_by_retention(
 ) {
