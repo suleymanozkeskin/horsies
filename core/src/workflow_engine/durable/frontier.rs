@@ -1374,13 +1374,21 @@ impl DurableContext {
                     column(qrow, &LOOKUP_QUEUE_BY_NAME, "priority")?,
                 )
             } else {
-                let Some(qid) = default_queue_id else {
-                    return Err(step_start_deployment_problem(
-                        step_seq,
-                        DeployCode::QueueNotRegistered,
-                    ));
-                };
-                (qid, queue_priority.unwrap_or(50))
+                match (default_queue_id, queue_priority) {
+                    (Some(qid), Some(priority)) => (qid, priority),
+                    (None, _) => {
+                        return Err(step_start_deployment_problem(
+                            step_seq,
+                            DeployCode::QueueNotRegistered,
+                        ));
+                    }
+                    (Some(qid), None) => {
+                        panic!(
+                            "task {:?} has queue id {qid} and no queue priority: a task row and its queue row come together",
+                            req.task_name
+                        );
+                    }
+                }
             };
             let priority = req.priority_override.unwrap_or(base_prio);
 

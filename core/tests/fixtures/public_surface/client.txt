@@ -93,6 +93,7 @@ use RelayOutcome
 use RelayPollEveryMicros
 use RelayWakeManifest
 use Remembered
+use QueueDefaults
 use RepairCounts
 use RepairCountsSnapshot
 use RepairEvent

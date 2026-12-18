@@ -52,6 +52,7 @@ pub enum RefusalCode {
     KeyMovedDuringCall,
     /// The code of a `TransientError` refusal: the database could not serve the call.
     AppDatabaseUnreachable,
+    DatabaseServerInternalError,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseServerDiskFull,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -180,6 +181,7 @@ pub enum RefusalCode {
     AppDatabaseRelayListenNotDelivered,
     /// The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes.
     ListenerSubscriptionLimitReached,
+    DatabaseDataCorrupted,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -410,6 +412,7 @@ impl From<TransientCode> for RefusalCode {
             TransientCode::IdRangeNotOpen => Self::IdRangeNotOpen,
             TransientCode::KeyMovedDuringCall => Self::KeyMovedDuringCall,
             TransientCode::AppDatabaseUnreachable => Self::AppDatabaseUnreachable,
+            TransientCode::DatabaseServerInternalError => Self::DatabaseServerInternalError,
         }
     }
 }
@@ -484,6 +487,7 @@ impl From<DeployCode> for RefusalCode {
                 Self::AppDatabaseRelayListenNotDelivered
             }
             DeployCode::ListenerSubscriptionLimitReached => Self::ListenerSubscriptionLimitReached,
+            DeployCode::DatabaseDataCorrupted => Self::DatabaseDataCorrupted,
         }
     }
 }

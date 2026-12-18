@@ -27,9 +27,6 @@ use crate::refusal::{
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`.
 fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
-    let refused = |cause: CallerStatementCause| {
-        Failure::refused(RefusalKind::CallerTransactionFailed { cause }, detail)
-    };
     let sqlstate_text = match sqlstate {
         SqlStateOf::Database(code) => Some(code.as_str()),
         SqlStateOf::DatabaseCodeAbsent | SqlStateOf::ConnectionLost => None,
@@ -49,6 +46,16 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
                 CoreComponent::Conversion,
             )
         }
+    };
+    let detail_with_sqlstate = match sqlstate_text {
+        Some(code) => format!("{detail} (SQLSTATE {code})"),
+        None => detail.to_owned(),
+    };
+    let refused = |cause: CallerStatementCause| {
+        Failure::refused(
+            RefusalKind::CallerTransactionFailed { cause },
+            &detail_with_sqlstate,
+        )
     };
     if sqlstate_text == Some(IN_FAILED_SQL_TRANSACTION) {
         return transaction_already_aborted(detail);

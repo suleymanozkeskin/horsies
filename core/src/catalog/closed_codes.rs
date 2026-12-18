@@ -628,7 +628,7 @@ impl QuarantineReason {
 impl_str_code_boilerplate!(QuarantineReason, "QuarantineReason");
 
 // ---------------------------------------------------------------------------
-// 6. TransientCode (15 variants)
+// 6. TransientCode (16 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a transient infrastructure failure (retry later).
@@ -650,10 +650,11 @@ pub enum TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    DatabaseServerInternalError,
 }
 
 impl TransientCode {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::DatabaseUnreachable,
         Self::DatabaseConnectionLost,
         Self::DatabasePoolWaitTimedOut,
@@ -669,6 +670,7 @@ impl TransientCode {
         Self::IdRangeNotOpen,
         Self::KeyMovedDuringCall,
         Self::AppDatabaseUnreachable,
+        Self::DatabaseServerInternalError,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -688,6 +690,7 @@ impl TransientCode {
             Self::IdRangeNotOpen => "ID_RANGE_NOT_OPEN",
             Self::KeyMovedDuringCall => "KEY_MOVED_DURING_CALL",
             Self::AppDatabaseUnreachable => "APP_DATABASE_UNREACHABLE",
+            Self::DatabaseServerInternalError => "DATABASE_SERVER_INTERNAL_ERROR",
         }
     }
 
@@ -710,6 +713,7 @@ impl TransientCode {
             "ID_RANGE_NOT_OPEN" => Some(Self::IdRangeNotOpen),
             "KEY_MOVED_DURING_CALL" => Some(Self::KeyMovedDuringCall),
             "APP_DATABASE_UNREACHABLE" => Some(Self::AppDatabaseUnreachable),
+            "DATABASE_SERVER_INTERNAL_ERROR" => Some(Self::DatabaseServerInternalError),
             _ => None,
         }
     }
@@ -718,7 +722,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (56 variants)
+// 7. DeployCode (57 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -781,10 +785,11 @@ pub enum DeployCode {
     SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
+    DatabaseDataCorrupted,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 57] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -841,6 +846,7 @@ impl DeployCode {
         Self::SessionUrlKeepsNoSessionState,
         Self::AppDatabaseRelayListenNotDelivered,
         Self::ListenerSubscriptionLimitReached,
+        Self::DatabaseDataCorrupted,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -905,6 +911,7 @@ impl DeployCode {
             Self::SessionUrlKeepsNoSessionState => "SESSION_URL_KEEPS_NO_SESSION_STATE",
             Self::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
             Self::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
+            Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
         }
     }
 
@@ -974,6 +981,7 @@ impl DeployCode {
                 Some(Self::AppDatabaseRelayListenNotDelivered)
             }
             "LISTENER_SUBSCRIPTION_LIMIT_REACHED" => Some(Self::ListenerSubscriptionLimitReached),
+            "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
             _ => None,
         }
     }
@@ -3106,8 +3114,8 @@ mod tests {
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
-        assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 56);
+        assert_eq!(TransientCode::ALL.len(), 16);
+        assert_eq!(DeployCode::ALL.len(), 57);
         assert_eq!(InvalidCallCode::ALL.len(), 42);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

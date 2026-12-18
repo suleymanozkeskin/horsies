@@ -145,13 +145,13 @@ impl CoreAttempt {
             task_name: view.task_name.clone(),
             attempt: i32::from(view.attempt),
             max_attempts: i32::from(view.max_attempts),
-            operation_key: view.task_run_id.to_string(),
+            operation_key: view.operation_key.to_string(),
             workflow_run_id: view.workflow_run_id.map(|id| id.to_string()),
             worker_id: None,
             retention_class_id: 0,
             fencing_token: Some(i64::from(view.attempt)),
-            origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
-            root_origin_json: json!({ "kind": "SENT_BY_CALLER" }).to_string(),
+            origin_json: attempt_origin_json(&view.origin),
+            root_origin_json: root_origin_json(&view.root_origin),
         };
         Self {
             handle,

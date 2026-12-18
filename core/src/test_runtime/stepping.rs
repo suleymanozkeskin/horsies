@@ -585,6 +585,11 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
         workflow_run_id: attempt.workflow_run_id,
         retention_class_id: attempt.retention_class_id,
         input: attempt.decoded_input.clone().unwrap_or_default(),
+        origin: attempt.lineage.origin().clone(),
+        root_origin: attempt.lineage.root_origin().clone(),
+        operation_key: attempt
+            .rerun_root_task_run_id
+            .unwrap_or(attempt.task_run_id),
     }
 }
 

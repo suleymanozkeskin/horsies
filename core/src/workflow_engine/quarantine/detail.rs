@@ -825,6 +825,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::AppDatabaseRelayListenNotDelivered => 54,
         DeployCode::ListenerSubscriptionLimitReached => 55,
         DeployCode::SchemaMigrationBlockedByOlderWorkers => 56,
+        DeployCode::DatabaseDataCorrupted => 57,
     }
 }
 

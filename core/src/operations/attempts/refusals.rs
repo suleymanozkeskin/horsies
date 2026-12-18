@@ -33,6 +33,7 @@ pub(super) const TRANSIENT_CODES: &[RefusalCode] = &[
     RefusalCode::IdRangeNotOpen,
     RefusalCode::KeyMovedDuringCall,
     RefusalCode::AppDatabaseUnreachable,
+    RefusalCode::DatabaseServerInternalError,
 ];
 
 /// The codes of the class `DeployError`.
@@ -93,6 +94,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::SessionUrlKeepsNoSessionState,
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
+    RefusalCode::DatabaseDataCorrupted,
 ];
 
 /// The codes of the class `InvalidCall`.

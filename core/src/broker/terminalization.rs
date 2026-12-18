@@ -36,7 +36,9 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::defaults::{END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM, LOCK_NS_WORKFLOW_RUN};
+use crate::core::defaults::{
+    DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
+};
 use crate::core::lifecycle::{
     AttemptEndDecodeError, AttemptEndOutcome, AttemptFence, ExitFacts, ExitFactsError,
     MAX_SUSPECT_COUNT,
@@ -901,7 +903,7 @@ fn prepare_items(
 }
 
 fn validate_error_code(task_run_id: Uuid, code: &str) -> Result<(), TerminalizationError> {
-    if code.is_empty() || code.len() > 255 {
+    if code.is_empty() || code.len() > DECLARED_ERROR_CODE_MAX_BYTES {
         return Err(TerminalizationError::InvalidErrorCode {
             task_run_id,
             code: code.to_owned(),
@@ -3033,5 +3035,19 @@ mod tests {
         );
         drop(client);
         h.teardown().await;
+    }
+
+    #[test]
+    fn an_error_code_of_64_bytes_is_valid_and_one_of_65_is_not() {
+        let run = Uuid::nil();
+        assert!(validate_error_code(run, &"E".repeat(64)).is_ok());
+        assert!(matches!(
+            validate_error_code(run, &"E".repeat(65)),
+            Err(TerminalizationError::InvalidErrorCode { .. })
+        ));
+        assert!(matches!(
+            validate_error_code(run, ""),
+            Err(TerminalizationError::InvalidErrorCode { .. })
+        ));
     }
 }

@@ -86,6 +86,7 @@ pub enum TransientCode {
     IdRangeNotOpen,
     KeyMovedDuringCall,
     AppDatabaseUnreachable,
+    DatabaseServerInternalError,
 }
 
 /// The causes of a [`DeployError`]: the call is right, but the deployment is not ready for it.
@@ -179,6 +180,7 @@ pub enum DeployCode {
     AppDatabaseRelayListenNotDelivered,
     /// The process listener holds the most subscriptions it takes.
     ListenerSubscriptionLimitReached,
+    DatabaseDataCorrupted,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.

@@ -37,8 +37,8 @@ use crate::workflow_engine::durable::{HookSubject, OriginFacts, RunLineage, Work
 
 /// The columns of a task run row (alias `t`) that its origin and its rerun
 /// epoch read.
-pub(super) const TASK_ORIGIN_COLUMNS: &str = "t.origin, t.rerun_of_task_run_id, t.rerun_epoch, \
-     t.sent_by_workflow_run_id, t.sent_by_step_seq";
+pub(super) const TASK_ORIGIN_COLUMNS: &str = "t.origin, t.rerun_of_task_run_id, \
+     t.rerun_root_task_run_id, t.rerun_epoch, t.sent_by_workflow_run_id, t.sent_by_step_seq";
 
 /// The origin columns of the owning workflow run (alias `w`), or the same
 /// columns with no value when the read joins no owner.
@@ -78,8 +78,8 @@ pub(super) enum PendingRoot {
     /// The root of the workflow tree of the owner is a row of another run:
     /// the workflow run `root`.
     WorkflowRoot { root: Uuid },
-    /// The task run is a rerun: the first run of its chain is the task run
-    /// `root`.
+    /// The task run is a rerun: the first run of its chain (not its direct
+    /// source, which may be a rerun itself) is the task run `root`.
     ChainRoot { root: Uuid },
 }
 
@@ -120,6 +120,7 @@ pub(super) fn read_lineage(
 ) -> Result<ReadLineage, BrokerError> {
     let code: i16 = column(row, "origin")?;
     let rerun_of: Option<Uuid> = column(row, "rerun_of_task_run_id")?;
+    let rerun_root: Option<Uuid> = column(row, "rerun_root_task_run_id")?;
     let stored_epoch: Option<i32> = column(row, "rerun_epoch")?;
     let sent_by: Option<Uuid> = column(row, "sent_by_workflow_run_id")?;
     let sent_by_step: Option<i32> = column(row, "sent_by_step_seq")?;
@@ -139,7 +140,7 @@ pub(super) fn read_lineage(
     let pending = match code {
         1 | 2 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
         3 => PendingRoot::ChainRoot {
-            root: rerun_of.ok_or_else(|| missing_fact(task_run_id, code, "rerun source"))?,
+            root: rerun_root.ok_or_else(|| missing_fact(task_run_id, code, "rerun chain root"))?,
         },
         4..=6 => owner_root_of(row, task_run_id, code, workflow_run_id, owner_root)?,
         other => {

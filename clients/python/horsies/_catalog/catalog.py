@@ -275,6 +275,8 @@ class RefusalCode(Enum):
     APP_DATABASE_UNREACHABLE = 'APP_DATABASE_UNREACHABLE'
     """The code of a `TransientError` refusal: the database could not serve the call."""
 
+    DATABASE_SERVER_INTERNAL_ERROR = 'DATABASE_SERVER_INTERNAL_ERROR'
+
     DATABASE_SERVER_DISK_FULL = 'DATABASE_SERVER_DISK_FULL'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -460,6 +462,8 @@ class RefusalCode(Enum):
 
     LISTENER_SUBSCRIPTION_LIMIT_REACHED = 'LISTENER_SUBSCRIPTION_LIMIT_REACHED'
     """The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes."""
+
+    DATABASE_DATA_CORRUPTED = 'DATABASE_DATA_CORRUPTED'
 
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
@@ -1265,6 +1269,15 @@ class CheckProblemCode(Enum):
 
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE'
     """The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it."""
+
+    TIME_ZONE_UNKNOWN = 'TIME_ZONE_UNKNOWN'
+    """The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it)."""
+
+    CRON_EXPRESSION_MALFORMED = 'CRON_EXPRESSION_MALFORMED'
+    """The cron expression of a schedule is not a five-field cron expression: a wrong number of fields, an empty term, or a term that is no number, range or step."""
+
+    DURATION_NOT_WHOLE_SECONDS = 'DURATION_NOT_WHOLE_SECONDS'
+    """A duration is not a whole number of seconds (the interval of a schedule fires at whole seconds)."""
 
 
 class ClientFamily(Enum):

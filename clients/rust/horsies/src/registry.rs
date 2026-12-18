@@ -370,6 +370,8 @@ pub(crate) struct TaskCallSpec {
     pub(crate) max_attempts: u32,
     pub(crate) timeout: Duration,
     pub(crate) stored_options: Option<String>,
+    /// The priority of the queue of the task, 1 (highest) to 100.
+    pub(crate) queue_priority: u8,
 }
 
 /// Lightweight, body-free call metadata for a database step task.
@@ -551,6 +553,7 @@ impl Registry {
                 max_attempts: entry.spec.retry.max_attempts(),
                 timeout: entry.spec.timeout,
                 stored_options: task_options.get(entry.name).cloned(),
+                queue_priority: entry.spec.execution.queue.priority(),
             })
             .collect();
         let database_steps = self

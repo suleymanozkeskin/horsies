@@ -4,7 +4,7 @@
 // `EndHook`, `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction`,
 // `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
 
-import { WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
+import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import { isReservedKind } from "../api/reserved_kinds.ts";
 import { makeOutcome } from "../api/outcomes.ts";
@@ -327,9 +327,7 @@ const DEFAULT_CANCEL_GRACE_SECONDS = 5;
 const DEFAULT_CANCEL_GRACE: Duration = DurationValue.seconds(DEFAULT_CANCEL_GRACE_SECONDS);
 
 /** The queue that a definition names none uses: name `default`, priority 50, no cap. */
-export const DEFAULT_QUEUE_PRIORITY = 50;
-
-export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: DEFAULT_QUEUE_PRIORITY });
+export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: QUEUE_DEFAULT_PRIORITY });
 
 function taskExecutionOf(parts: {
   readonly execution: ExecutionKind;

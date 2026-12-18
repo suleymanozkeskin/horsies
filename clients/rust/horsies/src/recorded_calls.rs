@@ -125,6 +125,18 @@ fn once_of(call: CallName, key: &Once) -> Result<ContextOnceWire, InvalidCall> {
     })
 }
 
+/// The priority of the queue of a task, which a send that names no priority
+/// takes. The task was resolved by the call, so a missing spec is a defect.
+fn task_queue_priority_of(inner: &DurableInner, task_name: &str) -> u8 {
+    match inner.specs.task(task_name) {
+        Some(spec) => spec.queue_priority,
+        None => crate::link::defect(
+            format!("task {task_name}"),
+            "the call resolved the task, and its spec is gone".to_owned(),
+        ),
+    }
+}
+
 fn send_call_of<In: Value, T, E>(
     inner: &DurableInner,
     call: &TaskCall<In, T, E>,
@@ -137,10 +149,10 @@ fn send_call_of<In: Value, T, E>(
         .task(call.task_name())
         .map(|spec| crate::link::narrowed::<u32, i16>("max_attempts", spec.max_attempts))
         .unwrap_or(1);
-    let priority = item
-        .priority
-        .map(|priority| crate::link::narrowed::<i64, i16>("priority", priority.get()))
-        .unwrap_or(50);
+    let priority = match item.priority {
+        Some(priority) => crate::link::narrowed::<i64, i16>("priority", priority.get()),
+        None => i16::from(task_queue_priority_of(inner, call.task_name())),
+    };
     let deadline = match call.options().deadline.as_ref() {
         None => None,
         Some(deadline) => Some(match wire::task_send_deadline_of(name, deadline)? {
@@ -1712,6 +1724,7 @@ mod tests {
                 "echo",
                 RecordedRunRefusal::RunLimitFull {
                     run_limit_id: 1,
+                    limit_name: "echo_limit".to_owned(),
                     limit_key_digest: Uuid::nil(),
                 },
             );

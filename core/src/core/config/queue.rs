@@ -99,10 +99,11 @@ impl From<Cap> for Option<NonZeroU32> {
 /// The name of the one queue of [`QueueMode::Default`].
 pub const DEFAULT_QUEUE_NAME: &str = "default";
 
-/// The priority of the queue of [`QueueMode::Default`], and of a task that
-/// resolves no queue priority: 100, the last priority. It is not the
-/// default of [`CustomQueueConfig::priority`].
-pub const DEFAULT_QUEUE_PRIORITY: u32 = 100;
+/// The priority of the queue of [`QueueMode::Default`]: 50, the middle of
+/// 1 (first) to 100 (last), as the API model fixes it. It is not the default
+/// of [`CustomQueueConfig::priority`]. Every stored queue has a priority, so
+/// no path substitutes one.
+pub const DEFAULT_QUEUE_PRIORITY: u32 = 50;
 
 /// Queue routing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,9 +232,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_route_is_the_default_queue_at_the_last_priority() {
+    fn no_dispatch_path_holds_its_own_default_priority() {
+        for (path, source) in [
+            (
+                "workflow_engine/steps.rs",
+                include_str!("../../workflow_engine/steps.rs"),
+            ),
+            (
+                "workflow_engine/durable/frontier.rs",
+                include_str!("../../workflow_engine/durable/frontier.rs"),
+            ),
+        ] {
+            assert!(
+                !source.contains("unwrap_or(50)") && !source.contains("queue_priority_or_default"),
+                "{path} holds a literal default queue priority"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_route_is_the_default_queue_at_the_middle_priority() {
         assert_eq!(DEFAULT_QUEUE_NAME, "default");
-        assert_eq!(DEFAULT_QUEUE_PRIORITY, 100);
+        assert_eq!(DEFAULT_QUEUE_PRIORITY, 50);
     }
 
     #[test]

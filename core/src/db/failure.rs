@@ -28,6 +28,12 @@ use crate::process_runtime::ProcessRuntimeRefusal;
 /// intervention (57).
 pub const TRANSIENT_SQLSTATE_CLASSES: [&str; 5] = ["08", "40", "53", "55", "57"];
 
+/// The SQLSTATE `internal_error` (`XX000`): the server failed inside, and the
+/// same request may succeed later. The other codes of class XX (`XX001`
+/// `data_corrupted`, `XX002` `index_corrupted`) stay until an operator
+/// repairs the data.
+pub(crate) const INTERNAL_ERROR_SQLSTATE: &str = "XX000";
+
 /// The SQLSTATE of a statement that the server refuses because its
 /// transaction is aborted (`in_failed_sql_transaction`). Only a transaction
 /// that the caller owns reaches it: the core's own transactions end at their
@@ -195,6 +201,10 @@ pub fn classify_transient_or_deploy(
             SqlStateClassification::Deploy(DeployCode::DatabaseSchemaObjectMissing)
         }
         "3D000" => SqlStateClassification::Deploy(DeployCode::DatabaseDropped),
+        INTERNAL_ERROR_SQLSTATE => {
+            SqlStateClassification::Transient(TransientCode::DatabaseServerInternalError)
+        }
+        "XX001" | "XX002" => SqlStateClassification::Deploy(DeployCode::DatabaseDataCorrupted),
         _ => match code.get(..2) {
             Some("08") => SqlStateClassification::Transient(TransientCode::DatabaseConnectionLost),
             Some("40") => {
@@ -225,6 +235,7 @@ pub fn sqlstate_transience(code: &SqlState) -> Transience {
 pub fn sqlstate_code_transience(code: &str) -> Transience {
     match (sqlstate_subject(code), code.get(..2)) {
         (SqlStateSubject::ServerState(_), _) => Transience::Transient,
+        (SqlStateSubject::Request, _) if code == INTERNAL_ERROR_SQLSTATE => Transience::Transient,
         (SqlStateSubject::Request, Some(class)) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => {
             Transience::Transient
         }
@@ -825,7 +836,7 @@ mod tests {
     #[test]
     fn other_classes_are_permanent() {
         for code in [
-            "23505", "42P01", "42883", "28P01", "3D000", "0A000", "22P02", "XX000",
+            "23505", "42P01", "42883", "28P01", "3D000", "0A000", "22P02", "XX001", "XX002",
         ] {
             assert_eq!(
                 sqlstate_code_transience(code),
@@ -1045,5 +1056,25 @@ mod tests {
         assert!(is_undefined_table(Some("42P01")));
         assert!(!is_undefined_table(Some("42P02")));
         assert!(!is_undefined_table(None));
+    }
+
+    #[test]
+    fn class_xx_is_an_internal_error_that_may_clear_or_corrupted_data_that_does_not() {
+        for is_read_only in [true, false] {
+            assert_eq!(
+                classify_transient_or_deploy(Some("XX000"), is_read_only),
+                SqlStateClassification::Transient(TransientCode::DatabaseServerInternalError)
+            );
+            for corrupted in ["XX001", "XX002"] {
+                assert_eq!(
+                    classify_transient_or_deploy(Some(corrupted), is_read_only),
+                    SqlStateClassification::Deploy(DeployCode::DatabaseDataCorrupted),
+                    "{corrupted}"
+                );
+            }
+        }
+        assert_eq!(sqlstate_code_transience("XX000"), Transience::Transient);
+        assert_eq!(sqlstate_code_transience("XX001"), Transience::Permanent);
+        assert_eq!(sqlstate_code_transience("XX002"), Transience::Permanent);
     }
 }

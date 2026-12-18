@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, ca
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
+from horsies._catalog.defaults import QUEUE_DEFAULT_PRIORITY
 from horsies._catalog.catalog import (
     ExecutionKind as ExecutionKind,
     Weekday as Weekday,
@@ -107,11 +108,12 @@ def _invalid_fire_times(code_text: str, field: str, detail: str) -> Err[InvalidC
 
 
 def _format_iso_interval(every: timedelta) -> str:
-    if every.microseconds != 0:
+    if every <= timedelta(0):
         return ''
     total = every.days * 86_400 + every.seconds
-    if total <= 0:
-        return ''
+    if every.microseconds != 0:
+        # A part below a second is written as a fraction, so the core refuses it as `DURATION_NOT_WHOLE_SECONDS`.
+        return f'PT{total}.{every.microseconds:06d}S'
     days, rem = divmod(total, 86_400)
     hours, rem = divmod(rem, 3_600)
     minutes, seconds = divmod(rem, 60)
@@ -191,10 +193,7 @@ class Queue:
         return f'Queue({self._name!r}, priority={self._priority!r}, cap={self._cap!r})'
 
 
-DEFAULT_QUEUE_PRIORITY: Final[int] = 50
-"""The priority of the queue of a definition that names none (the `default` queue)."""
-
-Queue.DEFAULT = Queue('default', priority=DEFAULT_QUEUE_PRIORITY)
+Queue.DEFAULT = Queue('default', priority=QUEUE_DEFAULT_PRIORITY)
 """The queue of a definition that names none: `default`, priority 50, `Cap.UNLIMITED`."""
 
 

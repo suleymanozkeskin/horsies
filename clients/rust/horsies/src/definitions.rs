@@ -54,6 +54,13 @@ pub enum Cap {
     AtMost(u32),
 }
 
+/// The priority of [`Queue::DEFAULT`]: the value of the core.
+const DEFAULT_QUEUE_PRIORITY: u8 = {
+    let priority = horsies_core::client::CLIENT_DEFAULTS.queue.priority;
+    assert!(priority >= 1 && priority <= 100);
+    priority as u8
+};
+
 /// A queue: where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most task attempts and
 /// workflow wake-ups of this queue claimed or running at once (no call: `Cap::Unlimited`). A definition that names no
 /// queue uses [`Queue::DEFAULT`]; `horsies::check` prints it.
@@ -68,7 +75,7 @@ impl Queue {
     /// The queue of a definition that names none: name `default`, priority 50, no cap.
     pub const DEFAULT: Queue = Queue {
         name: "default",
-        priority: 50,
+        priority: DEFAULT_QUEUE_PRIORITY,
         cap: Cap::Unlimited,
     };
 

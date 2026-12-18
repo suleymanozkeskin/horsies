@@ -46,12 +46,11 @@ kind = "DEFAULT"
 status = "reasoned"
 reason = "The priority of the `default` queue of a definition that names none: the middle of the range 1 to 100."
 reason_source = "roadmap api/v10/model/definitions.toml (decision: queue default `Queue.DEFAULT`, priority 50)"
-conflict = "core core/src/core/config/queue.rs:105 `DEFAULT_QUEUE_PRIORITY` is 100 (the last priority) for the worker queue mode `Default`; core/src/workflow_engine/steps.rs:4816 and core/src/workflow_engine/durable/frontier.rs:1383 use `unwrap_or(50)`; the Rust client uses 50 for every queue that a send names none for (clients/rust/horsies/src/recorded_calls.rs:143 `unwrap_or(50)`), where the spec says the queue's own priority."
 uses = [
-  { language = "python", file = "clients/python/horsies/_definitions.py", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
-  { language = "typescript", file = "clients/typescript/horsies/src/v9/definitions.ts", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
-  { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "priority", expr = "priority: 50," },
-  { language = "core", file = "core/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "100" },
+  { language = "core", file = "core/src/core/config/queue.rs", name = "DEFAULT_QUEUE_PRIORITY", expr = "50" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "QUEUE_DEFAULT_PRIORITY", expr = "50" },
+  { language = "rust", file = "clients/rust/horsies/src/definitions.rs", name = "CLIENT_DEFAULTS", expr = "CLIENT_DEFAULTS.queue.priority" },
 ]
 
 [[bound]]

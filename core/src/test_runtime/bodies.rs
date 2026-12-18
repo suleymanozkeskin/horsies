@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use uuid::Uuid;
 
 use crate::client::AttemptHandle;
+use crate::core::task::lineage::{AttemptOrigin, RootOrigin};
 use crate::host::{DatabaseStepBody, DatabaseStepFuture};
 use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 
@@ -48,6 +49,13 @@ pub struct AttemptView {
     pub retention_class_id: i16,
     /// The plain input bytes of the run.
     pub input: Vec<u8>,
+    /// What made the run: for a rerun, the run it reruns.
+    pub origin: AttemptOrigin,
+    /// What made the first run of the chain of the run.
+    pub root_origin: RootOrigin,
+    /// The id of the first task run of the chain of the run: its own id for
+    /// a run that is not a rerun.
+    pub operation_key: Uuid,
 }
 
 /// The declared failure of a stand-in body.

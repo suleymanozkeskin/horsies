@@ -106,7 +106,7 @@ impl HeldChildControl for SlotHeldChild {
 }
 
 /// After the drain deadline kills the busy children, the slot tasks get
-/// this long more before they are aborted (Python: 30 s).
+/// this long more before they are aborted: the wait for a killed child.
 pub(super) const AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;
 
 /// The longest a pool stop takes past its drain timeout ([`stop_slots`]):
@@ -1214,6 +1214,6 @@ mod stop_bound_tests {
             took <= drain_timeout + POOL_STOP_AFTER_DRAIN_DEADLINE,
             "{took:?}"
         );
-        assert_eq!(POOL_STOP_AFTER_DRAIN_DEADLINE, Duration::from_secs(60));
+        assert_eq!(POOL_STOP_AFTER_DRAIN_DEADLINE, Duration::from_secs(10));
     }
 }
