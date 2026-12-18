@@ -43,3 +43,16 @@ async def task_run_refs(app: horsies.AsyncHorsies, run: Any, definition: Any, nu
         assert made is not None, f'{run.id} step {number} made no run'
         refs.append(definition.ref(made))
     return refs
+
+
+async def ended_steps_of_kind(app: horsies.AsyncHorsies, run: Any, kind: horsies.StepKind) -> int:
+    """How many steps of `kind` of a workflow run have ended."""
+    return sum(1 for step in await inv.steps(app, run) if isinstance(step, horsies.StepEnded) and step.kind is kind)
+
+
+async def kinds_of_steps(app: horsies.AsyncHorsies, run: Any) -> dict[horsies.StepKind, int]:
+    """The number of steps of each kind that a workflow run recorded."""
+    counted: dict[horsies.StepKind, int] = {}
+    for step in await inv.steps(app, run):
+        counted[step.kind] = counted.get(step.kind, 0) + 1
+    return counted
