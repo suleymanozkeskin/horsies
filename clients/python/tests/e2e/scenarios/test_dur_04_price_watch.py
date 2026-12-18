@@ -12,6 +12,7 @@ import pytest
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios import mix
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
@@ -101,9 +102,9 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         received = PersistIn(sku=SKU, t0=watch.t0, ref=watch.ref, band=watch.band)
         state = await app.state(run)
         assert isinstance(state, horsies.Found), state
-        end_at = (await inv.end_event_time(app, run)) if hasattr(inv, 'end_event_time') else None
+        end_at = mix.end_event_time(await inv.history(app, run))
         assert state.value.started_at <= watch.t0, (state.value.started_at, watch.t0)
-        assert end_at is None or watch.t0 <= end_at
+        assert watch.t0 <= end_at, (watch.t0, end_at)
 
         # outcome_everywhere.
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
@@ -147,7 +148,15 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         lost_ref = prog.persist.ref(lost_step.value.facts.run.run)
         lost_attempts = await inv.attempts(app, lost_ref)
         assert len(lost_attempts) == 1 and isinstance(lost_attempts[0], horsies.AttemptEnded), lost_attempts
+        lost_end = lost_attempts[0].end
+        assert isinstance(lost_end, horsies.AttemptEndedByHorsies), lost_attempts[0]
+        assert lost_end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost_attempts[0]
+        assert lost_end.ended_by is horsies.EndedBy.RECOVERY, lost_attempts[0]
         assert lost_attempts[0].worker == killed_worker, lost_attempts
+        done_run = prog.persist.ref(done_step.value.facts.run.run)
+        done_attempts = await inv.attempts(app, done_run)
+        assert len(done_attempts) == 1 and isinstance(done_attempts[0], horsies.AttemptEnded), done_attempts
+        assert isinstance(done_attempts[0].end, horsies.AttemptCompleted), done_attempts[0]
         await inv.check_lost_wake_ups(app, run, killed_worker)
 
         # No quarantine: the replay after the crash read the recorded values and the recorded waits.

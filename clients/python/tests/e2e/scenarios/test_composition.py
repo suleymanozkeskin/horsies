@@ -165,8 +165,13 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
 
         await wait_until(ready_to_kill, bound=STEP_BOUND, what='pack bodies at the gate and every order suspended')
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
+        gated_before_kill = [s for s in ledger.body_starts(scenario.url, 'pack') if s.pid in killed_pids]
+        assert len(gated_before_kill) >= GATED_BODIES_AT_KILL, (
+            f'{len(gated_before_kill)} pack bodies are in the killed tree, expected at least {GATED_BODIES_AT_KILL}: '
+            f'{gated_before_kill}'
+        )
         first.kill_tree()
-        gated_at_kill = {s.key for s in ledger.body_starts(scenario.url, 'pack') if s.pid in killed_pids}
+        gated_at_kill = {s.key for s in gated_before_kill}
 
         second = scenario.workers.start(locator, name='w2')
         await worker_id_of(app, second.pid)
