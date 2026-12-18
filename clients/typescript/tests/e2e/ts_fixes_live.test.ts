@@ -22,6 +22,8 @@ const echo = defineTask({ name: "live_echo", input: h.int(), output: h.int(), ..
 const notAResult = defineTask({ name: "live_not_a_result", input: h.int(), output: h.int(), ...options });
 const wrongType = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...options });
 const undeclared = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...options });
+const fractional = defineTask({ name: "live_fractional", input: h.int(), output: h.int(), ...options });
+const strictInput = defineTask({ name: "live_strict_input", input: h.int(), output: h.int(), ...options });
 const dated = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...options });
 const listed = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...options });
 const implementations = [
@@ -29,6 +31,8 @@ const implementations = [
   implement(notAResult, async () => 5),
   implement(wrongType, async () => ok("not a number")),
   implement(undeclared, async () => ({ kind: "ERR", error: { kind: "NOT_DECLARED" } })),
+  implement(fractional, async () => ok(1.5)),
+  implement(strictInput, async (_attempt, input) => ok(input)),
   implement(dated, async () => ok(1)),
   implement(listed, async () => ok(1)),
 ];
@@ -39,11 +43,14 @@ const ECHO = defineTask({ name: "live_echo", input: h.int(), output: h.int(), ..
 const NOT_A_RESULT = defineTask({ name: "live_not_a_result", input: h.int(), output: h.int(), ...OPTIONS });
 const WRONG_TYPE = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...OPTIONS });
 const UNDECLARED = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...OPTIONS });
+const FRACTIONAL = defineTask({ name: "live_fractional", input: h.int(), output: h.int(), ...OPTIONS });
+/** The sender names the input as text; the worker's schema is an integer, so the stored input does not read there. */
+const TEXT_INPUT = defineTask({ name: "live_strict_input", input: h.string(), output: h.int(), ...OPTIONS });
 const DATED = defineTask({ name: "live_dated", input: h.date(), output: h.int(), ...OPTIONS });
 const LISTED = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...OPTIONS });
 
 const SENDER = Definitions({
-  tasks: [ECHO, NOT_A_RESULT, WRONG_TYPE, UNDECLARED, DATED, LISTED].map((task) => implement(task, async () => ok(0))),
+  tasks: [ECHO, NOT_A_RESULT, WRONG_TYPE, UNDECLARED, FRACTIONAL, TEXT_INPUT, DATED, LISTED].map((task) => implement(task, async () => ok(0))),
 });
 
 type AnyTask = Parameters<Horsies["send"]>[0];
@@ -96,6 +103,8 @@ describe("a live worker ends and refuses as the spec says", () => {
       assert.equal(codeOf(await endOf(client, NOT_A_RESULT, 1)), "RETURN_NOT_A_TASK_RESULT");
       assert.equal(codeOf(await endOf(client, WRONG_TYPE, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, UNDECLARED, 1)), "RETURN_TYPE_MISMATCH");
+      assert.equal(codeOf(await endOf(client, FRACTIONAL, 1)), "RETURN_TYPE_MISMATCH");
+      assert.equal(codeOf(await endOf(client, TEXT_INPUT, "not an integer")), "STORED_INPUT_UNREADABLE");
 
       const refusedOptions = [
         { priority: 1.5 },
