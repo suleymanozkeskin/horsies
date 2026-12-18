@@ -123,9 +123,20 @@ typeCheckingMode = "strict"
 extraPaths = ["."]
 
 
+[tool.ruff]
 [tool.ruff.lint]
+# B909 is a preview rule; only the preview rules named in `select` turn on.
+preview = true
+explicit-preview-rules = true
 ignore = ["E712"]
-select = ["Q"]
+# Q: quote style. The other rules are the delegations that `kein-slop doctor` lists:
+# kein-slop leaves them to Ruff.
+select = [
+    "Q",
+    "B006", "RUF012", "E722", "S110", "E721", "F632", "E711", "SIM115", "B909",
+    "ANN001", "ANN201", "ANN202", "PGH003", "FIX001", "FIX002", "FIX004",
+    "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "ASYNC251",
+]
 
 [tool.ruff.format]
 quote-style = "single"
@@ -135,6 +146,31 @@ quote-style = "single"
 [tool.ruff.lint.flake8-quotes]
 docstring-quotes = "single"
 
+
+# kein-slop 0.2.1, run from outside the project environment:
+#   uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check horsies tests
+[tool.kein-slop]
+select = ["all"]
+# The files that horsies-codegen (Rust) writes. They stay out of the check until the
+# generator emits code that passes. Each file lists what the generator must change:
+#   wire_ops.py, wire_context.py, wire_common.py, events.py:
+#     parameters of the encoders and decoders take `object` (a boundary decoder needs a
+#     `# SAFETY:` comment naming the check that follows, or a `TypeGuard`), dicts are
+#     typed `dict[str, Any]` (a `TypedDict` per record), casts lack a SAFETY comment, and
+#     tag decoding is an `if` ladder over string literals (a `match` over the tag).
+#   catalog.py, producer_metrics.py, defaults.py, check_rules.py, wire_test_runtime.py,
+#   __init__.py of _catalog: no finding today; listed so the next finding is not hidden.
+# The report of the kein-slop work holds the counts per file.
+exclude = [
+    "horsies/_catalog/wire_ops.py",
+    "horsies/_catalog/wire_context.py",
+    "horsies/_catalog/wire_common.py",
+    "horsies/_catalog/events.py",
+]
+
+[tool.kein-slop.rules.no-inline-environment-read]
+# The one module that reads the environment: the child entry reads its app locator there.
+allowed_modules = ["horsies/core/settings.py", "tests/environment.py"]
 
 [tool.uv]
 exclude-newer = "10 days"
