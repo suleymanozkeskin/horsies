@@ -1,0 +1,240 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CMP-03: supplier audit.
+
+Graph audit_suppliers runs eight child workflow runs, five child graphs and three child durable functions, each
+built to end one way, then a node `tally` that waits for every child to end and reports how each one ended:
+- g_ok (graph): completes.
+- g_join (graph): a node fails with a declared error, so the end join cannot hold: EndJoinNotMet.
+- g_failed (graph): waits for a signal; the operator fails it: FAILED_BY_OPERATOR.
+- g_cancel (graph): waits for a signal; the operator cancels it: CANCELLED_BY_OPERATOR.
+- g_late (graph): a sleep node of 30 s under a child deadline of 3 s: WORKFLOW_RUN_DEADLINE_PASSED.
+- d_failed (durable): returns the failed outcome of a step that raised: FAILED_OUTCOME_RETURNED.
+- d_cancel (durable): waits for a signal; the operator cancels it: CANCELLED_BY_OPERATOR.
+- d_late (durable): waits for a signal under a child deadline of 3 s: WORKFLOW_RUN_DEADLINE_PASSED.
+
+`program(mode)` builds the definitions with every part on one seat mode (async bodies: isolated or shared_async);
+`app_<mode>` is the worker app (locator `tests.e2e.scenarios.programs.audit:app_<mode>`).
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final, Never
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
+
+HOLD_WINDOW: Final = timedelta(minutes=5)
+"""The wait of a child that holds for an operator: far above the run time of the scenario."""
+CHILD_DEADLINE: Final = timedelta(seconds=3)
+NAP: Final = timedelta(seconds=30)
+"""The sleep node of g_late: far above `CHILD_DEADLINE`, so only the deadline ends the child."""
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+SEATS_PER_SHARED_PROCESS: Final = 8
+ISOLATED_PROCESSES: Final = 2
+AUDIT_ID: Final = 'audit'
+"""The business key of the tally effect."""
+
+GRAPH_CHILDREN: Final = ('g_ok', 'g_join', 'g_failed', 'g_cancel', 'g_late')
+DURABLE_CHILDREN: Final = ('d_failed', 'd_cancel', 'd_late')
+
+
+@dataclass(frozen=True)
+class AuditIn:
+    audit_id: str
+
+
+@dataclass(frozen=True)
+class ChildIn:
+    name: str
+
+
+@dataclass(frozen=True)
+class WorkDone:
+    name: str
+
+
+@dataclass(frozen=True)
+class TallyIn:
+    audit_id: str
+    graph_names: tuple[str, ...]
+    graph_outcomes: tuple[horsies.GraphChildNodeOutcome[WorkDone], ...]
+    durable_names: tuple[str, ...]
+    durable_outcomes: tuple[horsies.NodeOutcome[WorkDone, Never], ...]
+
+
+@dataclass(frozen=True)
+class Tally:
+    """How each child ended: (child, end text) in the order of the nodes (graph children, then durable children)."""
+
+    audit_id: str
+    ends: tuple[tuple[str, str], ...]
+
+
+class BadWork(horsies.Error, code='BAD_WORK'):
+    name: str
+
+
+@horsies.signal('cmp03_hold', buffer_limit=1)
+@dataclass(frozen=True)
+class Hold(horsies.Signal[Never]):
+    reason: str
+
+
+def describe(outcome: object) -> str:
+    """The end text that `Tally` carries: the end kind and its exact code (`COMPLETED` has none)."""
+    match outcome:
+        case horsies.Completed():
+            return 'COMPLETED'
+        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+            return 'FAILED EndJoinNotMet'
+        case horsies.NotCompleted(horsies.SystemFailure(code=code)):
+            return f'FAILED {code.value}'
+        case horsies.NotCompleted(horsies.Cancelled(code=code)):
+            return f'CANCELLED {code.value}'
+        case horsies.NotCompleted(horsies.DeadlinePassed(code=code)):
+            return f'DEADLINE_PASSED {code.value}'
+        case _:
+            return f'OTHER {outcome!r}'
+
+
+def tally_of(value: TallyIn) -> Tally:
+    ends = [(name, describe(outcome)) for name, outcome in zip(value.graph_names, value.graph_outcomes, strict=True)]
+    ends += [(name, describe(outcome)) for name, outcome in zip(value.durable_names, value.durable_outcomes, strict=True)]
+    return Tally(audit_id=value.audit_id, ends=tuple(ends))
+
+
+@dataclass(frozen=True)
+class Program:
+    mode: Mode
+    definitions: horsies.Definitions
+    audit_suppliers: horsies.Graph[AuditIn, Tally]
+    ok_graph: horsies.Graph[ChildIn, WorkDone]
+    join_graph: horsies.Graph[ChildIn, WorkDone]
+    hold_graph: horsies.Graph[ChildIn, WorkDone]
+    nap_graph: horsies.Graph[ChildIn, WorkDone]
+    fail_durable: horsies.DurableFunction[ChildIn, WorkDone, Never]
+    hold_durable: horsies.DurableFunction[ChildIn, WorkDone, Never]
+    tally_task: horsies.Task[TallyIn, Tally, Any]
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    execution = mode.execution
+    assert not mode.blocking, 'CMP-03 runs on async bodies (isolated and shared_async)'
+
+    @horsies.task('cmp03_ok_work', execution=execution, timeout=BODY_TIMEOUT)
+    async def ok_work(attempt: horsies.AsyncAttempt, value: ChildIn) -> horsies.TaskResult[WorkDone]:
+        return horsies.Ok(WorkDone(name=value.name))
+
+    @horsies.task('cmp03_bad_work', execution=execution, timeout=BODY_TIMEOUT)
+    async def bad_work(attempt: horsies.AsyncAttempt, value: ChildIn) -> horsies.TaskResult[WorkDone, BadWork]:
+        return horsies.Err(BadWork(name=value.name))
+
+    @horsies.task('cmp03_explode', execution=execution, timeout=BODY_TIMEOUT)
+    async def explode(attempt: horsies.AsyncAttempt, value: ChildIn) -> horsies.TaskResult[WorkDone]:
+        raise RuntimeError(f'explode {value.name} on purpose')
+
+    @horsies.task('cmp03_tally', execution=execution, timeout=BODY_TIMEOUT)
+    async def tally_task(attempt: horsies.AsyncAttempt, value: TallyIn) -> horsies.TaskResult[Tally]:
+        await ledger.record_start_async('tally', value.audit_id, facts_of(attempt))
+        await ledger.apply_effect_async('tally', value.audit_id, facts_of(attempt))
+        return horsies.Ok(tally_of(value))
+
+    check_inputs = (ChildIn(name='check'),)
+
+    @horsies.graph('cmp03_ok_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    def ok_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+        work = g.task('work', ok_work, value)
+        return g.end(output=work, completes_when=horsies.AllOf(work))
+
+    @horsies.graph('cmp03_join_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    def join_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+        bad = g.task('bad', bad_work, value)
+        seal = g.task('seal', ok_work, value, waits_for=horsies.AllOf(bad))
+        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+
+    @horsies.graph(
+        'cmp03_hold_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs,
+        signals=(Hold,),
+    )
+    def hold_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+        hold = g.signal_wait('hold', Hold, until=HOLD_WINDOW)
+        finish = g.task('finish', ok_work, value, waits_for=horsies.AllOf(hold))
+        return g.end(output=finish, completes_when=horsies.AllOf(finish))
+
+    @horsies.graph('cmp03_nap_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    def nap_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+        nap = g.sleep('nap', NAP)
+        finish = g.task('finish', ok_work, value, waits_for=horsies.AllOf(nap))
+        return g.end(output=finish, completes_when=horsies.AllOf(finish))
+
+    @horsies.durable_function('cmp03_fail_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def fail_durable(ctx: horsies.AsyncWorkflowContext, value: ChildIn) -> horsies.WorkflowResult[WorkDone]:
+        match await ctx.run_step(explode, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.durable_function(
+        'cmp03_hold_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
+    )
+    async def hold_durable(ctx: horsies.AsyncWorkflowContext, value: ChildIn) -> horsies.WorkflowResult[WorkDone]:
+        match await ctx.wait_first(Hold.arrival(), until=HOLD_WINDOW):
+            case horsies.First():
+                return horsies.Ok(WorkDone(name=value.name))
+            case horsies.TimeReached():
+                return horsies.Ok(WorkDone(name=f'{value.name} expired'))
+
+    @horsies.graph(
+        'cmp03_audit_suppliers', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(AuditIn(audit_id='check'),),
+    )
+    def audit_suppliers(g: horsies.GraphBuilder, value: AuditIn) -> horsies.GraphEnd[Tally]:
+        g_ok = g.child('g_ok', ok_graph, ChildIn(name='g_ok'))
+        g_join = g.child('g_join', join_graph, ChildIn(name='g_join'))
+        g_failed = g.child('g_failed', hold_graph, ChildIn(name='g_failed'))
+        g_cancel = g.child('g_cancel', hold_graph, ChildIn(name='g_cancel'))
+        g_late = g.child('g_late', nap_graph, ChildIn(name='g_late'), deadline=CHILD_DEADLINE)
+        d_failed = g.child('d_failed', fail_durable, ChildIn(name='d_failed'))
+        d_cancel = g.child('d_cancel', hold_durable, ChildIn(name='d_cancel'))
+        d_late = g.child('d_late', hold_durable, ChildIn(name='d_late'), deadline=CHILD_DEADLINE)
+        graph_nodes = (g_ok, g_join, g_failed, g_cancel, g_late)
+        durable_nodes = (d_failed, d_cancel, d_late)
+        tally = g.task(
+            'tally', tally_task,
+            TallyIn(
+                audit_id=value.audit_id, graph_names=GRAPH_CHILDREN,
+                graph_outcomes=horsies.outcomes_of(graph_nodes),  # pyright: ignore[reportArgumentType]
+                durable_names=DURABLE_CHILDREN, durable_outcomes=horsies.outcomes_of(durable_nodes),
+            ),
+            waits_for=horsies.AllOf(*[node.ended() for node in (*graph_nodes, *durable_nodes)]),
+        )
+        return g.end(output=tally, completes_when=horsies.AllOf(tally))
+
+    definitions = horsies.Definitions(
+        tasks=(ok_work, bad_work, explode, tally_task),
+        workflows=(audit_suppliers, ok_graph, join_graph, hold_graph, nap_graph, fail_durable, hold_durable),
+    )
+    return Program(
+        mode=mode, definitions=definitions, audit_suppliers=audit_suppliers, ok_graph=ok_graph, join_graph=join_graph,
+        hold_graph=hold_graph, nap_graph=nap_graph, fail_durable=fail_durable, hold_durable=hold_durable,
+        tally_task=tally_task,
+    )
+
+
+def _app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'cmp03-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    """`app_<mode>`: the async worker app of a mode (isolated, shared_async)."""
+    for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
+        if name == f'app_{mode.value}':
+            return _app(mode)
+    raise AttributeError(name)

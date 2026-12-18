@@ -18,7 +18,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import wait_until, when_range_open
-from tests.e2e.scenarios.programs import claims, notifications
+from tests.e2e.scenarios.programs import claims_desk as claims, notifications
 from tests.e2e.scenarios.programs.notifications import OrderIn, Release
 from tests.e2e.scenarios.test_composition import STEP_BOUND
 from tests.e2e.scenarios.test_hooks import wait_wait_open
@@ -40,7 +40,7 @@ from tests.e2e.scenarios.test_control import drive_claim_one, drive_claim_three,
 )
 async def test_ctl_05_bug_history_of_a_run_that_ended_with_an_unconsumed_signal(scenario: Scenario) -> None:
     prog = claims.program(Mode.ISOLATED)
-    scenario.workers.start('tests.e2e.scenarios.programs.claims:app_isolated', name='w1')
+    scenario.workers.start('tests.e2e.scenarios.programs.claims_desk:app_isolated', name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         run = await drive_claim_three(app, prog, scenario.url, unmatched_evidence=True)
@@ -68,7 +68,7 @@ async def test_ctl_05_bug_a_stopped_stubborn_shared_async_body_stalls_the_wake_u
     scenario: Scenario,
 ) -> None:
     prog = claims.program(Mode.SHARED_ASYNC, cooperative=False)
-    scenario.workers.start('tests.e2e.scenarios.programs.claims:stubborn_app_shared_async', name='w1')
+    scenario.workers.start('tests.e2e.scenarios.programs.claims_desk:stubborn_app_shared_async', name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         url = scenario.url

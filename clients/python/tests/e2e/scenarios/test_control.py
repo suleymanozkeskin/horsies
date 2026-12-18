@@ -15,7 +15,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
-from tests.e2e.scenarios.programs import claims, pipeline
+from tests.e2e.scenarios.programs import claims_desk as claims, pipeline
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
 
@@ -423,7 +423,7 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
 ) -> None:
     prog = claims.program(mode)
     entry = 'blocking_app' if mode.blocking else 'app'
-    scenario.workers.start(f'tests.e2e.scenarios.programs.claims:{entry}_{mode.value}', name='w1')
+    scenario.workers.start(f'tests.e2e.scenarios.programs.claims_desk:{entry}_{mode.value}', name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await wait_for_workers(app, 1)
         url = scenario.url
