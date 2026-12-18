@@ -892,11 +892,12 @@ class DurableContextEngine:
         *,
         call: CallName,
         invalid_as: Callable[[InvalidCall], Any] | None = None,
+        named_as: str | None = None,
     ) -> Any:
         """One call of the body. `invalid_as` turns an `InvalidCall` that the core gives into the outcome of the call;
         a call with no such outcome leaves it `None`, and the `InvalidCall` is a defect."""
         answered, ans_meta, ans_values = await self._core.dispatch_wire_async(meta, values)
-        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as)
+        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
     def _call_blocking(
         self,
@@ -906,9 +907,10 @@ class DurableContextEngine:
         *,
         call: CallName,
         invalid_as: Callable[[InvalidCall], Any] | None = None,
+        named_as: str | None = None,
     ) -> Any:
         answered, ans_meta, ans_values = self._core.dispatch_wire_blocking(meta, values)
-        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as)
+        return self._finish(answered, ans_meta, ans_values, decode_fn, call, invalid_as, named_as)
 
     def _finish(
         self,
@@ -918,13 +920,17 @@ class DurableContextEngine:
         decode_fn: Callable[[bytes, bytes], Any],
         call: CallName,
         invalid_as: Callable[[InvalidCall], Any] | None,
+        named_as: str | None,
     ) -> Any:
+        """`named_as` is the name of the call in the text of an end (`ctx.run_step`) when the call has no `CallName` of
+        its own; the reason of a refusal keeps `call`."""
+        tracked_name = named_as if named_as is not None else call.value
         if answered:
-            return track_if_failed(decode_fn(ans_meta, ans_values), call.value)
+            return track_if_failed(decode_fn(ans_meta, ans_values), tracked_name)
         refused = _handle_unanswered(ans_meta, ans_values, call=call, allow_invalid_call=invalid_as is not None)
         if invalid_as is None or not isinstance(refused, InvalidCall):
-            return track_if_failed(refused, call.value)
-        return track_if_failed(invalid_as(refused), call.value)
+            return track_if_failed(refused, tracked_name)
+        return track_if_failed(invalid_as(refused), tracked_name)
 
     def encode_run_step(
         self,

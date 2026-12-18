@@ -28,9 +28,12 @@ class LookedAtLedger:
     """The failed outcomes of one body, by the identity of the outcome object."""
 
     _open: dict[int, OpenFailedOutcome] = field(default_factory=lambda: {})
+    _given_by: dict[int, OpenFailedOutcome] = field(default_factory=lambda: {})
 
     def track(self, outcome: object, call: str) -> None:
-        self._open[id(outcome)] = OpenFailedOutcome(outcome=outcome, call=call)
+        entry = OpenFailedOutcome(outcome=outcome, call=call)
+        self._open[id(outcome)] = entry
+        self._given_by[id(outcome)] = entry  # holds the outcome, so its id stays its own
 
     def mark_looked_at(self, outcome: object) -> None:
         _ = self._open.pop(id(outcome), None)
@@ -39,8 +42,8 @@ class LookedAtLedger:
         return tuple(self._open.values())
 
     def call_of(self, outcome: object) -> str | None:
-        """The call that gave `outcome`, while the outcome is not looked at; `None` when it is not listed."""
-        entry = self._open.get(id(outcome))
+        """The call that gave `outcome`, also after the outcome was looked at; `None` when it is not listed."""
+        entry = self._given_by.get(id(outcome))
         return None if entry is None else entry.call
 
 

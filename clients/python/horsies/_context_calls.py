@@ -448,6 +448,7 @@ class AsyncWorkflowContext:
                 wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_step',
         )
 
     async def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[StepOutcome[T, E]]:
@@ -491,6 +492,7 @@ class AsyncWorkflowContext:
                 wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_database_step',
         )
 
     @overload
@@ -1266,6 +1268,7 @@ class WorkflowContext:
                 wc.decode_ctx_run_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_step',
         )
 
     def start_step[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[StepOutcome[T, E]]:
@@ -1309,6 +1312,7 @@ class WorkflowContext:
                 wc.decode_ctx_run_database_step_answer(m, v), ok_type=task._ok_type, error_map=task._error_map
             ),
             call=CallName.SEND,
+            named_as='ctx.run_database_step',
         )
 
     @overload

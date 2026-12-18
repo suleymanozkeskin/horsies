@@ -14,7 +14,7 @@ import pytest
 
 from horsies import _outcomes
 from horsies.core import codec
-from tests.codec_support import CodecError, decode_bytes, encode_value
+from tests.codec_support import CodecError, decode_bytes
 
 _MARKER = 'secretMARKER'
 
