@@ -126,14 +126,6 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'A rerun of a failed task run is never claimed: the worker logs "a claim turn of the worker failed (task-history '
-        'read contract violation: the first task run of a rerun chain has origin 3, which no chain starts at)" and the '
-        'rerun stays WAITING. Suspected: the rerun chain read of the claim in core/src/worker (task history read)'
-    ),
-)
 async def test_ctl_07_bug_a_rerun_of_a_failed_task_is_claimed_and_runs(scenario: Scenario) -> None:
     prog = program()
     scenario.workers.start('tests.e2e.scenarios.programs.refunds:app_shared_async', name='w1')

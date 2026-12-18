@@ -21,7 +21,7 @@ from tests.e2e.scenarios.helpers_a import (
     live_worker_id,
     suspended_in_step_of_kind,
 )
-from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, known_worker_panic, wait_body_keys
+from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import gate_name
 from tests.e2e.scenarios.programs.settlement import (
@@ -83,8 +83,7 @@ def definition_of(prog: Program, child: str) -> Any:
 async def test_cmp_04_settlement_reads_every_end_of_durable_and_graph_children_through_a_worker_kill(
     scenario: Scenario, mode: Mode
 ) -> None:
-    with known_worker_panic(scenario.workers):
-        await run_settlement(scenario, mode)
+    await run_settlement(scenario, mode)
 
 
 async def run_settlement(scenario: Scenario, mode: Mode) -> None:

@@ -9,17 +9,14 @@ reads and waits of child runs that these scenarios share. New file: it changes n
 from __future__ import annotations
 
 import asyncio
-import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Final
-
-import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
-from tests.e2e.scenarios.harness import Workers, wait_until
+from tests.e2e.scenarios.harness import wait_until
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
     BODY_TIMEOUT,
@@ -164,25 +161,3 @@ async def wait_effect_keys(url: str, effect: str, keys: set[str]) -> None:
 
 def open_gate_for(url: str, gate: str) -> None:
     ledger.open_gate(url, gate)
-
-
-# --- Known product defect: a worker that panics when it dispatches a second wake-up of one run
-
-SECOND_WAKE_UP_PANIC: Final = 'was dispatched by this worker'
-"""The text of the panic `core/src/worker/from_manifest/child_exits.rs:168` ("a second wake-up of workflow run <id> was
-dispatched by this worker"): the worker stops, so the scenario cannot end."""
-
-
-@contextlib.contextmanager
-def known_worker_panic(workers: Workers) -> Iterator[None]:
-    """Run a scenario body; when it fails and a worker log holds the second-wake-up panic, the failure is the known
-    product defect (an xfail that names it); every other failure, and every run without the panic, is checked in full."""
-    try:
-        yield
-    except BaseException:
-        if SECOND_WAKE_UP_PANIC in workers.tails():
-            pytest.xfail(
-                'a worker panicked: a second wake-up of one workflow run was dispatched by it '
-                '(core/src/worker/from_manifest/child_exits.rs:168)'
-            )
-        raise
