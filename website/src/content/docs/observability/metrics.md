@@ -157,7 +157,7 @@ The task metrics grow with the tasks of the worker. For a worker that runs `P` p
 | `horsies.task.retries` | `P × R`: `R` the error codes that scheduled a retry |
 | `horsies.task.queue.duration` | The queues × 3 |
 
-One series of a histogram with 21 buckets is 24 lines of the text: 21 buckets, `+Inf`, `_sum` and `_count`. `horsies.task.slot_wait.duration` and `horsies.task.record.duration` have 11 buckets and 14 lines per series.
+One series of a histogram with 21 buckets is 24 lines of the text: 21 buckets, `+Inf`, `_sum` and `_count`. A histogram with 11 buckets is 14 lines per series. The [Metric Reference](/horsies/observability/metric-reference/) gives the lines per series of each histogram.
 
 When each task runs on one queue, the `queue` label adds no series: the task gives the queue. A scrape config can drop it to save bytes:
 

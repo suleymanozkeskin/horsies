@@ -116,7 +116,7 @@ After the build, attach a new plain leaf to the class partition. The leaf gets t
 
 ## Write Cost
 
-Each fact row is inserted once. Each extra index adds one index entry to that insert, and build and storage cost to each leaf. The tables that rows are updated in (the live queues) are not partitioned and are not in this page.
+Each fact row is inserted once. Rows of `horsies_workflow_runs`, `horsies_workflow_run_steps` and `horsies_workflow_run_signals` are also updated: an extra index on a column that an update changes makes that update a non-HOT update. Each extra index adds one index entry to each insert, and build and storage cost to each leaf. The live tables are not partitioned and are not in this page.
 
 Start from the query shape. Confirm the plan with `EXPLAIN (ANALYZE, BUFFERS)`.
 

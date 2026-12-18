@@ -50,7 +50,7 @@ docker run --rm --network host \
 | Part | Value |
 |------|-------|
 | Receiver `prometheus` | Static targets, scrape interval 15 s, timeout 10 s |
-| Receiver `prometheus/kubernetes` | Pod discovery by the labels `app.kubernetes.io/component: horsies-worker` and `app.kubernetes.io/component: horsies-metrics`, and by a container port with the name `metrics`. It scrapes the address of the pod |
+| Receiver `prometheus/kubernetes` | Pod discovery by the labels `app.kubernetes.io/component: horsies-worker` and `app.kubernetes.io/component: horsies-metrics`, and by a container port with the name `metrics`. It scrapes the address of the pod. A Python worker binds `localhost` only, so a pod address does not reach it |
 | Processor `memory_limiter` | Refuses data while the Collector is above its memory limit (`limit_percentage: 80`, `spike_limit_percentage: 20`, checked each second), so a burst does not end the process |
 | Exporter `otlp_grpc` | OTLP over gRPC with TLS, to `${env:OTLP_ENDPOINT}` |
 

@@ -16,7 +16,7 @@ The repository holds a Grafana dashboard and a set of Prometheus alert rules for
 | `deploy/prometheus/horsies-alerts.yaml` | The alert rules, group `horsies` |
 | `deploy/prometheus/horsies-alerts.test.yaml` | The unit tests of the rules |
 
-A test of the repository checks that each query, legend and variable of the dashboard, and each expression of the rules, names only metrics, labels and label values of the [Metric Reference](/horsies/observability/metric-reference/).
+A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/horsies/observability/metric-reference/). The tests of the clients check the label values.
 
 ## The Dashboard
 
@@ -29,7 +29,7 @@ A test of the repository checks that each query, legend and variable of the dash
 | Fleet | The [fleet metrics](/horsies/observability/fleet-collector/) | Live workers, unserved classes, oldest waiting task, failing fleet queries, workers with telemetry down, oldest waiting wake-up; oldest waiting task age; live tasks by status; fleet seats; workers by state; workflows; time since the last run of each schedule; fleet query time and failures |
 | Tasks | The [worker endpoints](/horsies/observability/metrics/) | Attempts by outcome; failed ratio; error codes of failed attempts; retries; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
 | Workers | The worker endpoints | Seats; child slots down; children replaced; child boot time; claim passes; released claims; memory; recovery; a table of the workers |
-| Telemetry | The worker endpoints | Notices dropped; samples dropped at the series bound; `on_notice` handler errors and drops |
+| Telemetry | The worker endpoints | Notices dropped; samples dropped at the series bound; `on_notice` handler errors and drops; workflow wake-ups by seat end and wake-up time; relay commands and refused schedule fires; held ends |
 | Event feed | The worker endpoints | Feed events moved, by kind; groups moved; pending groups and the sequencer stall |
 
 - The fleet panels take `max` over the web processes, so a second web process does not double a value. The worker panels add the workers up.
@@ -73,7 +73,7 @@ rule_files:
 
 **`HorsiesUnservedClass`**: these tasks and wake-ups stay `WAITING` until a worker whose profile serves the queue and the execution class starts.
 
-**`HorsiesEventsDropped`**: the `cause` label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. Task outcomes do not change. The `on_notice` handlers miss these notices. See [Lifecycle Events](/horsies/observability/events/).
+**`HorsiesEventsDropped`**: the `cause` label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. `forwarder_queue_full`, `undecodable_group` and `name_read_failed`: the worker could not forward a notice group from a child. Task outcomes do not change. The `on_notice` handlers miss these notices. See [Lifecycle Events](/horsies/observability/events/).
 
 **`HorsiesTelemetryDown`**: the metrics endpoint of the worker does not serve. The workers still run their tasks.
 
@@ -99,7 +99,13 @@ rule_files:
 
 - The fleet series are aggregated with `max`, so two web processes give one alert. The worker series are added up with `sum`.
 - The rules do not name your scrape jobs. A target that does not answer has `up == 0`. Add that rule with your job names.
-- The thresholds are starting points. To give a queue its own threshold, add a second rule for it, and remove the queue from the first rule:
+- The thresholds are examples that the operator tunes. No measurement sets them. Each one trades alert noise against detection time:
+  - 300 s for the oldest waiting task, 5m `for`: a lower value pages on a short burst of work; a higher value pages later on a stuck queue.
+  - 10% failed with at least 10 attempts in 10m: a lower ratio or count pages on small samples; a higher one misses a task that fails seldom.
+  - 60 s for the feed sequencer stall, 1m `for`: a lower value pages on a normal pause of the sequencer; a higher one delays the page for a feed that does not move.
+  - The 10 minute windows of the counter alerts set how long an alert stays firing after the last event.
+  - A change of a threshold changes only when the alert fires. It changes no task outcome.
+- To give a queue its own threshold, add a second rule for it, and remove the queue from the first rule:
 
 ```yaml
 - alert: HorsiesOldestWaitingTaskTooOld
@@ -117,7 +123,7 @@ promtool check rules deploy/prometheus/horsies-alerts.yaml
 promtool test rules deploy/prometheus/horsies-alerts.test.yaml
 ```
 
-The test file has a firing case and a quiet case for each alert.
+The test file has a case for each alert.
 
 ## Things to Avoid
 

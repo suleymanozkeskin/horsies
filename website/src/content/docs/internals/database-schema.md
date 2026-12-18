@@ -66,7 +66,7 @@ A restored copy of a database has the installation id of the original. `horsies 
 
 ## Rules of the Schema
 
-- No column has a default. Every insert names every value.
+- Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert names every other value.
 - A closed set is a `smallint` code with a CHECK of contiguous codes.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest, so rows have no padding.

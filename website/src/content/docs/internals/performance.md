@@ -8,7 +8,7 @@ tags: [internals, performance, round trips, postgres]
 
 # Performance
 
-This page lists the costs that the code fixes: round trips, storage settings and loop bounds. It states no measured latency or throughput of 0.9.0. The result files in `crossclient/perf/results` were written for an earlier schema.
+This page lists the costs that the code fixes: round trips, storage settings and loop bounds. It states no measured latency or throughput.
 
 ## Round Trips
 
@@ -93,7 +93,7 @@ Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/h
 
 Retention drops whole leaf partitions with `DETACH PARTITION ... CONCURRENTLY`. A drop does not scan or delete rows, so its cost does not grow with the number of retired rows.
 
-A period class has at most 16 leaves for each fact table. A record lives at least its period and at most its period plus the width of one leaf. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
+The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 2 leaves ahead. A record lives at least its period and at most its period plus the width of one leaf. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
 
 ## Notice Bounds
 

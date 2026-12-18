@@ -37,6 +37,9 @@ from horsies import _reasons as r  # noqa: E402
 
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'errors.md'
 
+# A meaning in reasons.toml can end with a design note after a marker word; the page shows the meaning only.
+DESIGN_NOTE: Final[re.Pattern[str]] = re.compile(r'\s+v\d+ decision:.*', re.DOTALL)
+
 EXIT_MATCHES: Final[int] = 0
 EXIT_DIFFERS: Final[int] = 1
 EXIT_CANNOT_RUN: Final[int] = 2
@@ -143,7 +146,7 @@ def reason_table(reasons: dict[str, dict[str, object]]) -> str:
         else:
             retry = f"`{retry}`"
         code_text = f"`{code}`" if "code" in body else code
-        meaning = str(body['meaning']).split(' v10 decision:')[0]
+        meaning = DESIGN_NOTE.sub('', str(body['meaning']))
         rows.append(f"| `{name}` | {code_text} | {retry} | {meaning} |")
     return "\n".join(rows)
 
