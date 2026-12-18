@@ -1,0 +1,252 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CMP-08 (composition): a graph with child graphs and child durable functions under joins and skips, through a
+worker kill. Any-of and quorum joins over children, a skip chain across tasks, a child graph and a child durable, a
+nested child that fails at depth 2, and an end join that decides."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any, Final
+
+import pytest
+
+import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_a import (
+    RECOVERY_BOUND,
+    check_fresh_app_reads,
+    describe_run,
+    live_worker_id,
+    open_step_of_kind,
+)
+from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys, wait_effect_keys
+from tests.e2e.scenarios.mix import effect_time, end_event_time
+from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.release_train import (
+    TRAIN_GATE,
+    TRAIN_ID,
+    Audit,
+    Go,
+    Note,
+    LintFailed,
+    Program,
+    QuorumValue,
+    SuiteFailed,
+    Train,
+    program,
+)
+
+MODES: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
+END_BOUND: Final = RECOVERY_BOUND + timedelta(seconds=60)
+"""From the kill to the end of the run: recovery, the retries of two gated bodies, two child graphs, the end join."""
+
+# The specification of CMP-08, written out from the scenario (never read from the program).
+EXPECTED_END: Final = horsies.Completed(
+    QuorumValue(train_id=TRAIN_ID, ends=(('x', 'COMPLETED'), ('y', 'COMPLETED'), ('z', 'DECLARED TEST_FAILED')))
+)
+# first_build starts when build_a completes, while build_b waits for its signal and build_c waits at its gate.
+EXPECTED_NOTE: Final = (('a', 'COMPLETED'),)
+EXPECTED_AUDIT: Final = Audit(train_id=TRAIN_ID, lint='DECLARED LINT_FAILED', docs='SKIPPED')
+
+
+def node_definitions(prog: Program) -> dict[str, Any]:
+    """The definition that each child node of the train runs."""
+    return {
+        'build_a': prog.build_ok, 'build_b': prog.build_hold, 'build_c': prog.build_fail, 'test_x': prog.run_test,
+        'test_y': prog.run_test, 'test_z': prog.run_test, 'docs': prog.docs_graph, 'announce_docs': prog.announce_docs,
+        'deep': prog.deep_graph,
+    }
+
+
+def text_of(outcome: object) -> str:
+    """The end text of a child outcome as a reader of `app.step` or `app.wait` states it."""
+    match outcome:
+        case horsies.Completed():
+            return 'COMPLETED'
+        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+            return 'FAILED EndJoinNotMet'
+        case horsies.NotCompleted(horsies.NodeSkipped()):
+            return 'SKIPPED'
+        case SuiteFailed():
+            return 'DECLARED TEST_FAILED'
+        case LintFailed():
+            return 'DECLARED LINT_FAILED'
+        case _:
+            raise AssertionError(f'an outcome that no node of the train has: {outcome!r}')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_worker_kill(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    definitions = node_definitions(prog)
+    locator = f'tests.e2e.scenarios.programs.release_train:app_{mode.value}'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        killed_worker = await live_worker_id(app, first.pid)
+        started = await when_range_open(lambda: app.start(prog.release_train, Train(train_id=TRAIN_ID)))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+        children: dict[str, Any] = {}
+        for node in ('build_a', 'build_b', 'build_c', 'test_x', 'test_y', 'test_z', 'deep'):
+            children[node] = await child_run(app, root, node, definitions[node], what=f'the run of node {node}')
+
+        # Deterministic kill place: first_build has run (build_a completed, the other builds open), build_b waits for its
+        # signal, the step of test_x and the task of build_c stand at their gate.
+        try:
+            await wait_effect_keys(scenario.url, 'note', {TRAIN_ID})
+        except AssertionError as error:
+            raise AssertionError(f'{error}; the train: {await describe_run(app, root)}') from error
+        await wait_body_keys(scenario.url, 'test', {'x'})
+        await wait_body_keys(scenario.url, 'break', {'c'})
+
+        async def hold_open() -> bool | None:
+            run = children['build_b']
+            return True if await open_step_of_kind(app, run, horsies.StepKind.SIGNAL_WAIT) else None
+
+        try:
+            await wait_until(hold_open, bound=STEP_BOUND, what='build_b waiting for its signal')
+        except AssertionError as error:
+            raise AssertionError(
+                f'{error}; build_b: {await describe_run(app, children["build_b"])}; the train: {await describe_run(app, root)}'
+            ) from error
+        first.kill_tree()
+
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        ledger.open_gate(scenario.url, TRAIN_GATE)
+        sent = await app.signal(children['build_b'], Go(build='b'))
+        assert isinstance(sent, horsies.Signaled), sent
+        end = await app.wait(root, max_wait=END_BOUND)
+        assert end == EXPECTED_END, end
+        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+
+        # The nodes that never ran: the skip chain made no run and no body; the child that is skipped reads SKIPPED.
+        skipped = ('docs', 'announce_docs')
+        for node in skipped:
+            read = await app.step(root, node, definitions[node])
+            assert isinstance(read, horsies.Found), read
+            assert text_of(read.value.outcome) == 'SKIPPED', f'{node}: {read.value.outcome}'
+            assert isinstance(read.value.facts, horsies.StepSkipped), read.value.facts
+            assert await inv.step_run_id(app, root, node, definitions[node]) is None
+        publish = await app.step(root, 'publish_docs', prog.publish_task)
+        assert isinstance(publish, horsies.Found) and isinstance(publish.value.facts, horsies.StepSkipped), publish
+
+        # outcome_everywhere: each child through wait, state, end event and the parent's node.
+        spec = {
+            'build_a': (horsies.RunEndKind.COMPLETED, 'COMPLETED'),
+            'build_b': (horsies.RunEndKind.COMPLETED, 'COMPLETED'),
+            'build_c': (horsies.RunEndKind.FAILED, 'FAILED EndJoinNotMet'),
+            'test_x': (horsies.RunEndKind.COMPLETED, 'COMPLETED'),
+            'test_y': (horsies.RunEndKind.COMPLETED, 'COMPLETED'),
+            'test_z': (horsies.RunEndKind.FAILED, 'DECLARED TEST_FAILED'),
+            'deep': (horsies.RunEndKind.FAILED, 'FAILED EndJoinNotMet'),
+        }
+        reads: list[tuple[Any, object]] = [(root, end)]
+        for node, (kind, text) in spec.items():
+            waited = await app.wait(children[node], max_wait=timedelta(0))
+            assert text_of(waited) == text, f'{node}: wait read {waited}'
+            state = await app.state(children[node])
+            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{node}: {state}'
+            event = await inv.end_event(app, children[node])
+            assert event.end is kind, f'{node}: end event {event}'
+            step = await app.step(root, node, definitions[node])
+            assert isinstance(step, horsies.Found) and text_of(step.value.outcome) == text, f'{node}: {step}'
+            reads.append((children[node], waited))
+        await check_fresh_app_reads(prog.definitions, scenario.url, reads)
+
+        # The nested failure: deep's own child graph failed first, at depth 2.
+        inner = await child_run(app, children['deep'], 'inner', prog.inner_graph, what='the run of the inner graph')
+        inner_end = await app.wait(inner, max_wait=timedelta(0))
+        assert text_of(inner_end) == 'FAILED EndJoinNotMet', inner_end
+        await inv.check_origin(app, inner, horsies.SentByRun(run=children['deep'].id, step=1))
+
+        # first_build began before build_b ended.
+        first_build = await app.step(root, 'first_build', prog.note_task)
+        assert isinstance(first_build, horsies.Found), first_build
+        assert first_build.value.outcome.value.ends == EXPECTED_NOTE, first_build.value.outcome
+        b_events = await inv.history(app, children['build_b'])
+        assert effect_time(scenario.url, 'note', TRAIN_ID) < end_event_time(b_events)
+        audit = await app.step(root, 'audit', prog.audit_task)
+        assert isinstance(audit, horsies.Found) and audit.value.outcome == horsies.Completed(EXPECTED_AUDIT), audit
+        lint = await app.step(root, 'lint', prog.lint_task)
+        assert isinstance(lint, horsies.Found) and text_of(lint.value.outcome) == 'DECLARED LINT_FAILED', lint
+
+        # effects_once and bodies_bounded: the two gated bodies started twice (the kill ended the first attempt); the
+        # skipped nodes started nothing.
+        inv.check_effects_once(
+            scenario.url,
+            {
+                'build': {'a', 'b'}, 'note': {TRAIN_ID}, 'test': {'x', 'y'}, 'quorum': {TRAIN_ID},
+                'lint_attempts': {TRAIN_ID}, 'audit': {TRAIN_ID},
+            },
+        )
+        inv.check_body_starts(
+            scenario.url,
+            {
+                ('build', 'a'): 1, ('build', 'b'): 1, ('break', 'c'): 2, ('inner_break', 'deep-inner'): 1,
+                ('note', TRAIN_ID): 1, ('test', 'x'): 2, ('test', 'y'): 1, ('quorum', TRAIN_ID): 1,
+                ('lint_attempts', TRAIN_ID): 1, ('audit', TRAIN_ID): 1,
+            },
+        )
+        for body in ('break', 'test'):
+            inv.check_tokens_grow(scenario.url, body)
+
+        # crash_traceable: the two gated tasks lost one attempt on the killed worker; no wake-up read a loss elsewhere.
+        break_run = await child_run(app, children['build_c'], 'broken', prog.break_task, what='the run of broken')
+        lost = inv.check_lost_then_retried(await inv.attempts(app, break_run), worker=killed_worker, subject='build_c broken')
+        assert lost == 1
+        x_step = await child_run(app, children['test_x'], 1, prog.test_gated_step, what='the step of test_x')
+        lost = inv.check_lost_then_retried(await inv.attempts(app, x_step), worker=killed_worker, subject='test_x step')
+        assert lost == 1
+        for run in (root, *children.values()):
+            await inv.check_lost_wake_ups(app, run, killed_worker)
+
+        # signals_once, lineage, no_stuck_run.
+        await inv.check_signals_once(app, children['build_b'], [horsies.SignalDelivery.DELIVERED])
+        await inv.check_origin(app, root, horsies.SentByCaller())
+        for node, child in children.items():
+            number = (await app.step(root, node, definitions[node])).value.facts.number
+            await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=number))
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        'a node behind an any-of join reads a member that has not ended as NodeNotEnded (spec: calls-bodies.toml, '
+        'bug B12); the Python client of this branch has no NodeNotEnded, so the node cannot read its input. '
+        'Lands with the client-results branch (NodeNotEnded in Python and TypeScript).'
+    ),
+)
+async def test_cmp_08_bug_a_node_behind_an_any_of_join_reads_a_member_that_has_not_ended(scenario: Scenario) -> None:
+    """Smallest reproduction of the cell `x:any_of_not_ended_member`: `fast` completes, `held` waits for a signal, and
+    the node `first` (AnyOf(fast, held)) starts and reads `held` as not ended."""
+    prog = program(Mode.ISOLATED)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.release_train:app_isolated', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.any_probe, Train(train_id=TRAIN_ID)))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+
+        async def first_ended() -> object | None:
+            read = await app.step(root, 'first', prog.probe_note_task)
+            if isinstance(read, horsies.Found) and isinstance(read.value.facts, horsies.StepEnded):
+                return read.value.outcome
+            return None
+
+        outcome = await wait_until(first_ended, bound=STEP_BOUND, what='the node first ended')
+        assert outcome == horsies.Completed(Note(train_id=TRAIN_ID, ends=(('fast', 'COMPLETED'), ('held', 'NOT_ENDED')))), outcome
+        held = await child_run(app, root, 'held', prog.build_hold, what='the run of held')
+        sent = await app.signal(held, Go(build='held'))
+        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(await app.wait(root, max_wait=STEP_BOUND), horsies.Completed)

@@ -1,0 +1,448 @@
+# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+"""Scenario CMP-08: release train.
+
+Graph `release_train` runs, in one graph:
+- three child graphs: `build_a` (completes at once), `build_b` (waits for a signal) and `build_c` (starts after `build_a`;
+  its task stands at the gate `train` and then fails, so its end join cannot hold);
+- the node `first_build`, a task that waits for any of the three builds (`AnyOf`): it starts when `build_a` completes,
+  while `build_b` and `build_c` are open, and reports how each build ended;
+- three child durable functions: `test_x` (its step stands at the gate `train`, then completes), `test_y` (completes)
+  and `test_z` (returns a declared error), and the node `quorum` that waits for two of them (`QuorumOf`);
+- a skip chain: the task `lint` fails; the child graph `docs` waits for `lint` and is skipped; the task `publish_docs`
+  waits for `docs` and is skipped; the child durable `announce_docs` waits for `publish_docs` and is skipped;
+  the node `audit` waits for the end of `lint` and of `docs` and reports them;
+- a nested child graph `deep` whose own child graph fails (EndJoinNotMet at depth 2).
+The end is the output of `quorum`; the run completes when `quorum`, `audit` and `first_build` complete.
+
+`program(mode)` builds the definitions (async bodies: isolated and shared_async); `app_<mode>` is the worker app.
+"""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Final, Never
+
+import horsies
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.helpers_e import GATED_TIMEOUT, effect_core, sync_task
+from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, mixed_worker, worker_app
+
+TRAIN_GATE: Final = 'train'
+"""The gate that the failing task of `build_c` and the step of `test_x` stand at."""
+HOLD_WINDOW: Final = timedelta(minutes=5)
+WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
+SEATS_PER_SHARED_PROCESS: Final = 8
+ISOLATED_PROCESSES: Final = 4
+TRAIN_ID: Final = 't1'
+NOTED_BUILDS: Final = ('a',)
+"""The builds that `first_build` reads: the one that completed. Reading a member that has not ended needs `NodeNotEnded`
+(see the probe `any_probe`)."""
+TESTS: Final = ('x', 'y', 'z')
+PROBE_MEMBERS: Final = ('fast', 'held')
+
+
+class BuildBroken(horsies.Error, code='BUILD_BROKEN'):
+    name: str
+
+
+class SuiteFailed(horsies.Error, code='TEST_FAILED'):
+    name: str
+
+
+class LintFailed(horsies.Error, code='LINT_FAILED'):
+    train_id: str
+
+
+@dataclass(frozen=True)
+class Train:
+    train_id: str
+
+
+@dataclass(frozen=True)
+class BuildIn:
+    name: str
+
+
+@dataclass(frozen=True)
+class Built:
+    name: str
+
+
+@dataclass(frozen=True)
+class TestIn:
+    name: str
+
+
+@dataclass(frozen=True)
+class Tested:
+    name: str
+
+
+@dataclass(frozen=True)
+class NoteIn:
+    train_id: str
+    outcomes: tuple[horsies.GraphChildNodeOutcome[Built], ...]
+
+
+@dataclass(frozen=True)
+class Note:
+    """How each build had ended when `first_build` started: (build, end text)."""
+
+    train_id: str
+    ends: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class ProbeNoteIn:
+    train_id: str
+    outcomes: tuple[horsies.GraphChildNodeOutcome[Built], ...]
+
+
+@dataclass(frozen=True)
+class QuorumIn:
+    train_id: str
+    outcomes: tuple[horsies.NodeOutcome[Tested, SuiteFailed], ...]
+
+
+@dataclass(frozen=True)
+class QuorumValue:
+    """The tests that had completed and the tests that had failed when `quorum` started, in the order x, y, z."""
+
+    train_id: str
+    ends: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class LintIn:
+    train_id: str
+
+
+@dataclass(frozen=True)
+class Linted:
+    train_id: str
+
+
+@dataclass(frozen=True)
+class DocsIn:
+    train_id: str
+
+
+@dataclass(frozen=True)
+class AuditIn:
+    train_id: str
+    lint: horsies.NodeOutcome[Linted, LintFailed]
+    docs: horsies.GraphChildNodeOutcome[Built]
+
+
+@dataclass(frozen=True)
+class Audit:
+    train_id: str
+    lint: str
+    docs: str
+
+
+@horsies.signal('cmp08_go', buffer_limit=1)
+@dataclass(frozen=True)
+class Go(horsies.Signal[Never]):
+    build: str
+
+
+def describe(outcome: object) -> str:
+    """The end text of one node outcome: its kind and exact code. A member that has not ended reads as `NOT_ENDED`
+    (the type `NodeNotEnded`, matched by name)."""
+    if type(outcome).__name__ == 'NodeNotEnded':
+        return 'NOT_ENDED'
+    match outcome:
+        case horsies.Completed():
+            return 'COMPLETED'
+        case BuildBroken():
+            return 'DECLARED BUILD_BROKEN'
+        case SuiteFailed():
+            return 'DECLARED TEST_FAILED'
+        case LintFailed():
+            return 'DECLARED LINT_FAILED'
+        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+            return 'FAILED EndJoinNotMet'
+        case horsies.NotCompleted(horsies.NodeSkipped()):
+            return 'SKIPPED'
+        case horsies.NotCompleted(horsies.SystemFailure() as reason):
+            return f'FAILED {reason.code.value}'
+        case horsies.NotCompleted(horsies.Cancelled() as reason):
+            return f'CANCELLED {reason.code.value}'
+        case horsies.NotCompleted(horsies.DeadlinePassed() as reason):
+            return f'DEADLINE_PASSED {reason.code.value}'
+        case _:
+            return f'OTHER {outcome!r}'
+
+
+def _gated_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> Any:
+    """The task of `build_c`: stands at the gate, then fails with its declared error (no effect)."""
+    ledger.record_start('break', value.name, facts)
+    closed = ledger.wait_gate(TRAIN_GATE)
+    if closed is not None:
+        raise RuntimeError(f'break {value.name}: the gate {closed.gate} was never opened')
+    return horsies.Err(BuildBroken(name=value.name))
+
+
+def _lint_core(facts: ledger.AttemptFacts, value: LintIn) -> Any:
+    ledger.record_start('lint_attempts', value.train_id, facts)
+    ledger.apply_effect('lint_attempts', value.train_id, facts)
+    return horsies.Err(LintFailed(train_id=value.train_id))
+
+
+def _inner_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> Any:
+    ledger.record_start('inner_break', value.name, facts)
+    return horsies.Err(BuildBroken(name=value.name))
+
+
+@dataclass(frozen=True)
+class Program:
+    mode: Mode
+    definitions: horsies.Definitions
+    release_train: horsies.Graph[Train, QuorumValue]
+    build_ok: horsies.Graph[BuildIn, Built]
+    build_hold: horsies.Graph[BuildIn, Built]
+    build_fail: horsies.Graph[BuildIn, Built]
+    run_test: horsies.DurableFunction[TestIn, Tested, SuiteFailed]
+    docs_graph: horsies.Graph[DocsIn, Built]
+    announce_docs: horsies.DurableFunction[DocsIn, Built, Never]
+    deep_graph: horsies.Graph[BuildIn, Built]
+    inner_graph: horsies.Graph[BuildIn, Built]
+    break_task: Any
+    note_task: Any
+    test_gated_step: Any
+    lint_task: Any
+    publish_task: Any
+    audit_task: Any
+    any_probe: horsies.Graph[Train, Note]
+    probe_note_task: Any
+
+
+@functools.cache
+def program(mode: Mode) -> Program:
+    assert not mode.blocking, 'CMP-08 runs on async bodies (isolated and shared_async)'
+    execution = mode.execution
+    loss_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
+
+    build_task = sync_task(
+        'cmp08_build', mode, effect_core('build', lambda v: v.name, lambda v: Built(name=v.name)),
+        input_type=BuildIn, ok_type=Built,
+    )
+    break_task = sync_task(
+        'cmp08_break', mode, _gated_break_core, input_type=BuildIn, ok_type=Built, error_type=BuildBroken,
+        retry=loss_retry, timeout=GATED_TIMEOUT,
+    )
+    inner_break_task = sync_task(
+        'cmp08_inner_break', mode, _inner_break_core, input_type=BuildIn, ok_type=Built, error_type=BuildBroken,
+    )
+    note_task = sync_task(
+        'cmp08_note', mode,
+        effect_core(
+            'note', lambda v: v.train_id,
+            lambda v: Note(train_id=v.train_id, ends=tuple(zip(NOTED_BUILDS, (describe(o) for o in v.outcomes), strict=True))),
+        ),
+        input_type=NoteIn, ok_type=Note,
+    )
+    test_ok_step = sync_task(
+        'cmp08_test_ok', mode, effect_core('test', lambda v: v.name, lambda v: Tested(name=v.name)),
+        input_type=TestIn, ok_type=Tested,
+    )
+    test_gated_step = sync_task(
+        'cmp08_test_gated', mode,
+        effect_core('test', lambda v: v.name, lambda v: Tested(name=v.name), gate=TRAIN_GATE),
+        input_type=TestIn, ok_type=Tested, retry=loss_retry, timeout=GATED_TIMEOUT,
+    )
+    quorum_task = sync_task(
+        'cmp08_quorum', mode,
+        effect_core(
+            'quorum', lambda v: v.train_id,
+            lambda v: QuorumValue(train_id=v.train_id, ends=tuple(zip(TESTS, (describe(o) for o in v.outcomes), strict=True))),
+        ),
+        input_type=QuorumIn, ok_type=QuorumValue,
+    )
+    lint_task = sync_task(
+        'cmp08_lint', mode, _lint_core, input_type=LintIn, ok_type=Linted, error_type=LintFailed,
+    )
+    publish_task = sync_task(
+        'cmp08_publish_docs', mode, effect_core('publish_docs', lambda v: v.train_id, lambda v: Built(name='docs')),
+        input_type=DocsIn, ok_type=Built,
+    )
+    docs_task = sync_task(
+        'cmp08_docs_task', mode, effect_core('docs', lambda v: v.train_id, lambda v: Built(name='docs')),
+        input_type=DocsIn, ok_type=Built,
+    )
+    announce_task = sync_task(
+        'cmp08_announce', mode, effect_core('announce', lambda v: v.train_id, lambda v: Built(name='announce')),
+        input_type=DocsIn, ok_type=Built,
+    )
+    audit_task = sync_task(
+        'cmp08_audit', mode,
+        effect_core(
+            'audit', lambda v: v.train_id,
+            lambda v: Audit(train_id=v.train_id, lint=describe(v.lint), docs=describe(v.docs)),
+        ),
+        input_type=AuditIn, ok_type=Audit,
+    )
+
+    probe_note_task = sync_task(
+        'cmp08_probe_note', mode,
+        effect_core(
+            'probe_note', lambda v: v.train_id,
+            lambda v: Note(train_id=v.train_id, ends=tuple(zip(PROBE_MEMBERS, (describe(o) for o in v.outcomes), strict=True))),
+        ),
+        input_type=ProbeNoteIn, ok_type=Note,
+    )
+
+    check = (BuildIn(name='check'),)
+
+    @horsies.graph('cmp08_build_ok', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def build_ok(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+        work = g.task('work', build_task, value)
+        return g.end(output=work, completes_when=horsies.AllOf(work))
+
+    @horsies.graph(
+        'cmp08_build_hold', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check, signals=(Go,)
+    )
+    def build_hold(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+        hold = g.signal_wait('hold', Go, until=HOLD_WINDOW)
+        work = g.task('work', build_task, value, waits_for=horsies.AllOf(hold))
+        return g.end(output=work, completes_when=horsies.AllOf(work))
+
+    @horsies.graph('cmp08_build_fail', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def build_fail(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+        broken = g.task('broken', break_task, value)
+        seal = g.task('seal', build_task, value, waits_for=horsies.AllOf(broken))
+        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+
+    @horsies.graph('cmp08_inner_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def inner_graph(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+        broken = g.task('broken', inner_break_task, value)
+        seal = g.task('seal', build_task, value, waits_for=horsies.AllOf(broken))
+        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+
+    @horsies.graph('cmp08_deep_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def deep_graph(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+        inner = g.child('inner', inner_graph, BuildIn(name=f'{value.name}-inner'))
+        return g.end(output=inner, completes_when=horsies.AllOf(inner))
+
+    @horsies.graph(
+        'cmp08_docs_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(DocsIn(train_id='check'),)
+    )
+    def docs_graph(g: horsies.GraphBuilder, value: DocsIn) -> horsies.GraphEnd[Built]:
+        work = g.task('work', docs_task, value)
+        return g.end(output=work, completes_when=horsies.AllOf(work))
+
+    @horsies.durable_function('cmp08_run_test', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def run_test(ctx: horsies.AsyncWorkflowContext, value: TestIn) -> horsies.WorkflowResult[Tested, SuiteFailed]:
+        match value.name:
+            case 'x':
+                match await ctx.run_step(test_gated_step, value):
+                    case horsies.Completed(done):
+                        return horsies.Ok(done)
+                    case horsies.NotCompleted() as failure:
+                        return failure
+            case 'y':
+                match await ctx.run_step(test_ok_step, value):
+                    case horsies.Completed(done):
+                        return horsies.Ok(done)
+                    case horsies.NotCompleted() as failure:
+                        return failure
+            case _:
+                return horsies.Err(SuiteFailed(name=value.name))
+
+    @horsies.durable_function('cmp08_announce_docs', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def announce_docs(ctx: horsies.AsyncWorkflowContext, value: DocsIn) -> horsies.WorkflowResult[Built]:
+        match await ctx.run_step(announce_task, value):
+            case horsies.Completed(done):
+                return horsies.Ok(done)
+            case horsies.NotCompleted() as failure:
+                return failure
+
+    @horsies.graph(
+        'cmp08_any_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Train(train_id='check'),)
+    )
+    def any_probe(g: horsies.GraphBuilder, value: Train) -> horsies.GraphEnd[Note]:
+        fast = g.child('fast', build_ok, BuildIn(name='fast'))
+        held = g.child('held', build_hold, BuildIn(name='held'))
+        first = g.task(
+            'first', probe_note_task,
+            ProbeNoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([fast, held])),  # pyright: ignore[reportArgumentType]
+            waits_for=horsies.AnyOf(fast, held),
+        )
+        return g.end(output=first, completes_when=horsies.AllOf(first, held.ended()))
+
+    @horsies.graph(
+        'cmp08_release_train', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(Train(train_id='check'),),
+    )
+    def release_train(g: horsies.GraphBuilder, value: Train) -> horsies.GraphEnd[QuorumValue]:
+        build_a = g.child('build_a', build_ok, BuildIn(name='a'))
+        build_b = g.child('build_b', build_hold, BuildIn(name='b'))
+        build_c = g.child('build_c', build_fail, BuildIn(name='c'), waits_for=horsies.AllOf(build_a))
+        first_build = g.task(
+            'first_build', note_task,
+            NoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([build_a])),  # pyright: ignore[reportArgumentType]
+            waits_for=horsies.AnyOf(build_a, build_b, build_c),
+        )
+        test_x = g.child('test_x', run_test, TestIn(name='x'))
+        test_y = g.child('test_y', run_test, TestIn(name='y'))
+        test_z = g.child('test_z', run_test, TestIn(name='z'))
+        quorum = g.task(
+            'quorum', quorum_task,
+            QuorumIn(train_id=value.train_id, outcomes=horsies.outcomes_of([test_x, test_y, test_z])),  # pyright: ignore[reportArgumentType]
+            waits_for=horsies.QuorumOf(2, test_x, test_y, test_z),
+        )
+        lint = g.task('lint', lint_task, LintIn(train_id=value.train_id))
+        docs = g.child('docs', docs_graph, DocsIn(train_id=value.train_id), waits_for=horsies.AllOf(lint))
+        publish_docs = g.task(
+            'publish_docs', publish_task, DocsIn(train_id=value.train_id), waits_for=horsies.AllOf(docs)
+        )
+        announce = g.child(
+            'announce_docs', announce_docs, DocsIn(train_id=value.train_id), waits_for=horsies.AllOf(publish_docs)
+        )
+        audit = g.task(
+            'audit', audit_task,
+            AuditIn(
+                train_id=value.train_id, lint=lint.outcome(),  # pyright: ignore[reportArgumentType]
+                docs=docs.outcome(),  # pyright: ignore[reportArgumentType]
+            ),
+            waits_for=horsies.AllOf(lint.ended(), docs.ended()),
+        )
+        deep = g.child('deep', deep_graph, BuildIn(name='deep'))
+        return g.end(
+            output=quorum,
+            completes_when=horsies.AllOf(quorum, audit, first_build, announce.ended(), deep.ended()),
+        )
+
+    definitions = horsies.Definitions(
+        tasks=(
+            build_task, break_task, inner_break_task, note_task, probe_note_task, test_ok_step, test_gated_step, quorum_task, lint_task,
+            publish_task, docs_task, announce_task, audit_task,
+        ),
+        workflows=(
+            release_train, any_probe, build_ok, build_hold, build_fail, inner_graph, deep_graph, docs_graph, run_test,
+            announce_docs,
+        ),
+    )
+    return Program(
+        mode=mode, definitions=definitions, release_train=release_train, build_ok=build_ok, build_hold=build_hold,
+        build_fail=build_fail, run_test=run_test, docs_graph=docs_graph, announce_docs=announce_docs,
+        deep_graph=deep_graph, inner_graph=inner_graph, break_task=break_task, note_task=note_task,
+        test_gated_step=test_gated_step, lint_task=lint_task, publish_task=publish_task, audit_task=audit_task,
+        any_probe=any_probe, probe_note_task=probe_note_task,
+    )
+
+
+def _app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'cmp08-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return worker_app(program(mode).definitions, worker)
+
+
+def __getattr__(name: str) -> horsies.AsyncHorsies:
+    """`app_<mode>`: the async worker app of a mode (isolated, shared_async)."""
+    for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
+        if name == f'app_{mode.value}':
+            return _app(mode)
+    raise AttributeError(name)
