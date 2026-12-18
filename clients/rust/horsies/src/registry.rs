@@ -11,9 +11,9 @@ use horsies_core::host::{
     DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
 
+use crate::definitions::BuiltInCode;
 use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
-use crate::results::{CallName, InvalidCall, InvalidCallCode};
-use crate::runs::BuiltInCode;
+use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
 #[derive(Debug, Clone, Copy)]
@@ -146,7 +146,7 @@ pub(crate) struct SignalSpecData {
 }
 
 /// One declared wait target of a workflow version (`waits_on`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WaitTargetData {
     Task(&'static str),
     Workflow(&'static str),
@@ -165,6 +165,12 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) patches: Vec<&'static str>,
     pub(crate) max_steps_per_segment: u32,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// The tasks and children that the body names at a call site (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) body_targets: Vec<WaitTargetData>,
+    /// Whether the body can call a task that its call sites do not name.
+    pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
+    /// Whether the body can call a child workflow that its call sites do not name.
+    pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
 }
 
 /// The spec of a graph version.
@@ -252,6 +258,14 @@ impl WorkflowEntry {
         }
     }
 
+    /// Replaces the retention of the entry.
+    pub(crate) fn set_retention(&mut self, retention: Retention) {
+        match &mut self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.retention = retention,
+            WorkflowKindEntry::Graph { spec, .. } => spec.retention = retention,
+        }
+    }
+
     pub(crate) fn retention(&self) -> Retention {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => spec.retention,
@@ -294,6 +308,30 @@ impl WorkflowEntry {
         }
     }
 
+    /// The tasks and children that the body of a durable function names at a call site; none for a graph.
+    pub(crate) fn body_targets(&self) -> &[WaitTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.body_targets,
+            WorkflowKindEntry::Graph { .. } => &[],
+        }
+    }
+
+    /// The kinds of definition that the body of a durable function can call without naming them; none for a graph.
+    pub(crate) fn body_unnamed(
+        &self,
+    ) -> (
+        crate::definitions::UnnamedTargets,
+        crate::definitions::UnnamedTargets,
+    ) {
+        use crate::definitions::UnnamedTargets;
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => {
+                (spec.body_unnamed_tasks, spec.body_unnamed_children)
+            }
+            WorkflowKindEntry::Graph { .. } => (UnnamedTargets::None, UnnamedTargets::None),
+        }
+    }
+
     pub(crate) fn waits_on(&self) -> &[WaitTargetData] {
         match &self.kind {
             WorkflowKindEntry::Durable { spec, .. } => &spec.waits_on,
@@ -305,7 +343,7 @@ impl WorkflowEntry {
 /// A code-owned schedule of the app.
 #[derive(Debug, Clone)]
 pub(crate) struct CodeScheduleEntry {
-    pub(crate) name: &'static str,
+    pub(crate) name: String,
     pub(crate) target: ScheduleTargetData,
     pub(crate) pattern: PatternData,
     pub(crate) timezone: Tz,
@@ -347,6 +385,8 @@ pub(crate) struct DatabaseStepCallSpec {
 pub(crate) struct WorkflowCallSpec {
     pub(crate) name: &'static str,
     pub(crate) version: u16,
+    /// The deadline of the version (`None`: the version has no deadline).
+    pub(crate) deadline: Option<Duration>,
     pub(crate) retention: Retention,
     pub(crate) run_limit: Option<RunLimitData>,
 }
@@ -528,6 +568,7 @@ impl Registry {
             .map(|entry| WorkflowCallSpec {
                 name: entry.name,
                 version: entry.version,
+                deadline: entry.deadline(),
                 retention: entry.retention(),
                 run_limit: entry.run_limit().cloned(),
             })
@@ -552,13 +593,13 @@ pub(crate) enum ListKind {
     Quarantined,
     ChildrenOf(crate::runs::WorkflowRunId),
     StepsOf(crate::runs::WorkflowRunId),
-    RerunsOf(crate::results::RunId),
+    RerunsOf(crate::reasons::RunId),
 }
 
 /// The options that a workflow call sets.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WorkflowCallOptions {
-    pub(crate) deadline: Option<Duration>,
+pub struct WorkflowCallOptions {
+    pub(crate) deadline: Option<crate::definitions::RunDeadline>,
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
     pub(crate) retention: Option<Retention>,
@@ -680,7 +721,7 @@ impl PatternData {
                     InvalidCallCode::TextFormMalformed,
                     "pattern",
                     reason.clone(),
-                ))
+                ));
             }
         };
         let args = crate::wire::Args::new()

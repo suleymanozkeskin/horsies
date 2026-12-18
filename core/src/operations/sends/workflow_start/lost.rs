@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RepeatOutcome, TextFormError,
 };
@@ -44,9 +45,13 @@ fn text_failure(error: &TextFormError) -> Failure {
 ///
 /// Errors: an invalid-call failure when the text form of the start is over its
 /// size bound.
-pub(crate) fn start_record(start: &PreparedWorkflowStart) -> Result<LostCallRecord, Failure> {
+pub(crate) fn start_record(
+    start: &PreparedWorkflowStart,
+    form: WorkflowForm,
+) -> Result<LostCallRecord, Failure> {
     let text = OutcomeUnknownWorkflowStart {
         start: start.clone(),
+        form,
     }
     .to_text()
     .map_err(|error| text_failure(&error))?;
@@ -56,9 +61,13 @@ pub(crate) fn start_record(start: &PreparedWorkflowStart) -> Result<LostCallReco
 /// The lost call record of one prepared start batch.
 ///
 /// Errors: as [`start_record`].
-pub(crate) fn batch_record(batch: &PreparedWorkflowStartBatch) -> Result<LostCallRecord, Failure> {
+pub(crate) fn batch_record(
+    batch: &PreparedWorkflowStartBatch,
+    form: WorkflowForm,
+) -> Result<LostCallRecord, Failure> {
     let text = OutcomeUnknownWorkflowStartBatch {
         batch: batch.clone(),
+        form,
     }
     .to_text()
     .map_err(|error| text_failure(&error))?;

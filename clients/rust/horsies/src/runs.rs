@@ -1,328 +1,222 @@
-//! Run ids, refs, run ends, states, facts, answers and run events.
+//! Run ids, run refs, run states, facts, answers of reads, and run events.
 //!
-//! A run is named by a ref (`TaskRunRef`, `WorkflowRunRef`). A ref holds no client and does no I/O. One
-//! `WorkflowRunRef` names a run of either workflow form. `of_id` makes a ref from the id alone: no definition check,
-//! values left encoded. A closed family of facts with different data per member is one enum with a variant per member
-//! (an origin, an attempt end, a fire, a run event).
+//! A run is named by a ref. A ref holds no client and does no I/O. A task run, a durable-function run and a graph run
+//! have three ref types, so a call that only one kind takes (`request_end`, `wait_output`) refuses the others at build
+//! time. `of_id` makes a ref from the id alone: no definition check, values left encoded. A closed family of facts
+//! with different data per member is one enum with a variant per member (an origin, an attempt end, a fire, a run
+//! event).
 
+use std::fmt;
 use std::marker::PhantomData;
+use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use crate::code_sets::*;
+use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
+use crate::outcomes::StepError;
+use crate::reasons::*;
+use crate::run_ops::StoredError;
+use crate::sealed::Sealed;
+use serde::de::DeserializeOwned;
 
-use crate::definitions::{ExecutionKind, WhenFull};
-use crate::results::InvalidCall;
+/// An instant (UTC).
+pub type Timestamp = chrono::DateTime<chrono::Utc>;
 
-macro_rules! impl_display_text {
-    ($($t:ty),* $(,)?) => {$(
-        impl std::fmt::Display for $t {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.to_text()) }
+/// An opaque id with one text form. The text is the canonical text of its core text form: `Display` writes it,
+/// `FromStr` reads it (and refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`), and serde
+/// writes and reads the same text.
+macro_rules! opaque_id {
+    ($($(#[$doc:meta])* $name:ident: $core:ty;)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub struct $name {
+            text: String,
         }
-        impl std::str::FromStr for $t {
-            type Err = InvalidCall;
-            fn from_str(s: &str) -> Result<Self, Self::Err> { Self::parse(s) }
+        impl $name {
+            /// The id of a core text form.
+            pub(crate) fn of_text_form(core: $core) -> $name {
+                $name { text: crate::link::text_of(core.to_text()) }
+            }
+            /// The core text form of the id. An id is made only from a valid text form, so a text that does not parse
+            /// back is a defect of this client.
+            pub(crate) fn to_text_form(&self) -> $core {
+                match <$core>::parse(&self.text) {
+                    Ok(core) => core,
+                    Err(error) => crate::link::defect(
+                        stringify!($name).to_owned(),
+                        format!("a valid id did not parse back: {error}"),
+                    ),
+                }
+            }
+        }
+        impl FromStr for $name {
+            type Err = InvalidCall<ParseInvalid>;
+            /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
+            fn from_str(text: &str) -> Result<$name, InvalidCall<ParseInvalid>> {
+                match <$core>::parse(text) {
+                    Ok(core) => Ok($name::of_text_form(core)),
+                    Err(error) => Err(crate::link::invalid_parse_text(&error)),
+                }
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.text)
+            }
+        }
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.text)
+            }
+        }
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+                text.parse::<$name>().map_err(serde::de::Error::custom)
+            }
         }
     )*};
 }
 
-macro_rules! impl_display_debug {
-    ($($t:ty),* $(,)?) => {$(
-        impl std::fmt::Display for $t {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{self:?}") }
-        }
-    )*};
-}
+use horsies_core::text_forms::{
+    ChangeTokenText, FeedPositionText, PageCursorText, QuarantineIdText, TaskRunIdText,
+    WorkerIdText, WorkflowRunIdText,
+};
 
-/// How a ref reads the stored values of its run: the readers that were known where the ref was made (a typed
-/// `send`, `start` or `ref_of`), so that a call on a ref needs no bound on `In`, `T` and `E`.
-pub(crate) struct RefCodec<In, T, E> {
-    pub(crate) input: fn(&[u8]) -> Result<In, String>,
-    pub(crate) value: fn(&[u8]) -> Result<T, String>,
-    pub(crate) error: fn(&str) -> Result<E, String>,
-    pub(crate) change_task_end: crate::context::ChangeDecodeFn<
-        Result<Result<T, crate::context::StepError<E>>, crate::context::ChangeOfEndError>,
-    >,
-    pub(crate) change_workflow_end: crate::context::ChangeDecodeFn<
-        Result<crate::context::RunEnd<T, E>, crate::context::ChangeOfEndError>,
-    >,
-}
-
-impl<In, T, E> Clone for RefCodec<In, T, E> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<In, T, E> Copy for RefCodec<In, T, E> {}
-
-impl<In, T, E> std::fmt::Debug for RefCodec<In, T, E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RefCodec")
-    }
-}
-
-fn read_json<V: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
-    serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
-}
-
-fn read_json_str<V: serde::de::DeserializeOwned>(text: &str) -> Result<V, String> {
-    serde_json::from_str(text).map_err(|cause| cause.to_string())
-}
-
-impl<
-        In: serde::de::DeserializeOwned,
-        T: serde::de::DeserializeOwned,
-        E: crate::definitions::HorsiesError,
-    > RefCodec<In, T, E>
-{
-    /// The readers of the typed run.
-    pub(crate) fn typed() -> RefCodec<In, T, E> {
-        RefCodec {
-            input: read_json::<In>,
-            value: read_json::<T>,
-            error: read_json_str::<E>,
-            change_task_end: crate::calls_durable::decode_change_task_end_typed::<T, E>,
-            change_workflow_end: crate::calls_durable::decode_change_workflow_end_typed::<T, E>,
-        }
-    }
-}
-
-impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static>
-    RefCodec<In, T, E>
-{
-    /// Readers for a workflow run ref reconstructed from an end-hook input payload,
-    /// where `E` is decoded via the registered error-codec table.
-    pub(crate) fn for_hook() -> RefCodec<In, T, E> {
-        RefCodec {
-            input: read_json::<In>,
-            value: read_json::<T>,
-            error: crate::error_codec::decode_any_error_str::<E>,
-            change_task_end: crate::calls_durable::decode_change_task_end_hook::<T, E>,
-            change_workflow_end: crate::calls_durable::decode_change_workflow_end_hook::<T, E>,
-        }
-    }
-}
-
-fn keep_encoded_value(bytes: &[u8]) -> Result<EncodedValue, String> {
-    Ok(EncodedValue {
-        text: String::from_utf8_lossy(bytes).into_owned(),
-        size_bytes: bytes.len() as u64,
-    })
-}
-
-fn keep_encoded_error(text: &str) -> Result<EncodedError, String> {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(_) => Ok(EncodedError {
-            code: String::new(),
-            data: EncodedValue {
-                text: text.to_owned(),
-                size_bytes: text.len() as u64,
-            },
-        }),
-        Err(cause) => Err(cause.to_string()),
-    }
-}
-
-impl RefCodec<EncodedValue, EncodedValue, EncodedError> {
-    /// The readers of a ref that left its values encoded.
-    pub(crate) fn encoded() -> RefCodec<EncodedValue, EncodedValue, EncodedError> {
-        RefCodec {
-            input: keep_encoded_value,
-            value: keep_encoded_value,
-            error: keep_encoded_error,
-            change_task_end: crate::calls_durable::decode_change_task_end_encoded,
-            change_workflow_end: crate::calls_durable::decode_change_workflow_end_encoded,
-        }
-    }
-}
-
-/// The id of a task run. Opaque.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TaskRunId {
-    text: String,
+// v10 decision: an id has one text form: `Display` writes it, `FromStr` reads it (v9 `to_text` and `parse`).
+opaque_id! {
+    /// The id of a task run. Opaque.
+    TaskRunId: TaskRunIdText;
+    /// The id of a workflow run (a graph run or a durable-function run). Opaque.
+    WorkflowRunId: WorkflowRunIdText;
+    /// The id of one quarantine of a run. A quarantine id never becomes current again.
+    QuarantineId: QuarantineIdText;
+    /// The id of a worker.
+    WorkerId: WorkerIdText;
+    /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
+    ChangeToken: ChangeTokenText;
+    /// The cursor of the next page of a list.
+    PageCursor: PageCursorText;
+    /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it
+    /// back. Positions order the events of the feed, one position per event.
+    FeedPosition: FeedPositionText;
 }
 
 impl TaskRunId {
     pub(crate) fn of_core(id: horsies_core::refusal::TaskRunId) -> TaskRunId {
-        TaskRunId {
-            text: crate::link::text_of(
-                horsies_core::text_forms::TaskRunIdText(id.uuid()).to_text(),
-            ),
-        }
+        TaskRunId::of_text_form(TaskRunIdText(id.uuid()))
     }
     pub(crate) fn to_core(&self) -> horsies_core::refusal::TaskRunId {
-        match horsies_core::text_forms::TaskRunIdText::parse(&self.text) {
-            Ok(parsed) => horsies_core::refusal::TaskRunId::new(parsed.0),
-            Err(error) => crate::link::defect(
-                "TaskRunId".to_owned(),
-                format!("valid TaskRunId did not parse back: {error}"),
-            ),
-        }
+        horsies_core::refusal::TaskRunId::new(self.to_text_form().0)
     }
-    pub fn to_text(&self) -> String {
-        self.text.clone()
-    }
-    /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
-    pub fn parse(text: &str) -> Result<TaskRunId, InvalidCall> {
-        match horsies_core::text_forms::TaskRunIdText::parse(text) {
-            Ok(parsed) => Ok(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
-                parsed.0,
-            ))),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
-    }
-}
-
-/// The id of a workflow run (a graph run or a durable function run). Opaque.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct WorkflowRunId {
-    id: horsies_core::refusal::WorkflowRunId,
 }
 
 impl WorkflowRunId {
     pub(crate) fn of_core(id: horsies_core::refusal::WorkflowRunId) -> WorkflowRunId {
-        WorkflowRunId { id }
+        WorkflowRunId::of_text_form(WorkflowRunIdText(id.uuid()))
     }
     pub(crate) fn to_core(&self) -> horsies_core::refusal::WorkflowRunId {
-        self.id
-    }
-    pub fn to_text(&self) -> String {
-        crate::link::text_of(horsies_core::text_forms::WorkflowRunIdText(self.id.uuid()).to_text())
-    }
-    pub fn parse(text: &str) -> Result<WorkflowRunId, InvalidCall> {
-        match horsies_core::text_forms::WorkflowRunIdText::parse(text) {
-            Ok(parsed) => Ok(WorkflowRunId {
-                id: horsies_core::refusal::WorkflowRunId::new(parsed.0),
-            }),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
+        horsies_core::refusal::WorkflowRunId::new(self.to_text_form().0)
     }
 }
 
-/// A task run of one task: its id and the types of its input (`In`), value (`T`) and declared errors (`E`). A call by a
-/// typed ref checks the run's task and decodes its values.
-#[derive(Debug)]
-pub struct TaskRunRef<In, T, E> {
-    id: TaskRunId,
-    task_name: String,
-    codec: RefCodec<In, T, E>,
-    types: PhantomData<fn() -> (In, T, E)>,
-}
-
-impl<In, T, E> TaskRunRef<In, T, E> {
-    /// A ref of the task `task_name` for the run `id`.
-    pub(crate) fn of_parts(
-        id: TaskRunId,
-        task_name: String,
-        codec: RefCodec<In, T, E>,
-    ) -> TaskRunRef<In, T, E> {
-        TaskRunRef {
-            id,
-            task_name,
-            codec,
-            types: PhantomData,
-        }
+impl QuarantineId {
+    pub(crate) fn of_core(id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
+        QuarantineId::of_text_form(QuarantineIdText {
+            event_seq: id.event_seq(),
+            workflow_run_id: None,
+        })
     }
-
-    /// How this ref reads the stored values of its run.
-    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
-        self.codec
+    /// The id of a quarantine of the workflow run `run`: its text form names the run.
+    pub(crate) fn of_core_in(
+        run: &WorkflowRunId,
+        id: horsies_core::operations::reads::QuarantineId,
+    ) -> QuarantineId {
+        QuarantineId::of_text_form(QuarantineIdText {
+            event_seq: id.event_seq(),
+            workflow_run_id: Some(run.to_core().uuid()),
+        })
     }
-
-    pub fn id(&self) -> &TaskRunId {
-        &self.id
-    }
-    pub fn task_name(&self) -> &str {
-        &self.task_name
+    pub(crate) fn to_core(&self) -> horsies_core::operations::reads::QuarantineId {
+        horsies_core::operations::reads::QuarantineId::from_event_seq(self.to_text_form().event_seq)
     }
 }
 
-impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
-    /// A ref from the id alone: no definition check, values left encoded.
-    pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
-        TaskRunRef::of_parts(id, String::new(), RefCodec::encoded())
+impl WorkerId {
+    pub(crate) fn of_core(core: WorkerIdText) -> WorkerId {
+        WorkerId::of_text_form(core)
+    }
+    pub(crate) fn to_core(&self) -> WorkerIdText {
+        self.to_text_form()
     }
 }
 
-impl<In, T, E> Clone for TaskRunRef<In, T, E> {
-    fn clone(&self) -> Self {
-        TaskRunRef {
-            id: self.id.clone(),
-            task_name: self.task_name.clone(),
-            codec: self.codec,
-            types: PhantomData,
-        }
+impl ChangeToken {
+    pub(crate) fn of_core(core: ChangeTokenText) -> ChangeToken {
+        ChangeToken::of_text_form(core)
+    }
+    pub(crate) fn to_core(&self) -> ChangeTokenText {
+        self.to_text_form()
     }
 }
 
-/// A workflow run of one workflow name + version (a graph or a durable function). A graph declares no error (`E` is
-/// `Infallible`).
-#[derive(Debug)]
-pub struct WorkflowRunRef<In, T, E> {
-    id: WorkflowRunId,
-    workflow_name: String,
-    workflow_version: u16,
-    codec: RefCodec<In, T, E>,
-    types: PhantomData<fn() -> (In, T, E)>,
-}
-
-impl<In, T, E> WorkflowRunRef<In, T, E> {
-    /// A ref of the workflow version `workflow_name` / `workflow_version` for the run `id`.
-    pub(crate) fn of_parts(
-        id: WorkflowRunId,
-        workflow_name: String,
-        workflow_version: u16,
-        codec: RefCodec<In, T, E>,
-    ) -> WorkflowRunRef<In, T, E> {
-        WorkflowRunRef {
-            id,
-            workflow_name,
-            workflow_version,
-            codec,
-            types: PhantomData,
-        }
+impl PageCursor {
+    /// The cursor of the text that a list of the core gave.
+    pub(crate) fn of_text(text: String) -> PageCursor {
+        PageCursor { text }
     }
-
-    /// How this ref reads the stored values of its run.
-    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
-        self.codec
+    pub(crate) fn of_core(core: &PageCursorText) -> PageCursor {
+        PageCursor::of_text_form(core.clone())
     }
-
-    pub fn id(&self) -> &WorkflowRunId {
-        &self.id
-    }
-    pub fn workflow_name(&self) -> &str {
-        &self.workflow_name
-    }
-    pub fn workflow_version(&self) -> u16 {
-        self.workflow_version
+    /// The text of the cursor, which each list of the core reads with its own cursor type.
+    pub(crate) fn as_text(&self) -> &str {
+        &self.text
     }
 }
 
-impl WorkflowRunRef<EncodedValue, EncodedValue, EncodedError> {
-    /// A ref from the id alone: no definition check, values left encoded.
-    pub fn of_id(id: WorkflowRunId) -> WorkflowRunRef<EncodedValue, EncodedValue, EncodedError> {
-        WorkflowRunRef::of_parts(id, String::new(), 0, RefCodec::encoded())
+impl FeedPosition {
+    pub(crate) fn of_core(core: FeedPositionText) -> FeedPosition {
+        FeedPosition::of_text_form(core)
+    }
+    pub(crate) fn to_core(&self) -> FeedPositionText {
+        self.to_text_form()
     }
 }
 
-impl<In, T, E> Clone for WorkflowRunRef<In, T, E> {
-    fn clone(&self) -> Self {
-        WorkflowRunRef {
-            id: self.id.clone(),
-            workflow_name: self.workflow_name.clone(),
-            workflow_version: self.workflow_version,
-            codec: self.codec,
-            types: PhantomData,
-        }
+impl PartialOrd for FeedPosition {
+    fn partial_cmp(&self, other: &FeedPosition) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
-/// A stored value left encoded (from a read by id via `of_id`, or from parsing a stored `OutcomeUnknown` or `DeferredCall`).
+impl Ord for FeedPosition {
+    fn cmp(&self, other: &FeedPosition) -> std::cmp::Ordering {
+        let (left, right) = (self.to_text_form(), other.to_text_form());
+        (left.group, left.within).cmp(&(right.group, right.within))
+    }
+}
+
+/// A stored value left encoded (a read through a ref made by `of_id`, or a parsed stored call).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedValue {
     pub text: String,
     pub size_bytes: u64,
+}
+
+/// The wire form of an encoded value is its JSON text, as stored (the form of `serde_json`).
+impl serde::Serialize for EncodedValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let raw = serde_json::value::RawValue::from_string(self.text.clone())
+            .map_err(serde::ser::Error::custom)?;
+        raw.serialize(serializer)
+    }
+}
+impl<'de> serde::Deserialize<'de> for EncodedValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let text = raw.get().to_owned();
+        let size_bytes = text.len() as u64;
+        Ok(EncodedValue { text, size_bytes })
+    }
 }
 
 /// A declared error left encoded: its code and its data.
@@ -332,12 +226,552 @@ pub struct EncodedError {
     pub data: EncodedValue,
 }
 
+/// The wire form of an encoded error: `{"code": .., "data": ..}`.
+impl serde::Serialize for EncodedError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("EncodedError", 2)?;
+        state.serialize_field("code", &self.code)?;
+        state.serialize_field("data", &self.data)?;
+        state.end()
+    }
+}
+impl<'de> serde::Deserialize<'de> for EncodedError {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Parts {
+            code: String,
+            data: EncodedValue,
+        }
+        let parts = Parts::deserialize(deserializer)?;
+        Ok(EncodedError {
+            code: parts.code,
+            data: parts.data,
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
-// Run ends
+// Run refs
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// `CamelCase` as `SCREAMING_SNAKE_CASE`: the text of a code word.
+pub(crate) fn screaming(camel: &str) -> String {
+    let mut text = String::with_capacity(camel.len() + 4);
+    for (index, letter) in camel.chars().enumerate() {
+        if letter.is_ascii_uppercase() && index > 0 {
+            text.push('_');
+        }
+        text.push(letter.to_ascii_uppercase());
+    }
+    text
+}
+
+/// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`],
+/// [`DurableRunRef`] and [`GraphRunRef`] only.
+pub trait RunRef:
+    'static
+    + Sealed
+    + crate::run_ops::RunOps<
+        OpsIn = <Self as RunRef>::Input,
+        OpsOut = <Self as RunRef>::Output,
+        OpsFail = <Self as RunRef>::Error,
+        OpsEnd = <Self as RunRef>::EndReason,
+        OpsCode = <Self as RunRef>::StateCode,
+        OpsState = <Self as RunRef>::State,
+        OpsHow = <Self as RunRef>::CancelHow,
+        OpsCancel = <Self as RunRef>::CancelReason,
+        OpsChangeEnd = <Self as RunRef>::ChangeOfEndReason,
+        OpsStep = <Self as RunRef>::StepOutcome,
+    >
+    + Clone
+    + fmt::Debug
+    + Send
+    + Sync
+{
+    type Id: fmt::Display + fmt::Debug + Clone;
+    type Input;
+    type Output;
+    /// The declared errors of the run ([`NoError`] for a graph).
+    type Error;
+    /// The reasons of `NotCompleted` when the run is waited for (`wait`, `ChangeOf::end`, a run end hook).
+    type EndReason;
+    /// The reasons of `NotCompleted` when the run is a step or a child of a durable function.
+    type ChildEndReason;
+    /// The reasons of `NotCompleted` when the run is a node of a graph.
+    type NodeEndReason;
+    type StateCode: Copy + fmt::Debug;
+    type State;
+    /// How a cancel treats running work: [`CancelScope`] for a task run, [`RunningSteps`] for a workflow run.
+    type CancelHow: Send;
+    /// The reasons of a `cancel` of the client.
+    type CancelReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of a `cancel` of a task body's no-wait app.
+    type NoWaitCancelReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of a `cancel` of a durable body (recorded).
+    type RecordedCancelReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `NotRerun`: `TaskRerunReason` or `WorkflowRerunReason`.
+    type RerunReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `NotRerun` of a keyed rerun: `KeyedTaskRerunReason` or `KeyedWorkflowRerunReason`.
+    type KeyedRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `NotRerun` of a `repeat` of a lost rerun.
+    type RepeatRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of an unkeyed rerun in a caller transaction (written in it).
+    type TransactionRerunReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `ChangeOf::end` of this run (a task run can run inside a wake-up).
+    type ChangeOfEndReason: Reason + crate::refusal_map::FromAnyRefusal + 'static;
+    /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
+    type StepOutcome;
+    fn id(&self) -> &Self::Id;
+}
+
+/// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
+/// state waits and the step reads take both.
+pub trait WorkflowRef:
+    RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState>
+{
+    /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
+    type StepsReadReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `step`: a step number of a durable function, a node of a graph.
+    type StepReadReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// The reasons of `step_end_hooks`.
+    type StepEndHooksReadReason: Reason + crate::refusal_map::FromAnyRefusal;
+    /// How a step read names a step: a 1-based step number (a durable function, at most 2,147,483,647) or a node id
+    /// (a graph).
+    // v10 decision (lead 2026-12-16 (10)): a step read takes the address of its form, so a node id on a
+    // durable-function run (v9: `NodeIdOnDurableFunctionRun`) does not compile.
+    type Step: crate::run_ops::IntoStepAddress;
+}
+
+/// A task run of one task: its id and the types of its input, value and declared errors.
+pub struct TaskRunRef<In, T, E> {
+    id: TaskRunId,
+    task_name: String,
+    types: PhantomData<fn() -> (In, T, E)>,
+}
+
+/// A run of one durable function.
+pub struct DurableRunRef<In, T, E> {
+    id: WorkflowRunId,
+    workflow_name: String,
+    workflow_version: u16,
+    types: PhantomData<fn() -> (In, T, E)>,
+}
+
+/// A run of one graph. A graph declares no error.
+pub struct GraphRunRef<In, T> {
+    id: WorkflowRunId,
+    workflow_name: String,
+    workflow_version: u16,
+    types: PhantomData<fn() -> (In, T)>,
+}
+
+macro_rules! ref_common {
+    ($name:ident < $($param:ident),* >, $id:ty) => {
+        impl<$($param),*> $name<$($param),*> {
+            pub fn id(&self) -> &$id {
+                &self.id
+            }
+        }
+        impl<$($param),*> fmt::Debug for $name<$($param),*> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.id)
+            }
+        }
+        impl<$($param),*> Sealed for $name<$($param),*> {}
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Clone and the wire form of the refs
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The wire form of a run ref: its id and its definition. A ref read from it has no readers for its types.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RefWire {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    version: Option<u16>,
+}
+
+impl<In, T, E> Clone for TaskRunRef<In, T, E> {
+    fn clone(&self) -> Self {
+        TaskRunRef {
+            id: self.id.clone(),
+            task_name: self.task_name.clone(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> Clone for DurableRunRef<In, T, E> {
+    fn clone(&self) -> Self {
+        DurableRunRef {
+            id: self.id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            workflow_version: self.workflow_version,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T> Clone for GraphRunRef<In, T> {
+    fn clone(&self) -> Self {
+        GraphRunRef {
+            id: self.id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            workflow_version: self.workflow_version,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> serde::Serialize for TaskRunRef<In, T, E> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RefWire {
+            id: self.id.to_string(),
+            name: self.task_name.clone(),
+            version: None,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, In, T, E> serde::Deserialize<'de> for TaskRunRef<In, T, E> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RefWire::deserialize(deserializer)?;
+        let id = wire
+            .id
+            .parse::<TaskRunId>()
+            .map_err(serde::de::Error::custom)?;
+        Ok(TaskRunRef::of_parts(id, wire.name))
+    }
+}
+
+impl<In, T, E> serde::Serialize for DurableRunRef<In, T, E> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RefWire {
+            id: self.id.to_string(),
+            name: self.workflow_name.clone(),
+            version: Some(self.workflow_version),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, In, T, E> serde::Deserialize<'de> for DurableRunRef<In, T, E> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RefWire::deserialize(deserializer)?;
+        let id = wire
+            .id
+            .parse::<WorkflowRunId>()
+            .map_err(serde::de::Error::custom)?;
+        match wire.version {
+            Some(version) => Ok(DurableRunRef::of_parts(id, wire.name, version)),
+            None => Err(serde::de::Error::missing_field("version")),
+        }
+    }
+}
+
+impl<In, T> serde::Serialize for GraphRunRef<In, T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RefWire {
+            id: self.id.to_string(),
+            name: self.workflow_name.clone(),
+            version: Some(self.workflow_version),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de, In, T> serde::Deserialize<'de> for GraphRunRef<In, T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RefWire::deserialize(deserializer)?;
+        let id = wire
+            .id
+            .parse::<WorkflowRunId>()
+            .map_err(serde::de::Error::custom)?;
+        match wire.version {
+            Some(version) => Ok(GraphRunRef::of_parts(id, wire.name, version)),
+            None => Err(serde::de::Error::missing_field("version")),
+        }
+    }
+}
+
+ref_common!(TaskRunRef<In, T, E>, TaskRunId);
+ref_common!(DurableRunRef<In, T, E>, WorkflowRunId);
+ref_common!(GraphRunRef<In, T>, WorkflowRunId);
+
+impl<In, T, E> TaskRunRef<In, T, E> {
+    /// A ref of the task `task_name` for the run `id`.
+    pub(crate) fn of_parts(id: TaskRunId, task_name: String) -> TaskRunRef<In, T, E> {
+        TaskRunRef {
+            id,
+            task_name,
+            types: PhantomData,
+        }
+    }
+
+    pub(crate) fn run_id(&self) -> RunId {
+        RunId::Task(self.id.clone())
+    }
+
+    /// A ref of the same task, with the same readers, for the task run `id`. A workflow run id is a defect.
+    pub(crate) fn with_run_id(&self, id: &RunId) -> TaskRunRef<In, T, E> {
+        match id {
+            RunId::Task(id) => TaskRunRef {
+                id: id.clone(),
+                task_name: self.task_name.clone(),
+                types: PhantomData,
+            },
+            RunId::Workflow(id) => crate::link::defect(
+                "run ref".to_owned(),
+                format!(
+                    "the workflow run {id} was given to a ref of the task {}",
+                    self.task_name
+                ),
+            ),
+        }
+    }
+}
+
+impl<In, T, E> TaskRunRef<In, T, E> {
+    pub fn task_name(&self) -> &str {
+        &self.task_name
+    }
+}
+
+impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
+    /// A ref from the id alone: no definition check, values left encoded.
+    pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
+        TaskRunRef::of_parts(id, String::new())
+    }
+}
+
+impl<In, T, E> DurableRunRef<In, T, E> {
+    /// A ref of the durable function `workflow_name` version `workflow_version` for the run `id`.
+    pub(crate) fn of_parts(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+    ) -> DurableRunRef<In, T, E> {
+        DurableRunRef {
+            id,
+            workflow_name,
+            workflow_version,
+            types: PhantomData,
+        }
+    }
+
+    pub(crate) fn run_id(&self) -> RunId {
+        RunId::Workflow(self.id.clone())
+    }
+
+    /// A ref of the same durable function, with the same readers, for the workflow run `id`.
+    pub(crate) fn with_run_id(&self, id: &RunId) -> DurableRunRef<In, T, E> {
+        match id {
+            RunId::Workflow(id) => DurableRunRef {
+                id: id.clone(),
+                workflow_name: self.workflow_name.clone(),
+                workflow_version: self.workflow_version,
+                types: PhantomData,
+            },
+            RunId::Task(id) => crate::link::defect(
+                "run ref".to_owned(),
+                format!(
+                    "the task run {id} was given to a ref of the workflow {}",
+                    self.workflow_name
+                ),
+            ),
+        }
+    }
+}
+
+impl<In, T, E> DurableRunRef<In, T, E> {
+    pub fn workflow_name(&self) -> &str {
+        &self.workflow_name
+    }
+    pub fn workflow_version(&self) -> u16 {
+        self.workflow_version
+    }
+}
+
+impl<In, T> GraphRunRef<In, T> {
+    /// A ref of the graph `workflow_name` version `workflow_version` for the run `id`.
+    pub(crate) fn of_parts(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+    ) -> GraphRunRef<In, T> {
+        GraphRunRef {
+            id,
+            workflow_name,
+            workflow_version,
+            types: PhantomData,
+        }
+    }
+
+    pub(crate) fn run_id(&self) -> RunId {
+        RunId::Workflow(self.id.clone())
+    }
+
+    /// A ref of the same graph, with the same readers, for the workflow run `id`.
+    pub(crate) fn with_run_id(&self, id: &RunId) -> GraphRunRef<In, T> {
+        match id {
+            RunId::Workflow(id) => GraphRunRef {
+                id: id.clone(),
+                workflow_name: self.workflow_name.clone(),
+                workflow_version: self.workflow_version,
+                types: PhantomData,
+            },
+            RunId::Task(id) => crate::link::defect(
+                "run ref".to_owned(),
+                format!(
+                    "the task run {id} was given to a ref of the workflow {}",
+                    self.workflow_name
+                ),
+            ),
+        }
+    }
+}
+
+impl<In, T> GraphRunRef<In, T> {
+    pub fn workflow_name(&self) -> &str {
+        &self.workflow_name
+    }
+    pub fn workflow_version(&self) -> u16 {
+        self.workflow_version
+    }
+}
+
+// v10 decision: a ref by id names the form it expects; a call through a ref of the wrong form answers
+// `RunOfAnotherDefinition` (its `found` names the workflow).
+impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
+    /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
+    pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
+        DurableRunRef::of_parts(id, String::new(), 0)
+    }
+}
+
+impl GraphRunRef<EncodedValue, EncodedValue> {
+    /// A ref from the id alone, for a graph run: no definition check, values left encoded.
+    pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
+        GraphRunRef::of_parts(id, String::new(), 0)
+    }
+}
+
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef
+    for TaskRunRef<In, T, E>
+{
+    type Id = TaskRunId;
+    type Input = In;
+    type Output = T;
+    type Error = E;
+    type EndReason = TaskRunEndReason;
+    type ChildEndReason = StepEndReason;
+    type NodeEndReason = NodeEndReason;
+    type StateCode = TaskRunStateCode;
+    type State = TaskRunState;
+    type CancelHow = CancelScope;
+    type CancelReason = TaskCancelReason;
+    type NoWaitCancelReason = NoWaitTaskCancelReason;
+    type RecordedCancelReason = RecordedTaskCancelReason;
+    type RerunReason = TaskRerunReason;
+    type KeyedRerunReason = KeyedTaskRerunReason;
+    type RepeatRerunReason = RepeatTaskRerunReason;
+    type TransactionRerunReason = TransactionTaskRerunReason;
+    type ChangeOfEndReason = ChangeOfTaskEndReason;
+    type StepOutcome = Result<T, StepError<E, NodeEndReason>>;
+    fn id(&self) -> &TaskRunId {
+        &self.id
+    }
+}
+
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static> RunRef
+    for DurableRunRef<In, T, E>
+{
+    type Id = WorkflowRunId;
+    type Input = In;
+    type Output = T;
+    type Error = E;
+    type EndReason = DurableRunEndReason;
+    type ChildEndReason = DurableChildEndReason;
+    type NodeEndReason = NodeEndReason;
+    type StateCode = WorkflowRunStateCode;
+    type State = WorkflowRunState;
+    type CancelHow = RunningSteps;
+    type CancelReason = WorkflowCommandReason;
+    type NoWaitCancelReason = NoWaitWorkflowCommandReason;
+    type RecordedCancelReason = RecordedWorkflowCommandReason;
+    type RerunReason = WorkflowRerunReason;
+    type KeyedRerunReason = KeyedWorkflowRerunReason;
+    type RepeatRerunReason = RepeatWorkflowRerunReason;
+    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type ChangeOfEndReason = ChangeOfWorkflowEndReason;
+    type StepOutcome = Result<T, StepError<E, ChildStepEndReason>>;
+    fn id(&self) -> &WorkflowRunId {
+        &self.id
+    }
+}
+
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for GraphRunRef<In, T> {
+    type Id = WorkflowRunId;
+    type Input = In;
+    type Output = T;
+    type Error = NoError;
+    type EndReason = GraphRunEndReason;
+    type ChildEndReason = GraphChildEndReason;
+    type NodeEndReason = GraphNodeEndReason;
+    type StateCode = WorkflowRunStateCode;
+    type State = WorkflowRunState;
+    type CancelHow = RunningSteps;
+    type CancelReason = WorkflowCommandReason;
+    type NoWaitCancelReason = NoWaitWorkflowCommandReason;
+    type RecordedCancelReason = RecordedWorkflowCommandReason;
+    type RerunReason = WorkflowRerunReason;
+    type KeyedRerunReason = KeyedWorkflowRerunReason;
+    type RepeatRerunReason = RepeatWorkflowRerunReason;
+    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type ChangeOfEndReason = ChangeOfWorkflowEndReason;
+    type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;
+    fn id(&self) -> &WorkflowRunId {
+        &self.id
+    }
+}
+
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredError + 'static>
+    WorkflowRef for DurableRunRef<In, T, E>
+{
+    type StepsReadReason = PageReadReason;
+    type StepReadReason = DurableStepReadReason;
+    type StepEndHooksReadReason = DurableStepEndHooksReadReason;
+    type Step = u32;
+}
+impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> WorkflowRef
+    for GraphRunRef<In, T>
+{
+    type StepsReadReason = GraphStepsReadReason;
+    type StepReadReason = GraphStepReadReason;
+    type StepEndHooksReadReason = GraphStepEndHooksReadReason;
+    type Step = String;
+}
+
+/// How a run of `R` ends, as a wait, `ChangeOf::end` or a run end hook sees it: its value, or `StepError` (a declared
+/// error or `NotCompleted` with the reasons of its kind).
+pub type RunOutcome<R> =
+    Result<<R as RunRef>::Output, StepError<<R as RunRef>::Error, <R as RunRef>::EndReason>>;
+
+/// How a run of `R` ends as a child of a durable function (`ctx.run_child`): the reasons of a child step.
+pub type ChildOutcome<R> =
+    Result<<R as RunRef>::Output, StepError<<R as RunRef>::Error, <R as RunRef>::ChildEndReason>>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Run ends, states and facts
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// How a run ended (a task run or a workflow run).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunEndKind {
     Completed,
     Failed,
@@ -345,9 +779,30 @@ pub enum RunEndKind {
     DeadlinePassed,
 }
 
-/// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildReleased` (the parent run ended
-/// and released the step's child run, which keeps running).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The wire form of a run end is its code text (`"COMPLETED"`, `"FAILED"`, `"CANCELLED"`, `"DEADLINE_PASSED"`).
+impl serde::Serialize for RunEndKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&screaming(&format!("{self:?}")))
+    }
+}
+impl<'de> serde::Deserialize<'de> for RunEndKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        match text.as_str() {
+            "COMPLETED" => Ok(RunEndKind::Completed),
+            "FAILED" => Ok(RunEndKind::Failed),
+            "CANCELLED" => Ok(RunEndKind::Cancelled),
+            "DEADLINE_PASSED" => Ok(RunEndKind::DeadlinePassed),
+            other => Err(serde::de::Error::custom(format!(
+                "`{other}` is not a run end kind"
+            ))),
+        }
+    }
+}
+
+/// How a workflow step ended, as its step end hook sees it: the run end kinds, or `ChildReleased` (the parent run
+/// ended and released the step's child run, which keeps running).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepEndKind {
     Completed,
     Failed,
@@ -356,189 +811,21 @@ pub enum StepEndKind {
     ChildReleased,
 }
 
-/// Built-in failure codes written by horsies for task runs, attempts, and steps. Retry policies can name retryable
-/// codes; `DeadlinePassed*` codes appear in attempt/failure history only and are not retried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BuiltInCode {
-    /// Uncaught error or panic inside a task body.
-    UnhandledException,
-    ReturnTypeMismatch,
-    ReturnNotATaskResult,
-    StoredInputUnreadable,
-    ResultTooLarge,
-    TaskTimeout,
-    TaskStuck,
-    InlineStepStoppedByWakeUpTimeLimit,
-    AttemptCrashedItsChildProcess,
-    AttemptLostWithSharedChildProcess,
-    AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker,
-    AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired,
-    AttemptLostSeatDefect,
-    NeighbourBlockedLoop,
-    NeighbourStuck,
-    TaskBlockedEventLoop,
-    /// Deadline expired before any attempt began (history code; non-retryable).
-    DeadlinePassedBeforeAttempt,
-    /// Deadline expired while waiting for a run limit place (history code; non-retryable).
-    DeadlinePassedWaitingForLimitPlace,
-    /// Deadline expired while the queue was paused (history code; non-retryable).
-    DeadlinePassedWhileQueuePaused,
-    StepInputRefused,
-    /// Step or child start met a full `WhenFull::Refuse` run limit.
-    RunLimitFull,
-    /// Child workflow nesting exceeded the maximum depth (32).
-    ChildDepthLimitReached,
-    /// Graph `SignalWaitNode` reached `until` before a matching signal arrived.
-    SignalWaitTimedOut,
-    /// The code never looked at a failed outcome.
-    UnhandledFailedOutcome,
-    /// The code returned a failed outcome of one of its calls.
-    FailedOutcomeReturned,
-    /// The code never looked at a Maybe outcome.
-    UnhandledMaybeOutcome,
-}
-
-/// The codes of an attempt that a process loss ended and that the attempt did not cause.
-pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
-    BuiltInCode::AttemptLostWithSharedChildProcess,
-    BuiltInCode::AttemptLostWhenReusedChildProcessDied,
-    BuiltInCode::AttemptLostWithWorker,
-    BuiltInCode::AttemptLostAtWorkerShutdown,
-    BuiltInCode::AttemptLostSeatLeaseExpired,
-    BuiltInCode::AttemptLostSeatDefect,
-    BuiltInCode::NeighbourBlockedLoop,
-    BuiltInCode::NeighbourStuck,
-];
-
-/// Why a workflow run failed when its code returned no declared error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Why a workflow run failed when its code returned no declared error, as a run end event names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkflowFailureCause {
     FailedByOperator,
     FailedByRun,
-    /// Graph run ended because its `completes_when` end join was not met.
+    /// A graph run ended because its end join was not met.
     EndJoinNotMet,
 }
 
-/// The cause of a [`SystemFailure`]: a built-in code of a task run, or a workflow failure cause.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FailureCode {
-    BuiltIn(BuiltInCode),
-    Workflow(WorkflowFailureCause),
-}
+code_text!(WorkflowFailureCause);
 
-/// Why a run ended cancelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CancelCause {
-    TaskRunCancelledByOperator,
-    CancelledByWorkflowEnding,
-    StoppedByWorkflowCode,
-    CancelledByOperator,
-    CancelledByRun,
-    CancelledByParent,
-    EndRequestAcceptedByCode,
-    EndWindowPassed,
-    EndWindowPassedWaitingForLimitPlace,
-    EndWindowPassedWhileQueuePaused,
-    /// A limited run of a `WhenFull::Refuse` limit, arriving after a delay or a caller's transaction commit, found its key full.
-    RefusedByRunLimit,
-}
-
-/// Where a run waited when its deadline passed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeadlineCause {
-    DeadlinePassedBeforeAttempt,
-    DeadlinePassedWaitingForLimitPlace,
-    DeadlinePassedWhileQueuePaused,
-    WorkflowRunDeadlinePassed,
-    WorkflowRunDeadlinePassedWaitingForLimitPlace,
-    WorkflowRunDeadlinePassedWhileQueuePaused,
-}
-
-/// The run failed with a cause that horsies wrote.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct SystemFailure {
-    pub code: FailureCode,
-    pub detail: String,
-    pub ended_at: DateTime<Utc>,
-}
-
-/// The run ended cancelled. Work done before the stop stays done; horsies undoes nothing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Cancelled {
-    pub cause: CancelCause,
-    pub ended_at: DateTime<Utc>,
-}
-
-/// The run's deadline passed before it ended.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DeadlinePassed {
-    pub cause: DeadlineCause,
-    pub ended_at: DateTime<Utc>,
-}
-
-/// (graph run) Every node ended and the end join did not hold. `not_completed`: the node ids that it needed and that
-/// did not complete, in end order (at most 100); `total` counts all of them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct EndJoinNotMet {
-    pub not_completed: Vec<String>,
-    pub total: u32,
-    pub ended_at: DateTime<Utc>,
-}
-
-/// Internal placeholder carried inside `NodeOutcome::NodeSkipped` when
-/// `WorkNode::outcome()` or `outcomes_of(&nodes)` is passed into a graph node's input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OutcomePlaceholder {
-    pub(crate) builder_id: u64,
-    pub(crate) step_seq: i32,
-}
-
-/// (graph node) The node never ran: its `waits_for` join can no longer hold.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct NodeSkipped {
-    pub node: String,
-    #[serde(skip)]
-    pub(crate) placeholder: Option<OutcomePlaceholder>,
-}
-
-impl NodeSkipped {
-    pub(crate) fn of_node(node: String) -> NodeSkipped {
-        NodeSkipped {
-            node,
-            placeholder: None,
-        }
-    }
-
-    pub(crate) fn of_placeholder(placeholder: OutcomePlaceholder) -> NodeSkipped {
-        NodeSkipped {
-            node: String::new(),
-            placeholder: Some(placeholder),
-        }
-    }
-}
-
-/// (`ChangeOf::end`) The run ended, and its value is over the recorded value maximum; read the outcome outside the run with `wait`.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct RunEndedValueTooLarge {
-    pub end: RunEndKind,
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// States and facts
-// ---------------------------------------------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskRunStateCode {
     Waiting,
-    /// Step task run waiting for its owning workflow run to become active or resume.
+    /// A step task run that waits for its workflow run to be active again.
     WaitsForWorkflowRun,
     Claimed,
     Running,
@@ -546,7 +833,7 @@ pub enum TaskRunStateCode {
     Ended,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkflowRunStateCode {
     Active,
     Paused,
@@ -557,7 +844,33 @@ pub enum WorkflowRunStateCode {
     Ended,
 }
 
-impl_display_debug!(TaskRunStateCode, WorkflowRunStateCode);
+impl fmt::Display for TaskRunStateCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl fmt::Display for WorkflowRunStateCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+/// The state of a run of either kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunStateCode {
+    Task(TaskRunStateCode),
+    Workflow(WorkflowRunStateCode),
+}
+
+impl fmt::Display for RunStateCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Task(state) => write!(f, "{state}"),
+            Self::Workflow(state) => write!(f, "{state}"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkflowCommand {
@@ -571,26 +884,31 @@ pub enum WorkflowCommand {
 }
 
 /// Where a limited run stands with its run limit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LimitPlace {
     NoRunLimit,
     HoldsPlace,
     WaitsForPlace,
-    /// Delayed or caller-transaction run that will request a limit place when it becomes due.
+    /// A delayed or caller-transaction run that asks for a place when it becomes due.
     ArrivesWhenDue,
-    /// A limited run that ended and gave its place back. A run with no run limit stays `NoRunLimit`.
+    /// A limited run that ended and gave its place back.
     PlaceReleased,
 }
 
-/// The idempotency key of a run: its text, or erased (its codec key was destroyed).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The idempotency key of a run.
+// v10 decision: "no key" is a named state (v9: `Option<RunKey>` with `None` for no key).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RunKey {
+    /// The run was made with no idempotency key.
+    NotKeyed,
+    /// The key text.
     Value(String),
+    /// The codec key of its run tree was destroyed, so the key text is gone.
     Erased,
 }
 
 /// The runs that `limits().list_runs` lists: runs that hold a place under the limit or runs that wait for one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LimitRole {
     HoldsPlace,
     WaitsForPlace,
@@ -604,15 +922,13 @@ pub enum Origin {
     /// A schedule fired it.
     ScheduledFire {
         schedule: String,
-        fire_time: DateTime<Utc>,
+        fire_time: Timestamp,
     },
-    /// A run's code sent or started it (`step`: the step that made it, when it is a step).
-    SentByRun {
-        run: crate::results::RunId,
-        step: Option<u32>,
-    },
+    /// A run's code sent or started it: a workflow run (`step`: the step that made it, when it is a step), or a task
+    /// run whose attempt sent or started it through `attempt.app()` (`step` is `None`).
+    SentByRun { run: RunId, step: Option<u32> },
     /// A rerun of `source`.
-    RerunOf { source: crate::results::RunId },
+    RerunOf { source: RunId },
     /// An end hook of `run` (`step`: the step whose end started it; `None`: the run's end).
     EndHookOf {
         run: WorkflowRunId,
@@ -620,93 +936,206 @@ pub enum Origin {
     },
 }
 
-/// Where a task run is in its life, with its facts. `end`: its end kind (`None`: it has not ended).
+/// Where a task run is in its life, with its facts. `state` holds the end once the run ended.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TaskRunState {
-    pub state: TaskRunStateCode,
+    pub state: TaskRunStatus,
     pub task_name: String,
-    /// `None` for an inline or database step task run, which has no queue.
-    pub queue: Option<String>,
+    pub queue: TaskRunQueue,
     pub origin: Origin,
-    pub sent_at: DateTime<Utc>,
-    pub due_at: DateTime<Utc>,
-    pub deadline: Option<DateTime<Utc>>,
-    pub idempotency_key: Option<RunKey>,
+    pub sent_at: Timestamp,
+    pub due_at: Timestamp,
+    pub deadline: Option<Timestamp>,
+    pub idempotency_key: RunKey,
     pub operation_key: String,
     pub priority: u8,
     pub limit_place: LimitPlace,
     pub trace_id: Option<String>,
-    pub end: Option<RunEndKind>,
 }
+
+// v10 decision (lead 2026-12-16, Rust step 2 (7)): a run-state read is a closed union by state; the end, the
+// quarantine and the pause reason exist only inside the states that have them.
+/// The state of a task run: open (with its state code), or ended (with its end).
+#[derive(Debug, Clone)]
+pub enum TaskRunStatus {
+    Open(TaskRunOpen),
+    Ended(RunEnded),
+}
+
+impl fmt::Display for TaskRunStatus {
+    /// The text form: `OPEN <code>` or `ENDED <end>` (`OPEN RUNNING`, `ENDED COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.code))),
+            Self::Ended(ended) => write!(f, "ENDED {}", screaming(&format!("{:?}", ended.end))),
+        }
+    }
+}
+
+/// A task run that has not ended.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TaskRunOpen {
+    pub code: TaskRunOpenCode,
+}
+
+/// The state code of an open task run: a `TaskRunStateCode` other than `Ended`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskRunOpenCode {
+    Waiting,
+    /// A step task run that waits for its workflow run to be active again.
+    WaitsForWorkflowRun,
+    Claimed,
+    Running,
+    Cancelling,
+}
+
+/// A run that ended: the one place where an end exists in a state read.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RunEnded {
+    pub end: RunEndKind,
+}
+
+/// Where a task run waits for a worker: on a named queue, or nowhere because it is an inline or a database step of a
+/// workflow run (it runs in the wake-up of that run).
+#[derive(Debug, Clone)]
+pub enum TaskRunQueue {
+    OnQueue(OnQueue),
+    InlineStepRun,
+    DatabaseStepRun,
+}
+
+/// The queue of a task run.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct OnQueue {
+    pub name: String,
+}
+
+/// The state of a workflow run, with the data that only that state has.
+#[derive(Debug, Clone)]
+pub enum WorkflowRunStatus {
+    Open(WorkflowRunOpen),
+    Paused(WorkflowRunPaused),
+    Quarantined(WorkflowRunQuarantined),
+    QuarantinedWhilePaused(WorkflowRunQuarantinedWhilePaused),
+    Ended(RunEnded),
+}
+
+impl fmt::Display for WorkflowRunStatus {
+    /// The text form: `OPEN <code>`, `PAUSED <reason>`, `<code> <quarantine reason>`, `QUARANTINED_WHILE_PAUSED
+    /// <quarantine reason> <pause reason>` or `ENDED <end>` (`OPEN ACTIVE`, `QUARANTINED_WHILE_ENDING JOURNAL_MISMATCH`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.code))),
+            Self::Paused(paused) => write!(
+                f,
+                "PAUSED {}",
+                screaming(&format!("{:?}", paused.pause_reason))
+            ),
+            Self::Quarantined(quarantined) => write!(
+                f,
+                "{} {}",
+                screaming(&format!("{:?}", quarantined.code)),
+                screaming(&format!("{:?}", quarantined.quarantine.reason)),
+            ),
+            Self::QuarantinedWhilePaused(both) => write!(
+                f,
+                "QUARANTINED_WHILE_PAUSED {} {}",
+                screaming(&format!("{:?}", both.quarantine.reason)),
+                screaming(&format!("{:?}", both.pause_reason)),
+            ),
+            Self::Ended(ended) => write!(f, "ENDED {}", screaming(&format!("{:?}", ended.end))),
+        }
+    }
+}
+
+/// A workflow run that runs (`Active`) or is ending (`Ending`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunOpen {
+    pub code: WorkflowRunOpenCode,
+}
+
+/// The state code of an open workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkflowRunOpenCode {
+    Active,
+    Ending,
+}
+
+/// A paused workflow run; `pause_reason` says who paused it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunPaused {
+    pub pause_reason: PauseReason,
+}
+
+/// A quarantined workflow run that was running (`Quarantined`) or ending (`QuarantinedWhileEnding`); `unblock`
+/// returns it there.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunQuarantined {
+    pub code: WorkflowRunQuarantinedCode,
+    pub quarantine: Quarantine,
+}
+
+/// The state code of a quarantined workflow run that was not paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkflowRunQuarantinedCode {
+    Quarantined,
+    QuarantinedWhileEnding,
+}
+
+/// A quarantined workflow run that was paused; `unblock` returns it to paused with `pause_reason`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WorkflowRunQuarantinedWhilePaused {
+    pub quarantine: Quarantine,
+    pub pause_reason: PauseReason,
+}
+
+/// The state code of a state, for the list filters (`TaskRunStateCode`, `WorkflowRunStateCode`).
+macro_rules! code_into {
+    ($($part:ident => $whole:ident { $($variant:ident),* });* $(;)?) => {$(
+        impl From<$part> for $whole {
+            fn from(code: $part) -> $whole {
+                match code { $($part::$variant => $whole::$variant,)* }
+            }
+        }
+    )*};
+}
+
+code_into!(
+    TaskRunOpenCode => TaskRunStateCode { Waiting, WaitsForWorkflowRun, Claimed, Running, Cancelling };
+    WorkflowRunOpenCode => WorkflowRunStateCode { Active, Ending };
+    WorkflowRunQuarantinedCode => WorkflowRunStateCode { Quarantined, QuarantinedWhileEnding };
+);
 
 /// Why the engine quarantined a workflow run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuarantineReason {
     WorkflowCodeRaised,
-    /// Replay issued a different step sequence or kind than recorded in the run journal.
+    /// A replay issued a different step sequence or kind than the journal holds.
     JournalMismatch,
     StepInputChanged,
     WakeUpCrashLimitReached,
-    /// Step target task or workflow is missing from `Definitions`.
     StepNotInDefinitions,
-    /// Sent task or workflow is missing from `Definitions`.
     SentRunNotInDefinitions,
-    /// Observed target run's definition is missing from `Definitions`.
     ObservedRunNotInDefinitions,
     SegmentFull,
     RecordUnreadable,
     GraphBuilderNotOnWorker,
     GraphBuildRefused,
-    /// Worker process ended before recording the wake-up's outcome.
+    /// The worker process ended before it recorded the wake-up's end.
     WakeUpEndNotRecorded,
-    /// A step end hook named a task or workflow version that is not registered (not in `Definitions`).
     EndHookTargetNotInDefinitions,
     NewSegmentVersionNotRegistered,
     /// Durable code caught or suppressed the engine's suspension point.
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
-}
-
-/// The id of one quarantine of a run. A quarantine id never becomes current again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QuarantineId {
-    core: horsies_core::text_forms::QuarantineIdText,
-}
-
-impl QuarantineId {
-    pub(crate) fn of_core(id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
-        QuarantineId {
-            core: horsies_core::text_forms::QuarantineIdText {
-                event_seq: id.event_seq(),
-                workflow_run_id: None,
-            },
-        }
-    }
-    /// The id of a quarantine of the workflow run `run`: its text form names the run.
-    pub(crate) fn of_core_in(
-        run: &WorkflowRunId,
-        id: horsies_core::operations::reads::QuarantineId,
-    ) -> QuarantineId {
-        QuarantineId {
-            core: horsies_core::text_forms::QuarantineIdText {
-                event_seq: id.event_seq(),
-                workflow_run_id: Some(run.to_core().uuid()),
-            },
-        }
-    }
-    pub(crate) fn to_core(&self) -> horsies_core::operations::reads::QuarantineId {
-        horsies_core::operations::reads::QuarantineId::from_event_seq(self.core.event_seq)
-    }
-    pub fn to_text(&self) -> String {
-        crate::link::text_of(self.core.to_text())
-    }
-    pub fn parse(text: &str) -> Result<QuarantineId, InvalidCall> {
-        match horsies_core::text_forms::QuarantineIdText::parse(text) {
-            Ok(core) => Ok(QuarantineId { core }),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
-    }
 }
 
 /// The current quarantine of a run.
@@ -716,11 +1145,11 @@ pub struct Quarantine {
     pub id: QuarantineId,
     pub reason: QuarantineReason,
     pub detail: String,
-    pub since: DateTime<Utc>,
+    pub since: Timestamp,
 }
 
 /// Who paused a workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PauseReason {
     Operator,
     Run,
@@ -728,7 +1157,7 @@ pub enum PauseReason {
 }
 
 /// Whether a workflow run is a graph or a durable function.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkflowForm {
     Graph,
     DurableFunction,
@@ -738,60 +1167,25 @@ pub enum WorkflowForm {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WorkflowRunState {
-    pub state: WorkflowRunStateCode,
+    pub state: WorkflowRunStatus,
     pub workflow_name: String,
     pub form: WorkflowForm,
     pub allowed_commands: Vec<WorkflowCommand>,
     pub workflow_version: u16,
     pub origin: Origin,
-    pub started_at: DateTime<Utc>,
-    pub due_at: DateTime<Utc>,
-    pub deadline: Option<DateTime<Utc>>,
+    pub started_at: Timestamp,
+    pub due_at: Timestamp,
+    pub deadline: Option<Timestamp>,
     pub limit_place: LimitPlace,
-    pub idempotency_key: Option<RunKey>,
-    pub pause_reason: Option<PauseReason>,
-    pub quarantine: Option<Quarantine>,
-    pub end_requested_at: Option<DateTime<Utc>>,
-    pub end_window_ends_at: Option<DateTime<Utc>>,
+    pub idempotency_key: RunKey,
+    pub end_requested_at: Option<Timestamp>,
+    pub end_window_ends_at: Option<Timestamp>,
     pub pending_version_move: Option<u16>,
     pub trace_id: Option<String>,
-    pub end: Option<RunEndKind>,
-}
-
-/// `max_wait` expired before the awaited event occurred (run end, state change, published value, signal reply, or
-/// output chunk). `state` is the run's state when `max_wait` expired.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct WaitTimedOut<S = crate::results::RunStateCode> {
-    pub state: S,
-}
-
-/// The id of a worker.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct WorkerId {
-    core: horsies_core::text_forms::WorkerIdText,
-}
-
-impl WorkerId {
-    pub(crate) fn of_core(core: horsies_core::text_forms::WorkerIdText) -> WorkerId {
-        WorkerId { core }
-    }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::WorkerIdText {
-        self.core
-    }
-    pub fn to_text(&self) -> String {
-        crate::link::text_of(self.core.to_text())
-    }
-    pub fn parse(text: &str) -> Result<WorkerId, InvalidCall> {
-        match horsies_core::text_forms::WorkerIdText::parse(text) {
-            Ok(core) => Ok(WorkerId { core }),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
-    }
 }
 
 /// How a worker child process exited.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChildProcessExitKind {
     OsSignal,
     CoreStopped,
@@ -800,61 +1194,152 @@ pub enum ChildProcessExitKind {
     NotSeen,
 }
 
-/// How an attempt ended.
-#[derive(Debug, Clone)]
-pub enum AttemptEnd {
-    Completed {
-        ended_at: DateTime<Utc>,
-    },
-    Failed {
-        error: EncodedError,
-        ended_at: DateTime<Utc>,
-    },
-    EndedByHorsies {
-        code: BuiltInCode,
-        ended_by: EndedBy,
-        ended_at: DateTime<Utc>,
-    },
-    Cancelled {
-        cause: CancelCause,
-        ended_at: DateTime<Utc>,
-        ended_how: Option<BuiltInCode>,
-        exit_kind: Option<ChildProcessExitKind>,
-        exit_value: Option<i32>,
-    },
-    /// The attempt began, and its worker released it at a drain. The attempt
-    /// is not ended: the same `number` appears again when a worker claims it
-    /// again. `released_at` is when the worker released it.
-    ReleasedAtDrain {
-        released_at: DateTime<Utc>,
-    },
-}
-
 /// Who wrote an attempt's end: its worker, or recovery (the reaper, the next wake-up).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EndedBy {
     Worker,
     Recovery,
 }
 
-/// One attempt of a task run. `number` is 1-based. `end`: `None` while it runs.
-/// `ReleasedAtDrain` records a drain release. The attempt is not ended.
+/// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
+#[derive(Debug, Clone)]
+pub enum AttemptEnd {
+    Completed {
+        ended_at: Timestamp,
+    },
+    Failed {
+        error: EncodedError,
+        ended_at: Timestamp,
+    },
+    EndedByHorsies {
+        code: BuiltInCode,
+        ended_by: EndedBy,
+        ended_at: Timestamp,
+    },
+    Cancelled {
+        cause: CancelCause,
+        ended_at: Timestamp,
+    },
+}
+
+/// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
+/// facts; they exist only in an ended attempt.
+#[derive(Debug, Clone)]
+pub enum AttemptFacts {
+    Open(AttemptOpen),
+    ReleasedAtDrain(AttemptReleasedAtDrain),
+    Ended(AttemptEnded),
+}
+
+impl fmt::Display for AttemptFacts {
+    /// The text form: `OPEN`, `RELEASED_AT_DRAIN`, or `ENDED` and the end: `ENDED COMPLETED`, `ENDED FAILED`,
+    /// `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(_) => f.write_str("OPEN"),
+            Self::ReleasedAtDrain(_) => f.write_str("RELEASED_AT_DRAIN"),
+            Self::Ended(ended) => match &ended.end {
+                AttemptEnd::Completed { .. } => f.write_str("ENDED COMPLETED"),
+                AttemptEnd::Failed { .. } => f.write_str("ENDED FAILED"),
+                AttemptEnd::EndedByHorsies { code, .. } => {
+                    write!(f, "ENDED BY_HORSIES {}", code.text())
+                }
+                AttemptEnd::Cancelled { cause, .. } => {
+                    write!(f, "ENDED CANCELLED {}", cause.text())
+                }
+            },
+        }
+    }
+}
+
+impl AttemptFacts {
+    /// The number of the attempt (1-based), open or ended.
+    pub fn number(&self) -> u32 {
+        match self {
+            Self::Open(open) => open.number,
+            Self::ReleasedAtDrain(released) => released.number,
+            Self::Ended(ended) => ended.number,
+        }
+    }
+
+    /// The worker that claimed the attempt.
+    pub fn worker(&self) -> &WorkerId {
+        match self {
+            Self::Open(open) => &open.worker,
+            Self::ReleasedAtDrain(released) => &released.worker,
+            Self::Ended(ended) => &ended.worker,
+        }
+    }
+
+    /// How many times the attempt was claimed.
+    pub fn claims(&self) -> u32 {
+        match self {
+            Self::Open(open) => open.claims,
+            Self::ReleasedAtDrain(released) => released.claims,
+            Self::Ended(ended) => ended.claims,
+        }
+    }
+
+    /// When the worker claimed the attempt.
+    pub fn claimed_at(&self) -> Timestamp {
+        match self {
+            Self::Open(open) => open.claimed_at,
+            Self::ReleasedAtDrain(released) => released.claimed_at,
+            Self::Ended(ended) => ended.claimed_at,
+        }
+    }
+
+    /// When the body started; `None` before it started.
+    pub fn began_at(&self) -> Option<Timestamp> {
+        match self {
+            Self::Open(open) => open.began_at,
+            Self::ReleasedAtDrain(released) => Some(released.began_at),
+            Self::Ended(ended) => ended.began_at,
+        }
+    }
+}
+
+/// An attempt that has not ended. `number` is 1-based. `began_at`: `None` until the body starts.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct AttemptFacts {
+pub struct AttemptOpen {
     pub number: u32,
     pub worker: WorkerId,
     pub claims: u32,
-    pub claimed_at: DateTime<Utc>,
-    pub began_at: Option<DateTime<Utc>>,
+    pub claimed_at: Timestamp,
+    pub began_at: Option<Timestamp>,
+}
+
+/// An attempt that began, and that its worker released at a drain. It is not ended: the same `number` appears again
+/// when a worker claims it again. `began_at` is always set.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AttemptReleasedAtDrain {
+    pub number: u32,
+    pub worker: WorkerId,
+    pub claims: u32,
+    pub claimed_at: Timestamp,
+    pub began_at: Timestamp,
+    pub released_at: Timestamp,
+}
+
+/// An attempt that ended: how (`end`), and the exit facts that the end gave (`None`: none).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AttemptEnded {
+    pub number: u32,
+    pub worker: WorkerId,
+    pub claims: u32,
+    pub claimed_at: Timestamp,
+    pub began_at: Option<Timestamp>,
     pub ended_how: Option<BuiltInCode>,
     pub exit_kind: Option<ChildProcessExitKind>,
     pub exit_value: Option<i32>,
-    pub end: Option<AttemptEnd>,
+    pub end: AttemptEnd,
 }
 
-/// Lifecycle state of a workflow step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a step of a workflow run is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepStateCode {
     Pending,
     Ready,
@@ -867,7 +1352,7 @@ pub enum StepStateCode {
 }
 
 /// What a step of a workflow run is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepKind {
     Task,
     InlineTask,
@@ -890,34 +1375,185 @@ pub enum StepKind {
     RecordedCommand,
 }
 
-/// One step of a workflow run, with no decoded value. `number` is 1-based; `node`: its node id (graph); `run`: the run it made.
+/// One step of a workflow run, with no decoded value: open, ended (its run ended), skipped (it ran no run) or released
+/// (a child step whose run keeps running).
 #[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct StepFacts {
-    pub number: u32,
-    pub state: StepStateCode,
-    pub node: Option<String>,
-    pub kind: StepKind,
-    pub run: Option<crate::results::RunId>,
-    pub recorded_at: DateTime<Utc>,
-    pub end: Option<RunEndKind>,
+pub enum StepFacts {
+    Open(StepOpen),
+    Ended(StepEnded),
+    Skipped(StepSkipped),
+    Released(StepReleased),
 }
 
-/// Outcome of a child workflow step (`app.step`). Task steps use [`NodeOutcome`](crate::NodeOutcome) (no `EndJoinNotMet` or `ChildStepReleased`).
-#[derive(Debug, Clone)]
-pub enum StepOutcome<T, E> {
-    Completed(T),
-    Failed(E),
-    SystemFailure(SystemFailure),
-    Cancelled(Cancelled),
-    DeadlinePassed(DeadlinePassed),
-    EndJoinNotMet(EndJoinNotMet),
-    NodeSkipped(NodeSkipped),
-    ChildStepReleased {
-        child: WorkflowRunId,
-        released_at: DateTime<Utc>,
-    },
+impl fmt::Display for StepFacts {
+    /// The text form: `OPEN <state>`, `ENDED <state> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`, `ENDED SUCCEEDED
+    /// COMPLETED`).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.state))),
+            Self::Ended(ended) => write!(
+                f,
+                "ENDED {} {}",
+                screaming(&format!("{:?}", step_state_of_end(ended.end))),
+                screaming(&format!("{:?}", ended.end)),
+            ),
+            Self::Skipped(_) => f.write_str("SKIPPED"),
+            Self::Released(_) => f.write_str("RELEASED"),
+        }
+    }
 }
+
+impl StepFacts {
+    /// The number of the step (1-based).
+    pub fn number(&self) -> u32 {
+        match self {
+            Self::Open(step) => step.number,
+            Self::Ended(step) => step.number,
+            Self::Skipped(step) => step.number,
+            Self::Released(step) => step.number,
+        }
+    }
+
+    /// The node id of a graph step; `None` for a durable-function step.
+    pub fn node(&self) -> Option<&str> {
+        match self {
+            Self::Open(step) => step.node.as_deref(),
+            Self::Ended(step) => step.node.as_deref(),
+            Self::Skipped(step) => step.node.as_deref(),
+            Self::Released(step) => step.node.as_deref(),
+        }
+    }
+
+    /// What the step is.
+    pub fn kind(&self) -> StepKind {
+        match self {
+            Self::Open(step) => step.kind,
+            Self::Ended(step) => step.kind,
+            Self::Skipped(step) => step.kind,
+            Self::Released(step) => step.kind,
+        }
+    }
+
+    /// Where the step is in its life: the code of every variant (`Skipped` and `Released` carry no field for it).
+    pub fn state(&self) -> StepStateCode {
+        match self {
+            Self::Open(step) => step.state.into(),
+            Self::Ended(step) => step_state_of_end(step.end),
+            Self::Skipped(_) => StepStateCode::Skipped,
+            Self::Released(_) => StepStateCode::Released,
+        }
+    }
+
+    /// When the step was recorded.
+    pub fn recorded_at(&self) -> Timestamp {
+        match self {
+            Self::Open(step) => step.recorded_at,
+            Self::Ended(step) => step.recorded_at,
+            Self::Skipped(step) => step.recorded_at,
+            Self::Released(step) => step.recorded_at,
+        }
+    }
+}
+
+/// The state of a step whose run ended with `end`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other
+/// end is `Failed`. The end is the only stored statement of how a step ended.
+fn step_state_of_end(end: RunEndKind) -> StepStateCode {
+    match end {
+        RunEndKind::Completed => StepStateCode::Succeeded,
+        RunEndKind::Cancelled => StepStateCode::Cancelled,
+        RunEndKind::Failed | RunEndKind::DeadlinePassed => StepStateCode::Failed,
+    }
+}
+
+/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, the
+/// statement that its kind has no run, or the statement that it has not made its run yet.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepOpen {
+    pub number: u32,
+    pub state: StepOpenCode,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub run: OpenStepRun,
+    pub recorded_at: Timestamp,
+}
+
+/// The state code of a step that has not ended: a `StepStateCode` that is not an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepOpenCode {
+    Pending,
+    Ready,
+    Started,
+}
+
+/// A step whose run ended. `end` is the only statement of how it ended: the state word of the step is derived from it
+/// (`StepFacts::state()`: `Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every other end is `Failed`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepEnded {
+    pub number: u32,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub run: StepRun,
+    pub recorded_at: Timestamp,
+    pub end: RunEndKind,
+}
+
+/// The run of an ended step: the run that it made, or the statement that the step has no run.
+#[derive(Debug, Clone)]
+pub enum StepRun {
+    StepHasRun(StepHasRun),
+    /// The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its
+    /// run limit was full, its deadline had passed, or its call was refused).
+    StepHasNoRun,
+}
+
+/// The run of an open step: the run that it made, the statement that the step has no run, or the statement that
+/// the run is not made yet.
+#[derive(Debug, Clone)]
+pub enum OpenStepRun {
+    StepHasRun(StepHasRun),
+    /// The kind of the step never makes a run (a sleep step).
+    StepHasNoRun,
+    /// The step has not made its run yet.
+    StepRunNotMadeYet,
+}
+
+/// The run that a step made: its task run or child workflow run.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepHasRun {
+    pub run: RunId,
+}
+
+/// A step that never ran: it has no run and no end. Its state is `StepStateCode::Skipped` (the variant
+/// `StepFacts::Skipped` is that state).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepSkipped {
+    pub number: u32,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub recorded_at: Timestamp,
+}
+
+/// A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
+/// `released_at`: when the parent released it. Its state is `StepStateCode::Released` (the variant
+/// `StepFacts::Released` is that state).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepReleased {
+    pub number: u32,
+    pub node: Option<String>,
+    pub kind: StepKind,
+    pub child: WorkflowRunId,
+    pub recorded_at: Timestamp,
+    pub released_at: Timestamp,
+}
+
+code_into!(
+    StepOpenCode => StepStateCode { Pending, Ready, Started };
+);
 
 /// One step read with its definition: its facts and its typed outcome (`None`: not ended).
 #[derive(Debug, Clone)]
@@ -927,278 +1563,85 @@ pub struct StepState<O> {
     pub outcome: Option<O>,
 }
 
-/// Which step a read names: a node id (graph) or a 1-based step number (durable function).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StepAddress {
-    Node(String),
-    Number(u32),
+/// The form of a run: a task run, a durable-function run or a graph run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunForm {
+    Task,
+    DurableFunction,
+    Graph,
 }
 
-impl From<&str> for StepAddress {
-    fn from(node: &str) -> StepAddress {
-        StepAddress::Node(node.to_owned())
-    }
-}
-
-impl From<u32> for StepAddress {
-    fn from(number: u32) -> StepAddress {
-        StepAddress::Number(number)
-    }
-}
-
-/// The runs that the end hooks of a run or a step started; or no hook started yet, because the subject has not ended.
+/// One run of a list. A task run and a workflow run are two variants, so a task row has no version and no workflow
+/// state.
 #[derive(Debug, Clone)]
-pub enum EndHooks {
-    Started(Vec<crate::results::RunId>),
-    SubjectNotEnded,
+pub enum RunSummary {
+    Task(TaskRunSummary),
+    Workflow(WorkflowRunSummary),
 }
 
-/// One run of a list.
+impl RunSummary {
+    /// The run of the row, of either kind.
+    pub fn run(&self) -> RunId {
+        match self {
+            Self::Task(row) => RunId::Task(row.run.clone()),
+            Self::Workflow(row) => RunId::Workflow(row.run.clone()),
+        }
+    }
+
+    /// The name of the task or the workflow.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Task(row) => &row.name,
+            Self::Workflow(row) => &row.name,
+        }
+    }
+
+    /// When the run was sent.
+    pub fn sent_at(&self) -> Timestamp {
+        match self {
+            Self::Task(row) => row.sent_at,
+            Self::Workflow(row) => row.sent_at,
+        }
+    }
+}
+
+/// One task run of a list. The variant `RunSummary::Task` names its form, so a tool makes its ref with
+/// `TaskRunRef::of_id`.
+// v10 decision: the model's `form` of a task row (always TASK) is the variant itself; Rust has no constant field.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct RunSummary {
-    pub run: crate::results::RunId,
+pub struct TaskRunSummary {
+    pub run: TaskRunId,
     pub name: String,
-    pub workflow_version: Option<u16>,
-    pub state: crate::results::RunStateCode,
-    pub sent_at: DateTime<Utc>,
-    pub end: Option<RunEndKind>,
-    pub quarantine: Option<Quarantine>,
+    pub state: TaskRunStatus,
+    pub sent_at: Timestamp,
 }
 
-/// The run that an idempotency key names now, and its end so far (`None`: open).
+/// One workflow run of a list. `form` names its form, so a tool makes the ref of that form
+/// (`DurableRunRef::of_id`, `GraphRunRef::of_id`).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct KeyedRun<R> {
-    pub run: R,
-    pub end: Option<RunEndKind>,
+pub struct WorkflowRunSummary {
+    pub run: WorkflowRunId,
+    pub form: WorkflowForm,
+    pub name: String,
+    pub workflow_version: u16,
+    pub state: WorkflowRunStatus,
+    pub sent_at: Timestamp,
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Call answers
-// ---------------------------------------------------------------------------------------------------------------------
 
 /// What a cancel of a task run does when its body runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CancelScope {
     StopIfRunning,
     OnlyIfNotRunning,
 }
 
 /// What an end of a workflow run does to steps whose body runs. Waiting and claimed steps are always cancelled.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunningSteps {
     StopRunningSteps,
     LetRunningStepsFinish,
-}
-
-/// A send committed. `replayed`: the idempotency key named an earlier run of the same request; the call wrote nothing.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct Sent<R> {
-    pub run: R,
-    pub replayed: bool,
-}
-
-/// A start committed. `replayed`: as for [`Sent`].
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct Started<R> {
-    pub run: R,
-    pub replayed: bool,
-}
-
-/// Every item of a batch committed in one transaction; one answer per item, in input order.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct BatchSent<S> {
-    pub answers: Vec<S>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignalDelivery {
-    /// A waiting step of the run took the signal.
-    Delivered,
-    /// The run keeps the signal in its buffer until a wait takes it.
-    Buffered,
-    /// The run holds a signal with this dedup key and payload; this call wrote nothing.
-    Duplicate,
-}
-
-/// A signal committed. `R` is the reply type (`Infallible`: no reply; `wait_reply` applies only when `R` is not
-/// `Infallible`). `buffered`: count of buffered signals of this name when `delivery == SignalDelivery::Buffered`.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct SignalSent<R> {
-    pub run: WorkflowRunId,
-    pub delivery: SignalDelivery,
-    pub buffered: Option<u32>,
-    pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
-    pub(crate) receiver_retention:
-        horsies_core::operations::wire::families::sends::values::RetentionWire,
-    reply: PhantomData<fn() -> R>,
-}
-
-impl<R> SignalSent<R> {
-    pub(crate) fn of_core(
-        sent: horsies_core::operations::reads::SentSignalRef,
-        delivery: SignalDelivery,
-        buffered: Option<u32>,
-    ) -> SignalSent<R> {
-        Self::of_core_with_retention(
-            sent,
-            delivery,
-            buffered,
-            horsies_core::operations::wire::families::sends::values::RetentionWire::Forever,
-        )
-    }
-
-    pub(crate) fn of_core_with_retention(
-        sent: horsies_core::operations::reads::SentSignalRef,
-        delivery: SignalDelivery,
-        buffered: Option<u32>,
-        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
-    ) -> SignalSent<R> {
-        SignalSent {
-            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
-                sent.receiver.workflow_run_id,
-            )),
-            delivery,
-            buffered,
-            sent,
-            receiver_retention,
-            reply: PhantomData,
-        }
-    }
-
-    pub(crate) fn sent_ref(&self) -> horsies_core::operations::reads::SentSignalRef {
-        self.sent
-    }
-
-    pub(crate) fn receiver_retention(
-        &self,
-    ) -> horsies_core::operations::wire::families::sends::values::RetentionWire {
-        self.receiver_retention
-    }
-}
-
-/// `repeat` repaired a lost reply. `first_call_committed`: the first call had committed; else the repeat applied it now.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct Repaired<S> {
-    pub answer: S,
-    pub first_call_committed: bool,
-}
-
-/// A command was applied: it changed state and committed at `applied_at`, or the target was already in the state that
-/// the command asks for (nothing was written, so there is no commit time).
-#[derive(Debug, Clone)]
-pub enum CommandApplied {
-    Applied { applied_at: DateTime<Utc> },
-    AlreadyInTargetState,
-}
-
-/// `request_end` delivered the end request (once per run). If the run has not ended at `window_ends_at`, it ends
-/// cancelled. `earlier_request_kept`: an earlier request exists; its window stays.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct EndRequestRecorded {
-    pub window_ends_at: DateTime<Utc>,
-    pub earlier_request_kept: bool,
-}
-
-/// `move_to_version` recorded the move; the run's next wake-up runs `version`, checked by replay.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct VersionMoveRecorded {
-    pub version: u16,
-}
-
-/// The answer of `call_answer`: the deferred call's own answer, or where the call is. Answers, not refusals.
-#[derive(Debug, Clone)]
-pub enum CallAnswer<S> {
-    Applied(S),
-    /// No record of the call yet, and its id can still commit: the caller's transaction may still be open.
-    NotCommittedYet,
-    /// The caller's transaction committed, and horsies has not applied the call yet.
-    NotYetApplied,
-    /// The caller's transaction rolled back. The call never applies.
-    NotCommitted,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplyNotComingCause {
-    SignalNotConsumed,
-    ConsumedWithNoReply,
-}
-
-/// (`wait_reply`) No reply can come. An answer, not a refusal.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct ReplyNotComing {
-    pub cause: ReplyNotComingCause,
-    pub receiver_end: RunEndKind,
-}
-
-/// The position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves
-/// and passes back. Positions order the events of the feed, one position per event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FeedPosition {
-    core: horsies_core::text_forms::FeedPositionText,
-}
-
-impl FeedPosition {
-    pub(crate) fn of_core(core: horsies_core::text_forms::FeedPositionText) -> FeedPosition {
-        FeedPosition { core }
-    }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::FeedPositionText {
-        self.core
-    }
-    pub fn to_text(&self) -> String {
-        crate::link::text_of(self.core.to_text())
-    }
-    pub fn parse(text: &str) -> Result<FeedPosition, InvalidCall> {
-        match horsies_core::text_forms::FeedPositionText::parse(text) {
-            Ok(core) => Ok(FeedPosition { core }),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
-    }
-}
-
-impl PartialOrd for FeedPosition {
-    fn partial_cmp(&self, other: &FeedPosition) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for FeedPosition {
-    fn cmp(&self, other: &FeedPosition) -> std::cmp::Ordering {
-        (self.core.group, self.core.within).cmp(&(other.core.group, other.core.within))
-    }
-}
-
-/// A token of one seen change of a state or a published value; a later wait gives the next change after it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChangeToken {
-    core: horsies_core::text_forms::ChangeTokenText,
-}
-
-impl ChangeToken {
-    pub(crate) fn of_core(core: horsies_core::text_forms::ChangeTokenText) -> ChangeToken {
-        ChangeToken { core }
-    }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::ChangeTokenText {
-        self.core.clone()
-    }
-    pub fn to_text(&self) -> String {
-        crate::link::text_of(self.core.to_text())
-    }
-    pub fn parse(text: &str) -> Result<ChangeToken, InvalidCall> {
-        match horsies_core::text_forms::ChangeTokenText::parse(text) {
-            Ok(core) => Ok(ChangeToken { core }),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
-    }
 }
 
 /// A seen value, its token, and how many changes the reader skipped.
@@ -1210,55 +1653,21 @@ pub struct Seen<V> {
     pub skipped: u32,
 }
 
-/// The cursor of the next page of a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageCursor {
-    text: String,
-}
-
-impl PageCursor {
-    /// The cursor of a core cursor text form.
-    pub(crate) fn of_text(text: String) -> PageCursor {
-        PageCursor { text }
-    }
-    pub(crate) fn of_core(core: &horsies_core::text_forms::PageCursorText) -> PageCursor {
-        PageCursor {
-            text: crate::link::text_of(core.to_text()),
-        }
-    }
-    /// The text of the cursor, which each list of the core reads with its own cursor type.
-    pub(crate) fn as_text(&self) -> &str {
-        &self.text
-    }
-    pub fn to_text(&self) -> String {
-        self.text.clone()
-    }
-    pub fn parse(text: &str) -> Result<PageCursor, InvalidCall> {
-        match horsies_core::text_forms::PageCursorText::parse(text) {
-            Ok(_) => Ok(PageCursor {
-                text: text.to_owned(),
-            }),
-            Err(error) => Err(crate::link::invalid_text(&error)),
-        }
-    }
-}
-
-impl_display_text!(
-    TaskRunId,
-    WorkflowRunId,
-    QuarantineId,
-    WorkerId,
-    FeedPosition,
-    ChangeToken,
-    PageCursor
-);
-
 /// One page of a list (at most the page size asked; 1 to 1,000). `next_page`: `None` at the end.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next_page: Option<PageCursor>,
+}
+
+/// One row of a run's history: the event and its commit time. A history row has no feed position; only the feed
+/// gives positions.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct HistoryRow {
+    pub at: Timestamp,
+    pub event: WorkflowRunEvent,
 }
 
 /// A page of a run list. `position`: the feed position of the page's snapshot (one per page, not per row); read the
@@ -1282,30 +1691,15 @@ pub struct OutputChunk {
 }
 
 /// A read cursor in live output: chunk `number` (0: before the first chunk) of attempt `attempt` (1-based). Chunk
-/// numbers restart at 1 in every attempt.
+/// numbers start again at 1 in every attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputPosition {
     pub attempt: u32,
     pub number: u32,
 }
 
-/// `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks / 4 MiB per read;
-/// `end_marker`: the output reached its bound at this chunk), or no more output can come because the task run ended
-/// and all chunks after the requested position were read.
-#[derive(Debug, Clone)]
-pub enum OutputRead {
-    Chunks {
-        attempt: u32,
-        chunks: Vec<OutputChunk>,
-        end_marker: Option<u32>,
-    },
-    Done {
-        end: RunEndKind,
-    },
-}
-
-/// Why a running body is asked to stop (8 causes). `ClaimLost`: the attempt no longer holds its claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a running body is asked to stop. `ClaimLost`: the attempt no longer holds its claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StopCause {
     TaskRunCancel,
     TaskRunCancelByRun,
@@ -1322,20 +1716,20 @@ pub enum StopCause {
 #[non_exhaustive]
 pub struct StopRequested {
     pub cause: StopCause,
-    pub requested_at: DateTime<Utc>,
+    pub requested_at: Timestamp,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Schedules, queues, limits, the feed, workers and health
 // ---------------------------------------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleStateCode {
     Firing,
     Paused,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleOwner {
     Code,
     Data,
@@ -1347,37 +1741,31 @@ pub struct ScheduleState {
     pub state: ScheduleStateCode,
     pub owner: ScheduleOwner,
     pub target: String,
-    pub next_fire_at: Option<DateTime<Utc>>,
-}
-
-/// A schedule fire that created (or matched an existing) run. `already_fired`: true when a manual fire matched an already-fired slot.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct FiredRun {
-    pub fire_time: DateTime<Utc>,
-    pub run: crate::results::RunId,
-    pub skipped_before: u32,
-    pub already_fired: bool,
+    pub next_fire_at: Option<Timestamp>,
 }
 
 /// A schedule fire time that made no run.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct FireRefused {
-    pub fire_time: DateTime<Utc>,
+    pub fire_time: Timestamp,
     pub code: FireRefusalCode,
     pub skipped_before: u32,
 }
 
-/// One fire entry in a schedule's fire history: the run that it made, or why it made none.
+/// One entry of a schedule's fire history: the run that it made, or why it made none.
 #[derive(Debug, Clone)]
 pub enum Fire {
-    Fired(FiredRun),
+    Fired {
+        fire_time: Timestamp,
+        run: RunId,
+        skipped_before: u32,
+    },
     Refused(FireRefused),
 }
 
-/// Why a fire time made no run: one of five causes (a subset of [`RefusalCode`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a fire time made no run: one of five causes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FireRefusalCode {
     IdRangeClosed,
     RunLimitFull,
@@ -1386,7 +1774,7 @@ pub enum FireRefusalCode {
     FireTimeTakenByAnotherRun,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QueueStateCode {
     Claiming,
     Paused,
@@ -1404,30 +1792,9 @@ pub struct QueueState {
 #[non_exhaustive]
 pub struct RunLimitState {
     pub max_open: u32,
-    /// The seed that the database stored when the limit was first registered; every reader sees the same value.
+    /// The value that the database stored when the limit was first registered.
     pub initial_max_open: u32,
     pub when_full: WhenFull,
-}
-
-/// `set_max_open` committed. `holders_above`: holders over the new bound (they keep their places until they end).
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct MaxOpenChanged {
-    pub max_open: u32,
-    pub holders_above: u32,
-}
-
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct FeedReaderRegistered {
-    pub position: FeedPosition,
-    pub already_registered: bool,
-}
-
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct FeedReaderRemoved {
-    pub already_absent: bool,
 }
 
 /// Where a new feed reader starts.
@@ -1439,15 +1806,15 @@ pub enum FeedStart {
     After(FeedPosition),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerStateCode {
     Live,
     DrainRequested,
     DeclaredDead,
 }
 
-/// State of a worker's telemetry endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The state of a worker's telemetry endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TelemetryState {
     Off,
     Binding,
@@ -1455,15 +1822,15 @@ pub enum TelemetryState {
     Down,
 }
 
-/// State of a worker child process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The state of a worker child process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChildProcessState {
     Serving,
     Draining,
     KilledExitNotSeen,
 }
 
-/// One child process tracked in a worker snapshot (at most 64 listed per worker).
+/// One child process in a worker snapshot (at most 64 listed per worker).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ChildProcessFacts {
@@ -1483,15 +1850,16 @@ pub struct WorkerFacts {
     pub state: WorkerStateCode,
     pub hostname: String,
     pub pid: u32,
-    pub started_at: DateTime<Utc>,
-    pub snapshot_at: DateTime<Utc>,
-    pub last_beat_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub snapshot_at: Timestamp,
+    pub last_beat_at: Timestamp,
     pub memory_bytes: Option<u64>,
     pub children_memory_bytes: Option<u64>,
     pub cpu_millicores: Option<u32>,
     pub attempts_running: u32,
     pub attempts_claimed: u32,
     pub wake_ups_running: u32,
+    /// Seats in use: `attempts_running` + `wake_ups_running`.
     pub seats_busy: u32,
     pub seats_total: u32,
     pub seats_isolated: u32,
@@ -1506,38 +1874,37 @@ pub struct WorkerFacts {
     pub child_process_count: u32,
 }
 
-/// One worker of a health report: one that wrote a snapshot, or one that has registered and wrote none yet.
+/// One worker of a health report: one that wrote a snapshot, or one that registered and wrote none yet.
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant, reason = "frozen v9 public API enum")]
 pub enum WorkerEntry {
     Reported(WorkerFacts),
     WithoutSnapshot {
         id: WorkerId,
         state: WorkerStateCode,
-        started_at: DateTime<Utc>,
-        last_beat_at: DateTime<Utc>,
+        started_at: Timestamp,
+        last_beat_at: Timestamp,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HealthCheckName {
-    /// Database schema matches this client version.
+    /// The database schema matches this client version.
     Schema,
-    /// Future time-bounded id ranges are pre-created for upcoming writes.
+    /// Future time-bounded id ranges are made before the writes that need them.
     FutureIdRanges,
-    /// Registered feed readers are keeping up within their configured lag bounds.
+    /// Registered feed readers keep up within their lag bounds.
     FeedReaderLag,
-    /// Every registered task has at least one live worker carrying its body.
+    /// Every registered task has at least one live worker that carries its body.
     TaskBodyMissing,
-    /// Feed sequencer pending rows and oldest unsequenced event age.
+    /// Feed sequencer pending rows and the age of the oldest event with no position.
     FeedSequencerLag,
-    /// Oldest open run pinning retention ranges.
+    /// The oldest open run that pins retention ranges.
     PinnedRanges,
-    /// Ending workflow runs are draining within their end windows.
+    /// Ending workflow runs drain within their end windows.
     EndingRuns,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HealthCheckStatus {
     Passing,
     Failing,
@@ -1564,7 +1931,7 @@ pub struct RegisteredVersion {
     pub version: u16,
     pub queue: String,
     pub execution: ExecutionKind,
-    pub registered_at: DateTime<Utc>,
+    pub registered_at: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -1575,7 +1942,7 @@ pub struct RegisteredWorkflow {
 }
 
 /// Why a worker process exited (its process exit code is the variant's place, from 0).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerExitCode {
     Stopped,
     ConfigInvalid,
@@ -1590,7 +1957,7 @@ pub enum WorkerExitCode {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Why a workflow run's state changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StateChangeCause {
     PausedByOperator,
     PausedByRun,
@@ -1616,14 +1983,14 @@ pub enum StateChangeCause {
     /// A run of a `Refuse` limit that arrived after a delay or a caller's commit found its key full.
     RefusedByRunLimit,
     Ended,
-    /// An operator's cancel lifted the quarantine of a run that was quarantined while ending. The run keeps its intended end.
+    /// An operator's cancel lifted the quarantine of a run quarantined while ending. The run keeps its intended end.
     QuarantineLiftedByOperatorCancel,
-    /// A run's cancel lifted the quarantine of a run that was quarantined while ending. The run keeps its intended end.
+    /// A run's cancel lifted the quarantine of a run quarantined while ending. The run keeps its intended end.
     QuarantineLiftedByRunCancel,
 }
 
-/// The code of a declared error, as an event carries it. Feed and history events never carry the error's data; read
-/// the run's outcome for the full [`EncodedError`].
+/// The code of a declared error, as an event carries it. Feed and history events never carry the error's data;
+/// read the run's outcome for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredErrorCode {
     pub code: String,
@@ -1636,7 +2003,7 @@ pub enum TaskRunEndCause {
     Cancel(CancelCause),
     Deadline(DeadlineCause),
     DeclaredError(DeclaredErrorCode),
-    /// An operator cancel stopped the task run while it was running (its attempt ended at the stop request).
+    /// An operator cancel stopped the task run while it ran (its attempt ended at the stop request).
     StoppedAtStopRequest,
 }
 
@@ -1647,8 +2014,8 @@ pub enum AttemptFailureCode {
     DeclaredError(DeclaredErrorCode),
 }
 
-/// The cause on a workflow run end event. `BuiltIn` appears when horsies fails a workflow run with a built-in code,
-/// for example `ResultTooLarge`; it is the code that `SystemFailure.code` reports for that run.
+/// The cause on a workflow run end event. `BuiltIn`: horsies failed the run with a built-in code (for example
+/// `ResultTooLarge`, `UnhandledFailedOutcome`).
 #[derive(Debug, Clone)]
 pub enum WorkflowRunEndCause {
     BuiltIn(BuiltInCode),
@@ -1679,7 +2046,7 @@ pub enum TaskRunEvent {
 }
 
 /// Why an end hook did not start a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EndHookNotStartedCause {
     DepthLimitReached,
     RunLimitFull,
@@ -1687,8 +2054,8 @@ pub enum EndHookNotStartedCause {
     TargetIsNotAQueuedTask,
 }
 
-/// Kind of duplicate workflow inbox item that was dropped when applied to a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The kind of a duplicate workflow inbox item that was dropped when applied to a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InboxItemKind {
     StepEnded,
     SignalArrived,
@@ -1698,7 +2065,7 @@ pub enum InboxItemKind {
     ReplyArrived,
 }
 
-/// One group of suspect runs from a shared child process death incident.
+/// One group of suspect runs of a shared child process death.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SuspectGroup {
@@ -1706,7 +2073,33 @@ pub struct SuspectGroup {
     pub workflow_version: Option<u16>,
     pub count: u32,
     pub already_suspects: u32,
-    pub runs: Vec<crate::results::RunId>,
+    pub runs: Vec<RunId>,
+}
+
+/// How a workflow wake-up ended (21 codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WakeUpEndCode {
+    Suspended,
+    ReArmed,
+    Yielded,
+    WorkflowRunEnded,
+    QuarantinedWorkflowRun,
+    NewSegment,
+    WorkerShutdownDrainBound,
+    CrashedAloneInFreshChildProcess,
+    TimeLimitAloneInOwnCode,
+    WorkerLost,
+    LostWithSharedChildProcess,
+    KilledAsNeighbourOfBlockedLoop,
+    BlockedSharedEventLoop,
+    StuckChildKilled,
+    EndNotRecorded,
+    LostInReusedChildProcess,
+    TimeLimitOnSharedSeat,
+    TimeLimitInDatabaseCall,
+    KilledAsNeighbourOfStuckOccupant,
+    SeatOccupantLeaseExpired,
+    SeatDefect,
 }
 
 /// An event of a workflow run (its history; the feed holds the same events).
@@ -1718,7 +2111,7 @@ pub enum WorkflowRunEvent {
         workflow_version: u16,
         origin: Origin,
     },
-    /// `cause` is `None` when `end == RunEndKind::Completed`.
+    /// `cause` is `None` when `end` is `RunEndKind::Completed`.
     Ended {
         run: WorkflowRunId,
         end: RunEndKind,
@@ -1727,7 +2120,7 @@ pub enum WorkflowRunEvent {
     SignalAccepted {
         run: WorkflowRunId,
         signal: String,
-        delivery: SignalDelivery,
+        delivery: crate::outcomes::SignalDelivery,
     },
     SignalConsumed {
         run: WorkflowRunId,
@@ -1740,8 +2133,8 @@ pub enum WorkflowRunEvent {
     },
     WakeUpEnded {
         run: WorkflowRunId,
-        began_at: DateTime<Utc>,
-        ended_at: DateTime<Utc>,
+        began_at: Timestamp,
+        ended_at: Timestamp,
         steps_recorded: u32,
         ended_how: WakeUpEndCode,
         exit_kind: Option<ChildProcessExitKind>,
@@ -1759,19 +2152,18 @@ pub enum WorkflowRunEvent {
         run: WorkflowRunId,
         quarantine_id: QuarantineId,
         reason: QuarantineReason,
-        since: DateTime<Utc>,
+        since: Timestamp,
     },
-    /// A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an
-    /// ending run, or a `move_to_version`). `issued_by` is `None` for an operator command.
+    /// A command that changed no state was applied to workflow run `run`. `issued_by` is `None` for an operator.
     CommandApplied {
         run: WorkflowRunId,
         command: WorkflowCommand,
         reason: String,
-        issued_by: Option<crate::results::RunId>,
+        issued_by: Option<RunId>,
     },
     EndRequested {
         run: WorkflowRunId,
-        window_ends_at: DateTime<Utc>,
+        window_ends_at: Timestamp,
         reason: String,
     },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
@@ -1793,7 +2185,7 @@ pub enum WorkflowRunEvent {
         kind: StepKind,
         state: StepStateCode,
     },
-    /// A duplicate inbox item (matching an already-recorded delivery) was dropped.
+    /// A duplicate inbox item (equal to a delivery already recorded) was dropped.
     DuplicateInboxItemDropped {
         run: WorkflowRunId,
         item_kind: InboxItemKind,
@@ -1809,53 +2201,6 @@ pub enum WorkflowRunEvent {
     },
 }
 
-/// How a workflow wake-up ended (21 codes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WakeUpEndCode {
-    /// The body waited; the run suspends until its next wake-up.
-    Suspended,
-    /// The wake-up ended and the run is due again at once.
-    ReArmed,
-    /// The wake-up reached its slice and gave its seat to other work.
-    Yielded,
-    /// The run ended in this wake-up.
-    WorkflowRunEnded,
-    /// The run was quarantined in this wake-up.
-    QuarantinedWorkflowRun,
-    /// The run rolled over into a new segment.
-    NewSegment,
-    /// The worker's drain time passed before the wake-up ended.
-    WorkerShutdownDrainBound,
-    /// The wake-up's child process crashed with this wake-up alone in it.
-    CrashedAloneInFreshChildProcess,
-    /// The wake-up passed the wake-up time limit, alone in its child process.
-    TimeLimitAloneInOwnCode,
-    /// The worker was declared dead.
-    WorkerLost,
-    /// The shared child process was lost with other occupants; the wake-up is not the culprit.
-    LostWithSharedChildProcess,
-    /// The child process was killed because another occupant blocked the shared event loop.
-    KilledAsNeighbourOfBlockedLoop,
-    /// This wake-up blocked the shared event loop.
-    BlockedSharedEventLoop,
-    /// The wake-up was stuck and its child process was killed.
-    StuckChildKilled,
-    /// The wake-up ended without a recorded end; the next claim closed it.
-    EndNotRecorded,
-    /// A reused child process died with this wake-up in it.
-    LostInReusedChildProcess,
-    /// The wake-up passed the wake-up time limit on a shared seat.
-    TimeLimitOnSharedSeat,
-    /// The wake-up passed the wake-up time limit inside a database call.
-    TimeLimitInDatabaseCall,
-    /// The child process was killed because another occupant was stuck.
-    KilledAsNeighbourOfStuckOccupant,
-    /// The seat lease of the wake-up expired.
-    SeatOccupantLeaseExpired,
-    /// The seat failed with a defect.
-    SeatDefect,
-}
-
 /// The suspects of a child process incident: the groups, or `DroppedByRetention` after the incident record window.
 #[derive(Debug, Clone)]
 pub enum IncidentSuspects {
@@ -1868,7 +2213,8 @@ pub enum IncidentSuspects {
 pub enum FeedEvent {
     TaskRun(TaskRunEvent),
     WorkflowRun(WorkflowRunEvent),
-    /// A shared child process died unexpectedly; each suspect attempt runs alone in an isolated child process to identify the culprit.
+    /// A shared child process died unexpectedly; each suspect attempt runs alone in an isolated child process to find
+    /// the cause.
     ChildProcessIncident {
         incident_id: i64,
         worker: WorkerId,
@@ -1890,18 +2236,61 @@ pub enum FeedEvent {
 pub struct EventAtPosition<E> {
     pub event: E,
     pub position: FeedPosition,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
-/// A feed read: a window of at most 1,000 events in feed order, or no event after the position within the wait. A reader
-/// that saves the position of an event and crashes passes it as `after` and resumes at the next event.
-#[derive(Debug, Clone)]
-pub enum FeedRead {
-    Window {
-        events: Vec<EventAtPosition<FeedEvent>>,
-        last_position: FeedPosition,
-    },
-    Empty {
-        position: FeedPosition,
-    },
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn task_id() -> TaskRunId {
+        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+            uuid::Uuid::from_u128(7),
+        ))
+    }
+
+    #[test]
+    fn an_id_reads_back_from_its_text_to_an_equal_id() {
+        let id = task_id();
+        assert_eq!(id.to_string().parse::<TaskRunId>().expect("parses"), id);
+    }
+
+    #[test]
+    fn an_id_of_the_core_converts_back_to_the_same_core_id() {
+        let core = horsies_core::refusal::TaskRunId::new(uuid::Uuid::from_u128(9));
+        assert_eq!(TaskRunId::of_core(core).to_core().uuid(), core.uuid());
+    }
+
+    #[test]
+    fn a_text_of_another_kind_is_refused_with_its_code() {
+        let workflow = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+            uuid::Uuid::from_u128(1),
+        ));
+        let refused = workflow
+            .to_string()
+            .parse::<TaskRunId>()
+            .expect_err("another kind");
+        assert_eq!(refused.code, ParseInvalid::TextOfAnotherKind);
+    }
+
+    #[test]
+    fn a_malformed_text_is_refused_as_malformed() {
+        let refused = "x".parse::<WorkflowRunId>().expect_err("malformed");
+        assert_eq!(refused.code, ParseInvalid::TextFormMalformed);
+    }
+
+    #[test]
+    fn an_id_serializes_as_its_text_and_reads_back() {
+        let id = task_id();
+        let json = serde_json::to_string(&id).expect("serializes");
+        assert_eq!(json, format!("\"{id}\""));
+        assert_eq!(serde_json::from_str::<TaskRunId>(&json).expect("reads"), id);
+    }
+
+    #[test]
+    fn feed_positions_order_by_group_then_within_and_not_by_text() {
+        let low = FeedPosition::of_core(FeedPositionText::end_of_group(2));
+        let high = FeedPosition::of_core(FeedPositionText::end_of_group(10));
+        assert!(low < high);
+    }
 }

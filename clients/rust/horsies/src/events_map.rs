@@ -1,5 +1,5 @@
 //! Exhaustive conversions from `horsies_core::events` (`FeedNotice`, `FeedEventNotice`,
-//! `WorkflowRunNotice`, `TaskRunNotice`) to v9 `FeedEvent` and `WorkflowRunEvent`.
+//! `WorkflowRunNotice`, `TaskRunNotice`) to v10 `FeedEvent` and `WorkflowRunEvent`.
 
 use horsies_core::catalog::{
     WakeUpEndCode as CoreWakeUpEndCode, WorkflowStateChangeCause as CoreStateChangeCause,
@@ -15,12 +15,13 @@ use horsies_core::events::{
 use horsies_core::text_forms::WorkerIdText;
 
 use crate::definitions::ExecutionKind;
-use crate::results::RunId;
+use crate::outcomes::SignalDelivery;
+use crate::reasons::RunId;
 use crate::runs::{
     AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, FeedEvent, FireRefusalCode,
-    FireRefused, InboxItemKind, IncidentSuspects, Origin, QuarantineId, SignalDelivery,
-    StateChangeCause, StepKind, StepStateCode, SuspectGroup, TaskRunEndCause, TaskRunEvent,
-    TaskRunId, WakeUpEndCode, WorkerId, WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
+    FireRefused, InboxItemKind, IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind,
+    StepStateCode, SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
+    WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
 };
 
 pub(crate) fn feed_event_of_notice(notice: &FeedNotice) -> FeedEvent {
@@ -167,7 +168,7 @@ fn task_run_event_of(event: &TaskRunNotice) -> TaskRunEvent {
             cause: match cause {
                 TaskEndCauseNotice::NoCause => None,
                 TaskEndCauseNotice::BuiltIn { code } => Some(TaskRunEndCause::BuiltIn(
-                    crate::mirror::built_in_code_of_core(*code),
+                    crate::link::built_in_code_of_core(*code),
                 )),
                 TaskEndCauseNotice::Cancel { cause } => Some(TaskRunEndCause::Cancel(
                     crate::mirror::cancel_cause_of_core(*cause),
@@ -195,7 +196,7 @@ fn task_run_event_of(event: &TaskRunNotice) -> TaskRunEvent {
             attempt: attempt.get(),
             code: match code {
                 FailureNotice::BuiltIn { code } => {
-                    AttemptFailureCode::BuiltIn(crate::mirror::built_in_code_of_core(*code))
+                    AttemptFailureCode::BuiltIn(crate::link::built_in_code_of_core(*code))
                 }
                 FailureNotice::DeclaredError { code } => {
                     AttemptFailureCode::DeclaredError(DeclaredErrorCode {
@@ -236,7 +237,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             cause: match cause {
                 WorkflowEndCauseNotice::NoCause => None,
                 WorkflowEndCauseNotice::BuiltIn { code } => Some(WorkflowRunEndCause::BuiltIn(
-                    crate::mirror::built_in_code_of_core(*code),
+                    crate::link::built_in_code_of_core(*code),
                 )),
                 WorkflowEndCauseNotice::DeclaredError { code } => {
                     Some(WorkflowRunEndCause::DeclaredError(DeclaredErrorCode {

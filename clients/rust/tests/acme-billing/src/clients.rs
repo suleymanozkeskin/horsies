@@ -1,4 +1,5 @@
-//! Outside clients of acme-billing. Declared, not implemented. No horsies name.
+//! Outside services of acme-billing. The test doubles answer from their arguments alone, so a worker process and a
+//! test runtime give the same answer. No horsies name.
 
 #[derive(Debug, Clone)]
 pub struct StripeChargeOutcome {
@@ -20,6 +21,13 @@ pub struct OverdueInvoice {
     pub id: String,
     pub customer_email: String,
     pub amount_cents: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LedgerPostOutcome {
+    pub entry_id: String,
+    pub rejected: bool,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -46,28 +54,27 @@ impl StripeClient {
         amount_cents: i64,
         idempotency_key: &str,
     ) -> StripeChargeOutcome {
-        let _ = (customer_id, amount_cents);
+        let _ = idempotency_key;
         StripeChargeOutcome {
-            id: format!("ch_{idempotency_key}"),
+            id: format!("ch_{customer_id}_{amount_cents}"),
             declined: false,
             decline_code: String::new(),
             timed_out: false,
         }
     }
+
     pub async fn refund(
         &self,
         charge_id: &str,
         reason: &str,
         idempotency_key: &str,
     ) -> StripeRefundOutcome {
-        let _ = (charge_id, reason);
-        StripeRefundOutcome {
-            id: format!("re_{idempotency_key}"),
-            rejected: false,
-            reason: String::new(),
-        }
+        let _ = (reason, idempotency_key);
+        StripeRefundOutcome { id: format!("re_{charge_id}"), rejected: false, reason: String::new() }
     }
-    pub async fn list_overdue(&self, _lookback_hours: u32) -> Vec<OverdueInvoice> {
+
+    pub async fn list_overdue(&self, lookback_hours: u32) -> Vec<OverdueInvoice> {
+        let _ = lookback_hours;
         Vec::new()
     }
 }
@@ -91,15 +98,27 @@ impl MetricsClient {
 pub struct LedgerClient;
 
 impl LedgerClient {
-    pub async fn compare_account(&self, tenant_id: &str, account_id: &str) -> LedgerCompareOutcome {
-        let _ = (tenant_id, account_id);
-        LedgerCompareOutcome {
-            diff_cents: 0,
-            api_down: false,
-        }
+    pub async fn post_payment(
+        &self,
+        tenant_id: &str,
+        invoice_id: &str,
+        charge_id: &str,
+        amount_cents: i64,
+        idempotency_key: &str,
+    ) -> LedgerPostOutcome {
+        let _ = (tenant_id, charge_id, amount_cents, idempotency_key);
+        LedgerPostOutcome { entry_id: format!("le_{invoice_id}"), rejected: false, reason: String::new() }
     }
-    /// Saves the summary only when `fencing_token` is above the token stored for the tenant (the store compares
-    /// tokens: `WHERE last_fencing_token < $token`), so an older attempt never overwrites a newer summary.
+
+    pub async fn compare_account(&self, tenant_id: &str, account_id: &str) -> LedgerCompareOutcome {
+        let _ = tenant_id;
+        let diff_cents = if account_id.contains("drift") { 100 } else { 0 };
+        LedgerCompareOutcome { diff_cents, api_down: false }
+    }
+
+    /// Saves the summary only when `fencing_token` is above the token stored for the tenant (the
+    /// store compares tokens: `WHERE last_fencing_token < $token`), so an older attempt never
+    /// overwrites a newer summary.
     pub async fn save_summary(
         &self,
         tenant_id: &str,
@@ -108,42 +127,7 @@ impl LedgerClient {
         total_discrepancy_cents: i64,
         fencing_token: u64,
     ) {
-        let _ = (
-            tenant_id,
-            checked,
-            failed,
-            total_discrepancy_cents,
-            fencing_token,
-        );
-    }
-}
-
-/// A failed statement of the app's driver.
-#[derive(Debug, Clone)]
-pub struct DbError {
-    pub sqlstate: String,
-    pub message: String,
-}
-
-/// The app's own async driver connection. The caller of a handler owns it.
-pub struct AppConnection;
-
-impl AppConnection {
-    pub async fn run_statement(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<u64, DbError> {
-        let _ = (statement, params);
-        todo!("outside client")
-    }
-    pub async fn run_query(
-        &mut self,
-        statement: &str,
-        params: &[&str],
-    ) -> Result<Vec<Vec<Option<String>>>, DbError> {
-        let _ = (statement, params);
-        todo!("outside client")
+        let _ = (tenant_id, checked, failed, total_discrepancy_cents, fencing_token);
     }
 }
 

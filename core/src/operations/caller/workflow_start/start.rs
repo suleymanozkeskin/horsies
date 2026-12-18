@@ -19,7 +19,7 @@
 use crate::broker::outbox::{
     batch_keying, encode_start_batch_payload, encode_start_payload, hold_starts_in_caller,
     run_entries_of, write_outbox_row_in_caller, CallerCommandKind, DeferredCallRecord,
-    DeferredCallStorage, DeferredVerb, HeldWrite, HeldWriteError, Keying,
+    DeferredCallStorage, DeferredVerb, HeldWrite, HeldWriteError, Keying, RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -60,6 +60,7 @@ async fn write_held<T: CallerTransaction>(
                     verb: held.verb,
                     command_id: held.command_id,
                     run_entries: run_entries_of(items),
+                    definition: held.definition.clone(),
                 },
                 caller_transaction_xid: caller_transaction.as_i64(),
             })
@@ -78,6 +79,7 @@ async fn write_held<T: CallerTransaction>(
 #[derive(Debug, Clone)]
 pub struct StartWorkflowInCaller {
     prepared: PreparedWorkflowStart,
+    definition: RunDefinition,
     database: CallerDatabase,
     main_database: AppDatabaseName,
 }
@@ -87,11 +89,13 @@ impl StartWorkflowInCaller {
     /// `main_database` is the name of the horsies database for its record.
     pub(crate) fn new(
         prepared: PreparedWorkflowStart,
+        definition: RunDefinition,
         database: CallerDatabase,
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
             prepared,
+            definition,
             database,
             main_database,
         }
@@ -110,6 +114,7 @@ impl StartWorkflowInCaller {
                 Keying::of_once(&self.prepared.once),
             ),
             payload: &payload,
+            definition: self.definition.clone(),
         };
         let target = HeldTarget {
             database: &self.database,
@@ -159,6 +164,7 @@ impl CallerOperation for StartWorkflowInCaller {
 #[derive(Debug, Clone)]
 pub struct StartWorkflowBatchInCaller {
     prepared: PreparedWorkflowStartBatch,
+    definition: RunDefinition,
     database: CallerDatabase,
     main_database: AppDatabaseName,
 }
@@ -167,11 +173,13 @@ impl StartWorkflowBatchInCaller {
     /// The start of the batch `prepared` in a transaction on `database`.
     pub(crate) fn new(
         prepared: PreparedWorkflowStartBatch,
+        definition: RunDefinition,
         database: CallerDatabase,
         main_database: AppDatabaseName,
     ) -> Self {
         Self {
             prepared,
+            definition,
             database,
             main_database,
         }
@@ -191,6 +199,7 @@ impl StartWorkflowBatchInCaller {
                 batch_keying(&self.prepared.items),
             ),
             payload: &payload,
+            definition: self.definition.clone(),
         };
         let target = HeldTarget {
             database: &self.database,

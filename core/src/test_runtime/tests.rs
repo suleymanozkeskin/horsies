@@ -745,7 +745,7 @@ pub(super) fn start_args(name: &str, once_key: Option<&str>) -> Value {
     if let Some(once) = once_key {
         item["key"] = key(once);
     }
-    json!({ "workflow": { "name": name, "version": 1 }, "item": item })
+    json!({ "workflow": { "name": name, "version": 1, "form": { "kind": "graph" } }, "item": item })
 }
 
 /// The id of the run that a send of `task_name` made.

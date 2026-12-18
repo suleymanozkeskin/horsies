@@ -19,6 +19,7 @@ use super::fixture::{
     rerun_request, GRAPH,
 };
 use super::*;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{RetryCondition, WorkflowRunState};
@@ -59,7 +60,8 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
         origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
         copy: CallCopy::First,
     };
-    let op = StartWorkflow::of_prepared(prepared_start(&h, "{}")).expect("start op");
+    let op = StartWorkflow::of_prepared(prepared_start(&h, "{}"), WorkflowForm::Graph)
+        .expect("start op");
     let id = op.prepared().workflow_run_id;
     let answer = dispatch(&on, op, attempt_mode, &FaultSeam::Production)
         .await
@@ -487,7 +489,7 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_v9_class() {
 fn a_rerun_whose_record_is_lost_to_retention_names_the_new_run() {
     let run = Uuid::from_u128(77);
     let request = rerun_request_for_unit(run);
-    let record = rerun::lost_record(&request).expect("a record");
+    let record = rerun::lost_record(&request, rerun_definition()).expect("a record");
     let error = WorkflowRerunError::Refused(WorkflowRerunRefusal::RequestRecordLostToRetention {
         deleted_below: DateTime::<Utc>::UNIX_EPOCH,
     });
@@ -575,13 +577,21 @@ fn the_refusal_sets_are_the_v9_unions_of_the_calls() {
 #[test]
 fn a_start_that_fails_its_boundary_check_is_refused_with_the_call_as_subject() {
     let item = WorkflowStartItem::new("", Some(1), 1, b"{}".to_vec());
-    let refusal = StartWorkflow::prepare(&item, &PrepareWorkflowStartConfig::default())
-        .expect_err("an empty name is refused");
+    let refusal = StartWorkflow::prepare(
+        &item,
+        &PrepareWorkflowStartConfig::default(),
+        WorkflowForm::Graph,
+    )
+    .expect_err("an empty name is refused");
     assert_eq!(refusal.code(), RefusalCode::NameInvalid);
     assert_eq!(refusal.subject.call, CallName::Start);
     let empty = WorkflowStartBatch::new(Vec::new());
-    let refusal = StartWorkflowBatch::prepare(&empty, &PrepareWorkflowStartConfig::default())
-        .expect_err("an empty batch is refused");
+    let refusal = StartWorkflowBatch::prepare(
+        &empty,
+        &PrepareWorkflowStartConfig::default(),
+        WorkflowForm::Graph,
+    )
+    .expect_err("an empty batch is refused");
     assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
     assert_eq!(refusal.subject.call, CallName::StartBatch);
 }
@@ -594,7 +604,7 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
     let mut keyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
     keyed.once = Some(crate::core::SendOnce::new("start-retry", 60).expect("a key"));
     let retry_of = |item: &WorkflowStartItem| {
-        let start = StartWorkflow::prepare(item, &config).expect("a start");
+        let start = StartWorkflow::prepare(item, &config, WorkflowForm::Graph).expect("a start");
         let LostReplyRepair::Repeat(record) = start.lost_reply() else {
             panic!("a start is repaired by a repeat");
         };
@@ -608,14 +618,18 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
 fn the_text_of_a_lost_start_and_a_lost_start_batch_round_trips() {
     let item = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
     let config = PrepareWorkflowStartConfig::default();
-    let start = StartWorkflow::prepare(&item, &config).expect("a start");
+    let start = StartWorkflow::prepare(&item, &config, WorkflowForm::Graph).expect("a start");
     let LostReplyRepair::Repeat(record) = start.lost_reply() else {
         panic!("a start is repaired by a repeat");
     };
     let parsed = OutcomeUnknownWorkflowStart::parse(record.text().as_str()).expect("parses");
     assert_eq!(&parsed.start, start.prepared());
-    let batch = StartWorkflowBatch::prepare(&WorkflowStartBatch::new(vec![item]), &config)
-        .expect("a batch");
+    let batch = StartWorkflowBatch::prepare(
+        &WorkflowStartBatch::new(vec![item]),
+        &config,
+        WorkflowForm::Graph,
+    )
+    .expect("a batch");
     let LostReplyRepair::Repeat(record) = batch.lost_reply() else {
         panic!("a batch is repaired by a repeat");
     };
@@ -630,6 +644,11 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
         request.key = key;
         let text = LostWorkflowRerun {
             request: request.clone(),
+            definition: crate::broker::outbox::WorkflowDefinition {
+                workflow_name: "wf.rerun".to_owned(),
+                version: 1,
+                form: crate::broker::registries::WorkflowForm::Graph,
+            },
         }
         .to_text()
         .expect("a text");
@@ -642,6 +661,7 @@ fn the_text_of_a_lost_rerun_round_trips_and_a_text_over_its_cap_is_refused_befor
     assert!(LostWorkflowRerun::parse(&over).is_err());
     let task_text = OutcomeUnknownWorkflowStart {
         start: prepared_for_text(),
+        form: crate::broker::registries::WorkflowForm::Graph,
     }
     .to_text()
     .expect("a start text");
@@ -673,6 +693,7 @@ async fn a_start_answers_its_run_and_a_repeat_after_a_lost_reply_finds_the_first
     let start = StartWorkflow::prepare(
         &WorkflowStartItem::new(GRAPH, Some(1), h.workflow_class_id, b"{\"a\":1}".to_vec()),
         &PrepareWorkflowStartConfig::default(),
+        WorkflowForm::Graph,
     )
     .expect("a start");
     let run = start.prepared().workflow_run_id;
@@ -704,7 +725,8 @@ async fn a_start_answers_its_run_and_a_repeat_after_a_lost_reply_finds_the_first
 async fn a_repeat_of_a_call_that_did_not_commit_commits_it_now() {
     let h = harness().await;
     let on = connected(&h).await;
-    let start = StartWorkflow::of_prepared(prepared_start(&h, "{\"b\":1}")).expect("a start");
+    let start = StartWorkflow::of_prepared(prepared_start(&h, "{\"b\":1}"), WorkflowForm::Graph)
+        .expect("a start");
     let repeated = dispatch(&on, start, REPEAT, &FaultSeam::Production)
         .await
         .expect("the repeat");
@@ -716,13 +738,19 @@ async fn a_repeat_of_a_call_that_did_not_commit_commits_it_now() {
 async fn a_second_start_with_the_key_of_another_request_is_refused_with_the_key_conflict() {
     let h = harness().await;
     let on = connected(&h).await;
-    let first = StartWorkflow::of_prepared(prepared_keyed_start(&h, "{\"c\":1}", "k-start"))
-        .expect("a start");
+    let first = StartWorkflow::of_prepared(
+        prepared_keyed_start(&h, "{\"c\":1}", "k-start"),
+        WorkflowForm::Graph,
+    )
+    .expect("a start");
     dispatch(&on, first, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
         .await
         .expect("the first start");
-    let second = StartWorkflow::of_prepared(prepared_keyed_start(&h, "{\"c\":2}", "k-start"))
-        .expect("a start");
+    let second = StartWorkflow::of_prepared(
+        prepared_keyed_start(&h, "{\"c\":2}", "k-start"),
+        WorkflowForm::Graph,
+    )
+    .expect("a start");
     let refusal = dispatch(
         &on,
         second,
@@ -740,8 +768,11 @@ async fn a_second_start_with_the_key_of_another_request_is_refused_with_the_key_
 async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
     let h = harness().await;
     let on = connected(&h).await;
-    let first = StartWorkflow::of_prepared(prepared_keyed_start(&h, "{\"d\":1}", "k-batch"))
-        .expect("a start");
+    let first = StartWorkflow::of_prepared(
+        prepared_keyed_start(&h, "{\"d\":1}", "k-batch"),
+        WorkflowForm::Graph,
+    )
+    .expect("a start");
     dispatch(&on, first, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
         .await
         .expect("the first start");
@@ -753,7 +784,7 @@ async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
             prepared_keyed_start(&h, "{\"d\":3}", "k-batch"),
         ],
     };
-    let op = StartWorkflowBatch::of_prepared(batch).expect("a batch");
+    let op = StartWorkflowBatch::of_prepared(batch, WorkflowForm::Graph).expect("a batch");
     let refusal = dispatch(&on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
         .await
         .expect_err("item 1 names another request");
@@ -769,7 +800,8 @@ async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
 async fn a_repeat_after_the_id_window_closed_answers_first_call_not_committed_then_unknowable() {
     let h = harness().await;
     let on = connected(&h).await;
-    let start = StartWorkflow::of_prepared(prepared_start(&h, "{\"e\":1}")).expect("a start");
+    let start = StartWorkflow::of_prepared(prepared_start(&h, "{\"e\":1}"), WorkflowForm::Graph)
+        .expect("a start");
     let run = start.prepared().workflow_run_id;
     let client = crate::test_support::connect(h.db.url()).await;
     client
@@ -806,7 +838,7 @@ async fn a_rerun_starts_the_new_run_and_its_repeat_finds_the_first_copy() {
     let source = failed_run(&h).await;
     let request = rerun_request(&h, source, RerunKey::Unkeyed);
     let run = request.command_id;
-    let op = RerunWorkflowRun::new(request).expect("a rerun");
+    let op = RerunWorkflowRun::new(request, rerun_definition()).expect("a rerun");
     let first = dispatch(
         &on,
         op.clone(),
@@ -838,8 +870,11 @@ async fn a_rerun_of_a_run_that_is_not_over_or_not_there_is_refused() {
     let h = harness().await;
     let on = connected(&h).await;
     let open = h.start_graph(GRAPH, 1, b"{}").await;
-    let open_op =
-        RerunWorkflowRun::new(rerun_request(&h, open, RerunKey::Unkeyed)).expect("a rerun");
+    let open_op = RerunWorkflowRun::new(
+        rerun_request(&h, open, RerunKey::Unkeyed),
+        rerun_definition(),
+    )
+    .expect("a rerun");
     let refusal = dispatch(
         &on,
         open_op,
@@ -851,8 +886,11 @@ async fn a_rerun_of_a_run_that_is_not_over_or_not_there_is_refused() {
     assert_eq!(refusal.code(), RefusalCode::RerunRefusedSourceNotEnded);
     assert_eq!(refusal.subject.call, CallName::Rerun);
     let missing = crate::core::history::identity::uuid7::mint_workflow_id().expect("an id");
-    let missing_op =
-        RerunWorkflowRun::new(rerun_request(&h, missing, RerunKey::Unkeyed)).expect("a rerun");
+    let missing_op = RerunWorkflowRun::new(
+        rerun_request(&h, missing, RerunKey::Unkeyed),
+        rerun_definition(),
+    )
+    .expect("a rerun");
     let refusal = dispatch(
         &on,
         missing_op,
@@ -876,8 +914,38 @@ async fn a_rerun_with_a_bad_reason_is_refused_before_dispatch() {
     let h = harness().await;
     let mut request = rerun_request(&h, Uuid::from_u128(1), RerunKey::Unkeyed);
     request.operator_reason = String::new();
-    let refusal = RerunWorkflowRun::new(request).expect_err("an empty reason");
+    let refusal = RerunWorkflowRun::new(request, rerun_definition()).expect_err("an empty reason");
     assert_eq!(refusal.code(), RefusalCode::TextSizeOutOfRange);
     assert_eq!(refusal.subject.call, CallName::Rerun);
     h.teardown().await;
+}
+
+/// The definition of the workflow that the rerun tests rerun.
+fn rerun_definition() -> crate::broker::outbox::WorkflowDefinition {
+    crate::broker::outbox::WorkflowDefinition {
+        workflow_name: "wf.rerun".to_owned(),
+        version: 1,
+        form: WorkflowForm::Graph,
+    }
+}
+
+#[tokio::test]
+async fn the_definition_of_a_rerun_source_is_its_workflow_version_and_form() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let request = rerun_request(&h, source, RerunKey::Unkeyed);
+    let definition = crate::operations::wire::families::sends::resolve::workflow_definition(
+        &on,
+        CallName::Rerun,
+        &request.source,
+    )
+    .await
+    .expect("the source is read");
+    assert_eq!(
+        definition.workflow_name,
+        crate::operations::sends::workflow_start::fixture::DURABLE
+    );
+    assert_eq!(definition.version, 1);
+    assert_eq!(definition.form, WorkflowForm::DurableFunction);
 }

@@ -4,6 +4,8 @@
 use uuid::Uuid;
 
 use super::{runs_of_text, LostCallRuns, LostCallSubtag};
+use crate::broker::outbox::RunDefinition;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{
     encode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
     OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
@@ -31,6 +33,15 @@ fn task_send_item(input: &[u8]) -> TaskSendItem {
     TaskSendItem::new("plain_task", 3, input.to_vec())
 }
 
+/// The definition of the runs of `workflow_start`, in the form `form`.
+fn runs_definition(form: WorkflowForm) -> RunDefinition {
+    RunDefinition::Workflow {
+        workflow_name: "wf.runs".to_owned(),
+        version: 1,
+        form,
+    }
+}
+
 fn workflow_start(input: &[u8]) -> PreparedWorkflowStart {
     let item = WorkflowStartItem::new("wf.runs", Some(1), 2, input.to_vec());
     prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("a start prepares")
@@ -44,7 +55,10 @@ fn a_lost_task_send_names_its_run() {
     let text = OutcomeUnknownTaskSend { send }.to_text().expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
-        LostCallRuns::Task(vec![TaskRunId::new(run)])
+        LostCallRuns::Task {
+            runs: vec![TaskRunId::new(run)],
+            task_name: "plain_task".to_owned()
+        }
     );
 }
 
@@ -66,19 +80,31 @@ fn a_lost_task_send_batch_names_its_runs_in_call_order() {
     let text = OutcomeUnknownTaskSendBatch { batch }
         .to_text()
         .expect("text");
-    assert_eq!(runs_of_text(&text).expect("runs"), LostCallRuns::Task(ids));
+    assert_eq!(
+        runs_of_text(&text).expect("runs"),
+        LostCallRuns::Task {
+            runs: ids,
+            task_name: "plain_task".to_owned()
+        }
+    );
 }
 
 #[test]
 fn a_lost_workflow_start_names_its_run() {
     let start = workflow_start(b"{}");
     let run = start.workflow_run_id;
-    let text = OutcomeUnknownWorkflowStart { start }
-        .to_text()
-        .expect("text");
+    let text = OutcomeUnknownWorkflowStart {
+        start,
+        form: crate::broker::registries::WorkflowForm::Graph,
+    }
+    .to_text()
+    .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
-        LostCallRuns::Workflow(vec![WorkflowRunId::new(run)])
+        LostCallRuns::Workflow {
+            runs: vec![WorkflowRunId::new(run)],
+            definition: runs_definition(WorkflowForm::Graph)
+        }
     );
 }
 
@@ -93,12 +119,18 @@ fn a_lost_workflow_start_batch_names_its_runs_in_call_order() {
         total_stored_bytes: items.iter().map(|item| item.encoded_input.len()).sum(),
         items,
     };
-    let text = OutcomeUnknownWorkflowStartBatch { batch }
-        .to_text()
-        .expect("text");
+    let text = OutcomeUnknownWorkflowStartBatch {
+        batch,
+        form: crate::broker::registries::WorkflowForm::Graph,
+    }
+    .to_text()
+    .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
-        LostCallRuns::Workflow(ids)
+        LostCallRuns::Workflow {
+            runs: ids,
+            definition: runs_definition(WorkflowForm::Graph)
+        }
     );
 }
 
@@ -131,7 +163,10 @@ fn a_lost_signal_names_the_run_that_it_signaled() {
     .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
-        LostCallRuns::Workflow(vec![WorkflowRunId::new(target)])
+        LostCallRuns::Workflow {
+            runs: vec![WorkflowRunId::new(target)],
+            definition: RunDefinition::SignalTarget
+        }
     );
 }
 
@@ -140,12 +175,19 @@ fn a_lost_signal_or_start_names_the_run_of_its_start() {
     let start = workflow_start(b"{}");
     let run = start.workflow_run_id;
     let signal = signal_to(run);
-    let text = OutcomeUnknownSignalOrStart { start, signal }
-        .to_text()
-        .expect("text");
+    let text = OutcomeUnknownSignalOrStart {
+        start,
+        signal,
+        form: crate::broker::registries::WorkflowForm::Graph,
+    }
+    .to_text()
+    .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
-        LostCallRuns::Workflow(vec![WorkflowRunId::new(run)])
+        LostCallRuns::Workflow {
+            runs: vec![WorkflowRunId::new(run)],
+            definition: runs_definition(WorkflowForm::Graph)
+        }
     );
 }
 
@@ -177,21 +219,29 @@ fn a_lost_task_rerun_names_its_new_run_and_falls_back_to_its_command_id() {
     let new_run = Uuid::from_u128(2);
     let named = OutcomeUnknownTaskRerun {
         request: task_rerun_request(Some(command), Some(new_run)),
+        task_name: "billing_task".to_owned(),
     }
     .to_text()
     .expect("text");
     assert_eq!(
         runs_of_text(&named).expect("runs"),
-        LostCallRuns::Task(vec![TaskRunId::new(new_run)])
+        LostCallRuns::Task {
+            runs: vec![TaskRunId::new(new_run)],
+            task_name: "billing_task".to_owned()
+        }
     );
     let by_command = OutcomeUnknownTaskRerun {
         request: task_rerun_request(Some(command), None),
+        task_name: "billing_task".to_owned(),
     }
     .to_text()
     .expect("text");
     assert_eq!(
         runs_of_text(&by_command).expect("runs"),
-        LostCallRuns::Task(vec![TaskRunId::new(command)])
+        LostCallRuns::Task {
+            runs: vec![TaskRunId::new(command)],
+            task_name: "billing_task".to_owned()
+        }
     );
 }
 
@@ -199,6 +249,7 @@ fn a_lost_task_rerun_names_its_new_run_and_falls_back_to_its_command_id() {
 fn a_lost_task_rerun_text_with_no_id_is_refused() {
     let text = OutcomeUnknownTaskRerun {
         request: task_rerun_request(None, None),
+        task_name: "billing_task".to_owned(),
     }
     .to_text()
     .expect("text");
@@ -222,12 +273,24 @@ fn a_lost_workflow_rerun_names_its_new_run() {
             key: RerunKey::Unkeyed,
             trace: None,
         },
+        definition: crate::broker::outbox::WorkflowDefinition {
+            workflow_name: "wf.rerun".to_owned(),
+            version: 1,
+            form: crate::broker::registries::WorkflowForm::Graph,
+        },
     }
     .to_text()
     .expect("text");
     assert_eq!(
         runs_of_text(&text).expect("runs"),
-        LostCallRuns::Workflow(vec![WorkflowRunId::new(command)])
+        LostCallRuns::Workflow {
+            runs: vec![WorkflowRunId::new(command)],
+            definition: RunDefinition::Workflow {
+                workflow_name: "wf.rerun".to_owned(),
+                version: 1,
+                form: WorkflowForm::Graph
+            }
+        }
     );
 }
 
@@ -240,4 +303,39 @@ fn a_text_that_is_no_lost_call_names_no_runs() {
     .expect("text");
     assert!(runs_of_text(&other_kind).is_err());
     assert!(runs_of_text("ou_").is_err());
+}
+
+#[test]
+fn a_lost_workflow_start_names_the_form_that_its_text_holds() {
+    for form in [WorkflowForm::Graph, WorkflowForm::DurableFunction] {
+        let start = workflow_start(b"{}");
+        let run = start.workflow_run_id;
+        let text = OutcomeUnknownWorkflowStart { start, form }
+            .to_text()
+            .expect("text");
+        assert_eq!(
+            runs_of_text(&text).expect("runs"),
+            LostCallRuns::Workflow {
+                runs: vec![WorkflowRunId::new(run)],
+                definition: runs_definition(form),
+            }
+        );
+    }
+}
+
+#[test]
+fn a_lost_workflow_start_that_names_no_version_is_refused() {
+    let item = WorkflowStartItem::new("wf.runs", None, 2, b"{}".to_vec());
+    let start = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+        .expect("a start prepares");
+    let text = OutcomeUnknownWorkflowStart {
+        start,
+        form: WorkflowForm::Graph,
+    }
+    .to_text()
+    .expect("text");
+    assert!(matches!(
+        runs_of_text(&text),
+        Err(TextFormError::Malformed { .. })
+    ));
 }

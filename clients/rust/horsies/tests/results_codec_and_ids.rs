@@ -1,16 +1,15 @@
 //! Offline unit tests for `#[derive(HorsiesError)]`, `NoError`, ID `FromStr` /
 //! `Display`, `std::error::Error` impls on wait & refusal errors, `DeferredCall`
-//! text round-trip, `OutcomeUnknown` parsing, and `ValueCodec`.
+//! and lost-call text parsing, and `ValueCodec`.
 
 use std::error::Error;
 use std::str::FromStr;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, CallName, ChangeWaitError, CodecContext, Config, Database, DeferredCall, Definitions,
-    Execution, HorsiesError, InvalidCallCode, NoError, OutputWaitError, Queue, Refusal,
-    RefusalCode, ReplyWaitError, Retention, Retry, StateWaitError, StepError, Task,
-    TaskDefinitionSpec, TaskRunId, TaskWaitError, ValueCodec, WorkflowRunId, WorkflowWaitError,
+    Attempt, AttemptStop, CallName, CodecContext, Config, Database, Decoded, DeferredCall,
+    Definitions, Execution, HorsiesError, NoError, ParseInvalid, ParseLostInvalid, Queue,
+    ReasonCode, Retention, Retry, Task, TaskRunId, TaskSpec, ValueCodec, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,15 +36,13 @@ impl Task for ChargeTask {
     type Input = ChargeIn;
     type Output = String;
     type Error = BillingErr;
-    fn spec() -> TaskDefinitionSpec<Self> {
-        TaskDefinitionSpec::new(
-            Execution::shared_async(Q, Duration::from_secs(2)),
-            Duration::from_secs(30),
-            Retry::none(),
-            Retention::days(7),
-        )
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q)
+            .retry(Retry::none())
+            .retention(Retention::days(7))
     }
-    async fn run(_attempt: Attempt, input: ChargeIn) -> Result<String, BillingErr> {
+    async fn run(_attempt: Attempt, input: ChargeIn) -> Result<String, AttemptStop<BillingErr>> {
         Ok(format!("charged:{}", input.amount))
     }
 }
@@ -88,38 +85,31 @@ fn id_types_round_trip_through_display_and_from_str() {
 
     let task_id = TaskRunId::from_str(&raw_task).expect("valid task run id");
     assert_eq!(task_id.to_string(), raw_task);
-    assert_eq!(task_id.to_text(), raw_task);
 
     let wf_id = WorkflowRunId::from_str(&raw_wf).expect("valid workflow run id");
     assert_eq!(wf_id.to_string(), raw_wf);
-    assert_eq!(wf_id.to_text(), raw_wf);
 
     // Passing a WorkflowRunId text to TaskRunId::from_str must refuse with TextOfAnotherKind
     let wrong_kind = TaskRunId::from_str(&raw_wf).expect_err("wrong kind must fail");
-    assert_eq!(wrong_kind.code, InvalidCallCode::TextOfAnotherKind);
+    assert_eq!(wrong_kind.code, ParseInvalid::TextOfAnotherKind);
 
     let bad_task = TaskRunId::from_str("not-a-valid-id").expect_err("invalid task id must fail");
-    assert_eq!(bad_task.code, InvalidCallCode::TextFormMalformed);
+    assert_eq!(bad_task.code, ParseInvalid::TextFormMalformed);
 
     let bad_wf = WorkflowRunId::from_str("").expect_err("empty workflow id must fail");
-    assert_eq!(bad_wf.code, InvalidCallCode::TextFormMalformed);
+    assert_eq!(bad_wf.code, ParseInvalid::TextFormMalformed);
 }
 
 #[test]
-fn wait_and_step_and_config_errors_implement_std_error() {
+fn failure_and_refusal_types_implement_std_error() {
     fn assert_is_error<E: Error + Send + Sync + 'static>() {}
 
-    assert_is_error::<TaskWaitError<BillingErr>>();
-    assert_is_error::<WorkflowWaitError<BillingErr>>();
-    assert_is_error::<StepError<BillingErr>>();
-    assert_is_error::<StateWaitError>();
-    assert_is_error::<OutputWaitError<horsies::TaskRunStateCode>>();
-    assert_is_error::<ChangeWaitError<horsies::TaskRunStateCode, horsies::ReadRefusal>>();
-    assert_is_error::<ReplyWaitError>();
+    assert_is_error::<horsies::WaitError<BillingErr, horsies::TaskRunEndReason>>();
+    assert_is_error::<horsies::WaitError<BillingErr, horsies::DurableRunEndReason>>();
     assert_is_error::<horsies::InvalidConfig>();
     assert_is_error::<horsies::InvalidCall>();
-    assert_is_error::<horsies::ReadRefusal>();
-    assert_is_error::<horsies::InfrastructureRefusal>();
+    assert_is_error::<horsies::InvalidCall<ParseInvalid>>();
+    assert_is_error::<horsies::ReadReason>();
 
     // Verify `?` into Box<dyn Error> works ergonomically
     let err: Result<(), Box<dyn Error>> = (|| -> Result<(), Box<dyn Error>> {
@@ -132,19 +122,11 @@ fn wait_and_step_and_config_errors_implement_std_error() {
 #[test]
 fn deferred_call_and_lost_send_parse_refuse_corrupt_text() {
     let err = DeferredCall::parse("not-valid-deferred-call").expect_err("corrupt text must fail");
-    assert_eq!(
-        err.code(),
-        RefusalCode::InvalidCall(InvalidCallCode::TextFormMalformed)
-    );
-    assert_eq!(err.code, InvalidCallCode::TextFormMalformed);
+    assert_eq!(err.code, horsies::ParseDeferredInvalid::TextFormMalformed);
 
     let err = ChargeTask::parse_lost_send("corrupt-lost-send")
         .expect_err("corrupt lost send text must fail");
-    assert_eq!(
-        err.code(),
-        RefusalCode::InvalidCall(InvalidCallCode::TextFormMalformed)
-    );
-    assert_eq!(err.code, InvalidCallCode::TextFormMalformed);
+    assert_eq!(err.code, ParseLostInvalid::TextFormMalformed);
 }
 
 #[test]
@@ -157,8 +139,11 @@ fn custom_value_codec_wires_into_client_config() {
             out.extend_from_slice(data);
             out
         }
-        fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
-            data.strip_prefix(b"V1").map(ToOwned::to_owned)
+        fn decode(&self, data: &[u8], _context: &CodecContext) -> Decoded {
+            match data.strip_prefix(b"V1") {
+                Some(bytes) => Decoded::Bytes(bytes.to_owned()),
+                None => Decoded::KeyDestroyed,
+            }
         }
     }
 
@@ -171,13 +156,9 @@ fn custom_value_codec_wires_into_client_config() {
 }
 
 #[test]
-fn refusal_code_text_and_call_name_debug_are_non_empty() {
+fn reason_code_text_and_call_name_debug_are_non_empty() {
     assert!(!format!("{:?}", CallName::Send).is_empty());
     assert!(!format!("{:?}", CallName::Start).is_empty());
-    assert!(
-        !RefusalCode::InvalidCall(InvalidCallCode::TextFormMalformed)
-            .as_text()
-            .is_empty()
-    );
-    assert!(!RefusalCode::KeyConflict.as_text().is_empty());
+    assert!(!ReasonCode::RunNotFound.to_string().is_empty());
+    assert!(!ReasonCode::LostReply.to_string().is_empty());
 }

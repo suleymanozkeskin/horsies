@@ -30,7 +30,7 @@ use crate::broker::outbox::{
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
     held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
     CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb,
-    Keying, OutboxError, TaskRerunCommandPayload,
+    Keying, OutboxError, RunDefinition, TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
@@ -53,6 +53,17 @@ fn run_entries(items: &[PreparedTaskSend]) -> Vec<DeferredRunEntry> {
         .collect()
 }
 
+/// The definition of the runs of a task call: the task of its first item.
+/// Every item of a send, a batch or a rerun is a run of one task.
+fn task_definition(items: &[PreparedTaskSend]) -> RunDefinition {
+    let Some(first) = items.first() else {
+        panic!("a task call holds no item: the callers check the batch size first")
+    };
+    RunDefinition::Task {
+        task_name: first.task_name.clone(),
+    }
+}
+
 /// A record of a call written on the horsies database.
 fn same_database_record(
     app_database: AppDatabaseName,
@@ -68,6 +79,7 @@ fn same_database_record(
         verb: DeferredVerb::of(kind, keying),
         command_id,
         run_entries: run_entries(items),
+        definition: task_definition(items),
     }
 }
 

@@ -503,7 +503,8 @@ async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
 }
 
 async fn run_rerun(on: &Connected, request: TaskRerunRequest) -> Result<TaskRerunAnswer, Refusal> {
-    let op = RerunTaskRun::prepare(request).expect("a valid rerun prepares");
+    let op =
+        RerunTaskRun::prepare(request, "billing_task".to_owned()).expect("a valid rerun prepares");
     dispatch(on, op, CallMode::FIRST_FROM_APP, &FaultSeam::Production).await
 }
 
@@ -513,7 +514,7 @@ async fn a_rerun_of_a_failed_run_creates_a_new_run_and_a_repeat_finds_it() {
     let on = connected(&fixture).await;
     let source = failed_source(&fixture).await;
     let request = TaskRerunRequest::new(source, fixture.period_14d_class, "retry");
-    let op = RerunTaskRun::prepare(request).expect("prepares");
+    let op = RerunTaskRun::prepare(request, "billing_task".to_owned()).expect("prepares");
     let new_id = op.new_run().uuid();
     let answer = dispatch(
         &on,
@@ -595,7 +596,8 @@ async fn a_rerun_of_a_run_that_does_not_exist_is_refused_run_not_found_or_may_st
 #[tokio::test]
 async fn a_rerun_with_an_empty_reason_is_refused_invalid_call() {
     let request = TaskRerunRequest::new(Uuid::from_u128(1), 1, "");
-    let refusal = RerunTaskRun::prepare(request).expect_err("an empty reason is refused");
+    let refusal = RerunTaskRun::prepare(request, "billing_task".to_owned())
+        .expect_err("an empty reason is refused");
     assert!(matches!(
         refusal.kind,
         RefusalKind::InvalidCall {
@@ -617,6 +619,7 @@ fn a_task_rerun_text_form_round_trips_and_refuses_another_subtag() {
     request.due = crate::core::history::enqueue::TaskSendDue::AfterDelay(Duration::from_secs(3));
     let text = OutcomeUnknownTaskRerun {
         request: request.clone(),
+        task_name: "billing_task".to_owned(),
     }
     .to_text()
     .expect("the text encodes");

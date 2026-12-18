@@ -25,7 +25,7 @@ use crate::broker::outbox::{
     app_outbox_insert_statement, check_call_id_skew, declared_signal_of, encode_held_values,
     encode_signal_payload, held_caller_command_statement, AppOutbox, CallerCommandKind,
     DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, DeferredVerb, HeldPayloadTooLarge,
-    HeldSignalCallError, OutboxError, PayloadBound,
+    HeldSignalCallError, OutboxError, PayloadBound, RunDefinition,
 };
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -432,6 +432,7 @@ pub async fn hold_signal_on_horsies<T: CallerTransaction>(
             verb: DeferredVerb::Signal,
             command_id,
             run_entries: DeferredRunEntry::in_classes(&admission.entries),
+            definition: RunDefinition::SignalTarget,
         },
         caller_transaction,
     })
@@ -480,6 +481,7 @@ pub async fn hold_signal_in_outbox<T: CallerTransaction>(
         verb: DeferredVerb::Signal,
         command_id,
         run_entries: vec![outbox_entry_of(prepared, command_id)],
+        definition: RunDefinition::SignalTarget,
     })
 }
 

@@ -1,0 +1,698 @@
+//! What `Definitions` holds: the declarations of the app as plain data, with the typed adapters (bodies, key
+//! functions, type checks) behind erased handles. `compile` turns it into the core's definitions and code.
+
+use std::any::Any;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use horsies_core::host::{
+    DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
+};
+
+use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::results::{CallName, InvalidCall, InvalidCallCode};
+use crate::runs::BuiltInCode;
+
+/// A time bound as the call gave it: a length after now (or after the due time) or an instant.
+#[derive(Debug, Clone, Copy)]
+pub enum Bound {
+    After(Duration),
+    At(DateTime<Utc>),
+}
+
+/// The key of a keyed run limit, computed from the typed input of a call.
+#[derive(Clone)]
+pub(crate) enum KeyFn {
+    Text(Arc<dyn Fn(&dyn Any) -> Option<String> + Send + Sync>),
+    Int(Arc<dyn Fn(&dyn Any) -> Option<i64> + Send + Sync>),
+}
+
+/// What a run limit counts.
+#[derive(Clone)]
+pub(crate) enum ScopeData {
+    WholeLimit,
+    InputField { field: &'static str, key: KeyFn },
+    CreatingRun,
+}
+
+/// A run limit of a definition.
+#[derive(Clone)]
+pub struct RunLimitData {
+    pub(crate) name: &'static str,
+    pub(crate) initial_max_open: u32,
+    pub(crate) when_full: WhenFull,
+    pub(crate) place_reuse_delay: Option<Duration>,
+    pub(crate) scope: ScopeData,
+}
+
+impl std::fmt::Debug for RunLimitData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunLimitData")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+/// The retry rule of a task.
+#[derive(Debug, Clone)]
+pub(crate) enum RetryPolicy {
+    NoRetry,
+    Fixed {
+        max_attempts: u32,
+        delay: Duration,
+        jitter_pct: u32,
+    },
+    Exponential {
+        max_attempts: u32,
+        base: Duration,
+        max_delay: Duration,
+        jitter_pct: u32,
+    },
+}
+
+/// The retry rule and the failures that it retries.
+#[derive(Debug, Clone)]
+pub(crate) struct RetryData {
+    pub(crate) policy: RetryPolicy,
+    pub(crate) on_errors: Vec<&'static str>,
+    pub(crate) on_built_in: Vec<BuiltInCode>,
+}
+
+impl RetryData {
+    /// Attempts a run of the task may make, the first one included.
+    pub(crate) fn max_attempts(&self) -> u32 {
+        match &self.policy {
+            RetryPolicy::NoRetry => 1,
+            RetryPolicy::Fixed { max_attempts, .. }
+            | RetryPolicy::Exponential { max_attempts, .. } => *max_attempts,
+        }
+    }
+}
+
+/// Where and how a task runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExecutionData {
+    pub(crate) queue: Queue,
+    pub(crate) kind: ExecutionKind,
+    pub(crate) cancel_grace: Option<Duration>,
+    pub(crate) on_stop_request: OnStopRequest,
+}
+
+/// Where and how a workflow runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WorkflowExecutionData {
+    pub(crate) queue: Queue,
+    pub(crate) kind: ExecutionKind,
+}
+
+/// The spec of a queued task.
+#[derive(Debug, Clone)]
+pub(crate) struct TaskSpecData {
+    pub(crate) execution: ExecutionData,
+    pub(crate) timeout: Duration,
+    pub(crate) retry: RetryData,
+    pub(crate) retention: Retention,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) run_limit: Option<RunLimitData>,
+}
+
+/// The spec of a database step task.
+#[derive(Debug, Clone)]
+pub(crate) struct DatabaseStepSpecData {
+    pub(crate) timeout: Duration,
+    pub(crate) retry: Option<RetryData>,
+}
+
+/// One declared end hook target.
+#[derive(Debug, Clone)]
+pub(crate) enum EndHookTargetData {
+    Task {
+        name: &'static str,
+        deadline: Option<Duration>,
+    },
+    Workflow {
+        name: &'static str,
+        version: u16,
+    },
+}
+
+/// One declared signal of a workflow version.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignalSpecData {
+    pub(crate) name: &'static str,
+    pub(crate) buffer_limit: u32,
+}
+
+/// One declared wait target of a workflow version (`waits_on`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WaitTargetData {
+    Task(&'static str),
+    Workflow(&'static str),
+}
+
+/// The spec of a durable function version.
+#[derive(Debug, Clone)]
+pub(crate) struct DurableFunctionSpecData {
+    pub(crate) execution: WorkflowExecutionData,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) retention: Retention,
+    pub(crate) signals: Vec<SignalSpecData>,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) end_hooks: Vec<EndHookTargetData>,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) patches: Vec<&'static str>,
+    pub(crate) max_steps_per_segment: u32,
+    pub(crate) waits_on: Vec<WaitTargetData>,
+}
+
+/// The spec of a graph version.
+#[derive(Debug, Clone)]
+pub(crate) struct GraphSpecData {
+    pub(crate) execution: WorkflowExecutionData,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) retention: Retention,
+    pub(crate) signals: Vec<SignalSpecData>,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) end_hooks: Vec<EndHookTargetData>,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) waits_on: Vec<WaitTargetData>,
+    pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
+}
+
+/// A queued task of the app.
+pub(crate) struct TaskEntry {
+    pub(crate) name: &'static str,
+    pub(crate) blocking: bool,
+    pub(crate) spec: TaskSpecData,
+    pub(crate) error_codes: &'static [&'static str],
+    /// The registered body, made once for each registry that is built from this entry.
+    pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+/// A database step task of the app.
+pub(crate) struct DatabaseStepEntry {
+    pub(crate) name: &'static str,
+    pub(crate) blocking: bool,
+    pub(crate) spec: DatabaseStepSpecData,
+    pub(crate) error_codes: &'static [&'static str],
+    pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> + Send + Sync>,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+/// The form-specific payload of a workflow version entry.
+pub(crate) enum WorkflowKindEntry {
+    Durable {
+        blocking: bool,
+        spec: DurableFunctionSpecData,
+        error_codes: &'static [&'static str],
+        body: Arc<
+            dyn Fn(
+                    Arc<CallSpecs>,
+                    Arc<dyn horsies_core::values::ValueCodec>,
+                ) -> Arc<dyn DurableBody>
+                + Send
+                + Sync,
+        >,
+    },
+    Graph {
+        spec: GraphSpecData,
+        builder: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn GraphBuilder> + Send + Sync>,
+        build_check: Arc<
+            dyn Fn(
+                    &Arc<CallSpecs>,
+                    &horsies_core::host::GraphBuildContext,
+                ) -> Result<
+                    horsies_core::host::GraphBlueprint,
+                    horsies_core::host::GraphBuildFailure,
+                > + Send
+                + Sync,
+        >,
+    },
+}
+
+/// A workflow version (durable function or graph) of the app.
+pub(crate) struct WorkflowEntry {
+    pub(crate) name: &'static str,
+    pub(crate) version: u16,
+    pub(crate) kind: WorkflowKindEntry,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+impl WorkflowEntry {
+    pub(crate) fn execution(&self) -> WorkflowExecutionData {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.execution,
+            WorkflowKindEntry::Graph { spec, .. } => spec.execution,
+        }
+    }
+
+    pub(crate) fn retention(&self) -> Retention {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.retention,
+            WorkflowKindEntry::Graph { spec, .. } => spec.retention,
+        }
+    }
+
+    pub(crate) fn run_limit(&self) -> Option<&RunLimitData> {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.run_limit.as_ref(),
+            WorkflowKindEntry::Graph { spec, .. } => spec.run_limit.as_ref(),
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.deadline,
+            WorkflowKindEntry::Graph { spec, .. } => spec.deadline,
+        }
+    }
+
+    pub(crate) fn signals(&self) -> &[SignalSpecData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.signals,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.signals,
+        }
+    }
+
+    pub(crate) fn published(&self) -> &[&'static str] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.published,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.published,
+        }
+    }
+
+    pub(crate) fn end_hooks(&self) -> &[EndHookTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.end_hooks,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.end_hooks,
+        }
+    }
+
+    pub(crate) fn waits_on(&self) -> &[WaitTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.waits_on,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.waits_on,
+        }
+    }
+}
+
+/// A code-owned schedule of the app.
+#[derive(Debug, Clone)]
+pub(crate) struct CodeScheduleEntry {
+    pub(crate) name: &'static str,
+    pub(crate) target: ScheduleTargetData,
+    pub(crate) pattern: PatternData,
+    pub(crate) timezone: Tz,
+    pub(crate) catch_up: u32,
+    pub(crate) retention: Option<Retention>,
+    pub(crate) deadline_after: Option<Duration>,
+    pub(crate) priority: Option<u8>,
+}
+
+/// The definitions of the app, by kind.
+pub(crate) struct Registry {
+    pub(crate) tasks: Vec<TaskEntry>,
+    pub(crate) database_steps: Vec<DatabaseStepEntry>,
+    pub(crate) workflows: Vec<WorkflowEntry>,
+    pub(crate) schedules: Vec<CodeScheduleEntry>,
+}
+
+/// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
+#[derive(Debug, Clone)]
+pub(crate) struct TaskCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) retention: Retention,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) max_attempts: u32,
+    pub(crate) timeout: Duration,
+    pub(crate) stored_options: Option<String>,
+}
+
+/// Lightweight, body-free call metadata for a database step task.
+#[derive(Debug, Clone)]
+pub(crate) struct DatabaseStepCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) timeout: Duration,
+    pub(crate) stored_options: Option<String>,
+}
+
+/// Lightweight, body-free call metadata for a workflow version.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkflowCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) version: u16,
+    pub(crate) retention: Retention,
+    pub(crate) run_limit: Option<RunLimitData>,
+}
+
+/// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
+#[derive(Debug, Clone, Default)]
+pub struct CallSpecs {
+    pub(crate) tasks: Vec<TaskCallSpec>,
+    pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
+    pub(crate) workflows: Vec<WorkflowCallSpec>,
+    pub(crate) stored_value_limit: usize,
+}
+
+impl CallSpecs {
+    pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
+        self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepCallSpec> {
+        self.database_steps.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowCallSpec> {
+        self.workflows
+            .iter()
+            .find(|entry| entry.name == name && entry.version == version)
+    }
+
+    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowCallSpec> {
+        self.workflows
+            .iter()
+            .filter(|entry| entry.name == name)
+            .max_by_key(|entry| entry.version)
+    }
+
+    pub(crate) fn task_retention(&self, name: &str) -> Retention {
+        self.task(name)
+            .map(|spec| spec.retention)
+            .unwrap_or_else(Retention::forever)
+    }
+
+    pub(crate) fn workflow_retention(&self, name: &str, version: u16) -> Retention {
+        self.workflow(name, version)
+            .or_else(|| self.latest_workflow(name))
+            .map(|spec| spec.retention)
+            .unwrap_or_else(Retention::forever)
+    }
+}
+
+/// The options that a task call sets.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TaskCallOptions {
+    pub(crate) deadline: Option<crate::definitions::Deadline>,
+    pub(crate) delay: Option<Bound>,
+    pub(crate) priority: Option<u8>,
+    pub(crate) queue: Option<Queue>,
+    pub(crate) retention: Option<Retention>,
+}
+
+/// The distinct retention periods of the definitions, in whole days.
+pub(crate) struct RetentionPeriods(Vec<u32>);
+
+impl RetentionPeriods {
+    pub(crate) fn days(&self) -> &[u32] {
+        &self.0
+    }
+}
+
+impl Registry {
+    pub(crate) fn new() -> Registry {
+        Registry {
+            tasks: Vec::new(),
+            database_steps: Vec::new(),
+            workflows: Vec::new(),
+            schedules: Vec::new(),
+        }
+    }
+
+    /// The queues of the definitions, once each, in the order of their first use.
+    pub(crate) fn queues(&self) -> Vec<Queue> {
+        let mut queues: Vec<Queue> = Vec::new();
+        for entry in &self.tasks {
+            let queue = entry.spec.execution.queue;
+            if !queues.iter().any(|seen| seen.name() == queue.name()) {
+                queues.push(queue);
+            }
+        }
+        for entry in &self.workflows {
+            let queue = entry.execution().queue;
+            if !queues.iter().any(|seen| seen.name() == queue.name()) {
+                queues.push(queue);
+            }
+        }
+        queues
+    }
+
+    pub(crate) fn retention_periods(&self) -> RetentionPeriods {
+        let mut days: Vec<u32> = self
+            .tasks
+            .iter()
+            .filter_map(|entry| entry.spec.retention.period_days())
+            .chain(
+                self.workflows
+                    .iter()
+                    .filter_map(|entry| entry.retention().period_days()),
+            )
+            .chain(
+                self.schedules
+                    .iter()
+                    .filter_map(|entry| entry.retention.and_then(|r| r.period_days())),
+            )
+            .collect();
+        days.sort_unstable();
+        days.dedup();
+        RetentionPeriods(days)
+    }
+
+    pub(crate) fn task(&self, name: &str) -> Option<&TaskEntry> {
+        self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepEntry> {
+        self.database_steps.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowEntry> {
+        self.workflows
+            .iter()
+            .find(|entry| entry.name == name && entry.version == version)
+    }
+
+    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowEntry> {
+        self.workflows
+            .iter()
+            .filter(|entry| entry.name == name)
+            .max_by_key(|entry| entry.version)
+    }
+
+    /// Lightweight, body-free call metadata for building sends, starts, and graph nodes.
+    pub(crate) fn call_specs(&self) -> Arc<CallSpecs> {
+        Arc::new(self.call_specs_with(
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            horsies_core::values::STORED_VALUE_MAXIMUM,
+        ))
+    }
+
+    /// Call metadata enriched with compiled stored options and cluster stored-value limit.
+    pub(crate) fn call_specs_with(
+        &self,
+        task_options: &std::collections::HashMap<&'static str, String>,
+        db_step_options: &std::collections::HashMap<&'static str, String>,
+        stored_value_limit: usize,
+    ) -> CallSpecs {
+        let tasks = self
+            .tasks
+            .iter()
+            .map(|entry| TaskCallSpec {
+                name: entry.name,
+                retention: entry.spec.retention,
+                run_limit: entry.spec.run_limit.clone(),
+                max_attempts: entry.spec.retry.max_attempts(),
+                timeout: entry.spec.timeout,
+                stored_options: task_options.get(entry.name).cloned(),
+            })
+            .collect();
+        let database_steps = self
+            .database_steps
+            .iter()
+            .map(|entry| DatabaseStepCallSpec {
+                name: entry.name,
+                timeout: entry.spec.timeout,
+                stored_options: db_step_options.get(entry.name).cloned(),
+            })
+            .collect();
+        let workflows = self
+            .workflows
+            .iter()
+            .map(|entry| WorkflowCallSpec {
+                name: entry.name,
+                version: entry.version,
+                retention: entry.retention(),
+                run_limit: entry.run_limit().cloned(),
+            })
+            .collect();
+        CallSpecs {
+            tasks,
+            database_steps,
+            workflows,
+            stored_value_limit,
+        }
+    }
+}
+
+/// The list that a `RunFilter` names.
+#[derive(Debug, Clone)]
+pub(crate) enum ListKind {
+    TaskRuns,
+    NotCompletedTaskRuns,
+    LiveTaskRuns,
+    WorkflowRuns,
+    NotCompletedWorkflowRuns,
+    Quarantined,
+    ChildrenOf(crate::runs::WorkflowRunId),
+    StepsOf(crate::runs::WorkflowRunId),
+    RerunsOf(crate::results::RunId),
+}
+
+/// The options that a workflow call sets.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WorkflowCallOptions {
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) delay: Option<Bound>,
+    pub(crate) priority: Option<u8>,
+    pub(crate) retention: Option<Retention>,
+}
+
+/// What a schedule fires, as a schedule target call gives it.
+#[derive(Debug, Clone)]
+pub struct ScheduleTargetData {
+    pub(crate) kind: ScheduleTargetKind,
+    pub(crate) name: &'static str,
+    pub(crate) workflow_version: Option<u16>,
+    /// The input as the JSON the core stores, or the reason it does not encode.
+    pub(crate) input: Result<Vec<u8>, String>,
+    pub(crate) forbidden_options: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScheduleTargetKind {
+    Task,
+    Workflow,
+}
+
+/// A schedule pattern as the core reads it: its document, or the reason that its values make no pattern.
+#[derive(Debug, Clone)]
+pub(crate) enum PatternData {
+    /// A JSON document of the core's pattern, or a five-field cron text.
+    Document(String),
+    /// A pattern whose values the constructor could not place (an hour above 23, an empty list of days).
+    Invalid(String),
+}
+
+fn time_of_day(hour: u8, minute: u8) -> Result<chrono::NaiveTime, String> {
+    chrono::NaiveTime::from_hms_opt(u32::from(hour), u32::from(minute), 0)
+        .ok_or_else(|| format!("the time of day {hour}:{minute} does not exist"))
+}
+
+impl PatternData {
+    fn document(
+        pattern: Result<horsies_core::definitions::SchedulePattern, String>,
+    ) -> PatternData {
+        match pattern
+            .and_then(|pattern| serde_json::to_string(&pattern).map_err(|cause| cause.to_string()))
+        {
+            Ok(text) => PatternData::Document(text),
+            Err(reason) => PatternData::Invalid(reason),
+        }
+    }
+
+    pub(crate) fn daily(hour: u8, minute: u8) -> PatternData {
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Daily(
+                horsies_core::definitions::DailySchedule { time },
+            )
+        }))
+    }
+
+    pub(crate) fn interval(every: Duration) -> PatternData {
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Interval(
+            horsies_core::definitions::IntervalSchedule { every },
+        )))
+    }
+
+    pub(crate) fn hourly(minute: u8, second: u8) -> PatternData {
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Hourly(
+            horsies_core::definitions::HourlySchedule {
+                minute: u32::from(minute),
+                second: u32::from(second),
+            },
+        )))
+    }
+
+    pub(crate) fn weekly(
+        days: &[crate::definitions::Weekday],
+        hour: u8,
+        minute: u8,
+    ) -> PatternData {
+        use crate::definitions::Weekday as V9;
+        use horsies_core::definitions::Weekday as Core;
+        let weekdays = days
+            .iter()
+            .map(|day| match day {
+                V9::Monday => Core::Monday,
+                V9::Tuesday => Core::Tuesday,
+                V9::Wednesday => Core::Wednesday,
+                V9::Thursday => Core::Thursday,
+                V9::Friday => Core::Friday,
+                V9::Saturday => Core::Saturday,
+                V9::Sunday => Core::Sunday,
+            })
+            .collect();
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Weekly(
+                horsies_core::definitions::WeeklySchedule { weekdays, time },
+            )
+        }))
+    }
+
+    pub(crate) fn monthly(day: u8, hour: u8, minute: u8) -> PatternData {
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Monthly(
+                horsies_core::definitions::MonthlySchedule {
+                    day_of_month: u32::from(day),
+                    time,
+                },
+            )
+        }))
+    }
+
+    /// Parses this pattern through the core's schedule pattern parser (handling both canonical JSON and five-field cron).
+    pub(crate) fn parse_core(
+        &self,
+        call: CallName,
+    ) -> Result<horsies_core::definitions::SchedulePattern, InvalidCall> {
+        let text = match self {
+            PatternData::Document(text) => text,
+            PatternData::Invalid(reason) => {
+                return Err(crate::wire::invalid_call(
+                    call,
+                    InvalidCallCode::TextFormMalformed,
+                    "pattern",
+                    reason.clone(),
+                ))
+            }
+        };
+        let args = crate::wire::Args::new()
+            .plain("name", serde_json::json!("p"))
+            .plain("target", serde_json::json!({"kind": "task", "name": "t"}))
+            .user_value("input", b"{}")
+            .plain("pattern", serde_json::Value::String(text.clone()))
+            .plain("timezone", serde_json::json!("UTC"))
+            .plain("catch_up", serde_json::json!(1))
+            .plain("retention", serde_json::json!({"kind": "forever"}))
+            .plain("reason", serde_json::json!("r"))
+            .read::<horsies_core::operations::wire::families::commands::DefinitionArgs>(call)?;
+        Ok(args.pattern.0)
+    }
+}

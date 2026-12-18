@@ -1,0 +1,15 @@
+[package]
+name = "q22-genomics-pipeline"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Held-out program q22 (genomics cohort pipeline: a root graph of 2,000 to 8,000 child graphs, a 95% quorum, a per-cohort run limit, tree stop and inspection) on the horsies API v10 Rust crate."
+
+# A held-out program is its own workspace.
+[dependencies]
+horsies.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

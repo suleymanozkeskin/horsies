@@ -14,9 +14,10 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::repeat::{
-    decode_text_form, encode_text_form, write_len_prefixed, BinaryReader, TextFormError,
-    TextFormKind,
+    decode_text_form, encode_text_form, read_workflow_form, write_len_prefixed,
+    write_workflow_form, BinaryReader, TextFormError, TextFormKind,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::rerun::{RerunKey, WorkflowRerunRequest};
@@ -28,6 +29,9 @@ use crate::workflow_engine::start::WorkflowStartTrace;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostWorkflowRerun {
     pub request: WorkflowRerunRequest,
+    /// The workflow, version and form of the source run: what the new run is
+    /// a run of.
+    pub definition: WorkflowDefinition,
 }
 
 fn malformed(reason: &'static str) -> TextFormError {
@@ -45,6 +49,9 @@ impl LostWorkflowRerun {
     pub fn to_text(&self) -> Result<String, TextFormError> {
         let request = &self.request;
         let mut buf = vec![LostCallSubtag::WorkflowRerun.byte()];
+        write_len_prefixed(&mut buf, self.definition.workflow_name.as_bytes())?;
+        buf.extend_from_slice(&self.definition.version.to_be_bytes());
+        write_workflow_form(&mut buf, self.definition.form);
         buf.extend_from_slice(request.command_id.as_bytes());
         buf.extend_from_slice(request.source.workflow_run_id.as_bytes());
         buf.extend_from_slice(&request.source.retention_class_id.to_be_bytes());
@@ -72,6 +79,9 @@ impl LostWorkflowRerun {
         if reader.read_u8()? != LostCallSubtag::WorkflowRerun.byte() {
             return Err(malformed("unexpected OutcomeUnknown operation tag"));
         }
+        let workflow_name = reader.read_string()?;
+        let version = reader.read_i16()?;
+        let form = read_workflow_form(&mut reader)?;
         let command_id = reader.read_uuid()?;
         let workflow_run_id = reader.read_uuid()?;
         let retention_class_id = reader.read_i16()?;
@@ -87,6 +97,11 @@ impl LostWorkflowRerun {
         };
         reader.finish()?;
         Ok(Self {
+            definition: WorkflowDefinition {
+                workflow_name,
+                version,
+                form,
+            },
             request: WorkflowRerunRequest {
                 command_id,
                 source: WorkflowRunLocation {

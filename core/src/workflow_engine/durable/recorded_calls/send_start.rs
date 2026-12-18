@@ -195,6 +195,10 @@ pub enum RecordedRunRefusal {
     RunLimitFull {
         run_limit_id: i32,
         limit_key_digest: Uuid,
+        /// The most runs of one key that held a place at once when the
+        /// refusal was recorded. A replay answers it, not the maximum of
+        /// the limit now.
+        max_open: i32,
     },
     /// The call's input is refused (its cause as text).
     InputRefused { cause: String },
@@ -761,10 +765,12 @@ fn send_refusal(
         SendTaskError::RunLimitFull {
             run_limit_id,
             limit_key_digest,
+            max_open,
             ..
         } => Ok(RecordedRunRefusal::RunLimitFull {
             run_limit_id,
             limit_key_digest,
+            max_open: i32::try_from(max_open).unwrap_or(i32::MAX),
         }),
         SendTaskError::IdRangeNotOpen {
             retention_class_id,
@@ -872,10 +878,12 @@ pub(super) fn start_refusal(
         StartWorkflowError::RunLimitFull {
             run_limit_id,
             limit_key_digest,
+            max_open,
             ..
         } => Ok(RecordedRunRefusal::RunLimitFull {
             run_limit_id,
             limit_key_digest,
+            max_open: i32::try_from(max_open).unwrap_or(i32::MAX),
         }),
         StartWorkflowError::IdRangeNotOpen {
             retention_class_id,

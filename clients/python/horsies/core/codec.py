@@ -835,7 +835,9 @@ def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(parsed, Ok):
         return Err(ValueRefused('TaskRunRef', f'invalid TaskRunRef id {raw_id!r}'))
     name = d.get('task_name')
-    return Ok(cast('TaskRunRef[object, object, object]', TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)))
+    if not isinstance(name, str):
+        raise HorsiesDefect('codec.decode', 'TaskRunRef without task_name: the core always gives the name')
+    return Ok(cast('TaskRunRef[object, object, object]', TaskRunRef(parsed.value, name, None)))
 
 
 def _decode_workflow_run_ref(
@@ -852,14 +854,11 @@ def _decode_workflow_run_ref(
         return Err(ValueRefused(ref_type.__name__, f'invalid {ref_type.__name__} id {raw_id!r}'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
-    return Ok(
-        ref_type(
-            parsed.value,
-            name if isinstance(name, str) else '',
-            version if isinstance(version, int) and not isinstance(version, bool) else 0,
-            None,
-        )
-    )
+    if not isinstance(name, str):
+        raise HorsiesDefect('codec.decode', f'{ref_type.__name__} without workflow_name: the core always gives the name')
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise HorsiesDefect('codec.decode', f'{ref_type.__name__} without workflow_version: the core always gives the version')
+    return Ok(ref_type(parsed.value, name, version, None))
 
 
 def _safe_type_hints(cls: type[object]) -> dict[str, object]:

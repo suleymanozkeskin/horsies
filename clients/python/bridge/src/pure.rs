@@ -11,10 +11,13 @@
 )]
 
 use chrono::{DateTime, Utc};
+use horsies_core::operations::caller::RunDefinition;
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
 };
-use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, FireTimesError};
+use horsies_core::definitions::{
+    fire_times_between, parse_schedule_pattern, FireTimesError, WorkflowForm,
+};
 use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
@@ -178,16 +181,53 @@ pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
     })
 }
 
-/// The runs that the lost call text names: `"TASK"` or `"WORKFLOW"`, and the
-/// run ids in call order.
+/// The runs that the lost call text names, and what they are runs of.
+///
+/// The answer is a dict with the key `kind`:
+/// - `"TASK"`: `runs` (run ids in call order) and `task_name`;
+/// - `"WORKFLOW"`: `runs`, `workflow_name`, `version` and `form`
+///   (`"GRAPH"` or `"DURABLE_FUNCTION"`);
+/// - `"SIGNAL_TARGET"`: `runs` (the run that the signal named); the call
+///   holds no definition of that run.
 #[pyfunction]
-pub fn lost_call_runs(text: &str) -> PyResult<(&'static str, Vec<Uuid>)> {
-    match runs_of_text(text).map_err(|e| text_form_err(&e))? {
-        LostCallRuns::Task(runs) => Ok(("TASK", runs.iter().map(|run| run.uuid()).collect())),
-        LostCallRuns::Workflow(runs) => {
-            Ok(("WORKFLOW", runs.iter().map(|run| run.uuid()).collect()))
+pub fn lost_call_runs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {
+    let found = runs_of_text(text).map_err(|e| text_form_err(&e))?;
+    let answer = PyDict::new(py);
+    match found {
+        LostCallRuns::Task { runs, task_name } => {
+            answer.set_item("kind", "TASK")?;
+            answer.set_item("runs", runs.iter().map(|run| run.uuid()).collect::<Vec<_>>())?;
+            answer.set_item("task_name", task_name)?;
+        }
+        LostCallRuns::Workflow { runs, definition } => {
+            answer.set_item("runs", runs.iter().map(|run| run.uuid()).collect::<Vec<_>>())?;
+            match definition {
+                RunDefinition::Workflow {
+                    workflow_name,
+                    version,
+                    form,
+                } => {
+                    answer.set_item("kind", "WORKFLOW")?;
+                    answer.set_item("workflow_name", workflow_name)?;
+                    answer.set_item("version", version)?;
+                    answer.set_item(
+                        "form",
+                        match form {
+                            WorkflowForm::Graph => "GRAPH",
+                            WorkflowForm::DurableFunction => "DURABLE_FUNCTION",
+                        },
+                    )?;
+                }
+                RunDefinition::SignalTarget => answer.set_item("kind", "SIGNAL_TARGET")?,
+                RunDefinition::Task { .. } => {
+                    return Err(PyValueError::new_err(
+                        "TEXT_FORM_MALFORMED|a lost workflow call names a task definition",
+                    ))
+                }
+            }
         }
     }
+    Ok(answer)
 }
 
 #[pyfunction]

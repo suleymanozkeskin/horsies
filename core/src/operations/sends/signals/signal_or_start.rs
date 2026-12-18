@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat_signal::repeat_signal_or_start;
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -51,17 +52,13 @@ impl SignalOrStartWorkflow {
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse
     /// (`InvalidCall`), or whose text form does not fit its cap.
-    pub(crate) fn prepare(request: SignalOrStartRequest) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(
+        request: SignalOrStartRequest,
+        form: WorkflowForm,
+    ) -> Result<Self, Refusal> {
         let target = new_run_target(request.start.workflow_run_id);
-        let prepared = prepare_signal_or_start(request, SignalSender::Caller).map_err(|error| {
-            refusal_at_prepare(
-                CallName::SignalOrStart,
-                target.clone(),
-                error.failure(&prepare_site()),
-                Self::REFUSALS,
-            )
-        })?;
-        let lost_call = lost_call_of(&prepared).map_err(|failure| {
+        let prepared = Self::prepared_of(request)?;
+        let lost_call = lost_call_of(&prepared, form).map_err(|failure| {
             refusal_at_prepare(CallName::SignalOrStart, target, failure, Self::REFUSALS)
         })?;
         Ok(Self {
@@ -70,14 +67,35 @@ impl SignalOrStartWorkflow {
         })
     }
 
-    /// The call of a prepared request: the repeat of a lost call decodes its
-    /// text into one.
+    /// The prepared call of `request`: validated, with its digests and its
+    /// signal. Pure: no database.
+    ///
+    /// Errors: the [`Refusal`] of a request that its bounds refuse.
+    pub(crate) fn prepared_of(
+        request: SignalOrStartRequest,
+    ) -> Result<PreparedSignalOrStart, Refusal> {
+        let target = new_run_target(request.start.workflow_run_id);
+        prepare_signal_or_start(request, SignalSender::Caller).map_err(|error| {
+            refusal_at_prepare(
+                CallName::SignalOrStart,
+                target,
+                error.failure(&prepare_site()),
+                Self::REFUSALS,
+            )
+        })
+    }
+
+    /// The call of a prepared request of a workflow of the form `form`: the
+    /// repeat of a lost call decodes its text into one.
     ///
     /// Errors: the invalid-call refusal for a call whose repair text is over
     /// its size bound.
-    pub(crate) fn of_prepared(prepared: PreparedSignalOrStart) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(
+        prepared: PreparedSignalOrStart,
+        form: WorkflowForm,
+    ) -> Result<Self, Refusal> {
         let target = new_run_target(prepared.new_run_id());
-        let lost_call = lost_call_of(&prepared).map_err(|failure| {
+        let lost_call = lost_call_of(&prepared, form).map_err(|failure| {
             refusal_at_prepare(CallName::SignalOrStart, target, failure, Self::REFUSALS)
         })?;
         Ok(Self {
@@ -117,7 +135,10 @@ fn new_run_target(workflow_run_id: uuid::Uuid) -> SubjectTarget {
 
 /// The record that repairs a lost reply of `prepared`: the call, the run that
 /// it may have created, and the text form of the request.
-pub(crate) fn lost_call_of(prepared: &PreparedSignalOrStart) -> Result<LostCallRecord, Failure> {
+pub(crate) fn lost_call_of(
+    prepared: &PreparedSignalOrStart,
+    form: WorkflowForm,
+) -> Result<LostCallRecord, Failure> {
     let too_large = |detail: &str| {
         Failure::refused(
             RefusalKind::InvalidCall {
@@ -130,6 +151,7 @@ pub(crate) fn lost_call_of(prepared: &PreparedSignalOrStart) -> Result<LostCallR
     let text = OutcomeUnknownSignalOrStart {
         start: prepared.start.clone(),
         signal: prepared.signal.clone(),
+        form,
     }
     .to_text()
     .map_err(|error| too_large(&error.to_string()))?;

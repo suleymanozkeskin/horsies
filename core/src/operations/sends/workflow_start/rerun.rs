@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::repeat::TextFormError;
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -49,7 +50,10 @@ impl RerunWorkflowRun {
     /// Errors: the refusal that the call answers for a request that fails its
     /// boundary check (a reason outside its bounds, a command id that is not a
     /// client UUIDv7). Pure: it reads no database.
-    pub(crate) fn new(request: WorkflowRerunRequest) -> Result<Self, Refusal> {
+    pub(crate) fn new(
+        request: WorkflowRerunRequest,
+        definition: WorkflowDefinition,
+    ) -> Result<Self, Refusal> {
         let source_run = RunId::Workflow(WorkflowRunId::new(request.source.workflow_run_id));
         let refuse = |failure: Failure| {
             refusal_at_prepare(
@@ -60,7 +64,7 @@ impl RerunWorkflowRun {
             )
         };
         validate_rerun(&request).map_err(|error| refuse(error.failure(&validation_site())))?;
-        let record = lost_record(&request).map_err(refuse)?;
+        let record = lost_record(&request, definition).map_err(refuse)?;
         Ok(Self { request, record })
     }
 
@@ -99,9 +103,13 @@ fn size_failure(detail: &str) -> Failure {
 }
 
 /// The record that repairs a lost rerun: its text and the id of its new run.
-pub(crate) fn lost_record(request: &WorkflowRerunRequest) -> Result<LostCallRecord, Failure> {
+pub(crate) fn lost_record(
+    request: &WorkflowRerunRequest,
+    definition: WorkflowDefinition,
+) -> Result<LostCallRecord, Failure> {
     let text = LostWorkflowRerun {
         request: request.clone(),
+        definition,
     }
     .to_text()
     .map_err(|error| text_failure(&error))?;

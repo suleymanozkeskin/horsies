@@ -1,0 +1,152 @@
+//! The wait edges that the client sends for the programs of the wait edge tests, and what `check` answers.
+//!
+//! The edges are the same in every client for the same program: a durable function lists the targets of its call
+//! sites and its `waits_on`; a graph lists the targets of its nodes and its `waits_on`.
+
+use std::collections::BTreeMap;
+
+use horsies_core::definitions::WaitTarget;
+
+use crate::client::Cluster;
+use crate::{CheckProblemCode, Definitions};
+
+#[path = "../tests/support/wait_edge_programs.rs"]
+mod programs;
+
+/// The step and observed targets of each workflow version, by workflow name, as the core receives them.
+fn sent_edges(definitions: &Definitions) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    let compiled = crate::compile::compile(definitions.registry(), &Cluster::new(), None, None);
+    let sorted_names = |targets: &[WaitTarget]| {
+        let mut names: Vec<String> = targets
+            .iter()
+            .map(|target| target.name().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    compiled
+        .definitions
+        .workflow_versions
+        .iter()
+        .map(|version| {
+            (
+                version.workflow_name.clone(),
+                (
+                    sorted_names(&version.step_definitions),
+                    sorted_names(version.observed_definitions()),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn expected(entries: &[(&str, &[&str])]) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
+    entries
+        .iter()
+        .map(|(workflow, steps)| {
+            (
+                (*workflow).to_owned(),
+                (
+                    steps.iter().map(|step| (*step).to_owned()).collect(),
+                    Vec::new(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn problem_codes(definitions: &Definitions) -> Vec<CheckProblemCode> {
+    match crate::check(definitions) {
+        Ok(_passed) => Vec::new(),
+        Err(invalid) => invalid
+            .problems
+            .iter()
+            .map(|problem| problem.code)
+            .collect(),
+    }
+}
+
+#[test]
+fn a_durable_parent_with_no_limit_that_runs_a_limited_durable_child_lists_the_child_and_no_observed_edge()
+ {
+    assert_eq!(
+        sent_edges(&programs::unlimited_durable_parent()),
+        expected(&[
+            ("we_parent", &["we_limited_child"]),
+            ("we_limited_child", &["we_task"]),
+        ])
+    );
+}
+
+#[test]
+fn a_durable_parent_with_no_limit_that_runs_a_limited_durable_child_passes_the_check() {
+    assert_eq!(problem_codes(&programs::unlimited_durable_parent()), []);
+}
+
+#[test]
+fn a_graph_parent_with_no_limit_that_starts_a_limited_durable_child_lists_its_nodes_and_no_observed_edge()
+ {
+    assert_eq!(
+        sent_edges(&programs::unlimited_graph_parent()),
+        expected(&[
+            ("we_graph_parent", &["we_limited_child", "we_task"]),
+            ("we_limited_child", &["we_task"]),
+        ])
+    );
+}
+
+#[test]
+fn a_graph_parent_with_no_limit_that_starts_a_limited_durable_child_passes_the_check() {
+    assert_eq!(problem_codes(&programs::unlimited_graph_parent()), []);
+}
+
+#[test]
+fn two_limited_durable_functions_that_run_each_other_list_the_other() {
+    assert_eq!(
+        sent_edges(&programs::limit_cycle()),
+        expected(&[
+            ("we_cycle_a", &["we_cycle_b"]),
+            ("we_cycle_b", &["we_cycle_a"]),
+        ])
+    );
+}
+
+#[test]
+fn two_limited_durable_functions_that_run_each_other_fail_the_check_with_run_limit_wait_cycle_for_each_limit()
+ {
+    assert_eq!(
+        problem_codes(&programs::limit_cycle()),
+        [CheckProblemCode::RunLimitWaitCycle; 2]
+    );
+}
+
+#[test]
+fn a_limited_durable_function_that_runs_an_unlimited_one_that_runs_it_back_lists_each_for_the_other()
+ {
+    assert_eq!(
+        sent_edges(&programs::limit_cycle_through_unlimited()),
+        expected(&[
+            ("we_through_a", &["we_through_unlimited"]),
+            ("we_through_unlimited", &["we_through_a"]),
+        ])
+    );
+}
+
+#[test]
+fn a_limited_durable_function_that_runs_an_unlimited_one_that_runs_it_back_fails_the_check() {
+    assert_eq!(
+        problem_codes(&programs::limit_cycle_through_unlimited()),
+        [CheckProblemCode::RunLimitWaitCycle]
+    );
+}
+
+#[test]
+fn a_durable_function_that_runs_a_child_without_naming_it_lists_every_workflow_except_itself() {
+    assert_eq!(
+        sent_edges(&programs::dynamic_parent()),
+        expected(&[
+            ("we_dynamic_parent", &["we_limited_child"]),
+            ("we_limited_child", &["we_task"]),
+        ])
+    );
+}

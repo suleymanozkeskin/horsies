@@ -33,6 +33,19 @@ export interface NativeTextOutcome {
   readonly detail?: string | null;
 }
 
+/** The runs that a lost call text names and what they are runs of; `form` says which of the other fields are set. */
+export interface NativeLostCallRunsOutcome {
+  readonly ok: boolean;
+  readonly form?: "TASK" | "WORKFLOW" | "SIGNAL_TARGET" | null;
+  readonly runs?: readonly string[] | null;
+  readonly taskName?: string | null;
+  readonly workflowName?: string | null;
+  readonly workflowVersion?: number | null;
+  readonly workflowForm?: "GRAPH" | "DURABLE_FUNCTION" | null;
+  readonly code?: string | null;
+  readonly detail?: string | null;
+}
+
 export interface NativeQuarantineId {
   readonly ok: boolean;
   readonly eventSeq?: bigint | null;
@@ -372,6 +385,7 @@ export interface NativeCoreTestRuntime {
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
   crashAt(point: string): NativeEnvelope<undefined>;
   loseNextReply(call: string): NativeEnvelope<undefined>;
+  loseReplyUntilGiveUp(call: string): NativeEnvelope<undefined>;
   withBody(
     taskName: string,
     body: (callId: bigint, arg: NativeTaskInvocation) => void,
@@ -487,6 +501,7 @@ export interface BridgeAddon {
   parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
   parseDeferredCall(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
+  lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;
   scheduleFireTimes(
     patternJson: string,
     timeZone: string,

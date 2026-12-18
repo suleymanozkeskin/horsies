@@ -157,20 +157,6 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   const samplePageCursor = encodeOpaqueTextForm("pc_", 1, 7, Uint8Array.from([5, 6, 7, 8]));
   const sampleDeferredCall = encodeOpaqueTextForm("dc_", 1, 8, Uint8Array.from([9, 10, 11]));
 
-  const sampleOutcomeUnknownTaskSend = encodeOpaqueTextForm(
-    "ou_",
-    2,
-    9,
-    Uint8Array.from([1, 0xaa, 0xbb]),
-  );
-
-  const sampleOutcomeUnknownWorkflowStart = encodeOpaqueTextForm(
-    "ou_",
-    2,
-    9,
-    Uint8Array.from([3, 0xcc, 0xdd]),
-  );
-
   it("round-trips TaskRunId and rejects malformed or wrong-kind text", () => {
     assert.ok(formattedTaskRunId.startsWith("tr_"));
     const parsed = TaskRunId.parse(formattedTaskRunId);
@@ -333,14 +319,9 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
-  it("round-trips parseLostCall and typed parseLostSend / parseLostStart subtag checks", () => {
-    const parsed = parseLostCall(sampleOutcomeUnknownTaskSend);
-
-    assert.equal(parsed.kind, "OK");
-    assert.equal(parsed.value.kind, "MAYBE_SENT");
-    assert.equal(parsed.value.reason.retry, "ONLY_AS_REPEAT");
-    assert.equal(parsed.value.toText(), sampleOutcomeUnknownTaskSend);
-
+  // A lost call text names its runs and their definition, so a text that the core reads comes from a real lost
+  // reply: `tests/integration/lost_call_parse_v10.test.ts` reads real texts back. These checks need no valid text.
+  it("refuses a lost call text with an unknown subtag and a text of another kind", () => {
     const badSubtag = parseLostCall(
       encodeOpaqueTextForm("ou_", 2, 9, Uint8Array.from([99])),
     );
@@ -352,46 +333,6 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
 
     assert.equal(wrongKind.kind, "ERR");
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
-
-    const queue = Queue("default", { priority: 1 });
-
-    const taskDef = defineTask({
-      name: "demo_task",
-      input: h.none(), output: h.none(),
-      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
-      timeout: Duration.seconds(30),
-      retry: Retry.none(),
-      retention: Retention.days(7),
-    });
-
-    const wfDef = defineDurableFunction({
-      name: "demo_wf",
-      version: 1,
-      input: h.none(), output: h.none(),
-      execution: "SHARED_ASYNC", queue: queue,
-      deadline: Duration.minutes(5),
-      retention: Retention.days(7),
-    });
-
-    const lostSendOk = taskDef.parseLostSend(sampleOutcomeUnknownTaskSend);
-
-    assert.equal(lostSendOk.kind, "OK");
-    assert.equal(lostSendOk.value.toText(), sampleOutcomeUnknownTaskSend);
-
-    const lostSendWrongSubtag = taskDef.parseLostSend(sampleOutcomeUnknownWorkflowStart);
-
-    assert.equal(lostSendWrongSubtag.kind, "ERR");
-    assert.equal(lostSendWrongSubtag.error.code, "TEXT_OF_ANOTHER_KIND");
-
-    const lostStartOk = wfDef.parseLostStart(sampleOutcomeUnknownWorkflowStart);
-
-    assert.equal(lostStartOk.kind, "OK");
-    assert.equal(lostStartOk.value.toText(), sampleOutcomeUnknownWorkflowStart);
-
-    const lostStartWrongSubtag = wfDef.parseLostStart(sampleOutcomeUnknownTaskSend);
-
-    assert.equal(lostStartWrongSubtag.kind, "ERR");
-    assert.equal(lostStartWrongSubtag.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
   it("constructs untyped and typed TaskRunRef / WorkflowRunRef from parsed IDs", () => {

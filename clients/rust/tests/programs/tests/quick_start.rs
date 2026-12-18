@@ -1,54 +1,58 @@
-//! The quick-start program on the test runtime: a send, the due work, and the wait for the receipt.
-//!
-//! The test database is named by `HORSIES_TEST_DATABASE_URL`; the test fails closed without it.
+//! quick_start on the test runtime and on a live worker: a send, and the wait for the receipt.
+
+mod common;
 
 use std::time::Duration;
 
-use horsies::{Definitions, Task, TestRuntime};
-use horsies_standard_programs::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
-use horsies_standard_programs::quick_start::tasks::SendWelcomeEmail;
+use horsies::{SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer};
+use horsies_program_test_support::database::ScratchDatabase;
+use standard_programs::quick_start::domain::WelcomeEmailInput;
+use standard_programs::quick_start::main::definitions;
+use standard_programs::quick_start::tasks::SendWelcomeEmail;
 
-fn database_url() -> String {
-    match std::env::var("HORSIES_TEST_DATABASE_URL") {
-        Ok(url) => url,
-        Err(_) => panic!("HORSIES_TEST_DATABASE_URL names the test database"),
-    }
+use common::{TestResult, start_program};
+
+/// The longest wait of a test on the test runtime for the end of a run.
+const WAIT: Duration = Duration::from_secs(5);
+/// The longest wait of a live test for the end of a run.
+const LIVE_WAIT: Duration = Duration::from_secs(30);
+
+
+fn ada() -> WelcomeEmailInput {
+    WelcomeEmailInput { user_name: "ada".to_owned(), email_address: "ada@example.com".to_owned() }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for() {
-    let runtime = match TestRuntime::create(
-        Definitions::new().task::<SendWelcomeEmail>(),
-        &database_url(),
-    )
+async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for_on_the_test_runtime() -> TestResult {
+    let database = ScratchDatabase::create("quick_rt").await?;
+    TestRuntime::run(definitions(), TestSettings::new(database.url()), async |rt| -> TestResult {
+        let sent = match rt.app().send(SendWelcomeEmail::call(ada())).await {
+            SendOutcome::Sent(sent) => sent,
+            SendOutcome::NotSent(reason) => return Err(reason.into()),
+            SendOutcome::MaybeSent(maybe) => return Err(format!("the send is not confirmed: {}", maybe.reason).into()),
+        };
+        rt.run_until_idle(100).await?;
+        let WaitAnswer::Completed(receipt) = rt.app().wait(&sent.run, WAIT).await? else {
+            return Err("the run is still open after the due work ran".into());
+        };
+        assert_eq!(receipt.message_id, "message-ada");
+        Ok(())
+    })
     .await
-    {
-        Ok(runtime) => runtime,
-        Err(refused) => panic!("the test runtime does not start: {refused:?}"),
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for_on_a_live_worker() -> TestResult {
+    let live = start_program("quick_start", "quick_live", definitions()).await?;
+    let sent = match live.app.send(SendWelcomeEmail::call(ada())).await {
+        SendOutcome::Sent(sent) => sent,
+        SendOutcome::NotSent(reason) => return Err(reason.into()),
+        SendOutcome::MaybeSent(maybe) => return Err(format!("the send is not confirmed: {}", maybe.reason).into()),
     };
-    runtime.with_body::<SendWelcomeEmail, _, _>(|_attempt, input: WelcomeEmailInput| async move {
-        Ok(WelcomeEmailReceipt {
-            message_id: format!("message-{}", input.user_name),
-        })
-    });
-    let sent = match runtime
-        .app()
-        .send(SendWelcomeEmail::call(WelcomeEmailInput {
-            user_name: "ada".to_owned(),
-            email_address: "ada@example.com".to_owned(),
-        }))
-        .await
-    {
-        Ok(sent) => sent,
-        Err(refused) => panic!("the send is refused: {refused}"),
-    };
-    if let Err(refused) = runtime.run_until_idle(100).await {
-        panic!("the runtime does not go idle: {refused}");
-    }
-    let receipt = match runtime.app().wait(&sent.run, Duration::from_secs(5)).await {
-        Ok(receipt) => receipt,
-        Err(error) => panic!("the wait does not give the receipt: {error:?}"),
+    let WaitAnswer::Completed(receipt) = live.app.wait(&sent.run, LIVE_WAIT).await? else {
+        return Err("the run is still open".into());
     };
     assert_eq!(receipt.message_id, "message-ada");
-    runtime.close().await;
+    live.stop().await?;
+    Ok(())
 }

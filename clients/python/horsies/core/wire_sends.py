@@ -195,6 +195,13 @@ def _encoded(
     return encoded.value
 
 
+def _form_of[G, D](workflow: WorkflowDefinition, graph_form: type[G], durable_form: type[D]) -> G | D:
+    """The form of the workflow on a request: the core needs it to name the definition of the runs it makes."""
+    from horsies._definitions import Graph
+
+    return graph_form() if isinstance(workflow, Graph) else durable_form()
+
+
 def _task_refs(task: Task[Any, Any, Any]) -> RefsOf:
     def refs(ids: RunIds) -> tuple[Any, ...]:
         return tuple(task.ref(i) for i in ids if isinstance(i, TaskRunId))
@@ -405,7 +412,7 @@ def build_start_workflow_call(
         return rl
     ret = retention if retention is not None else retention_of(workflow)
     req = wo.StartWorkflowReq(
-        workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
+        workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowReqWorkflowFormGraph, wo.StartWorkflowReqWorkflowFormDurableFunction)),
         trace=None,
         item=wo.StartWorkflowReqItem(
             input=plain_input,
@@ -472,7 +479,7 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
             )
         )
     req = wo.StartWorkflowBatchReq(
-        workflow=wo.StartWorkflowBatchReqWorkflow(name=workflow.name, version=workflow.version),
+        workflow=wo.StartWorkflowBatchReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowBatchReqWorkflowFormGraph, wo.StartWorkflowBatchReqWorkflowFormDurableFunction)),
         trace=None,
         items=wire_items,
     )
@@ -598,7 +605,7 @@ def build_signal_or_start_call(
     if isinstance(rl, InvalidCall):
         return rl
     req = wo.SignalOrStartWorkflowReq(
-        workflow=wo.SignalOrStartWorkflowReqWorkflow(name=workflow.name, version=workflow.version),
+        workflow=wo.SignalOrStartWorkflowReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.SignalOrStartWorkflowReqWorkflowFormGraph, wo.SignalOrStartWorkflowReqWorkflowFormDurableFunction)),
         trace=None,
         item=wo.SignalOrStartWorkflowReqItem(
             input=plain_input,
@@ -954,7 +961,7 @@ def build_start_in_caller_call(
     req = wo.StartWorkflowInCallerReq(
         database=_encode_db(database, wo.StartWorkflowInCallerReqDatabaseHorsies, wo.StartWorkflowInCallerReqDatabaseApp),
         call=wo.StartWorkflowInCallerReqCall(
-            workflow=wo.StartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
+            workflow=wo.StartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowInCallerReqCallWorkflowFormGraph, wo.StartWorkflowInCallerReqCallWorkflowFormDurableFunction)),
             trace=None,
             item=wo.StartWorkflowInCallerReqCallItem(
                 input=plain_input,
@@ -1019,7 +1026,7 @@ def build_start_batch_in_caller_call(
     req = wo.StartWorkflowBatchInCallerReq(
         database=_encode_db(database, wo.StartWorkflowBatchInCallerReqDatabaseHorsies, wo.StartWorkflowBatchInCallerReqDatabaseApp),
         call=wo.StartWorkflowBatchInCallerReqCall(
-            workflow=wo.StartWorkflowBatchInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
+            workflow=wo.StartWorkflowBatchInCallerReqCallWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowBatchInCallerReqCallWorkflowFormGraph, wo.StartWorkflowBatchInCallerReqCallWorkflowFormDurableFunction)),
             trace=None,
             items=wire_items,
         ),
@@ -1120,7 +1127,7 @@ def build_signal_or_start_in_caller_call(
     req = wo.SignalOrStartWorkflowInCallerReq(
         database=_encode_db(database, wo.SignalOrStartWorkflowInCallerReqDatabaseHorsies, wo.SignalOrStartWorkflowInCallerReqDatabaseApp),
         call=wo.SignalOrStartWorkflowInCallerReqCall(
-            workflow=wo.SignalOrStartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version),
+            workflow=wo.SignalOrStartWorkflowInCallerReqCallWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.SignalOrStartWorkflowInCallerReqCallWorkflowFormGraph, wo.SignalOrStartWorkflowInCallerReqCallWorkflowFormDurableFunction)),
             trace=None,
             item=wo.SignalOrStartWorkflowInCallerReqCallItem(
                 input=plain_input,

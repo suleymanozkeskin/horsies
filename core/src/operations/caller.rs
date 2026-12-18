@@ -27,7 +27,10 @@ pub mod values;
 pub mod workflow_start;
 
 // The answers and statement contract of the calls in a caller's transaction.
-pub use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord};
+pub use crate::broker::outbox::{
+    CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord, DeferredCallStorage,
+    DeferredRunEntry, DeferredVerb, RunDefinition,
+};
 pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerRerunOutcome, CallerResult, CallerRow, CallerStatement,
     CallerTransaction, CallerType, CallerWorkflowRerunOutcome, RowBound, RowShape, SqlStateCode,

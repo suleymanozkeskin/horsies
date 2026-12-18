@@ -1,23 +1,24 @@
-//! The link of the client to the core: the one place where a v9 call becomes a core operation and runs.
+//! The link of the client to the core: the one place where a call becomes a core operation and runs.
 //!
 //! A call builds its request type (`requests` modules), calls [`Link::run`], and maps the answer and the refusal to
-//! its v9 types. A defect of the core is a panic whose payload is the core defect; [`Link`] turns it into the v9
+//! its v10 types. A defect of the core is a panic whose payload is the core defect; [`Link`] turns it into the
 //! [`HorsiesDefect`] at the edge of each call.
 
 use std::future::Future;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use horsies_core::client::{CallForm, ClientCore};
+use horsies_core::client::{CallForm, CallGiveUp, ClientCore, GiveUpAfter};
 use horsies_core::operations::wire::operation::WireOperation;
 use horsies_core::refusal::{DefectSubject, Refusal as CoreRefusal};
 use horsies_core::text_forms::TextFormError;
 
-use crate::results::{CallName, HorsiesDefect, InvalidCall, RefusalSubject};
+use crate::HorsiesDefect;
+use crate::reasons::{CallName, InvalidCall, ReasonSubject};
 
-/// Panics with the v9 defect payload. A defect is a programmer defect or a failure that no catalog names; it is never
+/// Panics with the defect payload. A defect is a programmer defect or a failure that no catalog names; it is never
 /// returned.
 pub(crate) fn defect(subject: String, cause: String) -> ! {
     std::panic::panic_any(HorsiesDefect { subject, cause })
@@ -50,12 +51,37 @@ pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {
     }
 }
 
+/// The code of the client for a core `InvalidCallCode`.
+pub(crate) fn invalid_call_code_of_core(
+    code: horsies_core::catalog::InvalidCallCode,
+) -> crate::reasons::InvalidCallCode {
+    crate::mirror::invalid_call_code_of_core(code)
+}
+
+/// The call name of the client for a core call name. A name that API v10 does not list is a defect of the core.
+pub(crate) fn call_name_of_core(call: horsies_core::operations::CallName) -> CallName {
+    match crate::mirror::call_name_of_core(call) {
+        Some(found) => found,
+        None => defect(
+            "core".to_owned(),
+            format!("the core named the call {call:?}, which API v10 does not list"),
+        ),
+    }
+}
+
+/// The built-in code of the client for a core code.
+pub(crate) fn built_in_code_of_core(
+    code: horsies_core::catalog::BuiltInCode,
+) -> crate::definitions::BuiltInCode {
+    crate::mirror::built_in_code_of_core(code)
+}
+
 /// The `InvalidCall` that a text that does not parse is refused with (the call `parse`).
 pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
     InvalidCall {
-        code: crate::mirror::invalid_call_code_of_core(error.invalid_call_code()),
+        code: invalid_call_code_of_core(error.invalid_call_code()),
         field: "text".to_owned(),
-        subject: RefusalSubject {
+        subject: ReasonSubject {
             call: CallName::Parse,
             target: None,
         },
@@ -63,8 +89,25 @@ pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
     }
 }
 
-/// The v9 defect of a core defect payload. A payload of another kind goes on as it is.
-fn v9_defect_of(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any + Send> {
+/// The `InvalidCall` of a text that does not parse, with the codes of the parse calls. A code outside `ParseInvalid` is a
+/// defect of the core.
+pub(crate) fn invalid_parse_text(
+    error: &TextFormError,
+) -> InvalidCall<crate::code_sets::ParseInvalid> {
+    match invalid_text(error).narrow::<crate::code_sets::ParseInvalid>() {
+        Ok(narrow) => narrow,
+        Err(other) => defect(
+            "parse".to_owned(),
+            format!(
+                "the core refused a text with the code {:?}, which the parse calls do not list",
+                other.code
+            ),
+        ),
+    }
+}
+
+/// The defect of a core defect payload. A payload of another kind goes on as it is.
+fn defect_of(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any + Send> {
     match payload.downcast::<horsies_core::refusal::HorsiesDefect>() {
         Ok(core) => Box::new(HorsiesDefect {
             subject: core.subject.text(),
@@ -74,34 +117,42 @@ fn v9_defect_of(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any
     }
 }
 
-/// A future that turns the core defect panic of its inner future into the v9 defect panic.
-struct DefectsAsV9<F> {
-    inner: Pin<Box<F>>,
+/// A future whose type is erased: a boxed `Send` future. Its own type names no inner type, so the compiler proves
+/// `Send` for a task body that awaits it in one step, however deep the calls of the body are.
+pub(crate) type ErasedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A future that turns the core defect panic of its inner future into the defect panic.
+pub(crate) struct CoreDefectsAsDefects<'a, T> {
+    inner: ErasedFuture<'a, T>,
 }
 
-impl<F: Future> Future for DefectsAsV9<F> {
-    type Output = F::Output;
+impl<T> Future for CoreDefectsAsDefects<'_, T> {
+    type Output = T;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
         match catch_unwind(AssertUnwindSafe(|| self.inner.as_mut().poll(cx))) {
             Ok(poll) => poll,
-            Err(payload) => std::panic::resume_unwind(v9_defect_of(payload)),
+            Err(payload) => std::panic::resume_unwind(defect_of(payload)),
         }
     }
 }
 
-/// Runs `future` so that a core defect panic leaves it as a v9 defect panic.
-pub(crate) fn with_v9_defects<F: Future>(future: F) -> impl Future<Output = F::Output> {
-    DefectsAsV9 {
+/// Runs `future` so that a core defect panic leaves it as a defect panic. The type of `future` is erased here: this
+/// is the one place where the call future of the crate becomes a boxed `Send` future.
+pub(crate) fn with_defects<'a, F>(future: F) -> CoreDefectsAsDefects<'a, F::Output>
+where
+    F: Future + Send + 'a,
+{
+    CoreDefectsAsDefects {
         inner: Box::pin(future),
     }
 }
 
-/// Runs `body` so that a core defect panic leaves it as a v9 defect panic.
-pub(crate) fn with_v9_defects_sync<R>(body: impl FnOnce() -> R) -> R {
+/// Runs `body` so that a core defect panic leaves it as a defect panic.
+pub(crate) fn with_defects_sync<R>(body: impl FnOnce() -> R) -> R {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => value,
-        Err(payload) => std::panic::resume_unwind(v9_defect_of(payload)),
+        Err(payload) => std::panic::resume_unwind(defect_of(payload)),
     }
 }
 
@@ -115,6 +166,8 @@ pub(crate) fn subject_text(subject: &DefectSubject) -> String {
 pub(crate) struct Link {
     core: CoreOwner,
     form: CallForm,
+    /// The bound of the calls of this link: the `give_up_after` of the app, or the bound of its own.
+    give_up: CallGiveUp,
 }
 
 /// What owns the client core of a link: the client itself, or the test runtime that made it.
@@ -151,6 +204,7 @@ impl Link {
         Link {
             core: CoreOwner::Own(core),
             form,
+            give_up: CallGiveUp::AppDefault,
         }
     }
 
@@ -161,6 +215,15 @@ impl Link {
         Link {
             core: CoreOwner::Runtime(runtime),
             form,
+            give_up: CallGiveUp::AppDefault,
+        }
+    }
+
+    /// The same link with `bound` as the `give_up_after` of every call. It shares the core.
+    pub(crate) fn with_give_up_after(&self, bound: GiveUpAfter) -> Link {
+        Link {
+            give_up: CallGiveUp::Own(bound),
+            ..self.clone()
         }
     }
 
@@ -181,9 +244,11 @@ impl Link {
         &self,
         request: O::Request,
     ) -> Result<O::Answer, CoreRefusal> {
-        with_v9_defects(async {
+        with_defects(async {
             let operation = self.core().build::<O>(request, self.form).await?;
-            self.core().run(operation, self.form).await
+            self.core()
+                .run_within(operation, self.form, self.give_up)
+                .await
         })
         .await
     }
@@ -196,8 +261,11 @@ impl Link {
         &self,
         request: O::Request,
         caller: &mut T,
-    ) -> Result<O::Answer, CoreRefusal> {
-        with_v9_defects(async {
+    ) -> Result<O::Answer, CoreRefusal>
+    where
+        O::Answer: Sync,
+    {
+        with_defects(async {
             self.core()
                 .run_caller_request::<O, T>(request, caller, self.form)
                 .await
@@ -221,7 +289,7 @@ impl HeldAttempt {
         &self,
         op: O,
     ) -> Result<O::Answer, CoreRefusal> {
-        with_v9_defects(self.0.run(op)).await
+        with_defects(self.0.run(op)).await
     }
 
     pub(crate) async fn run_app<
@@ -230,13 +298,19 @@ impl HeldAttempt {
         &self,
         request: O::Request,
     ) -> Result<O::Answer, CoreRefusal> {
-        with_v9_defects(self.0.run_app::<O>(request)).await
+        with_defects(self.0.run_app::<O>(request)).await
     }
 }
 
 /// Runs an operation reachable from both `Client` and `NoWaitApp`.
 #[derive(Clone)]
 pub struct CallRunner(CallRunnerInner);
+
+impl std::fmt::Debug for CallRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CallRunner")
+    }
+}
 
 #[derive(Clone)]
 enum CallRunnerInner {
@@ -261,5 +335,49 @@ impl CallRunner {
             CallRunnerInner::Client(link) => link.run::<O>(request).await,
             CallRunnerInner::Attempt(attempt) => attempt.run_app::<O>(request).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrowed_keeps_a_value_that_fits() {
+        let narrow: u8 = narrowed("count", 200_u32);
+        assert_eq!(narrow, 200);
+    }
+
+    #[test]
+    fn narrowed_is_a_defect_for_a_value_that_does_not_fit() {
+        let caught = catch_unwind(|| narrowed::<u32, u8>("count", 300));
+        let payload = caught.expect_err("a defect");
+        let defect = payload
+            .downcast::<HorsiesDefect>()
+            .expect("the payload is a HorsiesDefect");
+        assert_eq!(defect.subject, "count");
+        assert!(defect.cause.contains("300"));
+    }
+
+    #[test]
+    fn a_defect_has_the_subject_and_the_cause_it_was_given() {
+        let caught = catch_unwind(|| defect("link".to_owned(), "cause".to_owned()));
+        let defect = caught
+            .expect_err("a panic")
+            .downcast::<HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(
+            (defect.subject.as_str(), defect.cause.as_str()),
+            ("link", "cause")
+        );
+    }
+
+    #[test]
+    fn a_text_that_does_not_parse_is_an_invalid_call_of_the_parse_call() {
+        let refused = "not an id"
+            .parse::<crate::TaskRunId>()
+            .expect_err("refused");
+        assert_eq!(refused.subject.call, CallName::Parse);
+        assert_eq!(refused.field, "text");
     }
 }

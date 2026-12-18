@@ -1,55 +1,42 @@
-//! Definitions.
+//! Definitions: tasks, durable functions, graphs, their specs, their calls, and the values that they declare.
 //!
 //! A definition is a type that implements [`Task`] or [`BlockingTask`], [`DatabaseStepTask`] or
-//! [`BlockingDatabaseStepTask`], [`DurableFunction`] or [`BlockingDurableFunction`], or [`Graph`]. Its identity and
-//! types are associated items; its spec holds the rest. Specs take plain values, and `horsies check` refuses any
-//! invalid static value. Required parts of a spec are the parameters of `new`; optional parts are builder methods. A
-//! definition value for calls that name a definition (a key read, a step read, an end hook, `waits_on`) is
-//! `D::definition()`.
+//! [`BlockingDatabaseStepTask`], [`DurableFunction`] or [`BlockingDurableFunction`], or [`Graph`]. Its name and types
+//! are trait items; its spec holds the rest. A definition asks only for decisions: the spec's `new` takes the
+//! execution word and the timeout (a workflow: the deadline; the version is a trait constant). The trait says async
+//! or blocking. The queue, the retry (none: at most one attempt), the retention and the cancel grace are builder
+//! calls with defaults, and `horsies::check` prints every default that a definition uses.
 
-#![allow(
-    clippy::needless_pass_by_value,
-    clippy::new_without_default,
-    reason = "frozen v9 public API signatures take value tokens by value and omit Default on Definitions"
-)]
-
-use std::convert::Infallible;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 
-use crate::app::CallerTransaction;
-use crate::blocking;
+use crate::blocking_forms;
+use crate::client::CallerTransaction;
+use crate::code_sets::*;
 use crate::context::{
-    Attempt, EndRequested, GraphBuilder, GraphEnd, RunEndHookInput, SignalReceived, WaitMember,
-    WorkflowContext, WorkflowResult,
+    Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
+    SignalReceived, WaitMember, WorkflowContext,
 };
-use crate::results::{InvalidCall, OutcomeUnknown};
+use crate::graph::{GraphBuilder, GraphEnd};
+use crate::outcomes::{MaybeSent, MaybeStarted};
+use crate::reasons::*;
+use crate::registry::{
+    CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DurableFunctionSpecData,
+    EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData, Registry, RetryData,
+    RetryPolicy, RunLimitData, ScheduleTargetData, ScheduleTargetKind, ScopeData, SignalSpecData,
+    TaskCallOptions, TaskEntry, TaskSpecData, WaitTargetData, WorkflowCallOptions, WorkflowEntry,
+    WorkflowExecutionData, WorkflowKindEntry,
+};
 use crate::runs::{
-    BuiltInCode, Sent, Started, TaskRunId, TaskRunRef, WorkflowRunId, WorkflowRunRef,
+    DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
+    WorkflowRunId,
 };
-
-pub(crate) mod sealed {
-    pub trait Sealed {
-        /// The time bound of a [`crate::definitions::TimeBound`].
-        fn bound(&self) -> Option<crate::registry::Bound> {
-            None
-        }
-        /// The run limit of a [`crate::definitions::RunLimitScope`], for an input of any type.
-        fn run_limit_data(&self) -> Option<crate::registry::RunLimitData> {
-            None
-        }
-        /// What a [`crate::definitions::ScheduleTarget`] fires.
-        fn schedule_target(&self) -> Option<crate::registry::ScheduleTargetData> {
-            None
-        }
-    }
-}
+use crate::sealed::Sealed;
 
 /// A value that crosses the wire: an input, an output, a payload, a reply, a published value.
 pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
@@ -60,24 +47,16 @@ impl<V: Serialize + DeserializeOwned + Send + Sync + 'static> Value for V {}
 // Values that definitions use
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Concurrency cap on concurrently claimed or running work: unlimited, or at most `n` (`n >= 1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A cap on claimed or running work: unlimited, or at most `n` (`n >= 1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cap {
-    /// No concurrency cap.
     Unlimited,
-    /// At most `n` (`>= 1`) attempts claimed or running at once.
     AtMost(u32),
 }
 
-impl Cap {
-    /// At most `limit` (`>= 1`) attempts claimed or running at once.
-    pub const fn at_most(limit: u32) -> Cap {
-        Cap::AtMost(limit)
-    }
-}
-
 /// A queue: where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most task attempts and
-/// workflow wake-ups on this queue claimed or running at once (`Cap::Unlimited` by default).
+/// workflow wake-ups of this queue claimed or running at once (no call: `Cap::Unlimited`). A definition that names no
+/// queue uses [`Queue::DEFAULT`]; `horsies::check` prints it.
 #[derive(Debug, Clone, Copy)]
 pub struct Queue {
     name: &'static str,
@@ -86,6 +65,13 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// The queue of a definition that names none: name `default`, priority 50, no cap.
+    pub const DEFAULT: Queue = Queue {
+        name: "default",
+        priority: 50,
+        cap: Cap::Unlimited,
+    };
+
     pub const fn new(name: &'static str, priority: u8) -> Queue {
         Queue {
             name,
@@ -99,9 +85,11 @@ impl Queue {
     pub fn name(&self) -> &'static str {
         self.name
     }
+    /// The priority of the queue, 1 (highest) to 100.
     pub(crate) fn priority(&self) -> u8 {
         self.priority
     }
+    /// The cap of the queue: `None` for no cap.
     pub(crate) fn cap_limit(&self) -> Option<u32> {
         match self.cap {
             Cap::Unlimited => None,
@@ -111,247 +99,96 @@ impl Queue {
 }
 
 /// How long the record of an ended run is kept: whole days (1 to 18,250), or forever.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
-    days: Option<u32>,
+    kept: RetentionLength,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetentionLength {
+    Days(u32),
+    Forever,
 }
 
 impl Retention {
-    pub fn days(count: u32) -> Retention {
-        Retention { days: Some(count) }
+    pub const fn days(count: u32) -> Retention {
+        Retention {
+            kept: RetentionLength::Days(count),
+        }
     }
-    pub fn forever() -> Retention {
-        Retention { days: None }
+    pub const fn forever() -> Retention {
+        Retention {
+            kept: RetentionLength::Forever,
+        }
     }
     /// The whole days of the period; none for forever.
     pub(crate) fn period_days(&self) -> Option<u32> {
-        self.days
+        match self.kept {
+            RetentionLength::Days(days) => Some(days),
+            RetentionLength::Forever => None,
+        }
     }
 }
 
-/// The body form `async fn` ([`Task`], [`DurableFunction`]).
-#[derive(Debug, Clone, Copy)]
-pub struct AsyncBody;
-
-/// The body form `fn` ([`BlockingTask`], [`BlockingDurableFunction`]).
-#[derive(Debug, Clone, Copy)]
-pub struct BlockingBody;
-
-/// Both body forms: an isolated execution runs either. It converts into `Execution<AsyncBody>` and
-/// `Execution<BlockingBody>`.
-#[derive(Debug, Clone, Copy)]
-pub struct AnyBody;
-
-/// What an isolated body does at a stop request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnStopRequest {
-    /// The child process is killed after the cancel grace.
-    KillAfterGrace,
-    /// The body reads `stop_request()` and stops itself; no kill.
-    LeaveToBody,
+/// Where the runs of a definition run: one required word, with no default. The trait (`Task` or `BlockingTask`,
+/// `DurableFunction` or `BlockingDurableFunction`) says whether the body is async or blocking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Execution {
+    /// A seat of a shared child process: an async seat for an async body, a thread seat for a blocking body.
+    Shared,
+    /// A child process of its own for each attempt or wake-up.
+    Isolated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The execution mode of a seat, as the registry and the worker facts name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExecutionKind {
     Isolated,
     SharedAsync,
     SharedThread,
 }
 
-/// Execution modes supported by the Rust client.
+/// The execution modes that the Rust client runs.
 pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
     ExecutionKind::Isolated,
     ExecutionKind::SharedAsync,
     ExecutionKind::SharedThread,
 ];
 
-/// Where and how the runs of a definition run: the queue they wait on, and the execution mode of the seat (one
-/// concurrent execution slot in a worker child process: an async task slot or a thread). Every task and workflow
-/// declares it; there is no default. `B` is the body form that the mode accepts.
-#[derive(Debug, Clone, Copy)]
-pub struct Execution<B> {
-    queue: Queue,
-    kind: ExecutionKind,
-    cancel_grace: Option<Duration>,
-    on_stop_request: OnStopRequest,
-    body: PhantomData<fn(B)>,
+/// What an isolated task body does at a stop request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OnStopRequest {
+    /// The child process is killed after the cancel grace.
+    KillAfterGrace,
+    /// The body reads `attempt.stop_request()` and stops itself; no kill.
+    LeaveToBody,
 }
 
-impl Execution<AsyncBody> {
-    /// An async seat of a shared child process. `cancel_grace` (> 0, no maximum): after a stop request, how long the body has to reach a
-    /// cancel point before its child process drains.
-    pub fn shared_async(queue: Queue, cancel_grace: Duration) -> Execution<AsyncBody> {
-        Execution {
-            queue,
-            kind: ExecutionKind::SharedAsync,
-            cancel_grace: Some(cancel_grace),
-            on_stop_request: OnStopRequest::KillAfterGrace,
-            body: PhantomData,
-        }
+/// The latest end of a workflow run: a length from its start, or no deadline (named, so "none" is a choice).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunDeadline {
+    After(Duration),
+    NoDeadline,
+}
+
+impl From<Duration> for RunDeadline {
+    fn from(length: Duration) -> RunDeadline {
+        RunDeadline::After(length)
     }
 }
 
-impl Execution<BlockingBody> {
-    /// A thread seat of a shared child process. A thread cannot be cancelled: it takes no `cancel_grace`;
-    /// `SharedThreadProcesses::max_drain_time` bounds the drain.
-    pub fn shared_thread(queue: Queue) -> Execution<BlockingBody> {
-        Execution {
-            queue,
-            kind: ExecutionKind::SharedThread,
-            cancel_grace: None,
-            on_stop_request: OnStopRequest::KillAfterGrace,
-            body: PhantomData,
-        }
-    }
-}
-
-impl Execution<AnyBody> {
-    /// A child process of its own for each attempt. `cancel_grace` (> 0, no maximum): grace before kill when
-    /// `OnStopRequest::KillAfterGrace` applies (ignored under `LeaveToBody`).
-    pub fn isolated(
-        queue: Queue,
-        cancel_grace: Duration,
-        on_stop_request: OnStopRequest,
-    ) -> Execution<AnyBody> {
-        Execution {
-            queue,
-            kind: ExecutionKind::Isolated,
-            cancel_grace: Some(cancel_grace),
-            on_stop_request,
-            body: PhantomData,
-        }
-    }
-}
-
-impl<B> Execution<B> {
-    pub(crate) fn data(&self) -> crate::registry::ExecutionData {
-        crate::registry::ExecutionData {
-            queue: self.queue,
-            kind: self.kind,
-            cancel_grace: self.cancel_grace,
-            on_stop_request: self.on_stop_request,
-        }
-    }
-
-    pub fn queue(&self) -> Queue {
-        self.queue
-    }
-    pub fn kind(&self) -> ExecutionKind {
-        self.kind
-    }
-}
-
-/// Where the wake-ups of a workflow (durable function or graph) run: their queue and the mode of the seat. It has no
-/// `cancel_grace` and no `OnStopRequest`: the cleanup time of a body belongs on the tasks that do the work. A wake-up in
-/// progress is cut after the fixed wake-up stop wait, or at the worker's drain time. Every workflow declares it.
-#[derive(Debug, Clone, Copy)]
-pub struct WorkflowExecution<B> {
-    queue: Queue,
-    kind: ExecutionKind,
-    body: PhantomData<fn(B)>,
-}
-
-impl WorkflowExecution<AsyncBody> {
-    pub fn shared_async(queue: Queue) -> WorkflowExecution<AsyncBody> {
-        WorkflowExecution {
-            queue,
-            kind: ExecutionKind::SharedAsync,
-            body: PhantomData,
-        }
-    }
-}
-
-impl WorkflowExecution<BlockingBody> {
-    pub fn shared_thread(queue: Queue) -> WorkflowExecution<BlockingBody> {
-        WorkflowExecution {
-            queue,
-            kind: ExecutionKind::SharedThread,
-            body: PhantomData,
-        }
-    }
-}
-
-impl WorkflowExecution<AnyBody> {
-    pub fn isolated(queue: Queue) -> WorkflowExecution<AnyBody> {
-        WorkflowExecution {
-            queue,
-            kind: ExecutionKind::Isolated,
-            body: PhantomData,
-        }
-    }
-}
-
-impl<B> WorkflowExecution<B> {
-    pub(crate) fn data(&self) -> crate::registry::WorkflowExecutionData {
-        crate::registry::WorkflowExecutionData {
-            queue: self.queue,
-            kind: self.kind,
-        }
-    }
-    pub fn queue(&self) -> Queue {
-        self.queue
-    }
-    pub fn kind(&self) -> ExecutionKind {
-        self.kind
-    }
-}
-
-impl From<WorkflowExecution<AnyBody>> for WorkflowExecution<AsyncBody> {
-    fn from(execution: WorkflowExecution<AnyBody>) -> WorkflowExecution<AsyncBody> {
-        WorkflowExecution {
-            queue: execution.queue,
-            kind: execution.kind,
-            body: PhantomData,
-        }
-    }
-}
-
-impl From<WorkflowExecution<AnyBody>> for WorkflowExecution<BlockingBody> {
-    fn from(execution: WorkflowExecution<AnyBody>) -> WorkflowExecution<BlockingBody> {
-        WorkflowExecution {
-            queue: execution.queue,
-            kind: execution.kind,
-            body: PhantomData,
-        }
-    }
-}
-
-impl From<Execution<AnyBody>> for Execution<AsyncBody> {
-    fn from(execution: Execution<AnyBody>) -> Execution<AsyncBody> {
-        Execution {
-            queue: execution.queue,
-            kind: execution.kind,
-            cancel_grace: execution.cancel_grace,
-            on_stop_request: execution.on_stop_request,
-            body: PhantomData,
-        }
-    }
-}
-
-impl From<Execution<AnyBody>> for Execution<BlockingBody> {
-    fn from(execution: Execution<AnyBody>) -> Execution<BlockingBody> {
-        Execution {
-            queue: execution.queue,
-            kind: execution.kind,
-            cancel_grace: execution.cancel_grace,
-            on_stop_request: execution.on_stop_request,
-            body: PhantomData,
-        }
-    }
-}
-
-/// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with `#[horsies(code = "CODE")]`
-/// on each variant (the enum also derives `Serialize` and `Deserialize`; the trait requires both). No declared error:
-/// [`NoError`].
+/// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with
+/// `#[horsies(code = "CODE")]` on each variant (the enum also derives `Serialize` and `Deserialize`). No declared
+/// error: [`NoError`].
 pub trait HorsiesError: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// Every code of the enum, in variant order.
     const CODES: &'static [&'static str];
     fn code(&self) -> &'static str;
 }
 
-/// The error type of a definition that declares no error. An enum with no variants: no value of it exists, so a
-/// `Result<T, NoError>` is always `Ok`. It has no codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The error type of a definition that declares no error. An enum with no variants: `Result<T, NoError>` is always
+/// `Ok`, and `StepError<NoError>` is always `NotCompleted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoError {}
 
 impl HorsiesError for NoError {
@@ -361,7 +198,20 @@ impl HorsiesError for NoError {
     }
 }
 
-/// A declared code of the error enum `E` (`MailError::PROVIDER_TIMEOUT`, written by the derive).
+impl serde::Serialize for NoError {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {}
+    }
+}
+impl<'de> serde::Deserialize<'de> for NoError {
+    fn deserialize<D: serde::Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
+        Err(serde::de::Error::custom(
+            "NoError has no value: a definition that declares no error stores none",
+        ))
+    }
+}
+
+/// A declared code of the error enum `E` (`ChargeError::GATEWAY_TIMEOUT`, written by the derive).
 #[derive(Debug)]
 pub struct ErrorCode<E> {
     text: &'static str,
@@ -370,6 +220,7 @@ pub struct ErrorCode<E> {
 
 impl<E> ErrorCode<E> {
     /// Used by `#[derive(HorsiesError)]`.
+    #[doc(hidden)]
     pub const fn declared(text: &'static str) -> ErrorCode<E> {
         ErrorCode {
             text,
@@ -389,49 +240,161 @@ impl<E> Clone for ErrorCode<E> {
 
 impl<E> Copy for ErrorCode<E> {}
 
-/// A retry policy of a task whose error enum is `E`. Chain `.on_error(..)` and/or `.on_built_in(..)` to choose which
-/// failures retry.
+/// The failure codes that horsies writes for task runs, attempts and steps. A retry policy names the codes that
+/// retry; the `DeadlinePassed…` codes appear in attempt history only and never retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltInCode {
+    /// A panic in a task body.
+    UnhandledException,
+    ReturnTypeMismatch,
+    ReturnNotATaskResult,
+    StoredInputUnreadable,
+    ResultTooLarge,
+    TaskTimeout,
+    TaskStuck,
+    InlineStepStoppedByWakeUpTimeLimit,
+    AttemptCrashedItsChildProcess,
+    AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied,
+    AttemptLostWithWorker,
+    AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired,
+    AttemptLostSeatDefect,
+    NeighbourBlockedLoop,
+    NeighbourStuck,
+    TaskBlockedEventLoop,
+    DeadlinePassedBeforeAttempt,
+    DeadlinePassedWaitingForLimitPlace,
+    DeadlinePassedWhileQueuePaused,
+    StepInputRefused,
+    /// A step or a child start met a full `WhenFull::Refuse` run limit.
+    RunLimitFull,
+    /// Child workflow nesting passed the maximum depth (32).
+    ChildDepthLimitReached,
+    /// A graph signal wait node reached `until` before a matching signal arrived.
+    SignalWaitTimedOut,
+    /// A body returned with a failed outcome that its code never looked at (Python and TypeScript bodies; the Rust
+    /// compiler refuses such a body). Never retried unless `Retry::on_built_in` names it.
+    UnhandledFailedOutcome,
+    /// A body returned the failed outcome of one of its calls (in Rust: `?` on a `ctx` call, through [`RunStop`]).
+    /// Never retried unless `Retry::on_built_in` names it.
+    FailedOutcomeReturned,
+    /// A body returned while a Maybe outcome of one of its calls was never looked at (Python and TypeScript bodies;
+    /// the Rust compiler refuses such a body: every write that can end in a Maybe is a `#[must_use]` outcome enum).
+    /// No retry takes it, and `create` refuses a `Retry::on_built_in` that names it (`RetryOnUnhandledMaybeOutcome`).
+    UnhandledMaybeOutcome,
+}
+
+code_text!(BuiltInCode);
+
+impl BuiltInCode {
+    /// Every built-in code, in declaration order.
+    pub(crate) const ALL: &'static [BuiltInCode] = &[
+        BuiltInCode::UnhandledException,
+        BuiltInCode::ReturnTypeMismatch,
+        BuiltInCode::ReturnNotATaskResult,
+        BuiltInCode::StoredInputUnreadable,
+        BuiltInCode::ResultTooLarge,
+        BuiltInCode::TaskTimeout,
+        BuiltInCode::TaskStuck,
+        BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
+        BuiltInCode::AttemptCrashedItsChildProcess,
+        BuiltInCode::AttemptLostWithSharedChildProcess,
+        BuiltInCode::AttemptLostWhenReusedChildProcessDied,
+        BuiltInCode::AttemptLostWithWorker,
+        BuiltInCode::AttemptLostAtWorkerShutdown,
+        BuiltInCode::AttemptLostSeatLeaseExpired,
+        BuiltInCode::AttemptLostSeatDefect,
+        BuiltInCode::NeighbourBlockedLoop,
+        BuiltInCode::NeighbourStuck,
+        BuiltInCode::TaskBlockedEventLoop,
+        BuiltInCode::DeadlinePassedBeforeAttempt,
+        BuiltInCode::DeadlinePassedWaitingForLimitPlace,
+        BuiltInCode::DeadlinePassedWhileQueuePaused,
+        BuiltInCode::StepInputRefused,
+        BuiltInCode::RunLimitFull,
+        BuiltInCode::ChildDepthLimitReached,
+        BuiltInCode::SignalWaitTimedOut,
+        BuiltInCode::UnhandledFailedOutcome,
+        BuiltInCode::FailedOutcomeReturned,
+        BuiltInCode::UnhandledMaybeOutcome,
+    ];
+
+    /// The code with this text, or `None` when no built-in code has it.
+    pub(crate) fn from_text(text: &str) -> Option<BuiltInCode> {
+        BuiltInCode::ALL
+            .iter()
+            .copied()
+            .find(|code| code.text() == text)
+    }
+}
+
+/// The wire form of a built-in code is its stable code text.
+impl serde::Serialize for BuiltInCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.text())
+    }
+}
+impl<'de> serde::Deserialize<'de> for BuiltInCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+        BuiltInCode::from_text(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("`{text}` is not a built-in code")))
+    }
+}
+
+/// The codes of an attempt that a process loss ended and that the attempt did not cause.
+pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
+    BuiltInCode::AttemptLostWithSharedChildProcess,
+    BuiltInCode::AttemptLostWhenReusedChildProcessDied,
+    BuiltInCode::AttemptLostWithWorker,
+    BuiltInCode::AttemptLostAtWorkerShutdown,
+    BuiltInCode::AttemptLostSeatLeaseExpired,
+    BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::NeighbourBlockedLoop,
+    BuiltInCode::NeighbourStuck,
+];
+
+/// A retry policy of a task whose error enum is `E`. A spec with no `retry(..)` runs at most one attempt
+/// (`Retry::none()`). An exponential or fixed policy names at least one code with `on` or `on_built_in`
+/// (`horsies::check`: `RetryPolicyHasNoCodes`).
 #[derive(Debug, Clone)]
 pub struct Retry<E> {
-    policy: crate::registry::RetryPolicy,
+    policy: RetryPolicy,
     on_errors: Vec<ErrorCode<E>>,
     on_built_in: Vec<BuiltInCode>,
 }
 
 impl<E> Retry<E> {
-    pub(crate) fn data(&self) -> crate::registry::RetryData {
-        crate::registry::RetryData {
+    /// The policy and the codes as plain data.
+    pub(crate) fn data(&self) -> RetryData {
+        RetryData {
             policy: self.policy.clone(),
-            on_errors: self.on_errors.iter().map(|code| code.text).collect(),
+            on_errors: self.on_errors.iter().map(|code| code.text()).collect(),
             on_built_in: self.on_built_in.clone(),
         }
     }
 }
 
 impl<E: HorsiesError> Retry<E> {
-    /// `max_attempts` 2 to 32,767 (`smallint` storage ceiling) counts every attempt; delay before attempt n is `base` x 2^(n-2), capped at `max_delay`,
-    /// varied symmetrically by `±jitter_pct%` (>= 1 s floor).
-    pub fn exponential(
-        max_attempts: u32,
-        base: Duration,
-        max_delay: Duration,
-        jitter_pct: u32,
-    ) -> Retry<E> {
+    /// `max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is `base` x 2^(n-2), capped at
+    /// `max_delay` (at least 1 s).
+    pub fn exponential(max_attempts: u32, base: Duration, max_delay: Duration) -> Retry<E> {
         Retry {
-            policy: crate::registry::RetryPolicy::Exponential {
+            policy: RetryPolicy::Exponential {
                 max_attempts,
                 base,
                 max_delay,
-                jitter_pct,
+                jitter_pct: 0,
             },
             on_errors: Vec::new(),
             on_built_in: Vec::new(),
         }
     }
-    /// `max_attempts` 2 to 32,767 (`smallint` storage ceiling); the same `delay` (>= 1 s floor) before every retry (no jitter unless `.jitter_pct(..)` is called).
+    /// `max_attempts` 2 to 32,767; the same `delay` (at least 1 s) before every retry.
     pub fn fixed(max_attempts: u32, delay: Duration) -> Retry<E> {
         Retry {
-            policy: crate::registry::RetryPolicy::Fixed {
+            policy: RetryPolicy::Fixed {
                 max_attempts,
                 delay,
                 jitter_pct: 0,
@@ -440,50 +403,54 @@ impl<E: HorsiesError> Retry<E> {
             on_built_in: Vec::new(),
         }
     }
-    /// No retry: the first failed attempt ends the task run.
+    /// No retry: the first failed attempt ends the task run. The default of a spec with no `retry(..)`.
     pub fn none() -> Retry<E> {
         Retry {
-            policy: crate::registry::RetryPolicy::NoRetry,
+            policy: RetryPolicy::NoRetry,
             on_errors: Vec::new(),
             on_built_in: Vec::new(),
         }
     }
-    /// Symmetric jitter (`±pct%`) applied to retry delays.
+    /// Symmetric jitter (`±pct%`, 0 to 100) on the delays. No call: no jitter.
     pub fn jitter_pct(mut self, pct: u32) -> Retry<E> {
         match &mut self.policy {
-            crate::registry::RetryPolicy::Fixed { jitter_pct, .. }
-            | crate::registry::RetryPolicy::Exponential { jitter_pct, .. } => {
+            RetryPolicy::Fixed { jitter_pct, .. } | RetryPolicy::Exponential { jitter_pct, .. } => {
                 *jitter_pct = pct;
             }
-            crate::registry::RetryPolicy::NoRetry => {}
+            RetryPolicy::NoRetry => {}
         }
         self
     }
-    pub fn on_error(mut self, code: ErrorCode<E>) -> Retry<E> {
+    /// A declared code that retries. Each call adds one code to the list.
+    pub fn on(mut self, code: ErrorCode<E>) -> Retry<E> {
         self.on_errors.push(code);
         self
     }
+    /// Built-in codes that retry (`UnhandledFailedOutcome` and `FailedOutcomeReturned` only when listed here). Each
+    /// call adds its codes to the list (`.on_built_in(PROCESS_LOSS_CODES).on_built_in(&[BuiltInCode::FailedOutcomeReturned])`).
     pub fn on_built_in(mut self, codes: &[BuiltInCode]) -> Retry<E> {
         self.on_built_in.extend_from_slice(codes);
         self
     }
 }
 
-/// A duration or a timestamp: a `Duration` or a `DateTime<Utc>`. Each use states what a duration counts from.
-pub trait TimeBound: sealed::Sealed {}
+/// A duration or an instant. Each use states what a duration counts from.
+pub trait TimeBound: Sealed + crate::sealed::BoundSource {}
 
-impl sealed::Sealed for Duration {
-    fn bound(&self) -> Option<crate::registry::Bound> {
-        Some(crate::registry::Bound::After(*self))
-    }
-}
+impl Sealed for Duration {}
 impl TimeBound for Duration {}
-impl sealed::Sealed for DateTime<Utc> {
-    fn bound(&self) -> Option<crate::registry::Bound> {
-        Some(crate::registry::Bound::At(*self))
+impl crate::sealed::BoundSource for Duration {
+    fn to_bound(&self) -> crate::registry::Bound {
+        crate::registry::Bound::After(*self)
     }
 }
-impl TimeBound for DateTime<Utc> {}
+impl Sealed for Timestamp {}
+impl TimeBound for Timestamp {}
+impl crate::sealed::BoundSource for Timestamp {
+    fn to_bound(&self) -> crate::registry::Bound {
+        crate::registry::Bound::At(*self)
+    }
+}
 
 /// The latest time at which an attempt may begin. A `Duration` counts from the run's due time.
 #[derive(Debug, Clone)]
@@ -493,44 +460,32 @@ pub struct Deadline {
 }
 
 impl Deadline {
+    /// Only the first attempt must begin by `start_by`.
+    pub fn first_attempt_start_by(start_by: impl TimeBound) -> Deadline {
+        Deadline {
+            every_attempt: false,
+            start_by: start_by.to_bound(),
+        }
+    }
+    /// Every attempt, retries too, must begin by `start_by`.
+    pub fn every_attempt_start_by(start_by: impl TimeBound) -> Deadline {
+        Deadline {
+            every_attempt: true,
+            start_by: start_by.to_bound(),
+        }
+    }
+    /// Whether every attempt (and not only the first) must begin by the bound.
     pub(crate) fn covers_every_attempt(&self) -> bool {
         self.every_attempt
     }
+    /// The time bound that an attempt must begin by.
     pub(crate) fn start_by(&self) -> crate::registry::Bound {
         self.start_by
     }
 }
 
-/// The bound of a sealed time bound: only `Duration` and `DateTime<Utc>` implement it.
-pub(crate) fn bound_of(value: &impl TimeBound) -> crate::registry::Bound {
-    match sealed::Sealed::bound(value) {
-        Some(bound) => bound,
-        None => crate::link::defect(
-            "time bound".to_owned(),
-            "a time bound that is neither a length nor an instant".to_owned(),
-        ),
-    }
-}
-
-impl Deadline {
-    /// Only the first attempt must begin by then.
-    pub fn first_attempt(start_by: impl TimeBound) -> Deadline {
-        Deadline {
-            every_attempt: false,
-            start_by: bound_of(&start_by),
-        }
-    }
-    /// Every attempt, retries too, must begin by then.
-    pub fn every_attempt(start_by: impl TimeBound) -> Deadline {
-        Deadline {
-            every_attempt: true,
-            start_by: bound_of(&start_by),
-        }
-    }
-}
-
-/// An idempotency key: while the key's run is open, and for `keep` (`>= 0`) after its end — or forever with
-/// [`Once::forever`] — the same request gives that run (`replayed`) and another request is refused (`KeyConflict`).
+/// An idempotency key: while the key's run is open, and for `keep` after its end (or forever), the same request
+/// gives that run (`already_sent`) and another request gives `KeyConflict`.
 #[derive(Debug, Clone)]
 pub struct Once {
     key: String,
@@ -538,24 +493,27 @@ pub struct Once {
 }
 
 impl Once {
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-    pub(crate) fn keep(&self) -> Option<Duration> {
-        self.keep
-    }
-    pub fn new(key: impl Into<String>, keep: Duration) -> Once {
+    /// Keeps the key for `length` (0 or more) after its run ends.
+    pub fn keep(key: impl Into<String>, length: Duration) -> Once {
         Once {
             key: key.into(),
-            keep: Some(keep),
+            keep: Some(length),
         }
     }
-    /// Keeps the idempotency key indefinitely after the run ends (no expiration).
+    /// Keeps the key with no end after its run ends.
     pub fn forever(key: impl Into<String>) -> Once {
         Once {
             key: key.into(),
             keep: None,
         }
+    }
+    /// The key text.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+    /// How long the key lasts after its run ends (`None`: forever).
+    pub(crate) fn keep_length(&self) -> Option<Duration> {
+        self.keep
     }
 }
 
@@ -587,20 +545,18 @@ impl<V> Clone for PublishedValue<V> {
 impl<V> Copy for PublishedValue<V> {}
 
 /// What a new run does when its limit key has no free place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhenFull {
     /// The run waits for a place, in arrival order, bounded by its deadline.
     Wait,
-    /// The send or start is refused (`RunLimitFull`); nothing is written.
+    /// The send or start gives `NotSent` / `NotStarted` with `RunLimitFull`; nothing is written.
     Refuse,
 }
 
-/// A bound on the open runs that name this limit. `initial_max_open` is the first value only; the live value is in the
-/// database. A place taken at time t is free again at the run's end, and not before t + `place_reuse_delay` when set. A
-/// place is free only when it has no holder and its reuse time has passed: `Refuse` refuses before that time; `Wait`
-/// waits. A `Refuse` run that arrives later (a delay, a caller's commit) decides at its arrival: a place, or its end,
-/// `Cancelled` with `CancelCause::RefusedByRunLimit`. Any workflow with a `WhenFull::Wait` limit must declare a finite
-/// `deadline` (`LimitedWorkflowWithoutDeadline`).
+/// A bound on the open runs that name this limit. `initial_max_open` (1 to 10,000) is the first value only; the
+/// live value is in the database. A place taken at time t is free again at the run's end, and not before
+/// t + `place_reuse_delay` when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
+/// (`LimitedWorkflowWithoutDeadline`).
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimit {
     name: &'static str,
@@ -618,6 +574,7 @@ impl RunLimit {
             place_reuse_delay: None,
         }
     }
+    /// A place is free again no earlier than this length after it was taken (above 0, whole microseconds).
     pub const fn place_reuse_delay(self, delay: Duration) -> RunLimit {
         RunLimit {
             place_reuse_delay: Some(delay),
@@ -627,72 +584,78 @@ impl RunLimit {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    pub(crate) fn data(&self, scope: crate::registry::ScopeData) -> crate::registry::RunLimitData {
-        crate::registry::RunLimitData {
-            name: self.name,
-            initial_max_open: self.initial_max_open,
-            when_full: self.when_full,
-            place_reuse_delay: self.place_reuse_delay,
-            scope,
-        }
-    }
-    /// The limit applies per text key computed from the run's input in the client when the run is made. `field` names
-    /// the top-level input field that `key` reads (1 to 255 bytes); it is part of the limit definition, so the database
-    /// stores it and makes the key digest.
-    pub fn per_key<In: 'static>(
+    /// The limit applies per text key computed from the run's input when the run is made. `field` names the
+    /// top-level input field that `key` reads (1 to 255 bytes).
+    pub fn per_key<In>(
         self,
         field: &'static str,
         key: impl Fn(&In) -> String + Send + Sync + 'static,
     ) -> KeyedRunLimit<In> {
-        let erased: std::sync::Arc<dyn Fn(&dyn std::any::Any) -> Option<String> + Send + Sync> =
-            std::sync::Arc::new(move |input: &dyn std::any::Any| {
-                input.downcast_ref::<In>().map(&key)
-            });
         KeyedRunLimit {
             limit: self,
-            scope: crate::registry::ScopeData::InputField {
+            key: KeyScope::Text {
                 field,
-                key: crate::registry::KeyFn::Text(erased),
+                key: std::sync::Arc::new(key),
             },
-            input: PhantomData,
         }
     }
-    /// The limit applies per integer key computed from the run's input in the client when the run is made. `field` is
-    /// the same as for `per_key`.
-    pub fn per_key_int<In: 'static>(
+    /// The limit applies per integer key computed from the run's input. `field` as for `per_key`.
+    pub fn per_key_int<In>(
         self,
         field: &'static str,
         key: impl Fn(&In) -> i64 + Send + Sync + 'static,
     ) -> KeyedRunLimit<In> {
-        let erased: std::sync::Arc<dyn Fn(&dyn std::any::Any) -> Option<i64> + Send + Sync> =
-            std::sync::Arc::new(move |input: &dyn std::any::Any| {
-                input.downcast_ref::<In>().map(&key)
-            });
         KeyedRunLimit {
             limit: self,
-            scope: crate::registry::ScopeData::InputField {
+            key: KeyScope::Int {
                 field,
-                key: crate::registry::KeyFn::Int(erased),
+                key: std::sync::Arc::new(key),
             },
-            input: PhantomData,
         }
     }
-    /// The limit applies per creating run (top-level, scheduled, and rerun runs with no creating run share `LimitKey::CreatedByNoRun`).
+    /// The limit applies per creating run (top-level, scheduled and rerun runs share `LimitKey::CreatedByNoRun`).
     pub fn per_creating_run<In>(self) -> KeyedRunLimit<In> {
         KeyedRunLimit {
             limit: self,
-            scope: crate::registry::ScopeData::CreatingRun,
-            input: PhantomData,
+            key: KeyScope::CreatingRun,
         }
     }
 }
 
-/// A run limit applied per key (computed from the run's input via `per_key`/`per_key_int`, or keyed by the creating run via `per_creating_run`).
+/// A run limit applied per key.
 #[derive(Clone)]
 pub struct KeyedRunLimit<In> {
     limit: RunLimit,
-    scope: crate::registry::ScopeData,
-    input: PhantomData<fn(&In)>,
+    key: KeyScope<In>,
+}
+
+/// What the key of a keyed run limit reads, typed by the input.
+enum KeyScope<In> {
+    Text {
+        field: &'static str,
+        key: std::sync::Arc<dyn Fn(&In) -> String + Send + Sync>,
+    },
+    Int {
+        field: &'static str,
+        key: std::sync::Arc<dyn Fn(&In) -> i64 + Send + Sync>,
+    },
+    CreatingRun,
+}
+
+impl<In> Clone for KeyScope<In> {
+    fn clone(&self) -> Self {
+        match self {
+            KeyScope::Text { field, key } => KeyScope::Text {
+                field,
+                key: std::sync::Arc::clone(key),
+            },
+            KeyScope::Int { field, key } => KeyScope::Int {
+                field,
+                key: std::sync::Arc::clone(key),
+            },
+            KeyScope::CreatingRun => KeyScope::CreatingRun,
+        }
+    }
 }
 
 impl<In> std::fmt::Debug for KeyedRunLimit<In> {
@@ -703,29 +666,70 @@ impl<In> std::fmt::Debug for KeyedRunLimit<In> {
     }
 }
 
-/// A run limit as a spec takes it: the whole limit or one key per run.
-pub trait RunLimitScope<In>: sealed::Sealed {}
+impl RunLimit {
+    fn data(&self, scope: ScopeData) -> RunLimitData {
+        RunLimitData {
+            name: self.name,
+            initial_max_open: self.initial_max_open,
+            when_full: self.when_full,
+            place_reuse_delay: self.place_reuse_delay,
+            scope,
+        }
+    }
+}
 
-impl sealed::Sealed for RunLimit {
-    fn run_limit_data(&self) -> Option<crate::registry::RunLimitData> {
-        Some(self.data(crate::registry::ScopeData::WholeLimit))
-    }
-}
+/// A run limit as a spec takes it: the whole limit, or one key per run.
+pub trait RunLimitScope<In>: Sealed + crate::sealed::LimitSource<In> {}
+
+impl Sealed for RunLimit {}
 impl<In> RunLimitScope<In> for RunLimit {}
-impl<In> sealed::Sealed for KeyedRunLimit<In> {
-    fn run_limit_data(&self) -> Option<crate::registry::RunLimitData> {
-        Some(self.limit.data(self.scope.clone()))
+impl<In> crate::sealed::LimitSource<In> for RunLimit {
+    fn to_data(&self) -> RunLimitData
+    where
+        In: 'static,
+    {
+        self.data(ScopeData::WholeLimit)
     }
 }
+impl<In> Sealed for KeyedRunLimit<In> {}
 impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
+impl<In> crate::sealed::LimitSource<In> for KeyedRunLimit<In> {
+    fn to_data(&self) -> RunLimitData
+    where
+        In: 'static,
+    {
+        let scope = match &self.key {
+            KeyScope::CreatingRun => ScopeData::CreatingRun,
+            KeyScope::Text { field, key } => {
+                let key = std::sync::Arc::clone(key);
+                ScopeData::InputField {
+                    field,
+                    key: KeyFn::Text(std::sync::Arc::new(move |input: &dyn std::any::Any| {
+                        input.downcast_ref::<In>().map(|input| key(input))
+                    })),
+                }
+            }
+            KeyScope::Int { field, key } => {
+                let key = std::sync::Arc::clone(key);
+                ScopeData::InputField {
+                    field,
+                    key: KeyFn::Int(std::sync::Arc::new(move |input: &dyn std::any::Any| {
+                        input.downcast_ref::<In>().map(|input| key(input))
+                    })),
+                }
+            }
+        };
+        self.limit.data(scope)
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Signals, the end request, patches, definition values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it may
-/// wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire, so
-/// neither compiles for a signal with no reply.
+/// A signal: its name, its payload type `P`, its reply type `R` (`Infallible`: no reply) and how many signals of it
+/// may wait in one run's buffer (1 to 10,000). `reply` and `wait_reply` take only a reply type that crosses the wire,
+/// so neither compiles for a signal with no reply.
 #[derive(Debug)]
 pub struct Signal<P, R> {
     name: &'static str,
@@ -744,9 +748,6 @@ impl<P, R> Signal<P, R> {
     pub fn name(&self) -> &'static str {
         self.name
     }
-    pub(crate) fn buffer_limit(&self) -> u32 {
-        self.buffer_limit
-    }
     /// A send of this signal with `payload`.
     pub fn with(&self, payload: P) -> SignalCall<P, R> {
         SignalCall {
@@ -754,21 +755,18 @@ impl<P, R> Signal<P, R> {
             payload,
             match_key: None,
             dedup_key: None,
-            reply: PhantomData,
+            types: PhantomData,
         }
     }
+}
+
+impl<P: Value, R: 'static> Signal<P, R> {
     /// A wait member: the next signal of this name sent without a `match_key`.
-    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>>
-    where
-        P: Value,
-    {
+    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
         WaitMember::of_signal(self.name, None)
     }
     /// A wait member: the next signal of this name with this match key.
-    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>>
-    where
-        P: Value,
-    {
+    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
         WaitMember::of_signal(self.name, Some(match_key.to_owned()))
     }
 }
@@ -781,32 +779,58 @@ impl<P, R> Clone for Signal<P, R> {
 
 impl<P, R> Copy for Signal<P, R> {}
 
-/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key and
-/// payload is `SignalDelivery::Duplicate` (no call: no dedup).
+/// One signal to send. `match_key`: only a wait with this key takes it. `dedup_key`: a second signal with this key
+/// and payload is `SignalDelivery::Duplicate`, so the same call again is safe (no call: no dedup). `K` says how a
+/// lost reply of the signal is repaired: [`RepairByRepeat`] with no dedup key (`app.repeat`), [`RepairBySameCall`]
+/// after `dedup_key` (the same call again; its `MaybeSignaled` is not `Repeatable`).
+// v10 decision (lead 2026-12-16 (9)): a signal with a dedup key is a keyed write, so its maybe is typed by the key.
 #[derive(Debug)]
-pub struct SignalCall<P, R> {
+pub struct SignalCall<P, R, K = RepairByRepeat> {
     name: &'static str,
     payload: P,
     match_key: Option<String>,
     dedup_key: Option<String>,
-    reply: PhantomData<fn() -> R>,
+    types: PhantomData<fn() -> (R, K)>,
 }
 
-impl<P, R> SignalCall<P, R> {
-    pub(crate) fn parts(self) -> (&'static str, P, Option<String>, Option<String>) {
-        (self.name, self.payload, self.match_key, self.dedup_key)
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<P, R, K> Clone for SignalCall<P, R, K>
+where
+    P: Clone,
+{
+    fn clone(&self) -> SignalCall<P, R, K> {
+        SignalCall {
+            name: self.name,
+            payload: self.payload.clone(),
+            match_key: self.match_key.clone(),
+            dedup_key: self.dedup_key.clone(),
+            types: PhantomData,
+        }
     }
-    pub fn match_key(mut self, key: impl Into<String>) -> SignalCall<P, R> {
+}
+
+impl<P, R, K: LostReplyRepair> SignalCall<P, R, K> {
+    pub fn match_key(mut self, key: impl Into<String>) -> SignalCall<P, R, K> {
         self.match_key = Some(key.into());
         self
     }
-    pub fn dedup_key(mut self, key: impl Into<String>) -> SignalCall<P, R> {
-        self.dedup_key = Some(key.into());
-        self
+}
+
+impl<P, R> SignalCall<P, R, RepairByRepeat> {
+    /// The same signal with a dedup key: a lost reply is repaired by the same call again.
+    pub fn dedup_key(self, key: impl Into<String>) -> SignalCall<P, R, RepairBySameCall> {
+        SignalCall {
+            name: self.name,
+            payload: self.payload,
+            match_key: self.match_key,
+            dedup_key: Some(key.into()),
+            types: PhantomData,
+        }
     }
 }
 
-/// The built-in end request of a durable function run. It is not a [`Signal`], so a graph cannot declare or wait for it.
+/// The built-in end request of a durable-function run. It is not a [`Signal`], so a graph cannot declare or wait for
+/// it.
 #[derive(Debug, Clone, Copy)]
 pub struct EndRequest;
 
@@ -833,83 +857,12 @@ impl Patch {
 
 /// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `waits_on`
 /// and a run list filter. Made by `D::definition()`.
+#[derive(Debug)]
 pub struct DefinitionRef<R> {
     name: &'static str,
     version: Option<u16>,
     make_ref: fn(uuid::Uuid, &'static str, u16) -> R,
     runs: PhantomData<fn() -> R>,
-}
-
-impl<R> std::fmt::Debug for DefinitionRef<R> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DefinitionRef")
-            .field("name", &self.name)
-            .field("version", &self.version)
-            .finish()
-    }
-}
-
-impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
-    pub(crate) fn of_task(name: &'static str) -> DefinitionRef<TaskRunRef<In, T, E>> {
-        fn make<In: Value, T: Value, E: HorsiesError>(
-            id: uuid::Uuid,
-            name: &'static str,
-            _version: u16,
-        ) -> TaskRunRef<In, T, E> {
-            TaskRunRef::of_parts(
-                TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
-                name.to_owned(),
-                crate::runs::RefCodec::typed(),
-            )
-        }
-        DefinitionRef {
-            name,
-            version: None,
-            make_ref: make::<In, T, E>,
-            runs: PhantomData,
-        }
-    }
-}
-
-impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<WorkflowRunRef<In, T, E>> {
-    pub(crate) fn of_workflow(
-        name: &'static str,
-        version: u16,
-    ) -> DefinitionRef<WorkflowRunRef<In, T, E>> {
-        fn make<In: Value, T: Value, E: HorsiesError>(
-            id: uuid::Uuid,
-            name: &'static str,
-            version: u16,
-        ) -> WorkflowRunRef<In, T, E> {
-            WorkflowRunRef::of_parts(
-                WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
-                name.to_owned(),
-                version,
-                crate::runs::RefCodec::typed(),
-            )
-        }
-        DefinitionRef {
-            name,
-            version: Some(version),
-            make_ref: make::<In, T, E>,
-            runs: PhantomData,
-        }
-    }
-}
-
-impl<R> DefinitionRef<R> {
-    pub(crate) fn name(&self) -> &'static str {
-        self.name
-    }
-    pub(crate) fn version(&self) -> Option<u16> {
-        self.version
-    }
-    pub(crate) fn is_workflow(&self) -> bool {
-        self.version.is_some()
-    }
-    pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
-        (self.make_ref)(id, self.name, self.version.unwrap_or(0))
-    }
 }
 
 impl<R> Clone for DefinitionRef<R> {
@@ -920,56 +873,173 @@ impl<R> Clone for DefinitionRef<R> {
 
 impl<R> Copy for DefinitionRef<R> {}
 
+/// Whether a body can call definitions of a kind that its call sites do not name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnnamedTargets {
+    None,
+    Some,
+}
+
+impl UnnamedTargets {
+    fn of(count: usize) -> UnnamedTargets {
+        match count {
+            0 => UnnamedTargets::None,
+            _ => UnnamedTargets::Some,
+        }
+    }
+}
+
+/// What `#[horsies::workflow]` records about a durable body or a graph builder: the patches it reads and the step
+/// targets it names. Only the attribute writes it.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyFacts {
+    patches: &'static [Patch],
+    task_targets: &'static [&'static str],
+    child_targets: &'static [&'static str],
+    unresolved_task_sites: usize,
+    unresolved_child_sites: usize,
+    context_passed_on: usize,
+}
+
+impl BodyFacts {
+    /// The facts of a body that names no patch and no step target.
+    #[doc(hidden)]
+    pub const fn written_by_workflow_attribute() -> BodyFacts {
+        BodyFacts {
+            patches: &[],
+            task_targets: &[],
+            child_targets: &[],
+            unresolved_task_sites: 0,
+            unresolved_child_sites: 0,
+            context_passed_on: 0,
+        }
+    }
+
+    /// The facts that the attribute found: each patch that `patch_applies` names as a constant or `Patch::new("..")`,
+    /// the `NAME` of each task or database step that a step method names as `X::call(..)`, and the `NAME` of each
+    /// child workflow that `run_child` or `start_child` names as `X::call(..)`.
+    #[doc(hidden)]
+    pub const fn written_by_workflow_attribute_with(
+        patches: &'static [Patch],
+        task_targets: &'static [&'static str],
+        child_targets: &'static [&'static str],
+        unresolved_task_sites: usize,
+        unresolved_child_sites: usize,
+        context_passed_on: usize,
+    ) -> BodyFacts {
+        BodyFacts {
+            patches,
+            task_targets,
+            child_targets,
+            unresolved_task_sites,
+            unresolved_child_sites,
+            context_passed_on,
+        }
+    }
+
+    /// Fails the build when two workflow names differ (`NEW_SEGMENT_OF_ANOTHER_WORKFLOW`): `new_segment::<D>` names a
+    /// durable function of the workflow that holds the body.
+    #[doc(hidden)]
+    pub const fn assert_same_workflow(segment_workflow: &str, own_workflow: &str) {
+        let (left, right) = (segment_workflow.as_bytes(), own_workflow.as_bytes());
+        let mut at = 0;
+        let same_length = left.len() == right.len();
+        let mut same = same_length;
+        while same && at < left.len() {
+            same = left[at] == right[at];
+            at += 1;
+        }
+        assert!(
+            same,
+            "NEW_SEGMENT_OF_ANOTHER_WORKFLOW: new_segment names a durable function of another workflow name"
+        );
+    }
+
+    /// The patches that the body reads, for the check `PATCH_NOT_DECLARED`.
+    #[allow(
+        dead_code,
+        reason = "the check of the patches of a definition reads it (client check package)"
+    )]
+    pub(crate) fn patches(&self) -> &'static [Patch] {
+        self.patches
+    }
+
+    /// Whether the body can call a task that it does not name: a step method with another argument, or a context
+    /// that the body passes on.
+    pub(crate) fn unnamed_tasks(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.unresolved_task_sites + self.context_passed_on)
+    }
+
+    /// As `unnamed_tasks`, for child workflows.
+    pub(crate) fn unnamed_children(&self) -> UnnamedTargets {
+        UnnamedTargets::of(self.unresolved_child_sites + self.context_passed_on)
+    }
+
+    /// The tasks and children that the body names at a call site, as wait targets of its version.
+    pub(crate) fn step_targets(&self) -> Vec<WaitTargetData> {
+        let tasks = self.task_targets.iter().copied().map(WaitTargetData::Task);
+        let children = self
+            .child_targets
+            .iter()
+            .copied()
+            .map(WaitTargetData::Workflow);
+        tasks.chain(children).collect()
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Tasks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A task with an `async fn` body (shared async or isolated execution).
+/// A task with an `async fn` body (a shared async seat or an isolated child process). Its timeout is 1 s to 49.7
+/// days; a length in a definition is whole microseconds, at most 100,000 years.
 pub trait Task: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
     type Output: Value;
-    /// The closed error enum (`#[derive(HorsiesError)]`), or `Infallible`.
+    /// The closed error enum (`#[derive(HorsiesError)]`), or [`NoError`].
     type Error: HorsiesError;
-    fn spec() -> TaskDefinitionSpec<Self>;
+    fn spec() -> TaskSpec<Self>;
     fn run(
         attempt: Attempt,
         input: Self::Input,
-    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
-    /// A call of this task with `input`, for a send, a step or a graph node.
+    ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
+    /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         TaskCall::new(Self::NAME, input)
     }
-    /// A call of this task with `input` for `run_inline_step`. It has no `deadline` and no `priority`.
+    /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
         InlineStepCall::new(Self::NAME, input)
     }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
-        TaskRunRef::of_parts(id, Self::NAME.to_owned(), crate::runs::RefCodec::typed())
+        TaskRunRef::of_parts(id, Self::NAME.to_owned())
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_task(Self::NAME)
     }
-    /// Reads a stored lost reply of a send of this task, typed for `repeat`.
+    /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
     fn parse_lost_send(
         text: &str,
-    ) -> Result<OutcomeUnknown<Sent<TaskRunRef<Self::Input, Self::Output, Self::Error>>>, InvalidCall>
-    {
-        crate::repair::parse_lost_task_send::<Self::Input, Self::Output, Self::Error>(
-            Self::NAME,
-            text,
-        )
+    ) -> Result<
+        MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_task_send(Self::NAME, text)
     }
 }
 
-/// A task with a blocking `fn` body (shared thread or isolated execution). The same items as [`Task`].
+/// A task with a blocking `fn` body (a shared thread seat or an isolated child process). The same items as [`Task`].
 pub trait BlockingTask: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
-    fn spec() -> TaskDefinitionSpec<Self, BlockingBody>;
-    fn run(attempt: blocking::Attempt, input: Self::Input) -> Result<Self::Output, Self::Error>;
+    fn spec() -> BlockingTaskSpec<Self>;
+    fn run(
+        attempt: blocking_forms::Attempt,
+        input: Self::Input,
+    ) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         TaskCall::new(Self::NAME, input)
     }
@@ -977,59 +1047,45 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         InlineStepCall::new(Self::NAME, input)
     }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
-        TaskRunRef::of_parts(id, Self::NAME.to_owned(), crate::runs::RefCodec::typed())
+        TaskRunRef::of_parts(id, Self::NAME.to_owned())
     }
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_task(Self::NAME)
     }
     fn parse_lost_send(
         text: &str,
-    ) -> Result<OutcomeUnknown<Sent<TaskRunRef<Self::Input, Self::Output, Self::Error>>>, InvalidCall>
-    {
-        crate::repair::parse_lost_task_send::<Self::Input, Self::Output, Self::Error>(
-            Self::NAME,
-            text,
-        )
+    ) -> Result<
+        MaybeSent<TaskRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_task_send(Self::NAME, text)
     }
 }
 
 /// A call of one task with its input and its run options. Only a task's `call` makes it.
-#[must_use]
 #[derive(Debug)]
 pub struct TaskCall<In, T, E> {
     task_name: &'static str,
     input: In,
     /// The input as the JSON the core stores, or the reason it does not encode.
     encoded_input: Result<Vec<u8>, String>,
-    options: crate::registry::TaskCallOptions,
+    options: TaskCallOptions,
     types: PhantomData<fn() -> (T, E)>,
 }
 
-impl<In: Serialize, T, E> TaskCall<In, T, E> {
-    pub(crate) fn new(task_name: &'static str, input: In) -> TaskCall<In, T, E> {
-        let encoded_input = serde_json::to_vec(&input).map_err(|error| error.to_string());
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<In, T, E> Clone for TaskCall<In, T, E>
+where
+    In: Clone,
+{
+    fn clone(&self) -> TaskCall<In, T, E> {
         TaskCall {
-            task_name,
-            input,
-            encoded_input,
-            options: crate::registry::TaskCallOptions::default(),
+            task_name: self.task_name,
+            input: self.input.clone(),
+            encoded_input: self.encoded_input.clone(),
+            options: self.options.clone(),
             types: PhantomData,
         }
-    }
-}
-
-impl<In, T, E> TaskCall<In, T, E> {
-    pub(crate) fn task_name(&self) -> &'static str {
-        self.task_name
-    }
-    pub(crate) fn input(&self) -> &In {
-        &self.input
-    }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
-        &self.encoded_input
-    }
-    pub(crate) fn options(&self) -> &crate::registry::TaskCallOptions {
-        &self.options
     }
 }
 
@@ -1039,9 +1095,9 @@ impl<In, T, E> TaskCall<In, T, E> {
         self.options.deadline = Some(deadline);
         self
     }
-    /// The run is due after this delay or at this time (no call: due now). Standalone sends only; refused on steps, graph nodes, and schedules.
+    /// The run is due after this delay or at this time (no call: due now). Standalone sends only.
     pub fn delay(mut self, until: impl TimeBound) -> TaskCall<In, T, E> {
-        self.options.delay = Some(bound_of(&until));
+        self.options.delay = Some(until.to_bound());
         self
     }
     /// The priority of the run, 1 (highest) to 100 (no call: the queue's priority).
@@ -1049,23 +1105,22 @@ impl<In, T, E> TaskCall<In, T, E> {
         self.options.priority = Some(priority);
         self
     }
-    /// The queue of this send (no call: the task's queue). Standalone sends only; refused on steps, graph nodes, and schedules.
+    /// The queue of this send (no call: the task's queue). Standalone sends only; a queue that no registered task
+    /// declares gives `DeployError` `QueueNotRegistered`.
     pub fn queue(mut self, queue: Queue) -> TaskCall<In, T, E> {
         self.options.queue = Some(queue);
         self
     }
-    /// The retention of the run (no call: the task's retention). The class must be declared by a registered task definition
-    /// (else `DeployError` `RetentionClassNotRegistered`). Standalone sends only; refused on steps, graph nodes, and schedules.
+    /// The retention of the run (no call: the task's retention). Standalone sends only; a class that no registered
+    /// task declares gives `DeployError` `RetentionClassNotRegistered`.
     pub fn retention(mut self, retention: Retention) -> TaskCall<In, T, E> {
         self.options.retention = Some(retention);
         self
     }
 }
 
-/// A call of one task as an inline step, with its input. Only `Task::inline_call` and `BlockingTask::inline_call` make
-/// it. It has no `deadline` and no `priority` method: an inline step runs in the wake-up's seat, with no queue and no
-/// claim wait, so a call that sets either does not compile.
-#[must_use]
+/// A call of one task as an inline step. It has no `deadline` and no `priority` method: an inline step runs in the
+/// wake-up's seat, with no queue and no claim wait, so a call that sets either does not compile.
 #[derive(Debug)]
 pub struct InlineStepCall<In, T, E> {
     task_name: &'static str,
@@ -1074,116 +1129,113 @@ pub struct InlineStepCall<In, T, E> {
     types: PhantomData<fn() -> (T, E)>,
 }
 
-impl<In: Serialize, T, E> InlineStepCall<In, T, E> {
-    pub(crate) fn new(task_name: &'static str, input: In) -> InlineStepCall<In, T, E> {
-        let encoded_input = serde_json::to_vec(&input).map_err(|error| error.to_string());
-        InlineStepCall {
-            task_name,
-            input,
-            encoded_input,
-            types: PhantomData,
-        }
-    }
-}
-
-impl<In, T, E> InlineStepCall<In, T, E> {
-    pub(crate) fn task_name(&self) -> &'static str {
-        self.task_name
-    }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
-        &self.encoded_input
-    }
-}
-
-/// The spec of a task. 4 required parameters (the name is the trait constant). `B`: the body form.
-#[must_use]
+/// The spec of a task with an `async fn` body. Required: the execution word and the timeout.
 #[derive(Debug)]
-pub struct TaskDefinitionSpec<D, B = AsyncBody> {
-    data: crate::registry::TaskSpecData,
-    definition: PhantomData<fn() -> (D, B)>,
+pub struct TaskSpec<D> {
+    draft: TaskDraft,
+    definition: PhantomData<fn() -> D>,
 }
 
-impl<D, B> TaskDefinitionSpec<D, B> {
-    pub(crate) fn into_data(self) -> crate::registry::TaskSpecData {
-        self.data
-    }
-
-    fn with_data(
-        execution: crate::registry::ExecutionData,
-        timeout: Duration,
-        retry: crate::registry::RetryData,
-        retention: Retention,
-    ) -> TaskDefinitionSpec<D, B> {
-        TaskDefinitionSpec {
-            data: crate::registry::TaskSpecData {
-                execution,
-                timeout,
-                retry,
-                retention,
-                published: Vec::new(),
-                run_limit: None,
-            },
+impl<D: Task> TaskSpec<D> {
+    /// `timeout`: 1 s to 49.7 days, the longest one attempt may run.
+    pub fn new(execution: Execution, timeout: Duration) -> TaskSpec<D> {
+        TaskSpec {
+            draft: TaskDraft::new(execution, timeout),
             definition: PhantomData,
         }
     }
-
-    fn published_name(mut self, name: &'static str) -> TaskDefinitionSpec<D, B> {
-        self.data.published.push(name);
+    /// No call: the default queue.
+    pub fn queue(mut self, queue: Queue) -> TaskSpec<D> {
+        self.draft.queue = queue;
         self
     }
-
-    fn limited_by(mut self, limit: &impl sealed::Sealed) -> TaskDefinitionSpec<D, B> {
-        self.data.run_limit = limit.run_limit_data();
+    /// No call: no retry, at most one attempt.
+    pub fn retry(mut self, retry: Retry<D::Error>) -> TaskSpec<D> {
+        self.draft.retry = retry.data();
+        self
+    }
+    /// No call: the default retention of the app (`Definitions::default_retention`).
+    pub fn retention(mut self, retention: Retention) -> TaskSpec<D> {
+        self.draft.retention = Some(retention);
+        self
+    }
+    /// After a stop request, how long the body has to reach a cancel point before its child process drains (above
+    /// 0, no maximum). No call: 5 seconds.
+    pub fn cancel_grace(mut self, grace: Duration) -> TaskSpec<D> {
+        self.draft.cancel_grace = Some(grace);
+        self
+    }
+    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
+    pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
+        self.draft.on_stop_request = on_stop_request;
+        self
+    }
+    pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> TaskSpec<D> {
+        self.draft.published.push(value.name());
+        self
+    }
+    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> TaskSpec<D> {
+        self.draft.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
         self
     }
 }
 
-impl<D: Task> TaskDefinitionSpec<D, AsyncBody> {
-    pub fn new(
-        execution: impl Into<Execution<AsyncBody>>,
-        timeout: Duration,
-        retry: Retry<D::Error>,
-        retention: Retention,
-    ) -> Self {
-        let execution: Execution<AsyncBody> = execution.into();
-        TaskDefinitionSpec::with_data(execution.data(), timeout, retry.data(), retention)
+/// The spec of a task with a blocking `fn` body. The same parts as [`TaskSpec`]. A thread seat cannot be
+/// cancelled: a cancel grace on a shared blocking task is a check problem (`CancelGraceOnBlockingSharedTask`).
+// v10 decision: a blocking definition has its own spec type, so `new` is one name for both forms (v9:
+// `TaskDefinitionSpec::new_blocking`).
+#[derive(Debug)]
+pub struct BlockingTaskSpec<D> {
+    draft: TaskDraft,
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: BlockingTask> BlockingTaskSpec<D> {
+    pub fn new(execution: Execution, timeout: Duration) -> BlockingTaskSpec<D> {
+        BlockingTaskSpec {
+            draft: TaskDraft::new(execution, timeout),
+            definition: PhantomData,
+        }
     }
-    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> Self {
-        self.published_name(value.name())
+    pub fn queue(mut self, queue: Queue) -> BlockingTaskSpec<D> {
+        self.draft.queue = queue;
+        self
     }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> Self {
-        self.limited_by(&limit)
+    pub fn retry(mut self, retry: Retry<D::Error>) -> BlockingTaskSpec<D> {
+        self.draft.retry = retry.data();
+        self
+    }
+    pub fn retention(mut self, retention: Retention) -> BlockingTaskSpec<D> {
+        self.draft.retention = Some(retention);
+        self
+    }
+    /// Isolated execution only (a thread seat cannot be cancelled). No call: 5 seconds.
+    pub fn cancel_grace(mut self, grace: Duration) -> BlockingTaskSpec<D> {
+        self.draft.cancel_grace = Some(grace);
+        self
+    }
+    pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
+        self.draft.on_stop_request = on_stop_request;
+        self
+    }
+    pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> BlockingTaskSpec<D> {
+        self.draft.published.push(value.name());
+        self
+    }
+    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> BlockingTaskSpec<D> {
+        self.draft.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+        self
     }
 }
 
-impl<D: BlockingTask> TaskDefinitionSpec<D, BlockingBody> {
-    /// The constructor of a blocking task's spec (`new` is the async one).
-    pub fn new_blocking(
-        execution: impl Into<Execution<BlockingBody>>,
-        timeout: Duration,
-        retry: Retry<D::Error>,
-        retention: Retention,
-    ) -> Self {
-        let execution: Execution<BlockingBody> = execution.into();
-        TaskDefinitionSpec::with_data(execution.data(), timeout, retry.data(), retention)
-    }
-    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> Self {
-        self.published_name(value.name())
-    }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> Self {
-        self.limited_by(&limit)
-    }
-}
-
-/// A task whose body reads and writes application tables in the horsies database's step transaction, exactly once
-/// (`run_database_step`), when app tables share the horsies database (not a separate `AppDatabase`). Use `tx.connection()`
-/// to access the driver connection inside the step transaction.
+/// A task whose body reads and writes application tables in the step transaction of the horsies database, exactly
+/// once (`run_database_step`). Its body gets the step's [`CallerTransaction`] on a [`StepConnection`](crate::StepConnection).
 pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
-    fn spec() -> DatabaseStepTaskDefinitionSpec<Self>;
+    fn spec() -> DatabaseStepSpec<Self>;
     fn run(
         tx: &mut CallerTransaction<'_>,
         input: Self::Input,
@@ -1196,15 +1248,15 @@ pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
     }
 }
 
-/// A database step task with a blocking `fn` body on the blocking caller transaction (thread or isolated wake-ups).
+/// A database step task with a blocking `fn` body.
 pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
-    fn spec() -> DatabaseStepTaskDefinitionSpec<Self, BlockingBody>;
+    fn spec() -> BlockingDatabaseStepSpec<Self>;
     fn run(
-        tx: &mut crate::blocking::CallerTransaction<'_>,
+        tx: &mut blocking_forms::CallerTransaction<'_>,
         input: Self::Input,
     ) -> Result<Self::Output, Self::Error>;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
@@ -1216,7 +1268,6 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
 }
 
 /// A call of a database step task. Only `DatabaseStepTask::call` and `BlockingDatabaseStepTask::call` make it.
-#[must_use]
 #[derive(Debug)]
 pub struct DatabaseStepCall<In, T, E> {
     task_name: &'static str,
@@ -1225,184 +1276,293 @@ pub struct DatabaseStepCall<In, T, E> {
     types: PhantomData<fn() -> (T, E)>,
 }
 
-impl<In: Serialize, T, E> DatabaseStepCall<In, T, E> {
-    pub(crate) fn new(task_name: &'static str, input: In) -> DatabaseStepCall<In, T, E> {
-        let encoded_input = serde_json::to_vec(&input).map_err(|error| error.to_string());
-        DatabaseStepCall {
-            task_name,
-            input,
-            encoded_input,
-            types: PhantomData,
-        }
-    }
-}
-
-impl<In, T, E> DatabaseStepCall<In, T, E> {
-    pub(crate) fn task_name(&self) -> &'static str {
-        self.task_name
-    }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
-        &self.encoded_input
-    }
-}
-
-/// The spec of a database step task. 1 required parameter (`timeout`, bounded below `wake_up_time_limit` and within the
-/// wake-up's remaining time). Retention follows the owning workflow run. `B`: the body form.
+/// The spec of a database step task. Required: `timeout`, below the wake-up time limit. Its retention follows the
+/// workflow run.
 #[derive(Debug)]
-pub struct DatabaseStepTaskDefinitionSpec<D, B = AsyncBody> {
-    data: crate::registry::DatabaseStepSpecData,
-    definition: PhantomData<fn() -> (D, B)>,
+pub struct DatabaseStepSpec<D> {
+    data: DatabaseStepSpecData,
+    definition: PhantomData<fn() -> D>,
 }
 
-impl<D, B> DatabaseStepTaskDefinitionSpec<D, B> {
-    pub(crate) fn into_data(self) -> crate::registry::DatabaseStepSpecData {
-        self.data
-    }
-}
-
-impl<D: DatabaseStepTask> DatabaseStepTaskDefinitionSpec<D, AsyncBody> {
-    pub fn new(timeout: Duration) -> Self {
-        Self {
-            data: crate::registry::DatabaseStepSpecData {
+impl<D: DatabaseStepTask> DatabaseStepSpec<D> {
+    pub fn new(timeout: Duration) -> DatabaseStepSpec<D> {
+        DatabaseStepSpec {
+            data: DatabaseStepSpecData {
                 timeout,
                 retry: None,
             },
             definition: PhantomData,
         }
     }
-    /// Automatic retry policy (rolls back to a savepoint on declared error or timeout). Default: no retry.
-    pub fn retry(mut self, retry: Retry<D::Error>) -> Self {
+    /// A retry rolls back to a savepoint on a declared error or a timeout. No call: no retry.
+    pub fn retry(mut self, retry: Retry<D::Error>) -> DatabaseStepSpec<D> {
         self.data.retry = Some(retry.data());
         self
     }
 }
 
-impl<D: BlockingDatabaseStepTask> DatabaseStepTaskDefinitionSpec<D, BlockingBody> {
-    /// The constructor of a blocking database step task's spec (`new` is the async one).
-    pub fn new_blocking(timeout: Duration) -> Self {
-        Self {
-            data: crate::registry::DatabaseStepSpecData {
+/// The spec of a blocking database step task.
+#[derive(Debug)]
+pub struct BlockingDatabaseStepSpec<D> {
+    data: DatabaseStepSpecData,
+    definition: PhantomData<fn() -> D>,
+}
+
+impl<D: BlockingDatabaseStepTask> BlockingDatabaseStepSpec<D> {
+    pub fn new(timeout: Duration) -> BlockingDatabaseStepSpec<D> {
+        BlockingDatabaseStepSpec {
+            data: DatabaseStepSpecData {
                 timeout,
                 retry: None,
             },
             definition: PhantomData,
         }
     }
-    /// Automatic retry policy (rolls back to a savepoint on declared error or timeout). Default: no retry.
-    pub fn retry(mut self, retry: Retry<D::Error>) -> Self {
+    pub fn retry(mut self, retry: Retry<D::Error>) -> BlockingDatabaseStepSpec<D> {
         self.data.retry = Some(retry.data());
         self
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Workflows
+// Durable functions
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A call of one workflow with its input and its run options. Only a workflow's `call` makes it.
-#[must_use]
+/// A durable function with an `async fn` body. Its body returns `Result<Output, RunStop<Error>>`, so `?` works.
+/// `VERSION`: 1 to 32,767. The impl takes `#[horsies::workflow]`, which writes `BODY_FACTS` and scans the body.
+pub trait DurableFunction: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    const VERSION: u16;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    /// Written by `#[horsies::workflow]`.
+    #[doc(hidden)]
+    const BODY_FACTS: BodyFacts;
+    fn spec() -> DurableFunctionSpec<Self>;
+    fn run(
+        ctx: WorkflowContext,
+        input: Self::Input,
+    ) -> impl Future<Output = Result<Self::Output, RunStop<Self::Error>>> + Send;
+    fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
+        DurableFunctionCall::new(Self::NAME, Self::VERSION, input)
+    }
+    fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
+        DurableRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION)
+    }
+    fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
+        DefinitionRef::of_durable(Self::NAME, Self::VERSION)
+    }
+    /// Reads a stored `MaybeStarted` of a start of this function, typed for `repeat`.
+    fn parse_lost_start(
+        text: &str,
+    ) -> Result<
+        MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_durable_start(Self::NAME, Self::VERSION, text)
+    }
+}
+
+/// A durable function with a blocking `fn` body. The same items as [`DurableFunction`].
+pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    const VERSION: u16;
+    type Input: Value;
+    type Output: Value;
+    type Error: HorsiesError;
+    /// Written by `#[horsies::workflow]`.
+    #[doc(hidden)]
+    const BODY_FACTS: BodyFacts;
+    fn spec() -> BlockingDurableFunctionSpec<Self>;
+    fn run(
+        ctx: blocking_forms::WorkflowContext,
+        input: Self::Input,
+    ) -> Result<Self::Output, RunStop<Self::Error>>;
+    fn call(input: Self::Input) -> DurableFunctionCall<Self::Input, Self::Output, Self::Error> {
+        DurableFunctionCall::new(Self::NAME, Self::VERSION, input)
+    }
+    fn ref_of(id: WorkflowRunId) -> DurableRunRef<Self::Input, Self::Output, Self::Error> {
+        DurableRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION)
+    }
+    fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
+        DefinitionRef::of_durable(Self::NAME, Self::VERSION)
+    }
+    fn parse_lost_start(
+        text: &str,
+    ) -> Result<
+        MaybeStarted<DurableRunRef<Self::Input, Self::Output, Self::Error>>,
+        InvalidCall<ParseLostInvalid>,
+    > {
+        crate::lost_parse::parse_lost_durable_start(Self::NAME, Self::VERSION, text)
+    }
+}
+
+/// A call of one durable function with its input and its run options. Only `call` makes it.
 #[derive(Debug)]
-pub struct WorkflowCall<In, T, E> {
+pub struct DurableFunctionCall<In, T, E> {
     workflow_name: &'static str,
     workflow_version: u16,
     input: In,
-    /// The input as the JSON the core stores, or the reason it does not encode.
     encoded_input: Result<Vec<u8>, String>,
-    options: crate::registry::WorkflowCallOptions,
+    options: WorkflowCallOptions,
     types: PhantomData<fn() -> (T, E)>,
 }
 
-impl<In: Serialize, T, E> WorkflowCall<In, T, E> {
-    pub(crate) fn new(
-        workflow_name: &'static str,
-        workflow_version: u16,
-        input: In,
-    ) -> WorkflowCall<In, T, E> {
-        let encoded_input = serde_json::to_vec(&input).map_err(|error| error.to_string());
-        WorkflowCall {
-            workflow_name,
-            workflow_version,
-            input,
-            encoded_input,
-            options: crate::registry::WorkflowCallOptions::default(),
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<In, T, E> Clone for DurableFunctionCall<In, T, E>
+where
+    In: Clone,
+{
+    fn clone(&self) -> DurableFunctionCall<In, T, E> {
+        DurableFunctionCall {
+            workflow_name: self.workflow_name,
+            workflow_version: self.workflow_version,
+            input: self.input.clone(),
+            encoded_input: self.encoded_input.clone(),
+            options: self.options.clone(),
             types: PhantomData,
         }
     }
 }
 
-impl<In, T, E> WorkflowCall<In, T, E> {
-    pub(crate) fn workflow_name(&self) -> &'static str {
-        self.workflow_name
-    }
-    pub(crate) fn workflow_version(&self) -> u16 {
-        self.workflow_version
-    }
-    pub(crate) fn input(&self) -> &In {
-        &self.input
-    }
-    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
-        &self.encoded_input
-    }
-    pub(crate) fn options(&self) -> &crate::registry::WorkflowCallOptions {
-        &self.options
+/// A call of one graph with its input and its run options. Only `Graph::call` makes it.
+#[derive(Debug)]
+pub struct GraphCall<In, T> {
+    workflow_name: &'static str,
+    workflow_version: u16,
+    input: In,
+    encoded_input: Result<Vec<u8>, String>,
+    options: WorkflowCallOptions,
+    types: PhantomData<fn() -> T>,
+}
+
+/// A copy of the call, so a lost keyed write can be repaired by the same call again.
+impl<In, T> Clone for GraphCall<In, T>
+where
+    In: Clone,
+{
+    fn clone(&self) -> GraphCall<In, T> {
+        GraphCall {
+            workflow_name: self.workflow_name,
+            workflow_version: self.workflow_version,
+            input: self.input.clone(),
+            encoded_input: self.encoded_input.clone(),
+            options: self.options.clone(),
+            types: PhantomData,
+        }
     }
 }
 
-impl<In, T, E> WorkflowCall<In, T, E> {
-    /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
-    pub fn deadline(mut self, deadline: Duration) -> WorkflowCall<In, T, E> {
-        self.options.deadline = Some(deadline);
-        self
+macro_rules! workflow_call_options {
+    ($name:ident < $($param:ident),* >) => {
+        impl<$($param),*> $name<$($param),*> {
+            /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
+            pub fn deadline(mut self, deadline: RunDeadline) -> $name<$($param),*> {
+                self.options.deadline = Some(deadline);
+                self
+            }
+            /// The run begins after this delay or at this time (no call: now). Standalone starts only.
+            pub fn delay(mut self, until: impl TimeBound) -> $name<$($param),*> {
+                self.options.delay = Some(until.to_bound());
+                self
+            }
+            /// The priority of the run's wake-ups (no call: the queue's priority). Refused on schedules.
+            pub fn priority(mut self, priority: u8) -> $name<$($param),*> {
+                self.options.priority = Some(priority);
+                self
+            }
+            /// The retention of the run (no call: the version's retention). Standalone starts only.
+            pub fn retention(mut self, retention: Retention) -> $name<$($param),*> {
+                self.options.retention = Some(retention);
+                self
+            }
+        }
+    };
+}
+
+workflow_call_options!(DurableFunctionCall<In, T, E>);
+workflow_call_options!(GraphCall<In, T>);
+
+/// A call that starts a workflow run: a durable-function call or a graph call. `Run` is the ref type of its run.
+pub trait StartCall:
+    Sealed + crate::sealed::StartCallData<RunOf = <Self as StartCall>::Run>
+{
+    type Run: RunRef;
+}
+
+impl<In, T, E> Sealed for DurableFunctionCall<In, T, E> {}
+impl<In: Value, T: Value, E: HorsiesError> StartCall for DurableFunctionCall<In, T, E> {
+    type Run = DurableRunRef<In, T, E>;
+}
+impl<In, T> Sealed for GraphCall<In, T> {}
+impl<In: Value, T: Value> StartCall for GraphCall<In, T> {
+    type Run = GraphRunRef<In, T>;
+}
+
+impl<In: Value, T: Value, E: HorsiesError> crate::sealed::StartCallData
+    for DurableFunctionCall<In, T, E>
+{
+    type RunOf = DurableRunRef<In, T, E>;
+    fn start_parts(&self) -> crate::sealed::StartParts<'_> {
+        crate::sealed::StartParts {
+            name: self.workflow_name,
+            version: self.workflow_version,
+            form: horsies_core::definitions::WorkflowForm::DurableFunction,
+            encoded_input: &self.encoded_input,
+            options: &self.options,
+            input: &self.input,
+        }
     }
-    /// The run begins after this delay or at this time (no call: now). Standalone starts only; refused on children, graph nodes, and schedules.
-    pub fn delay(mut self, until: impl TimeBound) -> WorkflowCall<In, T, E> {
-        self.options.delay = Some(bound_of(&until));
-        self
-    }
-    /// The priority of the run's wake-ups (no call: the queue's priority). Refused on schedules.
-    pub fn priority(mut self, priority: u8) -> WorkflowCall<In, T, E> {
-        self.options.priority = Some(priority);
-        self
-    }
-    /// The retention of the run (no call: the version's retention). The class must be declared by a registered workflow
-    /// definition (else `DeployError` `RetentionClassNotRegistered`). Standalone starts only; refused on children, graph nodes, and schedules.
-    pub fn retention(mut self, retention: Retention) -> WorkflowCall<In, T, E> {
-        self.options.retention = Some(retention);
-        self
+    fn run_of(&self, id: WorkflowRunId) -> DurableRunRef<In, T, E> {
+        DurableRunRef::of_parts(id, self.workflow_name.to_owned(), self.workflow_version)
     }
 }
 
-/// A task or a workflow that starts when a workflow run or step ends, with `RunEndHookInput` or `StepEndHookInput` as
-/// its input (checked by the compiler). It runs for every end. A hook that cannot start (depth limit or full `Refuse`
-/// run limit) records `WorkflowRunEvent::EndHookNotStarted`; the end of the subject proceeds.
+impl<In: Value, T: Value> crate::sealed::StartCallData for GraphCall<In, T> {
+    type RunOf = GraphRunRef<In, T>;
+    fn start_parts(&self) -> crate::sealed::StartParts<'_> {
+        crate::sealed::StartParts {
+            name: self.workflow_name,
+            version: self.workflow_version,
+            form: horsies_core::definitions::WorkflowForm::Graph,
+            encoded_input: &self.encoded_input,
+            options: &self.options,
+            input: &self.input,
+        }
+    }
+    fn run_of(&self, id: WorkflowRunId) -> GraphRunRef<In, T> {
+        GraphRunRef::of_parts(id, self.workflow_name.to_owned(), self.workflow_version)
+    }
+}
+
+/// A task or a workflow that starts when a workflow run or a step ends, with the end as its input (checked by the
+/// compiler). It runs for every end. A hook that cannot start records `WorkflowRunEvent::EndHookNotStarted`; the end
+/// of the subject goes on.
 #[derive(Debug)]
 pub struct EndHook<I> {
-    data: crate::registry::EndHookTargetData,
+    data: EndHookTargetData,
     input: PhantomData<fn(I)>,
 }
 
 impl<I> EndHook<I> {
-    pub(crate) fn into_data(self) -> crate::registry::EndHookTargetData {
-        self.data
-    }
-
-    /// A task end hook. `deadline`: `Some(d)` (`> 0`, no maximum) or `None` (no deadline).
+    /// A task end hook. `deadline`: `Some(d)` (above 0, no maximum) or `None` (no deadline).
     pub fn task<T, E>(
         target: DefinitionRef<TaskRunRef<I, T, E>>,
         deadline: Option<Duration>,
     ) -> EndHook<I> {
         EndHook {
-            data: crate::registry::EndHookTargetData::Task {
+            data: EndHookTargetData::Task {
                 name: target.name(),
                 deadline,
             },
             input: PhantomData,
         }
     }
-    /// A workflow end hook (bounded by its own workflow deadline; takes no hook deadline).
-    pub fn workflow<T, E>(target: DefinitionRef<WorkflowRunRef<I, T, E>>) -> EndHook<I> {
+    /// A workflow end hook: a durable function or a graph (bounded by its own run deadline; no hook deadline).
+    pub fn workflow<R: WorkflowRef<Input = I>>(target: DefinitionRef<R>) -> EndHook<I> {
         EndHook {
-            data: crate::registry::EndHookTargetData::Workflow {
+            data: EndHookTargetData::Workflow {
                 name: target.name(),
                 version: target.version().unwrap_or(1),
             },
@@ -1411,346 +1571,193 @@ impl<I> EndHook<I> {
     }
 }
 
-/// A durable function with an `async fn` body (shared async or isolated wake-ups).
-pub trait DurableFunction: Sized + Send + Sync + 'static {
-    const NAME: &'static str;
-    const VERSION: u16;
-    type Input: Value;
-    type Output: Value;
-    type Error: HorsiesError;
-    fn spec() -> DurableFunctionDefinitionSpec<Self>;
-    fn run(
-        ctx: WorkflowContext,
-        input: Self::Input,
-    ) -> impl Future<Output = WorkflowResult<Self::Output, Self::Error>> + Send;
-    fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, Self::Error> {
-        WorkflowCall::new(Self::NAME, Self::VERSION, input)
-    }
-    fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, Self::Error> {
-        WorkflowRunRef::of_parts(
-            id,
-            Self::NAME.to_owned(),
-            Self::VERSION,
-            crate::runs::RefCodec::typed(),
-        )
-    }
-    fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, Self::Error>> {
-        DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
-    }
-    fn parse_lost_start(
-        text: &str,
-    ) -> Result<
-        OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, Self::Error>>>,
-        InvalidCall,
-    > {
-        crate::repair::parse_lost_workflow_start::<Self::Input, Self::Output, Self::Error>(
-            Self::NAME,
-            Self::VERSION,
-            text,
-        )
-    }
-}
-
-/// A durable function with a blocking `fn` body (shared thread or isolated wake-ups). The same items as
-/// [`DurableFunction`].
-pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
-    const NAME: &'static str;
-    const VERSION: u16;
-    type Input: Value;
-    type Output: Value;
-    type Error: HorsiesError;
-    fn spec() -> DurableFunctionDefinitionSpec<Self, BlockingBody>;
-    fn run(
-        ctx: blocking::WorkflowContext,
-        input: Self::Input,
-    ) -> WorkflowResult<Self::Output, Self::Error>;
-    fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, Self::Error> {
-        WorkflowCall::new(Self::NAME, Self::VERSION, input)
-    }
-    fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, Self::Error> {
-        WorkflowRunRef::of_parts(
-            id,
-            Self::NAME.to_owned(),
-            Self::VERSION,
-            crate::runs::RefCodec::typed(),
-        )
-    }
-    fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, Self::Error>> {
-        DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
-    }
-    fn parse_lost_start(
-        text: &str,
-    ) -> Result<
-        OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, Self::Error>>>,
-        InvalidCall,
-    > {
-        crate::repair::parse_lost_workflow_start::<Self::Input, Self::Output, Self::Error>(
-            Self::NAME,
-            Self::VERSION,
-            text,
-        )
-    }
-}
-
-/// The default maximum number of steps per segment for a durable function.
-const DEFAULT_MAX_STEPS_PER_SEGMENT: u32 = 1_000;
-
-/// The spec of a durable function. 3 required parameters (the name and version are trait constants). `deadline`: the
-/// run ends `DeadlinePassed` after it (`None`: no deadline). Defaults: `max_steps_per_segment` 1,000.
-#[must_use]
+/// The spec of a durable function. Required: the execution word and the deadline. Default:
+/// `max_steps_per_segment` 1,000.
 #[derive(Debug)]
-pub struct DurableFunctionDefinitionSpec<D, B = AsyncBody> {
-    data: crate::registry::DurableFunctionSpecData,
-    definition: PhantomData<fn() -> (D, B)>,
+pub struct DurableFunctionSpec<D> {
+    draft: DurableDraft,
+    definition: PhantomData<fn() -> D>,
 }
 
-impl<D, B> DurableFunctionDefinitionSpec<D, B> {
-    pub(crate) fn into_data(self) -> crate::registry::DurableFunctionSpecData {
-        self.data
-    }
+/// The spec of a blocking durable function. The same parts as [`DurableFunctionSpec`].
+#[derive(Debug)]
+pub struct BlockingDurableFunctionSpec<D> {
+    draft: DurableDraft,
+    definition: PhantomData<fn() -> D>,
+}
 
-    fn with_data(
-        execution: crate::registry::WorkflowExecutionData,
-        deadline: Option<Duration>,
-        retention: Retention,
-    ) -> Self {
-        Self {
-            data: crate::registry::DurableFunctionSpecData {
-                execution,
-                deadline,
-                retention,
-                signals: Vec::new(),
-                published: Vec::new(),
-                end_hooks: Vec::new(),
-                run_limit: None,
-                patches: Vec::new(),
-                max_steps_per_segment: DEFAULT_MAX_STEPS_PER_SEGMENT,
-                waits_on: Vec::new(),
-            },
-            definition: PhantomData,
+macro_rules! durable_function_spec {
+    ($spec:ident, $definition:ident) => {
+        impl<D: $definition> $spec<D> {
+            /// `deadline`: the run ends `DeadlinePassed` after it, or `RunDeadline::NoDeadline`.
+            pub fn new(execution: Execution, deadline: impl Into<RunDeadline>) -> $spec<D> {
+                $spec {
+                    draft: DurableDraft::new(execution, deadline.into()),
+                    definition: PhantomData,
+                }
+            }
+            /// No call: the default queue.
+            pub fn queue(mut self, queue: Queue) -> $spec<D> {
+                self.draft.shared.queue = queue;
+                self
+            }
+            /// No call: the default retention of the app.
+            pub fn retention(mut self, retention: Retention) -> $spec<D> {
+                self.draft.shared.retention = Some(retention);
+                self
+            }
+            pub fn signal<P: Value, R: Send + 'static>(mut self, signal: Signal<P, R>) -> $spec<D> {
+                self.draft
+                    .shared
+                    .add_signal(signal.name(), signal.buffer_limit());
+                self
+            }
+            pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> $spec<D> {
+                self.draft.shared.published.push(value.name());
+                self
+            }
+            pub fn end_hook(
+                mut self,
+                hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>,
+            ) -> $spec<D> {
+                self.draft.shared.end_hooks.push(hook.into_data());
+                self
+            }
+            pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> $spec<D> {
+                self.draft.shared.run_limit =
+                    Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
+                self
+            }
+            pub fn patch(mut self, patch: Patch) -> $spec<D> {
+                self.draft.patches.push(patch.name());
+                self
+            }
+            /// Steps per segment before the run rolls over with `new_segment` (1 to 10,000). No call: 1,000.
+            pub fn max_steps_per_segment(mut self, steps: u32) -> $spec<D> {
+                self.draft.max_steps_per_segment = steps;
+                self
+            }
+            /// Declares a definition that the body waits on through dynamic dispatch, for the run-limit cycle check.
+            pub fn waits_on<R>(mut self, definition: DefinitionRef<R>) -> $spec<D> {
+                self.draft.shared.waits_on.push(wait_target_of(&definition));
+                self
+            }
         }
-    }
-
-    fn add_signal(mut self, name: &'static str, buffer_limit: u32) -> Self {
-        self.data
-            .signals
-            .push(crate::registry::SignalSpecData { name, buffer_limit });
-        self
-    }
-
-    fn add_published(mut self, name: &'static str) -> Self {
-        self.data.published.push(name);
-        self
-    }
-
-    fn add_end_hook(mut self, hook: crate::registry::EndHookTargetData) -> Self {
-        self.data.end_hooks.push(hook);
-        self
-    }
-
-    fn set_run_limit(mut self, limit: &impl sealed::Sealed) -> Self {
-        self.data.run_limit = limit.run_limit_data();
-        self
-    }
-
-    fn add_patch(mut self, patch: Patch) -> Self {
-        self.data.patches.push(patch.name());
-        self
-    }
-
-    fn set_max_steps_per_segment(mut self, steps: u32) -> Self {
-        self.data.max_steps_per_segment = steps;
-        self
-    }
-
-    fn add_waits_on<R>(mut self, definition: DefinitionRef<R>) -> Self {
-        let target = match definition.version() {
-            Some(_) => crate::registry::WaitTargetData::Workflow(definition.name()),
-            None => crate::registry::WaitTargetData::Task(definition.name()),
-        };
-        self.data.waits_on.push(target);
-        self
-    }
+        impl<D> $spec<D> {
+            /// The spec as plain data, with the app's default retention where the spec chose none.
+            pub(crate) fn into_resolved(
+                self,
+                form: BodyForm,
+                default_retention: Retention,
+            ) -> ResolvedSpec<DurableFunctionSpecData> {
+                self.draft.resolve(form, default_retention)
+            }
+        }
+    };
 }
 
-impl<D: DurableFunction> DurableFunctionDefinitionSpec<D, AsyncBody> {
-    pub fn new(
-        execution: impl Into<WorkflowExecution<AsyncBody>>,
-        deadline: Option<Duration>,
-        retention: Retention,
-    ) -> Self {
-        let execution: WorkflowExecution<AsyncBody> = execution.into();
-        Self::with_data(execution.data(), deadline, retention)
-    }
-    pub fn signal<P: Value, R: Send + 'static>(self, signal: Signal<P, R>) -> Self {
-        self.add_signal(signal.name(), signal.buffer_limit())
-    }
-    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> Self {
-        self.add_published(value.name())
-    }
-    pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>) -> Self {
-        self.add_end_hook(hook.into_data())
-    }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> Self {
-        self.set_run_limit(&limit)
-    }
-    pub fn patch(self, patch: Patch) -> Self {
-        self.add_patch(patch)
-    }
-    /// Steps per segment before the run must roll over with `new_segment` (default 1,000).
-    pub fn max_steps_per_segment(self, steps: u32) -> Self {
-        self.set_max_steps_per_segment(steps)
-    }
-    /// Declares a definition waited on via dynamic dispatch so the run-limit cycle check can verify it.
-    pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> Self {
-        self.add_waits_on(definition)
-    }
-}
+durable_function_spec!(DurableFunctionSpec, DurableFunction);
+durable_function_spec!(BlockingDurableFunctionSpec, BlockingDurableFunction);
 
-impl<D: BlockingDurableFunction> DurableFunctionDefinitionSpec<D, BlockingBody> {
-    /// The constructor of a blocking durable function's spec (`new` is the async one).
-    pub fn new_blocking(
-        execution: impl Into<WorkflowExecution<BlockingBody>>,
-        deadline: Option<Duration>,
-        retention: Retention,
-    ) -> Self {
-        let execution: WorkflowExecution<BlockingBody> = execution.into();
-        Self::with_data(execution.data(), deadline, retention)
-    }
-    pub fn signal<P: Value, R: Send + 'static>(self, signal: Signal<P, R>) -> Self {
-        self.add_signal(signal.name(), signal.buffer_limit())
-    }
-    pub fn publish<V: Value>(self, value: PublishedValue<V>) -> Self {
-        self.add_published(value.name())
-    }
-    pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, D::Error>>) -> Self {
-        self.add_end_hook(hook.into_data())
-    }
-    pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> Self {
-        self.set_run_limit(&limit)
-    }
-    pub fn patch(self, patch: Patch) -> Self {
-        self.add_patch(patch)
-    }
-    /// Steps per segment before the run must roll over with `new_segment` (default 1,000).
-    pub fn max_steps_per_segment(self, steps: u32) -> Self {
-        self.set_max_steps_per_segment(steps)
-    }
-    /// Declares a definition waited on via dynamic dispatch so the run-limit cycle check can verify it.
-    pub fn waits_on<R>(self, definition: DefinitionRef<R>) -> Self {
-        self.add_waits_on(definition)
-    }
-}
+// ---------------------------------------------------------------------------------------------------------------------
+// Graphs
+// ---------------------------------------------------------------------------------------------------------------------
 
 /// A graph: nodes built from the run's input at its first wake-up. It declares no error and takes no end request (a
-/// graceful stop is `cancel(.., RunningSteps::LetRunningStepsFinish, ..)` with an end hook).
+/// graceful stop is a cancel with `RunningSteps::LetRunningStepsFinish`). `VERSION`: 1 to 32,767. The impl takes
+/// `#[horsies::workflow]`.
 pub trait Graph: Sized + Send + Sync + 'static {
     const NAME: &'static str;
     const VERSION: u16;
     type Input: Value;
     type Output: Value;
-    fn spec() -> GraphDefinitionSpec<Self>;
+    /// Written by `#[horsies::workflow]`.
+    #[doc(hidden)]
+    const BODY_FACTS: BodyFacts;
+    fn spec() -> GraphSpec<Self>;
     fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
-    fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, NoError> {
-        WorkflowCall::new(Self::NAME, Self::VERSION, input)
+    fn call(input: Self::Input) -> GraphCall<Self::Input, Self::Output> {
+        GraphCall::new(Self::NAME, Self::VERSION, input)
     }
-    fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, NoError> {
-        WorkflowRunRef::of_parts(
-            id,
-            Self::NAME.to_owned(),
-            Self::VERSION,
-            crate::runs::RefCodec::typed(),
-        )
+    fn ref_of(id: WorkflowRunId) -> GraphRunRef<Self::Input, Self::Output> {
+        GraphRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION)
     }
-    fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, NoError>> {
-        DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
+    fn definition() -> DefinitionRef<GraphRunRef<Self::Input, Self::Output>> {
+        DefinitionRef::of_graph(Self::NAME, Self::VERSION)
     }
+    /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
     fn parse_lost_start(
         text: &str,
-    ) -> Result<
-        OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, NoError>>>,
-        InvalidCall,
-    > {
-        crate::repair::parse_lost_workflow_start::<Self::Input, Self::Output, NoError>(
-            Self::NAME,
-            Self::VERSION,
-            text,
-        )
+    ) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>>
+    {
+        crate::lost_parse::parse_lost_graph_start(Self::NAME, Self::VERSION, text)
     }
 }
 
-/// The spec of a graph. 4 required parameters. `check_inputs` (`(first, rest)`, 1 to 100 inputs in all): `horsies check`
-/// runs `build` across every input to validate nodes, dependencies, branches, and end joins.
-#[must_use]
+/// The spec of a graph. Required: the execution word, the deadline and a first check input (1 to 100 in all):
+/// `horsies::check` builds the graph from each check input to check its nodes, joins and end.
 #[derive(Debug)]
-pub struct GraphDefinitionSpec<D> {
-    data: crate::registry::GraphSpecData,
+pub struct GraphSpec<D> {
+    draft: GraphDraft,
     definition: PhantomData<fn() -> D>,
 }
 
-impl<D> GraphDefinitionSpec<D> {
-    pub(crate) fn into_data(self) -> crate::registry::GraphSpecData {
-        self.data
+impl<D> GraphSpec<D> {
+    /// The spec as plain data, with the app's default retention where the spec chose none.
+    pub(crate) fn into_resolved(self, default_retention: Retention) -> ResolvedSpec<GraphSpecData> {
+        self.draft.resolve(default_retention)
     }
 }
 
-impl<D: Graph> GraphDefinitionSpec<D> {
-    pub fn new<B>(
-        execution: WorkflowExecution<B>,
-        deadline: Option<Duration>,
-        retention: Retention,
-        check_inputs: (D::Input, Vec<D::Input>),
-    ) -> Self {
-        let mut encoded_inputs = Vec::with_capacity(1 + check_inputs.1.len());
-        encoded_inputs.push(serde_json::to_vec(&check_inputs.0).map_err(|e| e.to_string()));
-        for item in &check_inputs.1 {
-            encoded_inputs.push(serde_json::to_vec(item).map_err(|e| e.to_string()));
-        }
-        Self {
-            data: crate::registry::GraphSpecData {
-                execution: execution.data(),
-                deadline,
-                retention,
-                signals: Vec::new(),
-                published: Vec::new(),
-                end_hooks: Vec::new(),
-                run_limit: None,
-                waits_on: Vec::new(),
-                check_inputs: encoded_inputs,
-            },
+impl<D: Graph> GraphSpec<D> {
+    pub fn new(
+        execution: Execution,
+        deadline: impl Into<RunDeadline>,
+        check_input: D::Input,
+    ) -> GraphSpec<D> {
+        GraphSpec {
+            draft: GraphDraft::new(execution, deadline.into(), check_input),
             definition: PhantomData,
         }
     }
-    /// A graph signal takes no reply (`Infallible`).
-    pub fn signal<P: Value>(mut self, signal: Signal<P, Infallible>) -> Self {
-        self.data.signals.push(crate::registry::SignalSpecData {
-            name: signal.name(),
-            buffer_limit: signal.buffer_limit(),
-        });
+    pub fn queue(mut self, queue: Queue) -> GraphSpec<D> {
+        self.draft.shared.queue = queue;
         self
     }
-    pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> Self {
-        self.data.published.push(value.name());
+    pub fn retention(mut self, retention: Retention) -> GraphSpec<D> {
+        self.draft.shared.retention = Some(retention);
+        self
+    }
+    /// One more input that `horsies::check` builds the graph from.
+    pub fn check_input(mut self, input: D::Input) -> GraphSpec<D> {
+        self.draft.check_inputs.push(encode_input(&input));
+        self
+    }
+    /// A graph signal takes no reply (`Infallible`).
+    pub fn signal<P: Value>(mut self, signal: Signal<P, std::convert::Infallible>) -> GraphSpec<D> {
+        self.draft
+            .shared
+            .add_signal(signal.name(), signal.buffer_limit());
+        self
+    }
+    pub fn publish<V: Value>(mut self, value: PublishedValue<V>) -> GraphSpec<D> {
+        self.draft.shared.published.push(value.name());
         self
     }
     pub fn end_hook(
         mut self,
-        hook: EndHook<RunEndHookInput<D::Input, D::Output, NoError>>,
-    ) -> Self {
-        self.data.end_hooks.push(hook.into_data());
+        hook: EndHook<GraphRunEndHookInput<D::Input, D::Output>>,
+    ) -> GraphSpec<D> {
+        self.draft.shared.end_hooks.push(hook.into_data());
         self
     }
-    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> Self {
-        self.data.run_limit = limit.run_limit_data();
+    pub fn run_limit(mut self, limit: impl RunLimitScope<D::Input>) -> GraphSpec<D> {
+        self.draft.shared.run_limit = Some(crate::sealed::LimitSource::<D::Input>::to_data(&limit));
         self
     }
-    /// Declares a definition waited on by nodes that `horsies check` cannot see statically (run-limit cycle check).
-    pub fn waits_on<R>(mut self, definition: DefinitionRef<R>) -> Self {
-        let target = match definition.version() {
-            Some(_) => crate::registry::WaitTargetData::Workflow(definition.name()),
-            None => crate::registry::WaitTargetData::Task(definition.name()),
-        };
-        self.data.waits_on.push(target);
+    /// Declares a definition that nodes wait on and `horsies::check` cannot see, for the run-limit cycle check.
+    pub fn waits_on<R>(mut self, definition: DefinitionRef<R>) -> GraphSpec<D> {
+        self.draft.shared.waits_on.push(wait_target_of(&definition));
         self
     }
 }
@@ -1773,59 +1780,59 @@ pub enum Weekday {
 /// When a schedule fires, in its time zone.
 #[derive(Debug, Clone)]
 pub struct SchedulePattern {
-    pattern: crate::registry::PatternData,
+    pattern: PatternData,
 }
 
 impl SchedulePattern {
-    pub(crate) fn data(&self) -> &crate::registry::PatternData {
-        &self.pattern
-    }
-    /// Fires every day at `hour` (0..=23) and `minute` (0..=59).
+    /// Every day at `hour` (0..=23) and `minute` (0..=59).
     pub fn daily(hour: u8, minute: u8) -> SchedulePattern {
         SchedulePattern {
-            pattern: crate::registry::PatternData::daily(hour, minute),
+            pattern: PatternData::daily(hour, minute),
         }
     }
-    /// Every `every` (>= 1 second, no maximum), counted from the schedule's first registration.
+    /// Every `every` (1 second or more), counted from the schedule's first registration or from the last change of
+    /// its pattern or time zone.
     pub fn interval(every: Duration) -> SchedulePattern {
         SchedulePattern {
-            pattern: crate::registry::PatternData::interval(every),
+            pattern: PatternData::interval(every),
         }
     }
-    /// Fires every hour at `minute` (0..=59) and `second` (0..=59).
+    /// Every hour at `minute` (0..=59) and `second` (0..=59).
     pub fn hourly(minute: u8, second: u8) -> SchedulePattern {
         SchedulePattern {
-            pattern: crate::registry::PatternData::hourly(minute, second),
+            pattern: PatternData::hourly(minute, second),
         }
     }
-    /// Fires on each weekday in `days` (non-empty) at `hour` (0..=23) and `minute` (0..=59).
+    /// On each weekday in `days` (not empty) at `hour` and `minute`.
     pub fn weekly(days: &[Weekday], hour: u8, minute: u8) -> SchedulePattern {
         SchedulePattern {
-            pattern: crate::registry::PatternData::weekly(days, hour, minute),
+            pattern: PatternData::weekly(days, hour, minute),
         }
     }
-    /// Fires monthly on `day` (1..=31; shorter months skip nonexistent days) at `hour` (0..=23) and `minute` (0..=59).
+    /// Monthly on `day` (1..=31; a shorter month skips the days it does not have) at `hour` and `minute`.
     pub fn monthly(day: u8, hour: u8, minute: u8) -> SchedulePattern {
         SchedulePattern {
-            pattern: crate::registry::PatternData::monthly(day, hour, minute),
+            pattern: PatternData::monthly(day, hour, minute),
         }
     }
-    /// A cron expression; `horsies check` and the call refuse a malformed one.
+    /// A cron expression, at most 255 bytes; `horsies::check` and the call refuse a malformed or longer one.
     pub fn cron(expression: &str) -> SchedulePattern {
         SchedulePattern {
-            pattern: crate::registry::PatternData::Document(expression.to_owned()),
+            pattern: PatternData::Document(expression.to_owned()),
         }
     }
-    /// The fire times in `[start, end)` in `timezone`, at most `limit` (1 to 10,000). Refuses `InvalidCall` on out-of-range
-    /// `limit`, `end < start`, or malformed cron pattern.
+    /// The fire times in `[start, end)` in `timezone`, at most `limit` (1 to 10,000).
     pub fn fire_times(
         &self,
         timezone: Tz,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
+        start: Timestamp,
+        end: Timestamp,
         limit: u32,
-    ) -> Result<Vec<DateTime<Utc>>, InvalidCall> {
-        let pattern = self.pattern.parse_core(crate::results::CallName::Parse)?;
+    ) -> Result<Vec<Timestamp>, InvalidCall<FireTimesInvalid>> {
+        let pattern = self
+            .pattern
+            .parse_core(CallName::Parse)
+            .map_err(narrow_fire_times)?;
         horsies_core::definitions::fire_times_between(
             &pattern,
             timezone.name(),
@@ -1833,109 +1840,41 @@ impl SchedulePattern {
             end,
             limit as usize,
         )
-        .map_err(|error| {
-            let field = match &error {
-                horsies_core::definitions::FireTimesError::InvalidPattern { .. } => "pattern",
-                horsies_core::definitions::FireTimesError::InvalidTimezone(_) => "timezone",
-                horsies_core::definitions::FireTimesError::EndBeforeStart { .. }
-                | horsies_core::definitions::FireTimesError::AnchorOutOfRange { .. } => "end",
-                horsies_core::definitions::FireTimesError::LimitOutOfRange { .. } => "limit",
-            };
-            crate::wire::invalid_call(
-                crate::results::CallName::Parse,
-                crate::mirror::invalid_call_code_of_core(error.invalid_call_code()),
-                field,
-                error.to_string(),
-            )
-        })
+        .map_err(fire_times_refusal)
     }
 }
 
-/// What a schedule fires: a task call or a workflow call with its stored input. `.delay()` on the target call is
-/// refused by `horsies check` / `InvalidCall`.
-pub trait ScheduleTarget: sealed::Sealed {}
+/// What a schedule fires: a task call, a durable-function call or a graph call, with its stored input. A `delay` on
+/// the call is refused (`horsies::check`, or `InvalidCall`). A database step call is not a target.
+pub trait ScheduleTarget: Sealed + crate::sealed::ScheduleTargetSource {}
 
-impl<In, T, E> sealed::Sealed for TaskCall<In, T, E> {
-    fn schedule_target(&self) -> Option<crate::registry::ScheduleTargetData> {
-        let mut forbidden_options = Vec::new();
-        if self.options.delay.is_some() {
-            forbidden_options.push("delay");
-        }
-        if self.options.deadline.is_some() {
-            forbidden_options.push("deadline");
-        }
-        if self.options.priority.is_some() {
-            forbidden_options.push("priority");
-        }
-        if self.options.queue.is_some() {
-            forbidden_options.push("queue");
-        }
-        if self.options.retention.is_some() {
-            forbidden_options.push("retention");
-        }
-        Some(crate::registry::ScheduleTargetData {
-            kind: crate::registry::ScheduleTargetKind::Task,
-            name: self.task_name,
-            workflow_version: None,
-            input: self.encoded_input.clone(),
-            forbidden_options,
-        })
-    }
-}
+impl<In, T, E> Sealed for TaskCall<In, T, E> {}
 impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
-impl<In, T, E> sealed::Sealed for WorkflowCall<In, T, E> {
-    fn schedule_target(&self) -> Option<crate::registry::ScheduleTargetData> {
-        let mut forbidden_options = Vec::new();
-        if self.options.delay.is_some() {
-            forbidden_options.push("delay");
-        }
-        if self.options.deadline.is_some() {
-            forbidden_options.push("deadline");
-        }
-        if self.options.priority.is_some() {
-            forbidden_options.push("priority");
-        }
-        if self.options.retention.is_some() {
-            forbidden_options.push("retention");
-        }
-        Some(crate::registry::ScheduleTargetData {
-            kind: crate::registry::ScheduleTargetKind::Workflow,
-            name: self.workflow_name,
-            workflow_version: Some(self.workflow_version),
-            input: self.encoded_input.clone(),
-            forbidden_options,
-        })
-    }
-}
-impl<In, T, E> ScheduleTarget for WorkflowCall<In, T, E> {}
+impl<In, T, E> ScheduleTarget for DurableFunctionCall<In, T, E> {}
+impl<In, T> ScheduleTarget for GraphCall<In, T> {}
 
-/// A schedule owned by code. `catch_up`: after downtime, how many of the newest missed fire times fire (1 to 2,147,483,647).
-/// Retention of the fired runs: the target's retention, or the class that `.retention(..)` names.
-#[must_use]
+/// A schedule: the same value for a code schedule (`Definitions::schedule`) and a data schedule
+/// (`app.schedules().create`). `catch_up`: after downtime, how many of the newest missed fire times fire (1 to
+/// 2,147,483,647).
 #[derive(Debug)]
 pub struct Schedule {
-    entry: crate::registry::CodeScheduleEntry,
+    entry: CodeScheduleEntry,
 }
 
 impl Schedule {
     pub fn new(
-        name: &'static str,
+        name: impl Into<String>,
         target: impl ScheduleTarget,
         pattern: SchedulePattern,
         timezone: Tz,
         catch_up: u32,
     ) -> Schedule {
-        let Some(target) = sealed::Sealed::schedule_target(&target) else {
-            crate::link::defect(
-                "schedule".to_owned(),
-                "a schedule target that is neither a task call nor a workflow call".to_owned(),
-            )
-        };
+        let target = crate::sealed::ScheduleTargetSource::schedule_target(&target);
         Schedule {
-            entry: crate::registry::CodeScheduleEntry {
-                name,
+            entry: CodeScheduleEntry {
+                name: name.into(),
                 target,
-                pattern: pattern.data().clone(),
+                pattern: pattern.pattern,
                 timezone,
                 catch_up,
                 retention: None,
@@ -1944,168 +1883,226 @@ impl Schedule {
             },
         }
     }
-    pub fn name(&self) -> &'static str {
-        self.entry.name
+    pub fn name(&self) -> &str {
+        &self.entry.name
     }
     /// The retention of the fired runs (no call: the target's retention).
     pub fn retention(mut self, retention: Retention) -> Schedule {
         self.entry.retention = Some(retention);
         self
     }
-    /// Task targets only: relative attempt deadline (> 0, no maximum). Refused on workflow targets by `horsies check`.
+    /// Task targets only: the attempt deadline after each fire (above 0, no maximum).
     pub fn deadline_after(mut self, deadline_after: Duration) -> Schedule {
         self.entry.deadline_after = Some(deadline_after);
         self
     }
-    /// Task targets only: priority 1 (highest) to 100. Refused on workflow targets by `horsies check`.
+    /// Task targets only: priority 1 (highest) to 100.
     pub fn priority(mut self, priority: u8) -> Schedule {
         self.entry.priority = Some(priority);
         self
     }
-    pub(crate) fn into_entry(self) -> crate::registry::CodeScheduleEntry {
-        self.entry
-    }
 }
 
-/// The registry of an app: every task, workflow and code schedule (bounded list sizes; exceeding fails `DefinitionListAboveMaximum`).
+/// The registry of an app: every task, workflow and code schedule, and the retention default of the app (bounded
+/// list sizes: `DefinitionListAboveMaximum`).
 pub struct Definitions {
-    names: Vec<&'static str>,
-    registry: crate::registry::Registry,
+    names: Vec<String>,
+    registry: Registry,
+    default_retention: Retention,
+    /// The entries that follow `default_retention`, so a later `default_retention` call reaches them.
+    defaulted: Vec<DefaultedRetention>,
 }
 
 impl Definitions {
-    pub(crate) fn registry(&self) -> &crate::registry::Registry {
-        &self.registry
-    }
-    pub(crate) fn into_registry(self) -> crate::registry::Registry {
-        self.registry
-    }
     pub fn new() -> Definitions {
         Definitions {
             names: Vec::new(),
-            registry: crate::registry::Registry::new(),
+            registry: Registry::new(),
+            default_retention: Retention::days(7),
+            defaulted: Vec::new(),
         }
     }
     pub fn task<D: Task>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        self.names.push(D::NAME);
-        self.registry.tasks.push(crate::registry::TaskEntry {
-            name: D::NAME,
-            blocking: false,
-            spec: D::spec().into_data(),
-            error_codes: <D::Error as HorsiesError>::CODES,
-            body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
-            input_type_check: crate::bodies::json_type_check::<D::Input>(),
-            outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
-        });
+        let resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        self.add_task_entry(
+            TaskEntry {
+                name: D::NAME,
+                blocking: false,
+                spec: resolved.data,
+                error_codes: <D::Error as HorsiesError>::CODES,
+                body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
+                input_type_check: crate::bodies::json_type_check::<D::Input>(),
+                outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
+            },
+            resolved.retention_is_default,
+        );
         self
     }
     pub fn blocking_task<D: BlockingTask>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        self.names.push(D::NAME);
-        self.registry.tasks.push(crate::registry::TaskEntry {
+        let resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        self.add_task_entry(
+            TaskEntry {
+                name: D::NAME,
+                blocking: true,
+                spec: resolved.data,
+                error_codes: <D::Error as HorsiesError>::CODES,
+                body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
+                input_type_check: crate::bodies::json_type_check::<D::Input>(),
+                outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
+            },
+            resolved.retention_is_default,
+        );
+        self
+    }
+    pub fn database_step_task<D: DatabaseStepTask>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
+        self.names.push(D::NAME.to_owned());
+        self.registry.database_steps.push(DatabaseStepEntry {
             name: D::NAME,
-            blocking: true,
+            blocking: false,
             spec: D::spec().into_data(),
             error_codes: <D::Error as HorsiesError>::CODES,
-            body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
+            body: std::sync::Arc::new(crate::bodies::database_step_body::<D>),
             input_type_check: crate::bodies::json_type_check::<D::Input>(),
             outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
         });
         self
     }
-    pub fn database_step_task<D: DatabaseStepTask>(mut self) -> Definitions {
-        crate::error_codec::register_error::<D::Error>();
-        self.names.push(D::NAME);
-        self.registry
-            .database_steps
-            .push(crate::registry::DatabaseStepEntry {
-                name: D::NAME,
-                blocking: false,
-                spec: D::spec().into_data(),
-                error_codes: <D::Error as HorsiesError>::CODES,
-                body: std::sync::Arc::new(crate::bodies::database_step_body::<D>),
-                input_type_check: crate::bodies::json_type_check::<D::Input>(),
-                outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
-            });
-        self
-    }
     pub fn blocking_database_step_task<D: BlockingDatabaseStepTask>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        self.names.push(D::NAME);
-        self.registry
-            .database_steps
-            .push(crate::registry::DatabaseStepEntry {
-                name: D::NAME,
-                blocking: true,
-                spec: D::spec().into_data(),
-                error_codes: <D::Error as HorsiesError>::CODES,
-                body: std::sync::Arc::new(crate::bodies::blocking_database_step_body::<D>),
-                input_type_check: crate::bodies::json_type_check::<D::Input>(),
-                outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
-            });
+        self.names.push(D::NAME.to_owned());
+        self.registry.database_steps.push(DatabaseStepEntry {
+            name: D::NAME,
+            blocking: true,
+            spec: D::spec().into_data(),
+            error_codes: <D::Error as HorsiesError>::CODES,
+            body: std::sync::Arc::new(crate::bodies::blocking_database_step_body::<D>),
+            input_type_check: crate::bodies::json_type_check::<D::Input>(),
+            outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
+        });
         self
     }
     pub fn durable_function<D: DurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        self.names.push(D::NAME);
-        self.registry
-            .workflows
-            .push(crate::registry::WorkflowEntry {
+        let mut resolved = D::spec().into_resolved(BodyForm::Async, self.default_retention);
+        resolved.data.body_targets = D::BODY_FACTS.step_targets();
+        resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
+        resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
+        self.add_workflow_entry(
+            WorkflowEntry {
                 name: D::NAME,
                 version: D::VERSION,
-                kind: crate::registry::WorkflowKindEntry::Durable {
+                kind: WorkflowKindEntry::Durable {
                     blocking: false,
-                    spec: D::spec().into_data(),
+                    spec: resolved.data,
                     error_codes: <D::Error as HorsiesError>::CODES,
                     body: std::sync::Arc::new(crate::bodies::async_durable_body::<D>),
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
-            });
+            },
+            resolved.retention_is_default,
+        );
         self
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(mut self) -> Definitions {
         crate::error_codec::register_error::<D::Error>();
-        self.names.push(D::NAME);
-        self.registry
-            .workflows
-            .push(crate::registry::WorkflowEntry {
+        let mut resolved = D::spec().into_resolved(BodyForm::Blocking, self.default_retention);
+        resolved.data.body_targets = D::BODY_FACTS.step_targets();
+        resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
+        resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
+        self.add_workflow_entry(
+            WorkflowEntry {
                 name: D::NAME,
                 version: D::VERSION,
-                kind: crate::registry::WorkflowKindEntry::Durable {
+                kind: WorkflowKindEntry::Durable {
                     blocking: true,
-                    spec: D::spec().into_data(),
+                    spec: resolved.data,
                     error_codes: <D::Error as HorsiesError>::CODES,
                     body: std::sync::Arc::new(crate::bodies::blocking_durable_body::<D>),
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
-            });
+            },
+            resolved.retention_is_default,
+        );
         self
     }
     pub fn graph<D: Graph>(mut self) -> Definitions {
         crate::error_codec::register_error::<NoError>();
-        self.names.push(D::NAME);
-        self.registry
-            .workflows
-            .push(crate::registry::WorkflowEntry {
+        let resolved = D::spec().into_resolved(self.default_retention);
+        self.add_workflow_entry(
+            WorkflowEntry {
                 name: D::NAME,
                 version: D::VERSION,
-                kind: crate::registry::WorkflowKindEntry::Graph {
-                    spec: D::spec().into_data(),
+                kind: WorkflowKindEntry::Graph {
+                    spec: resolved.data,
                     builder: std::sync::Arc::new(crate::bodies::graph_builder::<D>),
                     build_check: std::sync::Arc::new(crate::graph_build::run_graph_build::<D>),
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
-            });
+            },
+            resolved.retention_is_default,
+        );
         self
     }
     pub fn schedule(mut self, schedule: Schedule) -> Definitions {
-        self.names.push(schedule.name());
+        self.names.push(schedule.name().to_owned());
         self.registry.schedules.push(schedule.into_entry());
         self
+    }
+    /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
+    pub fn default_retention(mut self, retention: Retention) -> Definitions {
+        self.default_retention = retention;
+        for defaulted in &self.defaulted {
+            match *defaulted {
+                DefaultedRetention::Task(index) => {
+                    self.registry.tasks[index].spec.retention = retention;
+                }
+                DefaultedRetention::Workflow(index) => {
+                    self.registry.workflows[index].set_retention(retention);
+                }
+            }
+        }
+        self
+    }
+}
+
+impl Definitions {
+    /// The registry that these definitions hold.
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// The registry, taken from these definitions.
+    pub(crate) fn into_registry(self) -> Registry {
+        self.registry
+    }
+
+    /// The names of every task, workflow and schedule, in the order they were listed.
+    pub(crate) fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    fn add_task_entry(&mut self, entry: TaskEntry, retention_is_default: bool) {
+        self.names.push(entry.name.to_owned());
+        if retention_is_default {
+            self.defaulted
+                .push(DefaultedRetention::Task(self.registry.tasks.len()));
+        }
+        self.registry.tasks.push(entry);
+    }
+
+    fn add_workflow_entry(&mut self, entry: WorkflowEntry, retention_is_default: bool) {
+        self.names.push(entry.name.to_owned());
+        if retention_is_default {
+            self.defaulted
+                .push(DefaultedRetention::Workflow(self.registry.workflows.len()));
+        }
+        self.registry.workflows.push(entry);
     }
 }
 
@@ -2114,5 +2111,1241 @@ impl std::fmt::Debug for Definitions {
         f.debug_struct("Definitions")
             .field("names", &self.names)
             .finish()
+    }
+}
+
+/// An entry of the registry whose retention is the default of the app.
+#[derive(Debug, Clone, Copy)]
+enum DefaultedRetention {
+    Task(usize),
+    Workflow(usize),
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The data that the specs, calls and refs hold, and how the registry reads it
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The cancel grace of a body that has a seat to cancel and chose none.
+const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// Steps per segment of a durable function that chose none.
+const DEFAULT_MAX_STEPS_PER_SEGMENT: u32 = 1_000;
+
+/// Whether the body of a definition is an `async fn` or a blocking `fn`, as its trait says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyForm {
+    Async,
+    Blocking,
+}
+
+fn execution_kind_of(execution: Execution, form: BodyForm) -> ExecutionKind {
+    match (execution, form) {
+        (Execution::Shared, BodyForm::Async) => ExecutionKind::SharedAsync,
+        (Execution::Shared, BodyForm::Blocking) => ExecutionKind::SharedThread,
+        (Execution::Isolated, BodyForm::Async | BodyForm::Blocking) => ExecutionKind::Isolated,
+    }
+}
+
+/// A spec as plain data, and whether its retention is the default of the app (so a later default reaches it).
+#[derive(Debug)]
+pub(crate) struct ResolvedSpec<S> {
+    pub(crate) data: S,
+    pub(crate) retention_is_default: bool,
+}
+
+/// What a task spec holds before the app's default retention is known.
+#[derive(Debug, Clone)]
+pub(crate) struct TaskDraft {
+    execution: Execution,
+    timeout: Duration,
+    queue: Queue,
+    retry: RetryData,
+    retention: Option<Retention>,
+    cancel_grace: Option<Duration>,
+    on_stop_request: OnStopRequest,
+    published: Vec<&'static str>,
+    run_limit: Option<RunLimitData>,
+}
+
+impl TaskDraft {
+    fn new(execution: Execution, timeout: Duration) -> TaskDraft {
+        TaskDraft {
+            execution,
+            timeout,
+            queue: Queue::DEFAULT,
+            retry: RetryData {
+                policy: RetryPolicy::NoRetry,
+                on_errors: Vec::new(),
+                on_built_in: Vec::new(),
+            },
+            retention: None,
+            cancel_grace: None,
+            on_stop_request: OnStopRequest::KillAfterGrace,
+            published: Vec::new(),
+            run_limit: None,
+        }
+    }
+
+    fn resolve(self, form: BodyForm, default_retention: Retention) -> ResolvedSpec<TaskSpecData> {
+        let kind = execution_kind_of(self.execution, form);
+        let cancel_grace = match (self.cancel_grace, kind) {
+            (Some(grace), _) => Some(grace),
+            (None, ExecutionKind::SharedThread) => None,
+            (None, ExecutionKind::SharedAsync | ExecutionKind::Isolated) => {
+                Some(DEFAULT_CANCEL_GRACE)
+            }
+        };
+        ResolvedSpec {
+            retention_is_default: self.retention.is_none(),
+            data: TaskSpecData {
+                execution: ExecutionData {
+                    queue: self.queue,
+                    kind,
+                    cancel_grace,
+                    on_stop_request: self.on_stop_request,
+                },
+                timeout: self.timeout,
+                retry: self.retry,
+                retention: self.retention.unwrap_or(default_retention),
+                published: self.published,
+                run_limit: self.run_limit,
+            },
+        }
+    }
+}
+
+impl<D> TaskSpec<D> {
+    /// The spec as plain data, with the app's default retention where the spec chose none.
+    pub(crate) fn into_resolved(
+        self,
+        form: BodyForm,
+        default_retention: Retention,
+    ) -> ResolvedSpec<TaskSpecData> {
+        self.draft.resolve(form, default_retention)
+    }
+}
+
+impl<D> BlockingTaskSpec<D> {
+    /// The spec as plain data, with the app's default retention where the spec chose none.
+    pub(crate) fn into_resolved(
+        self,
+        form: BodyForm,
+        default_retention: Retention,
+    ) -> ResolvedSpec<TaskSpecData> {
+        self.draft.resolve(form, default_retention)
+    }
+}
+
+impl<D> DatabaseStepSpec<D> {
+    pub(crate) fn into_data(self) -> DatabaseStepSpecData {
+        self.data
+    }
+}
+
+impl<D> BlockingDatabaseStepSpec<D> {
+    pub(crate) fn into_data(self) -> DatabaseStepSpecData {
+        self.data
+    }
+}
+
+/// The parts that a durable function spec and a graph spec share.
+#[derive(Debug, Clone)]
+struct WorkflowShared {
+    execution: Execution,
+    deadline: RunDeadline,
+    queue: Queue,
+    retention: Option<Retention>,
+    signals: Vec<SignalSpecData>,
+    published: Vec<&'static str>,
+    end_hooks: Vec<EndHookTargetData>,
+    run_limit: Option<RunLimitData>,
+    waits_on: Vec<WaitTargetData>,
+}
+
+impl WorkflowShared {
+    fn new(execution: Execution, deadline: RunDeadline) -> WorkflowShared {
+        WorkflowShared {
+            execution,
+            deadline,
+            queue: Queue::DEFAULT,
+            retention: None,
+            signals: Vec::new(),
+            published: Vec::new(),
+            end_hooks: Vec::new(),
+            run_limit: None,
+            waits_on: Vec::new(),
+        }
+    }
+
+    fn add_signal(&mut self, name: &'static str, buffer_limit: u32) {
+        self.signals.push(SignalSpecData { name, buffer_limit });
+    }
+
+    fn deadline_length(&self) -> Option<Duration> {
+        match self.deadline {
+            RunDeadline::After(length) => Some(length),
+            RunDeadline::NoDeadline => None,
+        }
+    }
+}
+
+/// What a durable function spec holds before the app's default retention is known.
+#[derive(Debug, Clone)]
+pub(crate) struct DurableDraft {
+    shared: WorkflowShared,
+    patches: Vec<&'static str>,
+    max_steps_per_segment: u32,
+}
+
+impl DurableDraft {
+    fn new(execution: Execution, deadline: RunDeadline) -> DurableDraft {
+        DurableDraft {
+            shared: WorkflowShared::new(execution, deadline),
+            patches: Vec::new(),
+            max_steps_per_segment: DEFAULT_MAX_STEPS_PER_SEGMENT,
+        }
+    }
+
+    fn resolve(
+        self,
+        form: BodyForm,
+        default_retention: Retention,
+    ) -> ResolvedSpec<DurableFunctionSpecData> {
+        let shared = self.shared;
+        ResolvedSpec {
+            retention_is_default: shared.retention.is_none(),
+            data: DurableFunctionSpecData {
+                execution: WorkflowExecutionData {
+                    queue: shared.queue,
+                    kind: execution_kind_of(shared.execution, form),
+                },
+                deadline: shared.deadline_length(),
+                retention: shared.retention.unwrap_or(default_retention),
+                signals: shared.signals,
+                published: shared.published,
+                end_hooks: shared.end_hooks,
+                run_limit: shared.run_limit,
+                patches: self.patches,
+                max_steps_per_segment: self.max_steps_per_segment,
+                waits_on: shared.waits_on,
+                body_targets: Vec::new(),
+                body_unnamed_tasks: UnnamedTargets::None,
+                body_unnamed_children: UnnamedTargets::None,
+            },
+        }
+    }
+}
+
+/// What a graph spec holds before the app's default retention is known.
+#[derive(Debug, Clone)]
+pub(crate) struct GraphDraft {
+    shared: WorkflowShared,
+    check_inputs: Vec<Result<Vec<u8>, String>>,
+}
+
+impl GraphDraft {
+    fn new<In: Serialize>(
+        execution: Execution,
+        deadline: RunDeadline,
+        check_input: In,
+    ) -> GraphDraft {
+        GraphDraft {
+            shared: WorkflowShared::new(execution, deadline),
+            check_inputs: vec![encode_input(&check_input)],
+        }
+    }
+
+    /// A graph has no body form: its builder runs in the wake-up, so `Execution::Shared` is an async seat.
+    fn resolve(self, default_retention: Retention) -> ResolvedSpec<GraphSpecData> {
+        let shared = self.shared;
+        ResolvedSpec {
+            retention_is_default: shared.retention.is_none(),
+            data: GraphSpecData {
+                execution: WorkflowExecutionData {
+                    queue: shared.queue,
+                    kind: execution_kind_of(shared.execution, BodyForm::Async),
+                },
+                deadline: shared.deadline_length(),
+                retention: shared.retention.unwrap_or(default_retention),
+                signals: shared.signals,
+                published: shared.published,
+                end_hooks: shared.end_hooks,
+                run_limit: shared.run_limit,
+                waits_on: shared.waits_on,
+                check_inputs: self.check_inputs,
+            },
+        }
+    }
+}
+
+/// The input as the JSON the core stores, or the reason it does not encode.
+fn encode_input<In: Serialize>(input: &In) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(input).map_err(|error| error.to_string())
+}
+
+fn wait_target_of<R>(definition: &DefinitionRef<R>) -> WaitTargetData {
+    match definition.version() {
+        Some(_) => WaitTargetData::Workflow(definition.name()),
+        None => WaitTargetData::Task(definition.name()),
+    }
+}
+
+impl<In: Serialize, T, E> TaskCall<In, T, E> {
+    pub(crate) fn new(task_name: &'static str, input: In) -> TaskCall<In, T, E> {
+        let encoded_input = encode_input(&input);
+        TaskCall {
+            task_name,
+            input,
+            encoded_input,
+            options: TaskCallOptions::default(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> TaskCall<In, T, E> {
+    pub(crate) fn task_name(&self) -> &'static str {
+        self.task_name
+    }
+    pub(crate) fn input(&self) -> &In {
+        &self.input
+    }
+    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+        &self.encoded_input
+    }
+    pub(crate) fn options(&self) -> &TaskCallOptions {
+        &self.options
+    }
+}
+
+impl<In: Serialize, T, E> InlineStepCall<In, T, E> {
+    pub(crate) fn new(task_name: &'static str, input: In) -> InlineStepCall<In, T, E> {
+        let encoded_input = encode_input(&input);
+        InlineStepCall {
+            task_name,
+            input,
+            encoded_input,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> InlineStepCall<In, T, E> {
+    pub(crate) fn task_name(&self) -> &'static str {
+        self.task_name
+    }
+    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+        &self.encoded_input
+    }
+}
+
+impl<In: Serialize, T, E> DatabaseStepCall<In, T, E> {
+    pub(crate) fn new(task_name: &'static str, input: In) -> DatabaseStepCall<In, T, E> {
+        let encoded_input = encode_input(&input);
+        DatabaseStepCall {
+            task_name,
+            input,
+            encoded_input,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> DatabaseStepCall<In, T, E> {
+    pub(crate) fn task_name(&self) -> &'static str {
+        self.task_name
+    }
+    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+        &self.encoded_input
+    }
+}
+
+impl<In: Serialize, T, E> DurableFunctionCall<In, T, E> {
+    pub(crate) fn new(
+        workflow_name: &'static str,
+        workflow_version: u16,
+        input: In,
+    ) -> DurableFunctionCall<In, T, E> {
+        let encoded_input = encode_input(&input);
+        DurableFunctionCall {
+            workflow_name,
+            workflow_version,
+            input,
+            encoded_input,
+            options: WorkflowCallOptions::default(),
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In: Serialize, T> GraphCall<In, T> {
+    pub(crate) fn new(
+        workflow_name: &'static str,
+        workflow_version: u16,
+        input: In,
+    ) -> GraphCall<In, T> {
+        let encoded_input = encode_input(&input);
+        GraphCall {
+            workflow_name,
+            workflow_version,
+            input,
+            encoded_input,
+            options: WorkflowCallOptions::default(),
+            types: PhantomData,
+        }
+    }
+}
+
+macro_rules! workflow_call_data {
+    ($name:ident < $($param:ident),* >) => {
+        impl<$($param),*> $name<$($param),*> {
+            pub(crate) fn workflow_name(&self) -> &'static str {
+                self.workflow_name
+            }
+            pub(crate) fn workflow_version(&self) -> u16 {
+                self.workflow_version
+            }
+            pub(crate) fn input(&self) -> &In {
+                &self.input
+            }
+            pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+                &self.encoded_input
+            }
+            pub(crate) fn options(&self) -> &WorkflowCallOptions {
+                &self.options
+            }
+        }
+        impl<$($param),*> crate::sealed::ScheduleTargetSource for $name<$($param),*> {
+            fn schedule_target(&self) -> ScheduleTargetData {
+                workflow_schedule_target(self.workflow_name, self.workflow_version, &self.encoded_input, &self.options)
+            }
+        }
+    };
+}
+
+workflow_call_data!(DurableFunctionCall<In, T, E>);
+workflow_call_data!(GraphCall<In, T>);
+
+fn workflow_schedule_target(
+    name: &'static str,
+    version: u16,
+    encoded_input: &Result<Vec<u8>, String>,
+    options: &WorkflowCallOptions,
+) -> ScheduleTargetData {
+    let mut forbidden_options = Vec::new();
+    if options.delay.is_some() {
+        forbidden_options.push("delay");
+    }
+    if options.deadline.is_some() {
+        forbidden_options.push("deadline");
+    }
+    if options.priority.is_some() {
+        forbidden_options.push("priority");
+    }
+    if options.retention.is_some() {
+        forbidden_options.push("retention");
+    }
+    ScheduleTargetData {
+        kind: ScheduleTargetKind::Workflow,
+        name,
+        workflow_version: Some(version),
+        input: encoded_input.clone(),
+        forbidden_options,
+    }
+}
+
+impl<In, T, E> crate::sealed::ScheduleTargetSource for TaskCall<In, T, E> {
+    fn schedule_target(&self) -> ScheduleTargetData {
+        let options = &self.options;
+        let mut forbidden_options = Vec::new();
+        if options.delay.is_some() {
+            forbidden_options.push("delay");
+        }
+        if options.deadline.is_some() {
+            forbidden_options.push("deadline");
+        }
+        if options.priority.is_some() {
+            forbidden_options.push("priority");
+        }
+        if options.queue.is_some() {
+            forbidden_options.push("queue");
+        }
+        if options.retention.is_some() {
+            forbidden_options.push("retention");
+        }
+        ScheduleTargetData {
+            kind: ScheduleTargetKind::Task,
+            name: self.task_name,
+            workflow_version: None,
+            input: self.encoded_input.clone(),
+            forbidden_options,
+        }
+    }
+}
+
+impl SchedulePattern {
+    /// The pattern as the core reads it.
+    pub(crate) fn data(&self) -> &PatternData {
+        &self.pattern
+    }
+}
+
+impl Schedule {
+    /// The schedule as plain data, for the registry and for `schedules().create`.
+    pub(crate) fn into_entry(self) -> CodeScheduleEntry {
+        self.entry
+    }
+}
+
+impl<I> EndHook<I> {
+    pub(crate) fn into_data(self) -> EndHookTargetData {
+        self.data
+    }
+}
+
+impl<P, R> Signal<P, R> {
+    /// How many signals of this name may wait in one run's buffer.
+    pub(crate) fn buffer_limit(&self) -> u32 {
+        self.buffer_limit
+    }
+}
+
+impl<P, R, K> SignalCall<P, R, K> {
+    /// The signal's name, payload, match key and dedup key.
+    pub(crate) fn parts(self) -> (&'static str, P, Option<String>, Option<String>) {
+        (self.name, self.payload, self.match_key, self.dedup_key)
+    }
+}
+
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
+    pub(crate) fn of_task(name: &'static str) -> DefinitionRef<TaskRunRef<In, T, E>> {
+        fn make<In: Value, T: Value, E: HorsiesError>(
+            id: uuid::Uuid,
+            name: &'static str,
+            _version: u16,
+        ) -> TaskRunRef<In, T, E> {
+            TaskRunRef::of_parts(
+                TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
+                name.to_owned(),
+            )
+        }
+        DefinitionRef {
+            name,
+            version: None,
+            make_ref: make::<In, T, E>,
+            runs: PhantomData,
+        }
+    }
+}
+
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>> {
+    pub(crate) fn of_durable(
+        name: &'static str,
+        version: u16,
+    ) -> DefinitionRef<DurableRunRef<In, T, E>> {
+        fn make<In: Value, T: Value, E: HorsiesError>(
+            id: uuid::Uuid,
+            name: &'static str,
+            version: u16,
+        ) -> DurableRunRef<In, T, E> {
+            DurableRunRef::of_parts(
+                WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
+                name.to_owned(),
+                version,
+            )
+        }
+        DefinitionRef {
+            name,
+            version: Some(version),
+            make_ref: make::<In, T, E>,
+            runs: PhantomData,
+        }
+    }
+}
+
+impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
+    pub(crate) fn of_graph(name: &'static str, version: u16) -> DefinitionRef<GraphRunRef<In, T>> {
+        fn make<In: Value, T: Value>(
+            id: uuid::Uuid,
+            name: &'static str,
+            version: u16,
+        ) -> GraphRunRef<In, T> {
+            GraphRunRef::of_parts(
+                WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
+                name.to_owned(),
+                version,
+            )
+        }
+        DefinitionRef {
+            name,
+            version: Some(version),
+            make_ref: make::<In, T>,
+            runs: PhantomData,
+        }
+    }
+}
+
+impl<R> DefinitionRef<R> {
+    /// The name of the definition.
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+    /// The version of a workflow definition; `None` for a task.
+    pub(crate) fn version(&self) -> Option<u16> {
+        self.version
+    }
+    /// A ref of this definition for the run `id`.
+    pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
+        (self.make_ref)(id, self.name, self.version.unwrap_or(0))
+    }
+}
+
+/// The `InvalidCall` of a schedule pattern call, in the exact set of `fire_times`. A code outside the set is a defect.
+fn narrow_fire_times(refused: InvalidCall) -> InvalidCall<FireTimesInvalid> {
+    match refused.narrow::<FireTimesInvalid>() {
+        Ok(narrow) => narrow,
+        Err(other) => crate::link::defect(
+            "SchedulePattern::fire_times".to_owned(),
+            format!("the code {} is not in the codes of fire_times", other.code),
+        ),
+    }
+}
+
+fn fire_times_refusal(
+    error: horsies_core::definitions::FireTimesError,
+) -> InvalidCall<FireTimesInvalid> {
+    use horsies_core::definitions::FireTimesError;
+    let field = match &error {
+        FireTimesError::InvalidPattern { .. } => "pattern",
+        FireTimesError::InvalidTimezone(_) => "timezone",
+        FireTimesError::EndBeforeStart { .. } | FireTimesError::AnchorOutOfRange { .. } => "end",
+        FireTimesError::LimitOutOfRange { .. } => "limit",
+    };
+    narrow_fire_times(crate::wire::invalid_call(
+        CallName::Parse,
+        crate::link::invalid_call_code_of_core(error.invalid_call_code()),
+        field,
+        error.to_string(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+    use std::time::Duration;
+
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::registry::{Bound, ScopeData, WorkflowEntry};
+
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Order {
+        tenant: String,
+        id: i64,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    enum Declined {
+        CardDeclined,
+    }
+
+    impl HorsiesError for Declined {
+        const CODES: &'static [&'static str] = &["CARD_DECLINED"];
+        fn code(&self) -> &'static str {
+            match self {
+                Declined::CardDeclined => "CARD_DECLINED",
+            }
+        }
+    }
+
+    const CARD_DECLINED: ErrorCode<Declined> = ErrorCode::declared("CARD_DECLINED");
+
+    fn order() -> Order {
+        Order {
+            tenant: "acme".to_owned(),
+            id: 7,
+        }
+    }
+
+    // ---- Retry
+
+    #[test]
+    fn retry_exponential_keeps_its_policy_jitter_and_codes() {
+        let retry =
+            Retry::<Declined>::exponential(4, Duration::from_secs(1), Duration::from_secs(30))
+                .jitter_pct(20)
+                .on(CARD_DECLINED)
+                .on_built_in(&[BuiltInCode::TaskTimeout]);
+        let data = retry.data();
+        match data.policy {
+            RetryPolicy::Exponential {
+                max_attempts,
+                base,
+                max_delay,
+                jitter_pct,
+            } => {
+                assert_eq!(
+                    (max_attempts, base, max_delay, jitter_pct),
+                    (4, Duration::from_secs(1), Duration::from_secs(30), 20)
+                );
+            }
+            other => panic!("expected an exponential policy, got {other:?}"),
+        }
+        assert_eq!(data.on_errors, vec!["CARD_DECLINED"]);
+        assert_eq!(data.on_built_in, vec![BuiltInCode::TaskTimeout]);
+        assert_eq!(data.max_attempts(), 4);
+    }
+
+    #[test]
+    fn retry_fixed_has_no_jitter_until_asked() {
+        let data = Retry::<Declined>::fixed(3, Duration::from_secs(5)).data();
+        match data.policy {
+            RetryPolicy::Fixed {
+                max_attempts,
+                delay,
+                jitter_pct,
+            } => {
+                assert_eq!(
+                    (max_attempts, delay, jitter_pct),
+                    (3, Duration::from_secs(5), 0)
+                );
+            }
+            other => panic!("expected a fixed policy, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retry_none_makes_one_attempt_and_ignores_jitter() {
+        let data = Retry::<Declined>::none().jitter_pct(50).data();
+        assert!(matches!(data.policy, RetryPolicy::NoRetry));
+        assert_eq!(data.max_attempts(), 1);
+        assert!(data.on_errors.is_empty() && data.on_built_in.is_empty());
+    }
+
+    #[test]
+    fn retry_on_built_in_adds_to_the_list_each_call() {
+        let data = Retry::<Declined>::fixed(2, Duration::from_secs(1))
+            .on_built_in(PROCESS_LOSS_CODES)
+            .on_built_in(&[BuiltInCode::FailedOutcomeReturned])
+            .data();
+        assert_eq!(data.on_built_in.len(), PROCESS_LOSS_CODES.len() + 1);
+        assert_eq!(
+            data.on_built_in.last(),
+            Some(&BuiltInCode::FailedOutcomeReturned)
+        );
+    }
+
+    // ---- Queue, retention, built-in codes
+
+    #[test]
+    fn queue_holds_its_priority_and_cap() {
+        let queue = Queue::new("fast", 7).cap(Cap::AtMost(4));
+        assert_eq!(
+            (queue.name(), queue.priority(), queue.cap_limit()),
+            ("fast", 7, Some(4))
+        );
+        let default = Queue::DEFAULT;
+        assert_eq!(
+            (default.name(), default.priority(), default.cap_limit()),
+            ("default", 50, None)
+        );
+    }
+
+    #[test]
+    fn retention_gives_its_days_or_none_for_forever() {
+        assert_eq!(Retention::days(30).period_days(), Some(30));
+        assert_eq!(Retention::forever().period_days(), None);
+    }
+
+    /// Fails to compile when a member is added to `BuiltInCode` and not to the match: `ALL` must list every member.
+    fn position_in_all(code: BuiltInCode) -> usize {
+        match code {
+            BuiltInCode::UnhandledException => 0,
+            BuiltInCode::ReturnTypeMismatch => 1,
+            BuiltInCode::ReturnNotATaskResult => 2,
+            BuiltInCode::StoredInputUnreadable => 3,
+            BuiltInCode::ResultTooLarge => 4,
+            BuiltInCode::TaskTimeout => 5,
+            BuiltInCode::TaskStuck => 6,
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => 7,
+            BuiltInCode::AttemptCrashedItsChildProcess => 8,
+            BuiltInCode::AttemptLostWithSharedChildProcess => 9,
+            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 10,
+            BuiltInCode::AttemptLostWithWorker => 11,
+            BuiltInCode::AttemptLostAtWorkerShutdown => 12,
+            BuiltInCode::AttemptLostSeatLeaseExpired => 13,
+            BuiltInCode::AttemptLostSeatDefect => 14,
+            BuiltInCode::NeighbourBlockedLoop => 15,
+            BuiltInCode::NeighbourStuck => 16,
+            BuiltInCode::TaskBlockedEventLoop => 17,
+            BuiltInCode::DeadlinePassedBeforeAttempt => 18,
+            BuiltInCode::DeadlinePassedWaitingForLimitPlace => 19,
+            BuiltInCode::DeadlinePassedWhileQueuePaused => 20,
+            BuiltInCode::StepInputRefused => 21,
+            BuiltInCode::RunLimitFull => 22,
+            BuiltInCode::ChildDepthLimitReached => 23,
+            BuiltInCode::SignalWaitTimedOut => 24,
+            BuiltInCode::UnhandledFailedOutcome => 25,
+            BuiltInCode::FailedOutcomeReturned => 26,
+            BuiltInCode::UnhandledMaybeOutcome => 27,
+        }
+    }
+
+    #[test]
+    fn built_in_code_all_lists_every_member_once_in_order() {
+        for (index, code) in BuiltInCode::ALL.iter().enumerate() {
+            assert_eq!(position_in_all(*code), index);
+        }
+        assert_eq!(BuiltInCode::ALL.len(), 28);
+    }
+
+    #[test]
+    fn built_in_code_is_its_text_on_the_wire() {
+        for code in BuiltInCode::ALL {
+            let written = serde_json::to_string(code).expect("a code writes");
+            assert_eq!(written, format!("\"{}\"", code.text()));
+            let read: BuiltInCode = serde_json::from_str(&written).expect("a code reads");
+            assert_eq!(read, *code);
+        }
+    }
+
+    #[test]
+    fn built_in_code_refuses_a_text_that_is_no_code() {
+        let refused = serde_json::from_str::<BuiltInCode>("\"NOT_A_CODE\"");
+        assert!(
+            refused
+                .expect_err("refused")
+                .to_string()
+                .contains("NOT_A_CODE")
+        );
+    }
+
+    // ---- Run limits
+
+    #[test]
+    fn a_whole_run_limit_holds_its_settings() {
+        let limit =
+            RunLimit::new("gateway", 3, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(2));
+        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
+        assert_eq!(data.name, "gateway");
+        assert_eq!(data.initial_max_open, 3);
+        assert_eq!(data.when_full, WhenFull::Refuse);
+        assert_eq!(data.place_reuse_delay, Some(Duration::from_secs(2)));
+        assert!(matches!(data.scope, ScopeData::WholeLimit));
+    }
+
+    #[test]
+    fn a_text_key_limit_reads_its_input_and_refuses_another_type() {
+        let limit = RunLimit::new("per_tenant", 2, WhenFull::Wait)
+            .per_key("tenant", |order: &Order| order.tenant.clone());
+        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
+        let ScopeData::InputField {
+            field,
+            key: KeyFn::Text(read),
+        } = data.scope
+        else {
+            panic!("expected a text key on an input field");
+        };
+        assert_eq!(field, "tenant");
+        assert_eq!(read(&order() as &dyn Any), Some("acme".to_owned()));
+        assert_eq!(read(&"another type" as &dyn Any), None);
+    }
+
+    #[test]
+    fn an_integer_key_limit_reads_its_input() {
+        let limit = RunLimit::new("per_order", 2, WhenFull::Wait)
+            .per_key_int("id", |order: &Order| order.id);
+        let data = crate::sealed::LimitSource::<Order>::to_data(&limit);
+        let ScopeData::InputField {
+            field,
+            key: KeyFn::Int(read),
+        } = data.scope
+        else {
+            panic!("expected an integer key on an input field");
+        };
+        assert_eq!((field, read(&order() as &dyn Any)), ("id", Some(7)));
+    }
+
+    #[test]
+    fn a_limit_per_creating_run_has_that_scope_and_a_clone_keeps_the_key() {
+        let limit = RunLimit::new("per_parent", 2, WhenFull::Wait).per_creating_run::<Order>();
+        let data = crate::sealed::LimitSource::<Order>::to_data(&limit.clone());
+        assert!(matches!(data.scope, ScopeData::CreatingRun));
+        let keyed = RunLimit::new("k", 1, WhenFull::Wait)
+            .per_key("tenant", |order: &Order| order.tenant.clone());
+        let copy = crate::sealed::LimitSource::<Order>::to_data(&keyed.clone());
+        assert!(matches!(copy.scope, ScopeData::InputField { .. }));
+    }
+
+    // ---- Specs
+
+    #[test]
+    fn a_shared_async_task_has_the_default_cancel_grace_and_the_app_retention() {
+        let resolved = TaskDraft::new(Execution::Shared, Duration::from_secs(30))
+            .resolve(BodyForm::Async, Retention::days(7));
+        assert!(resolved.retention_is_default);
+        let data = resolved.data;
+        assert_eq!(data.execution.kind, ExecutionKind::SharedAsync);
+        assert_eq!(data.execution.cancel_grace, Some(Duration::from_secs(5)));
+        assert_eq!(data.execution.queue.name(), "default");
+        assert_eq!(data.retention.period_days(), Some(7));
+        assert_eq!(data.timeout, Duration::from_secs(30));
+        assert!(matches!(data.retry.policy, RetryPolicy::NoRetry));
+    }
+
+    #[test]
+    fn a_shared_blocking_task_runs_in_a_thread_seat_with_no_cancel_grace() {
+        let data = TaskDraft::new(Execution::Shared, Duration::from_secs(30))
+            .resolve(BodyForm::Blocking, Retention::days(7))
+            .data;
+        assert_eq!(data.execution.kind, ExecutionKind::SharedThread);
+        assert_eq!(data.execution.cancel_grace, None);
+    }
+
+    #[test]
+    fn a_cancel_grace_that_a_spec_chose_is_kept_for_the_check_to_read() {
+        let mut draft = TaskDraft::new(Execution::Shared, Duration::from_secs(30));
+        draft.cancel_grace = Some(Duration::from_secs(9));
+        let data = draft.resolve(BodyForm::Blocking, Retention::days(7)).data;
+        assert_eq!(data.execution.cancel_grace, Some(Duration::from_secs(9)));
+    }
+
+    #[test]
+    fn an_isolated_task_keeps_its_stop_rule_and_a_chosen_retention_is_not_the_default() {
+        let mut draft = TaskDraft::new(Execution::Isolated, Duration::from_secs(30));
+        draft.on_stop_request = OnStopRequest::LeaveToBody;
+        draft.retention = Some(Retention::forever());
+        let resolved = draft.resolve(BodyForm::Async, Retention::days(7));
+        assert!(!resolved.retention_is_default);
+        assert_eq!(resolved.data.execution.kind, ExecutionKind::Isolated);
+        assert_eq!(
+            resolved.data.execution.on_stop_request,
+            OnStopRequest::LeaveToBody
+        );
+        assert_eq!(resolved.data.retention.period_days(), None);
+    }
+
+    #[test]
+    fn a_durable_function_deadline_is_its_length_or_none() {
+        let with_length = DurableDraft::new(
+            Execution::Shared,
+            RunDeadline::After(Duration::from_secs(60)),
+        )
+        .resolve(BodyForm::Async, Retention::days(7))
+        .data;
+        assert_eq!(with_length.deadline, Some(Duration::from_secs(60)));
+        assert_eq!(with_length.max_steps_per_segment, 1_000);
+        assert_eq!(with_length.execution.kind, ExecutionKind::SharedAsync);
+        let without = DurableDraft::new(Execution::Isolated, RunDeadline::NoDeadline)
+            .resolve(BodyForm::Blocking, Retention::days(7))
+            .data;
+        assert_eq!(without.deadline, None);
+        assert_eq!(without.execution.kind, ExecutionKind::Isolated);
+    }
+
+    #[test]
+    fn a_graph_spec_holds_each_check_input_as_json() {
+        let mut draft = GraphDraft::new(Execution::Shared, Duration::from_secs(60).into(), order());
+        draft.check_inputs.push(encode_input(&Order {
+            tenant: "b".to_owned(),
+            id: 2,
+        }));
+        let data = draft.resolve(Retention::days(7)).data;
+        assert_eq!(data.check_inputs.len(), 2);
+        assert_eq!(data.execution.kind, ExecutionKind::SharedAsync);
+        let first = data.check_inputs[0]
+            .as_ref()
+            .expect("the first input encodes");
+        assert_eq!(
+            serde_json::from_slice::<Order>(first).expect("reads"),
+            order()
+        );
+    }
+
+    #[test]
+    fn an_input_that_does_not_encode_is_kept_as_its_reason() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(vec![1_u8], 1_u8);
+        assert!(
+            encode_input(&map)
+                .expect_err("a map with a non-text key does not encode")
+                .contains("key")
+        );
+    }
+
+    // ---- Definitions
+
+    fn workflow_entry(retention_is_default: bool) -> (WorkflowEntry, bool) {
+        let mut draft = DurableDraft::new(Execution::Shared, RunDeadline::NoDeadline);
+        if !retention_is_default {
+            draft.shared.retention = Some(Retention::days(90));
+        }
+        let resolved = draft.resolve(BodyForm::Async, Retention::days(7));
+        let entry = WorkflowEntry {
+            name: "order",
+            version: 1,
+            kind: WorkflowKindEntry::Durable {
+                blocking: false,
+                spec: resolved.data,
+                error_codes: &[],
+                body: std::sync::Arc::new(|_specs, _codec| {
+                    unimplemented!("a body is not run in this test")
+                }),
+            },
+            input_type_check: crate::bodies::json_type_check::<Order>(),
+            outcome_type_check: crate::bodies::json_type_check::<Order>(),
+        };
+        (entry, resolved.retention_is_default)
+    }
+
+    #[test]
+    fn a_later_default_retention_reaches_the_entries_that_chose_none_and_no_other() {
+        let mut definitions = Definitions::new();
+        let (defaulted, is_default) = workflow_entry(true);
+        definitions.add_workflow_entry(defaulted, is_default);
+        let (chosen, is_default) = workflow_entry(false);
+        definitions.add_workflow_entry(chosen, is_default);
+        let definitions = definitions.default_retention(Retention::days(30));
+        let registry = definitions.registry();
+        assert_eq!(registry.workflows[0].retention().period_days(), Some(30));
+        assert_eq!(registry.workflows[1].retention().period_days(), Some(90));
+        assert_eq!(definitions.names(), ["order", "order"]);
+    }
+
+    // ---- Calls
+
+    #[test]
+    fn a_task_call_holds_its_input_and_options_and_a_clone_keeps_both() {
+        let call = TaskCall::<Order, (), Declined>::new("charge", order())
+            .priority(3)
+            .queue(Queue::new("fast", 1))
+            .retention(Retention::days(2))
+            .delay(Duration::from_secs(10))
+            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
+        let copy = call.clone();
+        for call in [&call, &copy] {
+            assert_eq!(call.task_name(), "charge");
+            assert_eq!(call.input(), &order());
+            let options = call.options();
+            assert_eq!(options.priority, Some(3));
+            assert_eq!(options.queue.map(|queue| queue.name()), Some("fast"));
+            assert_eq!(options.retention.and_then(|r| r.period_days()), Some(2));
+            assert!(
+                matches!(options.delay, Some(Bound::After(length)) if length == Duration::from_secs(10))
+            );
+            assert!(options.deadline.is_some());
+            let text =
+                String::from_utf8(call.encoded_input().clone().expect("encodes")).expect("text");
+            assert_eq!(
+                serde_json::from_str::<Order>(&text).expect("reads"),
+                order()
+            );
+        }
+    }
+
+    #[test]
+    fn a_delay_by_an_instant_is_kept_as_that_instant() {
+        let at = chrono::Utc
+            .timestamp_opt(1_900_000_000, 0)
+            .single()
+            .expect("an instant");
+        let call = TaskCall::<Order, (), Declined>::new("charge", order()).delay(at);
+        assert!(matches!(call.options().delay, Some(Bound::At(instant)) if instant == at));
+    }
+
+    #[test]
+    fn a_workflow_call_holds_its_options() {
+        let call = DurableFunctionCall::<Order, (), Declined>::new("order", 2, order())
+            .deadline(RunDeadline::After(Duration::from_secs(30)))
+            .priority(9)
+            .retention(Retention::forever());
+        assert_eq!(
+            (call.workflow_name(), call.workflow_version()),
+            ("order", 2)
+        );
+        assert!(
+            matches!(call.options().deadline, Some(RunDeadline::After(length)) if length == Duration::from_secs(30))
+        );
+        assert_eq!(call.options().priority, Some(9));
+        let parts = crate::sealed::StartCallData::start_parts(&call);
+        assert_eq!((parts.name, parts.version), ("order", 2));
+        assert_eq!(parts.options.priority, Some(9));
+        assert!(parts.input.downcast_ref::<Order>().is_some());
+    }
+
+    #[test]
+    fn a_schedule_target_names_each_option_that_a_schedule_refuses() {
+        let task = TaskCall::<Order, (), Declined>::new("charge", order())
+            .priority(1)
+            .delay(Duration::from_secs(1));
+        let target = crate::sealed::ScheduleTargetSource::schedule_target(&task);
+        assert_eq!(target.kind, ScheduleTargetKind::Task);
+        assert_eq!(target.forbidden_options, vec!["delay", "priority"]);
+        let workflow =
+            GraphCall::<Order, ()>::new("nightly", 3, order()).deadline(RunDeadline::NoDeadline);
+        let target = crate::sealed::ScheduleTargetSource::schedule_target(&workflow);
+        assert_eq!(
+            (target.kind, target.workflow_version),
+            (ScheduleTargetKind::Workflow, Some(3))
+        );
+        assert_eq!(target.forbidden_options, vec!["deadline"]);
+        let plain =
+            crate::sealed::ScheduleTargetSource::schedule_target(
+                &TaskCall::<Order, (), Declined>::new("charge", order()),
+            );
+        assert!(plain.forbidden_options.is_empty());
+    }
+
+    #[test]
+    fn a_signal_call_keeps_its_keys_and_a_dedup_key_changes_its_repair() {
+        const PAID: Signal<Order, std::convert::Infallible> = Signal::new("paid", 8);
+        let call = PAID.with(order()).match_key("order-7").dedup_key("pay-1");
+        let copy = call.clone();
+        let (name, payload, match_key, dedup_key) = copy.parts();
+        assert_eq!((name, payload), ("paid", order()));
+        assert_eq!(
+            (match_key.as_deref(), dedup_key.as_deref()),
+            (Some("order-7"), Some("pay-1"))
+        );
+        assert_eq!(PAID.buffer_limit(), 8);
+    }
+
+    #[test]
+    fn a_signal_arrival_waits_for_its_name_and_match_key() {
+        const PAID: Signal<Order, std::convert::Infallible> = Signal::new("paid", 8);
+        let any = PAID.arrival();
+        assert!(matches!(
+            any.kind,
+            crate::context::WaitMemberKind::Signal {
+                name: "paid",
+                match_key: None
+            }
+        ));
+        let keyed = PAID.arrival_matching("order-7");
+        assert!(
+            matches!(keyed.kind, crate::context::WaitMemberKind::Signal { name: "paid", match_key: Some(ref key) } if key == "order-7")
+        );
+        assert!(matches!(
+            EndRequest::arrival().kind,
+            crate::context::WaitMemberKind::EndRequest
+        ));
+    }
+
+    // ---- Schedules and patterns
+
+    #[test]
+    fn a_schedule_holds_its_target_pattern_and_options() {
+        let call = TaskCall::<Order, (), Declined>::new("charge", order());
+        let schedule = Schedule::new(
+            "nightly",
+            call,
+            SchedulePattern::daily(2, 30),
+            chrono_tz::UTC,
+            3,
+        )
+        .retention(Retention::days(3))
+        .deadline_after(Duration::from_secs(600))
+        .priority(5);
+        assert_eq!(schedule.name(), "nightly");
+        let entry = &schedule.entry;
+        assert_eq!((entry.catch_up, entry.priority), (3, Some(5)));
+        assert_eq!(entry.deadline_after, Some(Duration::from_secs(600)));
+        assert_eq!(entry.retention.and_then(|r| r.period_days()), Some(3));
+        assert_eq!(entry.target.name, "charge");
+        assert!(matches!(entry.pattern, PatternData::Document(_)));
+    }
+
+    #[test]
+    fn a_daily_pattern_fires_once_a_day_in_its_time_zone() {
+        let start = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 1, 0, 0, 0)
+            .single()
+            .expect("start");
+        let end = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 4, 0, 0, 0)
+            .single()
+            .expect("end");
+        let fires = SchedulePattern::daily(9, 30)
+            .fire_times(chrono_tz::UTC, start, end, 10)
+            .expect("fire times");
+        assert_eq!(fires.len(), 3);
+        assert_eq!(
+            fires[0],
+            chrono::Utc
+                .with_ymd_and_hms(2030, 1, 1, 9, 30, 0)
+                .single()
+                .expect("first")
+        );
+    }
+
+    #[test]
+    fn a_pattern_with_values_outside_its_range_is_refused_with_its_code() {
+        let start = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 1, 0, 0, 0)
+            .single()
+            .expect("start");
+        let end = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 4, 0, 0, 0)
+            .single()
+            .expect("end");
+        let refused = SchedulePattern::daily(24, 0)
+            .fire_times(chrono_tz::UTC, start, end, 10)
+            .expect_err("hour 24");
+        assert_eq!(refused.code, FireTimesInvalid::TextFormMalformed);
+        assert_eq!(refused.field, "pattern");
+        let refused = SchedulePattern::weekly(&[], 9, 0)
+            .fire_times(chrono_tz::UTC, start, end, 10)
+            .expect_err("no days");
+        assert_eq!(refused.code, FireTimesInvalid::TextFormMalformed);
+    }
+
+    #[test]
+    fn a_limit_outside_its_range_is_refused_as_a_count() {
+        let start = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 1, 0, 0, 0)
+            .single()
+            .expect("start");
+        let end = chrono::Utc
+            .with_ymd_and_hms(2030, 1, 4, 0, 0, 0)
+            .single()
+            .expect("end");
+        let refused = SchedulePattern::daily(9, 0)
+            .fire_times(chrono_tz::UTC, start, end, 0)
+            .expect_err("limit 0");
+        assert_eq!(
+            (refused.code, refused.field.as_str()),
+            (FireTimesInvalid::CountOutOfRange, "limit")
+        );
+    }
+
+    // ---- Definition refs
+
+    #[test]
+    fn a_definition_ref_makes_a_ref_of_its_kind_for_an_id() {
+        let id = uuid::Uuid::from_u128(7);
+        let task = DefinitionRef::<TaskRunRef<Order, (), Declined>>::of_task("charge");
+        assert_eq!((task.name(), task.version()), ("charge", None));
+        assert_eq!(task.make_ref(id).task_name(), "charge");
+        let durable = DefinitionRef::<DurableRunRef<Order, (), Declined>>::of_durable("order", 4);
+        assert_eq!(durable.version(), Some(4));
+        let run = durable.make_ref(id);
+        assert_eq!((run.workflow_name(), run.workflow_version()), ("order", 4));
+        let graph = DefinitionRef::<GraphRunRef<Order, ()>>::of_graph("nightly", 2);
+        assert_eq!(graph.make_ref(id).workflow_version(), 2);
+    }
+
+    #[test]
+    fn a_wait_target_is_a_task_or_a_workflow_by_its_version() {
+        let task = DefinitionRef::<TaskRunRef<Order, (), Declined>>::of_task("charge");
+        let graph = DefinitionRef::<GraphRunRef<Order, ()>>::of_graph("nightly", 2);
+        assert!(matches!(
+            wait_target_of(&task),
+            WaitTargetData::Task("charge")
+        ));
+        assert!(matches!(
+            wait_target_of(&graph),
+            WaitTargetData::Workflow("nightly")
+        ));
     }
 }

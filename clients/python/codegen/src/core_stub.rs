@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Literal, final
+from typing import Literal, TypedDict, final
 
 
 class CoreError(Exception):
@@ -103,7 +103,21 @@ def parse_change_token(text: str) -> str: ...
 def parse_page_cursor(text: str) -> str: ...
 def parse_deferred_call(text: str) -> str: ...
 def lost_call_subtag(text: str) -> str: ...
-def lost_call_runs(text: str) -> tuple[str, list[uuid.UUID]]: ...
+LostTaskRuns = TypedDict('LostTaskRuns', {'kind': Literal['TASK'], 'runs': list[uuid.UUID], 'task_name': str})
+LostWorkflowRuns = TypedDict(
+    'LostWorkflowRuns',
+    {
+        'kind': Literal['WORKFLOW'],
+        'runs': list[uuid.UUID],
+        'workflow_name': str,
+        'version': int,
+        'form': Literal['GRAPH', 'DURABLE_FUNCTION'],
+    },
+)
+LostSignalRuns = TypedDict('LostSignalRuns', {'kind': Literal['SIGNAL_TARGET'], 'runs': list[uuid.UUID]})
+
+
+def lost_call_runs(text: str) -> LostTaskRuns | LostWorkflowRuns | LostSignalRuns: ...
 def schedule_fire_times(
     pattern_json: str,
     time_zone: str,
@@ -303,6 +317,7 @@ class CoreTestRuntime:
     def run_wire_async(self, meta: bytes, values: bytes) -> asyncio.Future[tuple[bool, bytes, bytes]]: ...
     def crash_at(self, point: str) -> None: ...
     def lose_next_reply(self, call: str) -> None: ...
+    def lose_reply_until_give_up(self, call: str) -> None: ...
     def with_body(
         self,
         task_name: str,

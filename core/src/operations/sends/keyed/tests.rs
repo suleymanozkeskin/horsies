@@ -21,7 +21,7 @@ use crate::broker::history_reads::{KeyedTaskRunRead, TaskReadError};
 use crate::broker::outbox::DeferredCallStorage;
 use crate::broker::outbox::{
     CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredRunEntry, DeferredVerb,
-    Keying,
+    Keying, RunDefinition,
 };
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowReadError};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
@@ -221,6 +221,9 @@ fn call(kind: CallerCommandKind) -> DeferredCallRecord {
         verb: DeferredVerb::of(kind, Keying::Unkeyed),
         command_id: Uuid::nil(),
         run_entries: vec![DeferredRunEntry::in_class(Uuid::nil(), 1)],
+        definition: RunDefinition::Task {
+            task_name: "billing_task".to_owned(),
+        },
     }
 }
 
