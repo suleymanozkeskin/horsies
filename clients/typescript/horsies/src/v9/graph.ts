@@ -1,7 +1,12 @@
 // Graph workflow builder (`AllOf`, `AnyOf`, `QuorumOf`, `outcomesOf`, `valuesOf`,
 // and `GraphBuilder`) emitting `GRAPH_BLUEPRINT_DATA_VERSION = 2` JSON.
 
+import { HorsiesDefect } from "../defect.ts";
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
+import { writeJsonText } from "./json_text.ts";
+import type { WireValue } from "./json_text.ts";
+import { asSchemaInternal, toWireJsonValue } from "./schema.ts";
+import type { SchemaInternal } from "./schema.ts";
 import { durationToMicros } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
@@ -20,6 +25,7 @@ import type {
   NodeOutcome,
   Origin,
   PublishedValue,
+  Schema,
   SignalDefinition,
   SignalWaitNode,
   SleepNode,
@@ -49,11 +55,11 @@ interface JoinTreeJson {
 export type GraphBuildMistakeCode = "NODE_OF_ANOTHER_BUILDER" | "NODE_VALUE_USED_OUTSIDE_INPUT";
 
 /** A mistake in the code of a graph builder, found while the builder runs. `check` reports it with `code`. */
-export class GraphBuildMistake extends Error {
+export class GraphBuildMistake extends HorsiesDefect {
   readonly code: GraphBuildMistakeCode;
 
   constructor(code: GraphBuildMistakeCode, detail: string) {
-    super(`${code}: ${detail}`);
+    super("GraphBuilder", `${code}: ${detail}`);
     this.name = "GraphBuildMistake";
     this.code = code;
   }
@@ -155,7 +161,7 @@ function sameBuilderOf(nodes: readonly NodeInternal[], call: string): BuilderIde
   const first = nodes[0];
 
   if (first === undefined) {
-    throw new TypeError(`${call} needs at least one node`);
+    throw new HorsiesDefect("GraphBuilder", `${call} needs at least one node`);
   }
 
   for (const node of nodes) {
@@ -235,7 +241,7 @@ function encodeJoinTree(join: Join, builder: BuilderIdentity): JoinTreeJson {
       return { STEP: { from_step_seq: tagged._stepSeq, allow_failure: false } };
     }
 
-    throw new TypeError("invalid JoinMember passed to AllOf / AnyOf / QuorumOf");
+    throw new HorsiesDefect("GraphBuilder", "invalid JoinMember passed to AllOf / AnyOf / QuorumOf");
   });
 
   return { rule: internal._rule, members };
@@ -262,7 +268,7 @@ function encodeWaitsFor(waitsFor: Node | Join | undefined, builder: BuilderIdent
     };
   }
 
-  throw new TypeError("waitsFor must be a Node or a Join");
+  throw new HorsiesDefect("GraphBuilder", "waitsFor must be a Node or a Join");
 }
 
 interface BindingDataJson {
@@ -273,7 +279,47 @@ interface BindingDataJson {
   readonly JOIN_OUTCOMES_OF?: { readonly field: string; readonly source_step_seqs: readonly number[] };
 }
 
-function splitInputAndBindings(input: unknown, builder: BuilderIdentity): {
+/** The input schema that a task, a graph or a durable function holds. */
+function inputSchemaOf(definition: unknown): SchemaInternal<unknown> {
+  // SAFETY: every definition built by `defineTask`, `defineGraph` or `defineDurableFunction` holds `_signature`.
+  const signature = (definition as { readonly _signature?: { readonly input: Schema<unknown> } })._signature;
+
+  if (signature === undefined) {
+    throw new HorsiesDefect("GraphBuilder", "a node takes a definition made by defineTask, defineGraph or defineDurableFunction");
+  }
+
+  return asSchemaInternal(signature.input);
+}
+
+/** The fields of an object schema, looking through `h.optional`; `null` for any other schema. */
+function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string, SchemaInternal<unknown>>> | null {
+  const kind = schema._kind;
+
+  switch (kind.tag) {
+    case "object":
+      return kind.fields;
+    case "optional":
+      return objectFieldsOf(kind.inner);
+    default:
+      return null;
+  }
+}
+
+/** The wire value of `value` under `schema`. A value that does not fit is a defect of the graph code: the types allow no
+ * such value. */
+function staticWire(schema: SchemaInternal<unknown>, value: unknown, path: string): WireValue {
+  rejectNestedBindings(value);
+  const wire = toWireJsonValue(schema, value, path);
+
+  if (!wire.ok) {
+    throw new HorsiesDefect("GraphBuilder", `a node input does not fit its schema: ${wire.error.message}`);
+  }
+
+  // SAFETY: `toWireJsonValue` gives a value that `writeJsonText` takes.
+  return wire.value as WireValue;
+}
+
+function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, builder: BuilderIdentity): {
   readonly staticInputJson: string | null;
   readonly bindings: readonly BindingDataJson[];
 } {
@@ -288,10 +334,12 @@ function splitInputAndBindings(input: unknown, builder: BuilderIdentity): {
     };
   }
 
-  if (input !== null && typeof input === "object" && !Array.isArray(input) && !(input instanceof Date)) {
+  const fields = objectFieldsOf(schema);
+
+  if (fields !== null && input !== null && typeof input === "object" && !Array.isArray(input)) {
     // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const record = input as Record<string, unknown>;
-    const staticObj: Record<string, unknown> = {};
+    const staticObj: Record<string, WireValue> = {};
     const bindings: BindingDataJson[] = [];
 
     for (const [key, val] of Object.entries(record)) {
@@ -301,64 +349,67 @@ function splitInputAndBindings(input: unknown, builder: BuilderIdentity): {
         requireBindingBuilder(placeholder, builder);
         bindings.push(toBindingJson(key, placeholder));
       } else if (val !== undefined) {
-        staticObj[key] = normalizeJsonVal(val);
+        const fieldSchema = fields[key];
+
+        if (fieldSchema === undefined) {
+          throw new HorsiesDefect("GraphBuilder", `a node input has the member ${JSON.stringify(key)}, which its schema does not have`);
+        }
+
+        staticObj[key] = staticWire(fieldSchema, val, `$.${key}`);
       }
     }
 
     return {
       staticInputJson: Object.keys(staticObj).length > 0 || bindings.length === 0
-        ? JSON.stringify(staticObj)
+        ? writeJsonText(staticObj)
         : null,
       bindings,
     };
   }
 
   return {
-    staticInputJson: JSON.stringify(normalizeJsonVal(input)),
+    staticInputJson: writeJsonText(staticWire(schema, input, "$")),
     bindings: [],
   };
 }
 
-function normalizeJsonVal(val: unknown): unknown {
-  if (extractBinding(val) !== null) {
-    throw new GraphBuildMistake(
-      "NODE_VALUE_USED_OUTSIDE_INPUT",
-      "a node value or outcome is only a stand-in; it can be passed as a whole member of the input of a node, not inside a nested value",
-    );
-  }
+/** A node value or outcome is a stand-in for a whole member of an input: refuse one inside a nested value. */
+function rejectNestedBindings(val: unknown): void {
+  const pending: unknown[] = [val];
 
-  if (val instanceof Date) {
-    return val.toISOString();
-  }
+  while (pending.length > 0) {
+    const item = pending.pop();
 
-  if (Array.isArray(val)) {
-    return val.map(normalizeJsonVal);
-  }
-
-  if (val !== null && typeof val === "object") {
-    const out: Record<string, unknown> = {};
-
-    for (const [k, v] of Object.entries(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ val as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = normalizeJsonVal(v);
-      }
+    if (extractBinding(item) !== null) {
+      throw new GraphBuildMistake(
+        "NODE_VALUE_USED_OUTSIDE_INPUT",
+        "a node value or outcome is only a stand-in; it can be passed as a whole member of the input of a node, not inside a nested value",
+      );
     }
 
-    return out;
+    if (Array.isArray(item)) {
+      // SAFETY: `Array.isArray` gives an array; its items are walked as unknown values.
+      pending.push(...(item as unknown[]));
+    } else if (item instanceof Map) {
+      // SAFETY: `instanceof Map` gives a Map; its values are walked as unknown values.
+      pending.push(...(item as Map<unknown, unknown>).values());
+    } else if (item !== null && typeof item === "object" && isPlainObject(item)) {
+      // SAFETY: a plain object has string keys; its members are walked as unknown values.
+      pending.push(...Object.values(item as Record<string, unknown>));
+    }
   }
+}
 
-  return val;
+function isPlainObject(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value);
+
+  return prototype === Object.prototype || prototype === null;
 }
 
 function requireBindingBuilder(placeholder: BindingPlaceholder, builder: BuilderIdentity): void {
   if (placeholder.builder !== builder) {
     throw new GraphBuildMistake("NODE_OF_ANOTHER_BUILDER", "a node value or outcome of another run of a builder is bound to this input");
   }
-}
-
-/** The static input text of a graph run with no bound member: what a child node holds as `static_input_json`. */
-export function staticInputJsonOf(input: unknown): string {
-  return JSON.stringify(normalizeJsonVal(input));
 }
 
 function toBindingJson(field: string, placeholder: BindingPlaceholder): BindingDataJson {
@@ -527,7 +578,7 @@ export function buildGraphBlueprintJson<I, O>(
       },
     ): WorkNode<TO, TE> {
       const stepSeq = nextStepSeq++;
-      const { staticInputJson, bindings } = splitInputAndBindings(taskInput, builderId);
+      const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(task), taskInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(task);
       const staticLimitKeyText = bindings.length === 0 ? computeStaticLimitKey(task, taskInput) : null;
 
@@ -578,7 +629,7 @@ export function buildGraphBlueprintJson<I, O>(
       },
     ): WorkNode<CO, CE | EndJoinNotMet> {
       const stepSeq = nextStepSeq++;
-      const { staticInputJson, bindings } = splitInputAndBindings(childInput, builderId);
+      const { staticInputJson, bindings } = splitInputAndBindings(inputSchemaOf(workflow), childInput, builderId);
       const runLimitKeyField = extractRunLimitKeyField(workflow);
       const staticLimitKeyText = bindings.length === 0 ? computeStaticLimitKey(workflow, childInput) : null;
 

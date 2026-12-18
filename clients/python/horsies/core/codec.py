@@ -19,7 +19,7 @@ from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_or
 
 import horsies._core as _core
 from horsies._errors import ERROR_CODE_ATTR as ERROR_CODE_ATTR
-from horsies._outcomes import Completed, Err, NotCompleted, Ok
+from horsies._outcomes import Completed, Err, NodeNotEnded, NotCompleted, Ok
 from horsies._reasons import (
     BuiltInCode,
     CallName,
@@ -34,6 +34,22 @@ from horsies._reasons import (
     NodeSkipped,
     ReasonSubject,
     SystemFailure,
+)
+from horsies.core.codec_failures import (
+    BytesNotJson,
+    CoreRefusedValue,
+    DatetimeNotTimezoneAware,
+    DecodeFailure,
+    EncodeFailure,
+    MemberMissing,
+    NestingTooDeep,
+    NoUnionBranch,
+    NumberNotFinite,
+    ObjectKeyNotText,
+    TypeCannotCrossWire,
+    ValueRefused,
+    WrongJsonKind,
+    decode_failure_of_encode,
 )
 from horsies._runs import RunEndKind, StepEndKind
 from horsies._runs import (
@@ -66,10 +82,6 @@ _DEADLINE_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in Deadl
 def make_encoded_value(raw: bytes) -> EncodedValue:
     """Wrap raw UTF-8 JSON bytes as an `EncodedValue`."""
     return EncodedValue(text=raw.decode('utf-8', errors='replace'), size_bytes=len(raw))
-
-
-class CodecError(ValueError):
-    """Raised when a Python value cannot be encoded to or decoded from wire JSON."""
 
 
 class NodeBindingPlaceholder:
@@ -212,96 +224,127 @@ def is_none_type(tp: object) -> bool:
     return unwrapped is None or unwrapped is type(None)
 
 
-def encode_value(value: object) -> bytes:
-    """Encode a supported Python value into strict canonical UTF-8 JSON bytes."""
+def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
+    """Encode a supported Python value into strict canonical UTF-8 JSON bytes.
+
+    Failure: `Err(EncodeFailure)` names why the value cannot cross the wire. Nothing is encoded and no state changes.
+    A graph placeholder in `value` is a `GraphBuildMistake` (a defect).
+    """
     if isinstance(value, EncodedValue):
-        return value.text.encode('utf-8')
+        return Ok(value.text.encode('utf-8'))
     native = to_json_native(value, depth=0)
+    if isinstance(native, Err):
+        return native
     try:
-        return _core.encode_user_value(native)
+        return Ok(_core.encode_user_value(native.value))
     except (TypeError, ValueError) as err:
-        raise CodecError(str(err)) from err
+        return Err(CoreRefusedValue(str(err)))
 
 
-def to_json_native(value: object, *, depth: int = 0) -> object:
+def to_json_native(value: object, *, depth: int = 0) -> Ok[object] | Err[EncodeFailure]:
     """Convert a supported Python value into JSON-native objects (`None|bool|int|float|str|list|dict`)."""
     if depth > MAX_ENCODE_DEPTH:
-        raise CodecError(f'value nesting depth exceeds {MAX_ENCODE_DEPTH}')
+        return Err(NestingTooDeep(MAX_ENCODE_DEPTH))
     if isinstance(value, NodeBindingPlaceholder):
-        raise CodecError('NODE_VALUE_USED_OUTSIDE_INPUT: graph placeholder cannot be serialized directly')
+        value._reject_direct_use('serialization')
     if value is None or isinstance(value, (bool, int, str)):
-        return value
+        return Ok(value)
     if isinstance(value, float):
         if not math.isfinite(value):
-            raise CodecError('non-finite float (NaN or Infinity) is not allowed')
-        return value
+            return Err(NumberNotFinite('float'))
+        return Ok(value)
     if isinstance(value, EncodedValue):
-        return json.loads(value.text)
+        return Ok(cast('object', json.loads(value.text)))
     if isinstance(value, bytes):
-        return base64.b64encode(value).decode('ascii')
+        return Ok(base64.b64encode(value).decode('ascii'))
     if isinstance(value, uuid.UUID):
-        return str(value)
+        return Ok(str(value))
     if isinstance(value, datetime):
         if value.tzinfo is None or value.utcoffset() is None:
-            raise CodecError('naive datetime is not allowed on wire; use timezone-aware datetime')
-        return value.astimezone(timezone.utc).isoformat()
+            return Err(DatetimeNotTimezoneAware())
+        return Ok(value.astimezone(timezone.utc).isoformat())
     if isinstance(value, (date, time)):
-        return value.isoformat()
+        return Ok(value.isoformat())
     if isinstance(value, Decimal):
         if not value.is_finite():
-            raise CodecError('non-finite Decimal is not allowed')
-        return str(value)
+            return Err(NumberNotFinite('Decimal'))
+        return Ok(str(value))
     if isinstance(value, timedelta):
-        return (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+        return Ok((value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds)
     if isinstance(value, enum.Enum):
         return to_json_native(value.value, depth=depth + 1)
     return _convert_compound_to_json(value, depth=depth)
 
 
-def _convert_compound_to_json(value: object, *, depth: int) -> object:
+def _native_items(items: Sequence[object], *, depth: int) -> Ok[list[object]] | Err[EncodeFailure]:
+    out: list[object] = []
+    for item in items:
+        native = to_json_native(item, depth=depth + 1)
+        if isinstance(native, Err):
+            return native
+        out.append(native.value)
+    return Ok(out)
+
+
+def _native_fields(fields: Mapping[str, object], *, depth: int) -> Ok[dict[str, object]] | Err[EncodeFailure]:
+    out: dict[str, object] = {}
+    for name, item in fields.items():
+        native = to_json_native(item, depth=depth + 1)
+        if isinstance(native, Err):
+            return native
+        out[name] = native.value
+    return Ok(out)
+
+
+def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
-        return value.to_text()
+        return Ok(value.to_text())
     if isinstance(value, TaskRunRef):
         ref = cast('TaskRunRef[object, object, object]', value)
-        return {'id': ref.id.to_text(), 'task_name': ref.task_name}
+        return Ok({'id': ref.id.to_text(), 'task_name': ref.task_name})
     if isinstance(value, (DurableRunRef, GraphRunRef)):
         wf_ref = cast('DurableRunRef[object, object, object]', value)
-        return {
-            'id': wf_ref.id.to_text(),
-            'workflow_name': wf_ref.workflow_name,
-            'workflow_version': wf_ref.workflow_version,
-        }
+        return Ok(
+            {
+                'id': wf_ref.id.to_text(),
+                'workflow_name': wf_ref.workflow_name,
+                'workflow_version': wf_ref.workflow_version,
+            }
+        )
     if isinstance(value, (list, tuple, frozenset, set)):
         seq = (
             cast('Sequence[object]', list(cast('set[object] | frozenset[object]', value)))
             if isinstance(value, (frozenset, set))
             else cast('Sequence[object]', value)
         )
-        return [to_json_native(item, depth=depth + 1) for item in seq]
+        return _native_items(seq, depth=depth)
     if isinstance(value, Mapping):
         mapping = cast('Mapping[object, object]', value)
-        out: dict[str, object] = {}
+        text_keyed: dict[str, object] = {}
         for k, v in mapping.items():
             if not isinstance(k, str):
-                raise CodecError(f'JSON object key must be str, got {type(k).__name__}')
-            out[k] = to_json_native(v, depth=depth + 1)
-        return out
+                return Err(ObjectKeyNotText(type(k).__name__))
+            text_keyed[k] = v
+        return _native_fields(text_keyed, depth=depth)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = dataclasses.fields(value)
-        return {f.name: to_json_native(getattr(value, f.name), depth=depth + 1) for f in fields}
+        return _native_fields({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, depth=depth)
     if _is_pydantic_model_instance(value):
         fields_dict = cast('Mapping[str, object]', getattr(type(value), 'model_fields'))
-        return {name: to_json_native(getattr(value, name), depth=depth + 1) for name in fields_dict}
-    raise CodecError(f'value of type {type(value).__name__} cannot cross the wire')
+        return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
+    return Err(TypeCannotCrossWire(type(value).__name__))
 
 
-def parse_json_bytes(raw: bytes) -> object:
+def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     """Parse UTF-8 JSON bytes into Python primitives."""
     try:
         text = raw.decode('utf-8')
-        return json.loads(text)
+        return Ok(json.loads(text))
     except (UnicodeDecodeError, json.JSONDecodeError) as err:
-        raise CodecError(f'invalid JSON bytes: {err}') from err
+        return Err(BytesNotJson(str(err)))
+
+
+def _found(value: object) -> str:
+    return type(value).__name__
 
 
 def decode_bytes(
@@ -309,13 +352,19 @@ def decode_bytes(
     target_type: object,
     *,
     error_map: Mapping[str, type] | None = None,
-) -> object:
-    """Decode UTF-8 JSON bytes into `target_type`."""
+) -> Ok[object] | Err[DecodeFailure]:
+    """Decode UTF-8 JSON bytes into `target_type`.
+
+    Failure: `Err(DecodeFailure)` names why the bytes do not fit the type. A target type that the codec cannot
+    decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
+    """
     unwrapped = unwrap_type(target_type)
     if unwrapped is EncodedValue:
-        return make_encoded_value(raw)
+        return Ok(make_encoded_value(raw))
     parsed = parse_json_bytes(raw)
-    return decode_parsed(parsed, unwrapped, error_map=error_map)
+    if isinstance(parsed, Err):
+        return parsed
+    return decode_parsed(parsed.value, unwrapped, error_map=error_map)
 
 
 def decode_parsed(
@@ -323,19 +372,22 @@ def decode_parsed(
     target_type: object,
     *,
     error_map: Mapping[str, type] | None = None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     """Decode an already-parsed JSON value into `target_type`."""
     tp = unwrap_type(target_type)
     if tp is Any or tp is object or isinstance(tp, typing.TypeVar):
-        return value
+        return Ok(value)
     if tp is EncodedValue:
-        return make_encoded_value(encode_value(value))
+        encoded = encode_value(value)
+        if isinstance(encoded, Err):
+            return Err(decode_failure_of_encode(encoded.error))
+        return Ok(make_encoded_value(encoded.value))
     if is_none_type(tp):
         if value is not None:
-            raise CodecError(f'expected None, got {type(value).__name__}')
-        return None
+            return Err(WrongJsonKind('None', _found(value)))
+        return Ok(None)
     if is_never_type(tp):
-        raise CodecError('cannot decode into Never')
+        raise HorsiesDefect('codec.decode', 'a value is decoded into Never: the declared type has no value')
 
     origin = get_origin(tp)
     args = get_args(tp)
@@ -348,7 +400,7 @@ def decode_parsed(
         return _decode_completed_wrapper(value, args, error_map=error_map)
 
     hook_result = _try_decode_hook_input(value, tp, origin, args)
-    if hook_result is not _NOT_HANDLED:
+    if not isinstance(hook_result, _Sentinel):
         return hook_result
 
     if origin in (list, Sequence, typing.Sequence):
@@ -358,7 +410,9 @@ def decode_parsed(
     if origin in (frozenset, set):
         elem = args[0] if args else object
         items = _decode_list(value, elem, error_map=error_map)
-        return frozenset(items) if origin is frozenset else set(items)
+        if isinstance(items, Err):
+            return items
+        return Ok(frozenset(items.value) if origin is frozenset else set(items.value))
     if origin in (dict, Mapping, typing.Mapping):
         return _decode_dict(value, args, error_map=error_map)
     if origin is TaskRunRef:
@@ -374,7 +428,7 @@ def decode_parsed(
 
     if isinstance(tp, type):
         return _decode_concrete_type(value, tp, error_map=error_map)
-    raise CodecError(f'unsupported target type {tp!r}')
+    raise HorsiesDefect('codec.decode', f'unsupported target type {tp!r}: registration did not check it')
 
 
 class _Sentinel:
@@ -384,11 +438,11 @@ class _Sentinel:
 _NOT_HANDLED: Final[_Sentinel] = _Sentinel()
 
 
-def _decode_literal(value: object, allowed: tuple[object, ...]) -> object:
+def _decode_literal(value: object, allowed: tuple[object, ...]) -> Ok[object] | Err[DecodeFailure]:
     for item in allowed:
         if type(value) is type(item) and value == item:
-            return value
-    raise CodecError(f'value {value!r} does not match Literal{allowed!r}')
+            return Ok(value)
+    return Err(ValueRefused('Literal', f'value {value!r} does not match Literal{allowed!r}'))
 
 
 def _decode_completed_wrapper(
@@ -396,13 +450,16 @@ def _decode_completed_wrapper(
     args: tuple[object, ...],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     if isinstance(value, dict):
         d = cast('dict[str, object]', value)
         if d.get('kind') == 'ok' and 'value' in d:
             inner_tp = args[0] if args else object
-            return Completed(decode_parsed(d['value'], inner_tp, error_map=error_map))
-    raise CodecError('expected graph outcome ok object')
+            inner = decode_parsed(d['value'], inner_tp, error_map=error_map)
+            if isinstance(inner, Err):
+                return inner
+            return Ok(Completed(inner.value))
+    return Err(WrongJsonKind('graph outcome ok object', _found(cast('object', value))))
 
 
 def _decode_union(
@@ -410,30 +467,30 @@ def _decode_union(
     members: tuple[object, ...],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     raw_value: object = value
     # Fast-path for graph outcome / step outcome / run end JSON objects (`args_merge.rs`).
     if isinstance(value, dict):
         d = cast('dict[str, object]', value)
         graph_res = _try_decode_graph_outcome_union(d, members, error_map=error_map)
-        if graph_res is not _NOT_HANDLED:
+        if not isinstance(graph_res, _Sentinel):
             return graph_res
 
     if raw_value is None:
         for member in members:
             if is_none_type(member):
-                return None
+                return Ok(None)
 
     ordered = [m for m in members if not is_none_type(m) and not is_never_type(m)]
-    errors: list[str] = []
+    tried: list[str] = []
     for member in ordered:
-        try:
-            return decode_parsed(raw_value, member, error_map=error_map)
-        except CodecError as err:
-            errors.append(f'{member!r}: {err}')
+        decoded = decode_parsed(raw_value, member, error_map=error_map)
+        if isinstance(decoded, Ok):
+            return decoded
+        tried.append(f'{member!r}: {decoded.error.message}')
     if raw_value is None:
-        raise CodecError(f'None not allowed in union {members!r}')
-    raise CodecError(f'no union branch matched {raw_value!r}: {"; ".join(errors)}')
+        return Err(ValueRefused('union', f'None not allowed in union {members!r}'))
+    return Err(NoUnionBranch(repr(raw_value), tuple(tried)))
 
 
 def _try_decode_graph_outcome_union(
@@ -441,41 +498,56 @@ def _try_decode_graph_outcome_union(
     members: tuple[object, ...],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure] | _Sentinel:
     kind = d.get('kind')
     if not isinstance(kind, str):
         return _NOT_HANDLED
     has_ok_member = any(get_origin(unwrap_type(m)) is Completed for m in members)
-    has_outcome_member = has_ok_member or any(get_origin(unwrap_type(m)) is NotCompleted for m in members)
+    has_not_ended_member = any(unwrap_type(m) is NodeNotEnded for m in members)
+    has_outcome_member = (
+        has_ok_member or has_not_ended_member or any(get_origin(unwrap_type(m)) is NotCompleted for m in members)
+    )
     if not has_outcome_member:
         return _NOT_HANDLED
+    if kind == 'not_ended' and has_not_ended_member:
+        node_name = d.get('node_id')
+        if not isinstance(node_name, str):
+            return Err(MemberMissing('graph not_ended outcome', 'node_id'))
+        return Ok(NodeNotEnded(node=node_name))
     if kind == 'ok' and 'value' in d:
         for m in members:
             u = unwrap_type(m)
             if get_origin(u) is Completed:
                 ok_args = get_args(u)
                 inner_tp = ok_args[0] if ok_args else object
-                return Completed(decode_parsed(d['value'], inner_tp, error_map=error_map))
+                inner = decode_parsed(d['value'], inner_tp, error_map=error_map)
+                if isinstance(inner, Err):
+                    return inner
+                return Ok(Completed(inner.value))
     if kind == 'skipped':
         node_name = d.get('node_id')
-        return NotCompleted(
-            NodeSkipped(
-                node=node_name if isinstance(node_name, str) else '',
-                subject=_END_SUBJECT,
-                detail='the node never ran: its join could no longer hold',
+        return Ok(
+            NotCompleted(
+                NodeSkipped(
+                    node=node_name if isinstance(node_name, str) else '',
+                    subject=_END_SUBJECT,
+                    detail='the node never ran: its join could no longer hold',
+                )
             )
         )
     if kind == 'cancelled':
-        return cancelled_ordeadline_passed_end(
-            'graph.node_outcome',
-            ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
-            cancel_cause=_optional_text(d.get('cancel_cause')),
-            deadline_cause=_optional_text(d.get('deadline_cause')),
+        return Ok(
+            cancelled_ordeadline_passed_end(
+                'graph.node_outcome',
+                ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+                cancel_cause=_optional_text(d.get('cancel_cause')),
+                deadline_cause=_optional_text(d.get('deadline_cause')),
+            )
         )
     if kind == 'err':
         return _decode_graph_err_object(d, members, error_map=error_map)
     if kind == 'released':
-        return _decode_released_node_outcome(d)
+        return Ok(_decode_released_node_outcome(d))
     return _NOT_HANDLED
 
 
@@ -507,14 +579,19 @@ def _decode_graph_err_object(
     members: tuple[object, ...],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     code = d.get('code')
     if not isinstance(code, str):
-        raise CodecError('graph error outcome missing string code')
+        return Err(MemberMissing('graph error outcome', 'code'))
     raw_msg = d.get('message')
     msg = raw_msg if isinstance(raw_msg, str) else None
     raw_data = d.get('data')
-    data_bytes = None if raw_data is None else encode_value(raw_data)
+    data_bytes: bytes | None = None
+    if raw_data is not None:
+        encoded = encode_value(raw_data)
+        if isinstance(encoded, Err):
+            return Err(decode_failure_of_encode(encoded.error))
+        data_bytes = encoded.value
     combined_map: dict[str, type] = {}
     if error_map:
         combined_map.update(error_map)
@@ -534,11 +611,26 @@ def _decode_list(
     elem_type: object,
     *,
     error_map: Mapping[str, type] | None,
-) -> list[object]:
+) -> Ok[list[object]] | Err[DecodeFailure]:
     if not isinstance(value, list):
-        raise CodecError(f'expected list, got {type(value).__name__}')
+        return Err(WrongJsonKind('list', _found(value)))
     raw_list = cast('list[object]', value)
-    return [decode_parsed(item, elem_type, error_map=error_map) for item in raw_list]
+    return _decode_items(raw_list, [elem_type] * len(raw_list), error_map=error_map)
+
+
+def _decode_items(
+    items: Sequence[object],
+    types_of_items: Sequence[object],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> Ok[list[object]] | Err[DecodeFailure]:
+    out: list[object] = []
+    for item, item_tp in zip(items, types_of_items, strict=True):
+        decoded = decode_parsed(item, item_tp, error_map=error_map)
+        if isinstance(decoded, Err):
+            return decoded
+        out.append(decoded.value)
+    return Ok(out)
 
 
 def _decode_tuple(
@@ -546,20 +638,23 @@ def _decode_tuple(
     args: tuple[object, ...],
     *,
     error_map: Mapping[str, type] | None,
-) -> tuple[object, ...]:
+) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, list):
-        raise CodecError(f'expected list for tuple, got {type(value).__name__}')
+        return Err(WrongJsonKind('list for tuple', _found(value)))
     raw_list = cast('list[object]', value)
     if not args:
-        return tuple(raw_list)
+        return Ok(tuple(raw_list))
     if len(args) == 2 and args[1] is Ellipsis:
-        return tuple(decode_parsed(item, args[0], error_map=error_map) for item in raw_list)
+        same = _decode_items(raw_list, [args[0]] * len(raw_list), error_map=error_map)
+        if isinstance(same, Err):
+            return same
+        return Ok(tuple(same.value))
     if len(raw_list) != len(args):
-        raise CodecError(f'expected tuple of length {len(args)}, got {len(raw_list)}')
-    return tuple(
-        decode_parsed(item, elem_tp, error_map=error_map)
-        for item, elem_tp in zip(raw_list, args, strict=True)
-    )
+        return Err(ValueRefused('tuple', f'expected tuple of length {len(args)}, got {len(raw_list)}'))
+    each = _decode_items(raw_list, args, error_map=error_map)
+    if isinstance(each, Err):
+        return each
+    return Ok(tuple(each.value))
 
 
 def _decode_dict(
@@ -567,18 +662,22 @@ def _decode_dict(
     args: tuple[object, ...],
     *,
     error_map: Mapping[str, type] | None,
-) -> dict[object, object]:
+) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
-        raise CodecError(f'expected dict, got {type(value).__name__}')
+        return Err(WrongJsonKind('dict', _found(value)))
     raw_dict = cast('dict[object, object]', value)
     key_tp = args[0] if len(args) >= 1 else str
     val_tp = args[1] if len(args) >= 2 else object
     out: dict[object, object] = {}
     for k, v in raw_dict.items():
         dk = decode_parsed(k, key_tp, error_map=error_map)
+        if isinstance(dk, Err):
+            return dk
         dv = decode_parsed(v, val_tp, error_map=error_map)
-        out[dk] = dv
-    return out
+        if isinstance(dv, Err):
+            return dv
+        out[dk.value] = dv.value
+    return Ok(out)
 
 
 def _decode_concrete_type(
@@ -586,39 +685,42 @@ def _decode_concrete_type(
     tp: type[object],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     if tp is bool:
         if not isinstance(value, bool):
-            raise CodecError(f'expected bool, got {type(value).__name__}')
-        return value
+            return Err(WrongJsonKind('bool', _found(value)))
+        return Ok(value)
     if tp is int:
         if isinstance(value, bool) or not isinstance(value, int):
-            raise CodecError(f'expected int, got {type(value).__name__}')
-        return value
+            return Err(WrongJsonKind('int', _found(value)))
+        return Ok(value)
     if tp is float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise CodecError(f'expected float, got {type(value).__name__}')
+            return Err(WrongJsonKind('float', _found(value)))
         res = float(value)
         if not math.isfinite(res):
-            raise CodecError('non-finite float')
-        return res
+            return Err(ValueRefused('float', 'non-finite float'))
+        return Ok(res)
     if tp is str:
         if not isinstance(value, str):
-            raise CodecError(f'expected str, got {type(value).__name__}')
-        return value
+            return Err(WrongJsonKind('str', _found(value)))
+        return Ok(value)
     if tp is bytes:
-        raw_val: object = value
-        if isinstance(value, str):
-            try:
-                return base64.b64decode(value.encode('ascii'), validate=True)
-            except (ValueError, UnicodeEncodeError) as err:
-                raise CodecError(f'invalid base64 bytes: {err}') from err
-        if isinstance(value, list):
-            raw_ints = cast('list[object]', value)
-            if all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 255 for x in raw_ints):
-                return bytes(cast('list[int]', raw_ints))
-        raise CodecError(f'expected base64 str for bytes, got {type(raw_val).__name__}')
+        return _decode_bytes_value(value)
     return _decode_rich_type(value, tp, error_map=error_map)
+
+
+def _decode_bytes_value(value: object) -> Ok[object] | Err[DecodeFailure]:
+    if isinstance(value, str):
+        try:
+            return Ok(base64.b64decode(value.encode('ascii'), validate=True))
+        except (ValueError, UnicodeEncodeError) as err:
+            return Err(ValueRefused('bytes', f'invalid base64 bytes: {err}'))
+    if isinstance(value, list):
+        raw_ints = cast('list[object]', value)
+        if all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 255 for x in raw_ints):
+            return Ok(bytes(cast('list[int]', raw_ints)))
+    return Err(WrongJsonKind('base64 str for bytes', _found(cast('object', value))))
 
 
 def _decode_rich_type(
@@ -626,52 +728,56 @@ def _decode_rich_type(
     tp: type[object],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     if tp is uuid.UUID:
         if not isinstance(value, str):
-            raise CodecError(f'expected UUID str, got {type(value).__name__}')
+            return Err(WrongJsonKind('UUID str', _found(value)))
         try:
-            return uuid.UUID(value)
+            return Ok(uuid.UUID(value))
         except ValueError as err:
-            raise CodecError(f'invalid UUID: {err}') from err
+            return Err(ValueRefused('UUID', f'invalid UUID: {err}'))
     if tp is datetime:
         if not isinstance(value, str):
-            raise CodecError(f'expected ISO datetime str, got {type(value).__name__}')
+            return Err(WrongJsonKind('ISO datetime str', _found(value)))
         return parse_iso_datetime(value)
     if tp is date:
         if not isinstance(value, str):
-            raise CodecError(f'expected ISO date str, got {type(value).__name__}')
+            return Err(WrongJsonKind('ISO date str', _found(value)))
         try:
-            return date.fromisoformat(value)
+            return Ok(date.fromisoformat(value))
         except ValueError as err:
-            raise CodecError(f'invalid date: {err}') from err
+            return Err(ValueRefused('date', f'invalid date: {err}'))
     if tp is time:
         if not isinstance(value, str):
-            raise CodecError(f'expected ISO time str, got {type(value).__name__}')
+            return Err(WrongJsonKind('ISO time str', _found(value)))
         try:
-            return time.fromisoformat(value)
+            return Ok(time.fromisoformat(value))
         except ValueError as err:
-            raise CodecError(f'invalid time: {err}') from err
+            return Err(ValueRefused('time', f'invalid time: {err}'))
     if tp is Decimal:
-        if not isinstance(value, (str, int)):
-            raise CodecError(f'expected Decimal str, got {type(value).__name__}')
-        try:
-            dec = Decimal(str(value))
-        except InvalidOperation as err:
-            raise CodecError(f'invalid Decimal: {err}') from err
-        if not dec.is_finite():
-            raise CodecError('non-finite Decimal')
-        return dec
+        return _decode_decimal(value)
     if tp is timedelta:
         if isinstance(value, bool) or not isinstance(value, int):
-            raise CodecError(f'expected int microseconds for timedelta, got {type(value).__name__}')
-        return timedelta(microseconds=value)
+            return Err(WrongJsonKind('int microseconds for timedelta', _found(value)))
+        return Ok(timedelta(microseconds=value))
     if issubclass(tp, enum.Enum):
         try:
-            return tp(value)
-        except ValueError as err:
-            raise CodecError(f'invalid {tp.__name__} value {value!r}') from err
+            return Ok(tp(value))
+        except ValueError:
+            return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} value {value!r}'))
     return _decode_structured_type(value, tp, error_map=error_map)
+
+
+def _decode_decimal(value: object) -> Ok[object] | Err[DecodeFailure]:
+    if not isinstance(value, (str, int)):
+        return Err(WrongJsonKind('Decimal str', _found(value)))
+    try:
+        dec = Decimal(str(value))
+    except InvalidOperation as err:
+        return Err(ValueRefused('Decimal', f'invalid Decimal: {err}'))
+    if not dec.is_finite():
+        return Err(ValueRefused('Decimal', 'non-finite Decimal'))
+    return Ok(dec)
 
 
 def _decode_structured_type(
@@ -679,15 +785,15 @@ def _decode_structured_type(
     tp: type[object],
     *,
     error_map: Mapping[str, type] | None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     if tp in (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor):
         if not isinstance(value, str):
-            raise CodecError(f'expected str for {tp.__name__}, got {type(value).__name__}')
+            return Err(WrongJsonKind(f'str for {tp.__name__}', _found(value)))
         parse_fn = getattr(tp, 'parse')
         res = parse_fn(value)
         if isinstance(res, Ok):
-            return cast('Ok[object]', res).value
-        raise CodecError(f'invalid {tp.__name__} text: {value!r}')
+            return Ok(cast('Ok[object]', res).value)
+        return Err(ValueRefused(tp.__name__, f'invalid {tp.__name__} text: {value!r}'))
     if tp is TaskRunRef:
         return _decode_task_run_ref(value)
     if tp is DurableRunRef:
@@ -700,10 +806,11 @@ def _decode_structured_type(
         return _decode_tuple(value, (), error_map=error_map)
     if tp is dict:
         return _decode_dict(value, (str, object), error_map=error_map)
-    if tp is frozenset:
-        return frozenset(_decode_list(value, object, error_map=error_map))
-    if tp is set:
-        return set(_decode_list(value, object, error_map=error_map))
+    if tp is frozenset or tp is set:
+        items = _decode_list(value, object, error_map=error_map)
+        if isinstance(items, Err):
+            return items
+        return Ok(frozenset(items.value) if tp is frozenset else set(items.value))
     if typing.is_typeddict(tp):
         return _decode_typed_dict(value, tp, error_map=error_map)
     if dataclasses.is_dataclass(tp):
@@ -711,45 +818,47 @@ def _decode_structured_type(
     if _is_pydantic_model_class(tp):
         validate = getattr(tp, 'model_validate')
         try:
-            return validate(value)
-        except Exception as err:
-            raise CodecError(f'{tp.__name__} validation failed: {err}') from err
-    raise CodecError(f'cannot decode into unsupported type {tp.__name__}')
+            return Ok(validate(value))
+        except ValueError as err:  # pydantic `ValidationError` is a `ValueError`: the model refuses the content
+            return Err(ValueRefused(tp.__name__, f'{tp.__name__} validation failed: {err}'))
+    raise HorsiesDefect('codec.decode', f'cannot decode into unsupported type {tp.__name__}: registration did not check it')
 
 
-def _decode_task_run_ref(value: object) -> TaskRunRef[object, object, object]:
+def _decode_task_run_ref(value: object) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
-        raise CodecError('expected object for TaskRunRef')
+        return Err(WrongJsonKind('object for TaskRunRef', _found(value)))
     d = cast('dict[str, object]', value)
     raw_id = d.get('id')
     if not isinstance(raw_id, str):
-        raise CodecError('TaskRunRef missing id')
+        return Err(MemberMissing('TaskRunRef', 'id'))
     parsed = TaskRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        raise CodecError(f'invalid TaskRunRef id {raw_id!r}')
+        return Err(ValueRefused('TaskRunRef', f'invalid TaskRunRef id {raw_id!r}'))
     name = d.get('task_name')
-    return TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)
+    return Ok(cast('TaskRunRef[object, object, object]', TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)))
 
 
 def _decode_workflow_run_ref(
     value: object, ref_type: type[DurableRunRef[object, object, object]] | type[GraphRunRef[object, object]]
-) -> DurableRunRef[object, object, object] | GraphRunRef[object, object]:
+) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
-        raise CodecError(f'expected object for {ref_type.__name__}')
+        return Err(WrongJsonKind(f'object for {ref_type.__name__}', _found(value)))
     d = cast('dict[str, object]', value)
     raw_id = d.get('id')
     if not isinstance(raw_id, str):
-        raise CodecError(f'{ref_type.__name__} missing id')
+        return Err(MemberMissing(ref_type.__name__, 'id'))
     parsed = WorkflowRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        raise CodecError(f'invalid {ref_type.__name__} id {raw_id!r}')
+        return Err(ValueRefused(ref_type.__name__, f'invalid {ref_type.__name__} id {raw_id!r}'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
-    return ref_type(
-        parsed.value,
-        name if isinstance(name, str) else '',
-        version if isinstance(version, int) and not isinstance(version, bool) else 0,
-        None,
+    return Ok(
+        ref_type(
+            parsed.value,
+            name if isinstance(name, str) else '',
+            version if isinstance(version, int) and not isinstance(version, bool) else 0,
+            None,
+        )
     )
 
 
@@ -765,20 +874,23 @@ def _decode_typed_dict(
     tp: type[object],
     *,
     error_map: Mapping[str, type] | None,
-) -> dict[str, object]:
+) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
-        raise CodecError(f'expected dict for {tp.__name__}, got {type(value).__name__}')
+        return Err(WrongJsonKind(f'dict for {tp.__name__}', _found(value)))
     d = cast('dict[str, object]', value)
     hints = _safe_type_hints(tp)
     required_keys: frozenset[str] = getattr(tp, '__required_keys__', frozenset())
     out: dict[str, object] = {}
     for key in required_keys:
         if key not in d:
-            raise CodecError(f'{tp.__name__} missing required key {key!r}')
+            return Err(MemberMissing(tp.__name__, key))
     for key, val in d.items():
         field_tp = hints.get(key, object)
-        out[key] = decode_parsed(val, field_tp, error_map=error_map)
-    return out
+        decoded = decode_parsed(val, field_tp, error_map=error_map)
+        if isinstance(decoded, Err):
+            return decoded
+        out[key] = decoded.value
+    return Ok(out)
 
 
 def _decode_dataclass(
@@ -787,9 +899,9 @@ def _decode_dataclass(
     *,
     error_map: Mapping[str, type] | None,
     type_map: Mapping[object, object] | None = None,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     if not isinstance(value, dict):
-        raise CodecError(f'expected object for {tp.__name__}, got {type(value).__name__}')
+        return Err(WrongJsonKind(f'object for {tp.__name__}', _found(value)))
     d = cast('dict[str, object]', value)
     hints = _safe_type_hints(tp)
     kwargs: dict[str, object] = {}
@@ -800,14 +912,17 @@ def _decode_dataclass(
             field_tp = hints.get(field.name, object)
             if type_map:
                 field_tp = _substitute_type_params(field_tp, type_map)
-            kwargs[field.name] = decode_parsed(d[field.name], field_tp, error_map=error_map)
+            decoded = decode_parsed(d[field.name], field_tp, error_map=error_map)
+            if isinstance(decoded, Err):
+                return decoded
+            kwargs[field.name] = decoded.value
         elif field.default is not dataclasses.MISSING:
             kwargs[field.name] = field.default
         elif field.default_factory is not dataclasses.MISSING:
             kwargs[field.name] = field.default_factory()
         else:
-            raise CodecError(f'{tp.__name__} missing required field {field.name!r}')
-    return tp(**kwargs)
+            return Err(MemberMissing(tp.__name__, field.name))
+    return Ok(tp(**kwargs))
 
 
 def _try_decode_hook_input(
@@ -815,7 +930,7 @@ def _try_decode_hook_input(
     tp: object,
     origin: object,
     args: tuple[object, ...],
-) -> object:
+) -> Ok[object] | Err[DecodeFailure] | _Sentinel:
     from horsies._context import RunEndHookInput, StepEndHookInput
 
     if tp is RunEndHookInput or origin is RunEndHookInput:
@@ -836,23 +951,25 @@ def _decode_run_end_hook_input(
     in_tp: object,
     out_tp: object,
     err_tp: object,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     from horsies._context import RunEndHookInput
 
     if not isinstance(value, dict):
-        raise CodecError('RunEndHookInput expects JSON object')
+        return Err(WrongJsonKind('JSON object for RunEndHookInput', _found(value)))
     d = cast('dict[str, object]', value)
     run_id_str = d.get('run_id')
     wf_name = d.get('workflow_name')
     wf_ver = d.get('workflow_version')
     end_kind_str = d.get('end_kind')
     if not isinstance(run_id_str, str) or not isinstance(wf_name, str) or not isinstance(wf_ver, int):
-        raise CodecError('RunEndHookInput missing run identity fields')
+        return Err(MemberMissing('RunEndHookInput', 'run_id, workflow_name or workflow_version'))
     if not isinstance(end_kind_str, str):
-        raise CodecError('RunEndHookInput missing end_kind')
+        return Err(MemberMissing('RunEndHookInput', 'end_kind'))
     run_id = WorkflowRunId._from_uuid(uuid.UUID(run_id_str))
     run_ref: DurableRunRef[object, object, object] = DurableRunRef(run_id, wf_name, wf_ver, None)
     decoded_input = decode_parsed(d.get('input'), in_tp)
+    if isinstance(decoded_input, Err):
+        return decoded_input
     end_kind = RunEndKind(end_kind_str)
     ended_at = _required_hook_instant(d, 'RunEndHookInput')
     end_val = _decode_hook_end_value(
@@ -863,7 +980,9 @@ def _decode_run_end_hook_input(
         out_tp=out_tp,
         err_tp=err_tp,
     )
-    return RunEndHookInput(run=run_ref, input=decoded_input, end=end_val, end_kind=end_kind)
+    if isinstance(end_val, Err):
+        return end_val
+    return Ok(RunEndHookInput(run=run_ref, input=decoded_input.value, end=end_val.value, end_kind=end_kind))
 
 
 def _decode_step_end_hook_input(
@@ -871,19 +990,21 @@ def _decode_step_end_hook_input(
     in_tp: object,
     out_tp: object,
     err_tp: object,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     from horsies._context import StepEndHookInput
 
     if not isinstance(value, dict):
-        raise CodecError('StepEndHookInput expects JSON object')
+        return Err(WrongJsonKind('JSON object for StepEndHookInput', _found(value)))
     d = cast('dict[str, object]', value)
     run_id_str = d.get('run_id')
     step_seq = d.get('step_seq')
     step_state = d.get('step_state')
     if not isinstance(run_id_str, str) or not isinstance(step_seq, int) or not isinstance(step_state, str):
-        raise CodecError('StepEndHookInput missing required fields')
+        return Err(MemberMissing('StepEndHookInput', 'run_id, step_seq or step_state'))
     run_id = WorkflowRunId._from_uuid(uuid.UUID(run_id_str))
     decoded_input = decode_parsed(d.get('input'), in_tp)
+    if isinstance(decoded_input, Err):
+        return decoded_input
     end_cause = d.get('end_cause')
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
@@ -908,7 +1029,7 @@ def _decode_step_end_hook_input(
         mapped_kind = 'COMPLETED' if step_state == 'SUCCEEDED' else step_state
         if end_kind is StepEndKind.DEADLINE_PASSED:
             mapped_kind = 'DEADLINE_PASSED'
-        end_val = _decode_hook_end_value(
+        decoded_end = _decode_hook_end_value(
             end_kind_str=mapped_kind,
             end_cause=end_cause,
             outcome=d.get('outcome'),
@@ -916,8 +1037,13 @@ def _decode_step_end_hook_input(
             out_tp=out_tp,
             err_tp=err_tp,
         )
-    return StepEndHookInput[Any, Any, Any](
-        run=run_id, step=step_seq, input=decoded_input, end=cast('Any', end_val), end_kind=end_kind
+        if isinstance(decoded_end, Err):
+            return decoded_end
+        end_val = decoded_end.value
+    return Ok(
+        StepEndHookInput[Any, Any, Any](
+            run=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
+        )
     )
 
 
@@ -943,15 +1069,18 @@ def _decode_hook_end_value(
     ended_at: datetime,
     out_tp: object,
     err_tp: object,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     cause_dict = cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}
     out_dict = cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}
     if end_kind_str == 'COMPLETED':
-        return Completed(decode_parsed(out_dict.get('value'), out_tp))
+        done = decode_parsed(out_dict.get('value'), out_tp)
+        if isinstance(done, Err):
+            return done
+        return Ok(Completed(done.value))
     if end_kind_str == 'CANCELLED':
-        return cancelled_end(_parse_cancel_cause(cause_dict.get('code')), ended_at)
+        return Ok(cancelled_end(_parse_cancel_cause(cause_dict.get('code')), ended_at))
     if end_kind_str == 'DEADLINE_PASSED':
-        return deadline_passed_end(_parse_deadline_cause(cause_dict.get('code')), ended_at)
+        return Ok(deadline_passed_end(_parse_deadline_cause(cause_dict.get('code')), ended_at))
     if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
         code_str = cause_dict.get('code')
         reason_str = cause_dict.get('reason')
@@ -960,11 +1089,16 @@ def _decode_hook_end_value(
             if isinstance(code_str, str) and code_str in _WORKFLOW_FAILURE_VALUES
             else _parse_builtin_code(code_str, fallback=BuiltInCode.UNHANDLED_EXCEPTION)
         )
-        return system_failure_end(wf_code, reason_str if isinstance(reason_str, str) else '', ended_at)
+        return Ok(system_failure_end(wf_code, reason_str if isinstance(reason_str, str) else '', ended_at))
     err_code = out_dict.get('code')
     err_msg = out_dict.get('message')
     err_data = out_dict.get('data')
-    data_bytes = None if err_data is None else encode_value(err_data)
+    data_bytes: bytes | None = None
+    if err_data is not None:
+        encoded = encode_value(err_data)
+        if isinstance(encoded, Err):
+            return Err(decode_failure_of_encode(encoded.error))
+        data_bytes = encoded.value
     error_map = extract_error_classes(err_tp)
     return decode_error_outcome(
         err_code if isinstance(err_code, str) else BuiltInCode.UNHANDLED_EXCEPTION.value,
@@ -1039,27 +1173,31 @@ def _optional_text(raw: object) -> str | None:
 
 
 def _optional_instant(raw: object, subject: str) -> datetime | None:
+    """The instant the core sent, or `None` when it sent none. A text that is no instant is a core fault."""
     if raw is None:
         return None
     if not isinstance(raw, str):
         raise HorsiesDefect(subject, f'core returned an ended_at that is not text: {raw!r}')
-    return parse_iso_datetime(raw)
+    parsed = parse_iso_datetime(raw)
+    if isinstance(parsed, Err):
+        raise HorsiesDefect(subject, f'core returned an instant that does not parse: {parsed.error.message}')
+    return parsed.value
 
 
 def _required_hook_instant(d: dict[str, object], subject: str) -> datetime:
     return require_ended_at(_optional_instant(d.get('ended_at'), subject), subject, 'of a hook input')
 
 
-def parse_iso_datetime(text: str) -> datetime:
+def parse_iso_datetime(text: str) -> Ok[datetime] | Err[ValueRefused]:
     """Parse an RFC 3339 / ISO-8601 timezone-aware timestamp."""
     normalized = text[:-1] + '+00:00' if text.endswith('Z') else text
     try:
         dt = datetime.fromisoformat(normalized)
     except ValueError as err:
-        raise CodecError(f'invalid ISO datetime {text!r}: {err}') from err
+        return Err(ValueRefused('datetime', f'invalid ISO datetime {text!r}: {err}'))
     if dt.tzinfo is None or dt.utcoffset() is None:
-        raise CodecError(f'datetime {text!r} must be timezone-aware')
-    return dt
+        return Err(ValueRefused('datetime', f'datetime {text!r} must be timezone-aware'))
+    return Ok(dt)
 
 
 def extract_error_classes(error_type: object) -> dict[str, type]:
@@ -1076,16 +1214,22 @@ def extract_error_classes(error_type: object) -> dict[str, type]:
     return out
 
 
-def extract_declared_error_payload(err_obj: object) -> tuple[str, str | None, bytes | None]:
-    """Extract `(code, message, data_bytes)` from a declared `@horsies.error` instance."""
+def extract_declared_error_payload(err_obj: object) -> Ok[tuple[str, str | None, bytes | None]] | Err[EncodeFailure]:
+    """Extract `(code, message, data_bytes)` from a declared `@horsies.error` instance.
+
+    Failure: `Err(EncodeFailure)` when the error data cannot cross the wire. An instance of a class that is not
+    decorated with `@horsies.error` is a `HorsiesDefect`: the types make it impossible.
+    """
     cls = type(err_obj)
     code = getattr(cls, ERROR_CODE_ATTR, None)
     if not isinstance(code, str):
-        raise CodecError(f'Err value of type {cls.__name__} is not decorated with @horsies.error')
+        raise HorsiesDefect('codec.error_payload', f'Err value of type {cls.__name__} is not decorated with @horsies.error')
     data_bytes = encode_value(err_obj)
+    if isinstance(data_bytes, Err):
+        return data_bytes
     raw_message = getattr(err_obj, 'message', None)
     message = raw_message if isinstance(raw_message, str) else None
-    return code, message, data_bytes
+    return Ok((code, message, data_bytes.value))
 
 
 def decode_error_outcome(
@@ -1096,60 +1240,67 @@ def decode_error_outcome(
     *,
     ended_at: datetime | None = None,
     return_encoded: bool = False,
-) -> object:
+) -> Ok[object] | Err[DecodeFailure]:
     """Decode a failed run/step error into a declared error instance, `EncodedError`, or built-in failure.
 
     `ended_at` is needed only for the outcomes that carry an end instant (everything except a declared error or an
     `EncodedError`); a missing instant for one of those is a `HorsiesDefect` naming the missing core fact.
+    Failure: `Err(DecodeFailure)` when the stored error data does not fit the declared error class.
     """
     subject = 'decode_error_outcome'
     if code == WorkflowFailureCause.END_JOIN_NOT_MET.value:
         not_completed: tuple[str, ...] = ()
         total = 0
         if data_bytes is not None:
-            try:
-                parsed = parse_json_bytes(data_bytes)
-                if isinstance(parsed, dict):
-                    d = cast('dict[str, object]', parsed)
-                    raw_nc = d.get('not_completed')
-                    if isinstance(raw_nc, list):
-                        not_completed = tuple(str(x) for x in cast('list[object]', raw_nc))
-                    raw_tot = d.get('total')
-                    if isinstance(raw_tot, int) and not isinstance(raw_tot, bool):
-                        total = raw_tot
-            except CodecError:
-                pass
-        return NotCompleted(
-            EndJoinNotMet(
-                not_completed=not_completed,
-                total=total,
-                ended_at=require_ended_at(ended_at, subject, code),
-                subject=_END_SUBJECT,
-                detail=f'the graph ended and {total} needed nodes did not complete',
+            parsed = parse_json_bytes(data_bytes)
+            parsed_value: object = parsed.value if isinstance(parsed, Ok) else None
+            if isinstance(parsed_value, dict):
+                d = cast('dict[str, object]', parsed_value)
+                raw_nc = d.get('not_completed_node_ids')
+                if isinstance(raw_nc, list):
+                    not_completed = tuple(str(x) for x in cast('list[object]', raw_nc))
+                raw_tot = d.get('total_not_completed')
+                if isinstance(raw_tot, int) and not isinstance(raw_tot, bool):
+                    total = raw_tot
+        return Ok(
+            NotCompleted(
+                EndJoinNotMet(
+                    not_completed=not_completed,
+                    total=total,
+                    ended_at=require_ended_at(ended_at, subject, code),
+                    subject=_END_SUBJECT,
+                    detail=f'the graph ended and {total} needed nodes did not complete',
+                )
             )
         )
     if code in _CANCEL_CAUSE_VALUES:
-        return cancelled_end(CancelCause(code), require_ended_at(ended_at, subject, code))
+        return Ok(cancelled_end(CancelCause(code), require_ended_at(ended_at, subject, code)))
     if code in _DEADLINE_CAUSE_VALUES:
-        return deadline_passed_end(DeadlineCause(code), require_ended_at(ended_at, subject, code))
+        return Ok(deadline_passed_end(DeadlineCause(code), require_ended_at(ended_at, subject, code)))
     if code in _WORKFLOW_FAILURE_VALUES:
-        return system_failure_end(WorkflowFailureCause(code), message or '', require_ended_at(ended_at, subject, code))
+        return Ok(
+            system_failure_end(WorkflowFailureCause(code), message or '', require_ended_at(ended_at, subject, code))
+        )
     if code in _BUILTIN_CODE_VALUES:
-        return system_failure_end(BuiltInCode(code), message or '', require_ended_at(ended_at, subject, code))
+        return Ok(system_failure_end(BuiltInCode(code), message or '', require_ended_at(ended_at, subject, code)))
     if return_encoded:
-        return EncodedError(
-            code=code,
-            data=make_encoded_value(data_bytes if data_bytes is not None else b'null'),
+        return Ok(
+            EncodedError(
+                code=code,
+                data=make_encoded_value(data_bytes if data_bytes is not None else b'null'),
+            )
         )
     err_cls = error_map.get(code)
     if err_cls is not None:
         if data_bytes is not None:
             return decode_bytes(data_bytes, err_cls)
         return _decode_dataclass({}, err_cls, error_map=None)
-    return system_failure_end(
-        BuiltInCode.UNHANDLED_EXCEPTION,
-        message or f'undeclared error code {code}',
-        require_ended_at(ended_at, subject, code),
+    return Ok(
+        system_failure_end(
+            BuiltInCode.UNHANDLED_EXCEPTION,
+            message or f'undeclared error code {code}',
+            require_ended_at(ended_at, subject, code),
+        )
     )
 
 
@@ -1233,6 +1384,7 @@ def _walk_wire_type(
             DeadlinePassed,
             EndJoinNotMet,
             NodeSkipped,
+            NodeNotEnded,
             ChildStepReleased,
         ),
     )
@@ -1385,12 +1537,12 @@ class ValueCodecBridgeAdapter:
         if raw_root.startswith('tr_'):
             parsed_task = TaskRunId.parse(raw_root)
             if not isinstance(parsed_task, Ok):
-                raise CodecError(f'invalid TaskRunId codec root {raw_root!r}')
+                raise HorsiesDefect('codec.root', f'the core sent an invalid TaskRunId codec root {raw_root!r}')
             root = parsed_task.value
         elif raw_root.startswith('wr_'):
             parsed_wf = WorkflowRunId.parse(raw_root)
             if not isinstance(parsed_wf, Ok):
-                raise CodecError(f'invalid WorkflowRunId codec root {raw_root!r}')
+                raise HorsiesDefect('codec.root', f'the core sent an invalid WorkflowRunId codec root {raw_root!r}')
             root = parsed_wf.value
         elif raw_root.startswith('sc_'):
             root = CodecScheduleRoot(uuid.UUID(raw_root[3:]))

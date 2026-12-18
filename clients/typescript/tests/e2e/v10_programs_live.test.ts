@@ -65,7 +65,8 @@ function spawnProgramWorker(mainPath: string, dbUrl: string, scratch: string): L
     `import ${JSON.stringify(PRELOAD_URL)};
 const { serveChildProcess } = await import(${JSON.stringify(CHILD_HOST_URL)});
 const program = await import(${JSON.stringify(pathToFileURL(mainPath).href)});
-const rawArgs = process.argv.slice(2);
+const childFlagAt = process.argv.indexOf("--horsies-child");
+const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
 if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
   const code = await serveChildProcess({
     socketFd: Number.parseInt(rawArgs[0], 10),

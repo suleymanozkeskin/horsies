@@ -10,12 +10,12 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
+from horsies._outcomes import Err
 from horsies._reasons import HorsiesDefect
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
-    CodecError,
     NodeBindingPlaceholder,
     encode_value,
     to_json_native,
@@ -40,11 +40,27 @@ def _timedelta_to_micros(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
+def _native_or_defect(value: object, field: str) -> object:
+    """The JSON-native form of an input field of a node. A value that cannot cross the wire is a graph builder mistake."""
+    native = to_json_native(value)
+    if isinstance(native, Err):
+        raise HorsiesDefect('GraphBuilder', f'the input field {field!r} of a node cannot be encoded: {native.error.message}')
+    return native.value
+
+
+def _encoded_or_defect(value: object, what: str) -> bytes:
+    """The wire bytes of the input of a node. A value that cannot cross the wire is a graph builder mistake."""
+    encoded = encode_value(value)
+    if isinstance(encoded, Err):
+        raise HorsiesDefect('GraphBuilder', f'{what} of a node cannot be encoded: {encoded.error.message}')
+    return encoded.value
+
+
 def _encode_timer(until: timedelta | datetime) -> dict[str, object]:
     if isinstance(until, timedelta):
         return {'AFTER_DURATION': {'duration_micros': _timedelta_to_micros(until)}}
     if until.tzinfo is None or until.utcoffset() is None:
-        raise ValueError('graph timer datetime must be timezone-aware')
+        raise HorsiesDefect('GraphBuilder', 'graph timer datetime must be timezone-aware')
     utc_dt = until.astimezone(timezone.utc)
     iso = utc_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'UNTIL': {'instant': iso}}
@@ -58,7 +74,7 @@ def _encode_task_deadline(deadline: Deadline | None) -> dict[str, object] | None
     if isinstance(start_by, timedelta):
         return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
     if start_by.tzinfo is None or start_by.utcoffset() is None:
-        raise ValueError('graph task deadline datetime must be timezone-aware')
+        raise HorsiesDefect('GraphBuilder', 'graph task deadline datetime must be timezone-aware')
     iso = start_by.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'AT': {'instant': iso, 'scope': scope}}
 
@@ -69,7 +85,7 @@ def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
     if isinstance(deadline, timedelta):
         return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(deadline))}}
     if deadline.tzinfo is None or deadline.utcoffset() is None:
-        raise ValueError('graph child deadline datetime must be timezone-aware')
+        raise HorsiesDefect('GraphBuilder', 'graph child deadline datetime must be timezone-aware')
     iso = deadline.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'AT': {'instant': iso}}
 
@@ -207,9 +223,9 @@ class GraphBuildState:
                         bindings.append(self._compile_placeholder(name, val))
                         bound_field_names.add(name)
                 else:
-                    static_dict[name] = to_json_native(val)
+                    static_dict[name] = _native_or_defect(val, name)
             static_json: str | None = (
-                None if (not static_dict and bindings) else encode_value(static_dict).decode('utf-8')
+                None if (not static_dict and bindings) else _encoded_or_defect(static_dict, 'the input').decode('utf-8')
             )
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
@@ -218,7 +234,7 @@ class GraphBuildState:
                     GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
                     'node placeholder must be placed in a field of a structured input',
                 )
-            static_json = encode_value(input_val).decode('utf-8')
+            static_json = _encoded_or_defect(input_val, 'the input').decode('utf-8')
 
         static_limit_key: str | None = None
         if key_field is not None and key_fn is not None and key_field not in bound_field_names:
@@ -349,7 +365,7 @@ class GraphBuildState:
     ) -> int:
         sig_name = getattr(signal_cls, SIGNAL_NAME_ATTR, None)
         if not isinstance(sig_name, str):
-            raise CodecError(f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
+            raise HorsiesDefect('GraphBuilder', f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
         join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
         if node_id not in self.step_by_node_id:

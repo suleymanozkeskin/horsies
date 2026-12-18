@@ -22,10 +22,12 @@ from horsies._outcome_support import (
     end_ledger,
     judge_body_end,
 )
-from horsies._reasons import BuiltInCode, CallName, CheckProblemCode
+from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.client_checks import HOST_FINDING_CODES, HostSubject, run_client_checks
+from horsies.core.client_checks.durable_scan import UNREADABLE_BODY, UNRESOLVED_CHILD, UNRESOLVED_STEP
+from horsies.core.codec_failures import DecodeFailure
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
@@ -356,7 +358,9 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedules.append(_compile_code_schedule(sched, _add_ret))
+        code_schedule = _compile_code_schedule(sched, _add_ret)
+        if code_schedule is not None:
+            code_schedules.append(code_schedule)
 
     app_defs: dict[str, object] = {
         'retention_classes': retention_classes,
@@ -374,7 +378,12 @@ def compile_app_definitions(
 def _compile_code_schedule(
     sched: Schedule,
     add_ret: Callable[[str, Retention], None],
-) -> dict[str, object]:
+) -> dict[str, object] | None:
+    """The code schedule for the core, or `None` for a schedule whose input does not encode.
+
+    Such a schedule is not compiled: the read of the definitions reports `SCHEDULE_INPUT_DOES_NOT_FIT`, and `create`
+    and `check` refuse on it. No input is made up.
+    """
     from horsies._definitions import DatabaseStepTask, Retention, Task
 
     target: Any = sched._target  # `Any`: a caller can pass a database step; the core refuses it below
@@ -403,10 +412,10 @@ def _compile_code_schedule(
             'version': target.version,
             'retention': _retention_dict(ret),
         }
-    try:
-        input_bytes = encode_value(sched._input)
-    except Exception:
-        input_bytes = b'null'
+    encoded_input = encode_value(sched._input)
+    if isinstance(encoded_input, Err):
+        return None
+    input_bytes = encoded_input.value
     return {
         'name': sched._name,
         'target': target_dict,
@@ -425,6 +434,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
     fn = stand_in if stand_in is not None else task._body
     is_async = inspect.iscoroutinefunction(fn)
     in_tp = task._input_type
+    ok_tp = task._ok_type
 
     if is_async:
 
@@ -432,8 +442,10 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
             ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
-                res = await fn(AsyncAttempt(core_attempt), decoded_in)
-                return _encode_task_end(res, ledger)
+                if isinstance(decoded_in, Err):
+                    return _stored_input_unreadable_end(decoded_in.error)
+                res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
+                return _encode_task_end(res, ledger, ok_tp)
             except Exception as exc:
                 return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
             finally:
@@ -445,8 +457,10 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
         ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
-            res = fn(Attempt(core_attempt), decoded_in)
-            return _encode_task_end(res, ledger)
+            if isinstance(decoded_in, Err):
+                return _stored_input_unreadable_end(decoded_in.error)
+            res = fn(Attempt(core_attempt), decoded_in.value)
+            return _encode_task_end(res, ledger, ok_tp)
         except Exception as exc:
             return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
         finally:
@@ -465,6 +479,7 @@ def wrap_database_step_body(
     fn = stand_in if stand_in is not None else task._body
     is_async = inspect.iscoroutinefunction(fn)
     in_tp = task._input_type
+    ok_tp = task._ok_type
 
     if is_async:
 
@@ -472,9 +487,11 @@ def wrap_database_step_body(
             ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
+                if isinstance(decoded_in, Err):
+                    return _stored_input_unreadable_end(decoded_in.error)
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
-                res = await fn(tx, decoded_in)
-                return _encode_task_end(res, ledger)
+                res = await fn(tx, decoded_in.value)
+                return _encode_task_end(res, ledger, ok_tp)
             except Exception as exc:
                 return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
             finally:
@@ -486,9 +503,11 @@ def wrap_database_step_body(
         ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
+            if isinstance(decoded_in, Err):
+                return _stored_input_unreadable_end(decoded_in.error)
             tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
-            res = fn(tx, decoded_in)
-            return _encode_task_end(res, ledger)
+            res = fn(tx, decoded_in.value)
+            return _encode_task_end(res, ledger, ok_tp)
         except Exception as exc:
             return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
         finally:
@@ -497,7 +516,19 @@ def wrap_database_step_body(
     return _sync_runner, True
 
 
-def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
+def _built_in_failure_end(code: BuiltInCode, message: str) -> dict[str, object]:
+    """The end of a body with a built-in failure code and a message. No value is stored."""
+    return {'kind': 'DECLARED_ERROR', 'error_code': code.value, 'error_message': message, 'error_data': None}
+
+
+def _stored_input_unreadable_end(failure: DecodeFailure) -> dict[str, object]:
+    """The end of an attempt whose stored input does not decode into the input type. No body runs."""
+    return _built_in_failure_end(
+        BuiltInCode.STORED_INPUT_UNREADABLE, f'the stored input does not read as the input type: {failure.message}'
+    )
+
+
+def _encode_task_end(res: object, ledger: LookedAtLedger, ok_tp: object) -> dict[str, object]:
     """The end of a task body: the result, or the end that the core builds for a failed outcome that the body left
     unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
@@ -515,16 +546,41 @@ def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
                 'reason_code': reason_code,
             }
         case BodyEndClean():
-            return _encode_task_result(res)
+            return _encode_task_result(res, ok_tp)
 
 
-def _encode_task_result(res: object) -> dict[str, object]:
+def _encode_task_result(res: object, ok_tp: object) -> dict[str, object]:
+    """The end of a body that returned `res`.
+
+    `Ok(value)`: the value must encode and must read back as the declared type, or the end is
+    `RETURN_TYPE_MISMATCH` and nothing is stored. `Err(error)`: a declared error whose data must encode. Anything
+    else is `RETURN_NOT_A_TASK_RESULT`.
+    """
     if isinstance(res, Ok):
-        return {'kind': 'OK', 'output': encode_value(cast('Ok[object]', res).value)}
+        encoded = encode_value(cast('Ok[object]', res).value)
+        if isinstance(encoded, Err):
+            return _built_in_failure_end(
+                BuiltInCode.RETURN_TYPE_MISMATCH, f'the return value cannot be encoded: {encoded.error.message}'
+            )
+        read_back = decode_bytes(encoded.value, ok_tp)
+        if isinstance(read_back, Err):
+            return _built_in_failure_end(
+                BuiltInCode.RETURN_TYPE_MISMATCH,
+                f'the return value does not fit the declared type: {read_back.error.message}',
+            )
+        return {'kind': 'OK', 'output': encoded.value}
     if isinstance(res, Err):
-        code, msg, data_bytes = extract_declared_error_payload(cast('Err[object]', res).error)
+        payload = extract_declared_error_payload(cast('Err[object]', res).error)
+        if isinstance(payload, Err):
+            return _built_in_failure_end(
+                BuiltInCode.RETURN_TYPE_MISMATCH,
+                f'the data of the declared error cannot be encoded: {payload.error.message}',
+            )
+        code, msg, data_bytes = payload.value
         return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
-    return {'kind': 'UNHANDLED', 'message': f'RETURN_NOT_A_TASK_RESULT: got {type(res).__name__}'}
+    return _built_in_failure_end(
+        BuiltInCode.RETURN_NOT_A_TASK_RESULT, f'the body returned {type(res).__name__}, not Ok or Err'
+    )
 
 
 def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], str]:
@@ -532,8 +588,13 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], str]
 
     def _run_builder(_name: str, _version: int, raw_input: bytes) -> str:
         decoded_in = decode_bytes(raw_input, wf._input_type)
+        if isinstance(decoded_in, Err):
+            raise HorsiesDefect(
+                f'graph {wf.name} v{wf.version}',
+                f'the stored input does not decode into the input type: {decoded_in.error.message}',
+            )
         state = GraphBuildState()
-        end_obj = wf._builder(GraphBuilder(state), decoded_in)
+        end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
         return state.to_blueprint_json(end_obj)
 
     return _run_builder
@@ -541,11 +602,10 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], str]
 
 def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
     def _check(raw: bytes) -> str | None:
-        try:
-            decode_bytes(raw, tp)
-            return None
-        except Exception as exc:
-            return str(exc)
+        decoded = decode_bytes(raw, tp)
+        if isinstance(decoded, Err):
+            return decoded.error.message
+        return None
 
     return _check
 
@@ -785,6 +845,22 @@ def _merge_listed_targets(
             dest.append({'kind': kind, 'name': name})
 
 
+def _targets_of_unresolved_calls(
+    unresolved: list[str], definitions: Definitions, own: tuple[str, int]
+) -> list[tuple[str, str]]:
+    """The step targets of the call sites that a scan cannot resolve: every task for a step call, every other workflow
+    for a child call, everything for a body or a context that the scan cannot read (rule of the wait edges: a missed
+    edge stops a run at run time; an extra edge can only refuse a valid program)."""
+    wants_tasks = any(kind in (UNRESOLVED_STEP, UNREADABLE_BODY) for kind in unresolved)
+    wants_workflows = any(kind in (UNRESOLVED_CHILD, UNREADABLE_BODY) for kind in unresolved)
+    targets: list[tuple[str, str]] = []
+    if wants_tasks:
+        targets.extend(('TASK', t.name) for t in definitions._tasks)
+    if wants_workflows:
+        targets.extend(('WORKFLOW', wf.name) for wf in definitions._workflows if wf.name != own[0])
+    return targets
+
+
 def _enrich_workflow_version_targets(
     app_defs: dict[str, object],
     definitions: Definitions,
@@ -836,6 +912,7 @@ def _enrich_workflow_version_targets(
         ]
         for inline_name in cast('list[str]', scan.get('inline_step_tasks', [])):
             step_cands.append(('TASK', inline_name))
+        step_cands.extend(_targets_of_unresolved_calls(cast('list[str]', scan.get('unresolved_calls', [])), definitions, key))
         _merge_listed_targets(
             cast('list[dict[str, str]]', ver['step_definitions']),
             step_cands,

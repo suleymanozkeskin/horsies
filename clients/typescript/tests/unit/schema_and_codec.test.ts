@@ -15,12 +15,44 @@ import {
 } from "../../horsies/src/index.ts";
 import {
   checkSchemaBytes,
-  decodeSchemaBytes,
-  encodeSchemaBytes,
-  fromWireJsonValue,
-  SchemaValidationError,
-  toWireJsonValue,
+  decodeSchemaBytes as decodeSchemaBytesResult,
+  encodeSchemaBytes as encodeSchemaBytesResult,
+  fromWireJsonValue as fromWireJsonValueResult,
+  toWireJsonValue as toWireJsonValueResult,
 } from "../../horsies/src/v9/schema.ts";
+import type { SchemaFailure, SchemaResult } from "../../horsies/src/v9/schema.ts";
+import { Instant, isInstant } from "../../horsies/src/v9/value_kinds.ts";
+
+/** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
+class SchemaRefused extends Error {
+  readonly failure: SchemaFailure;
+
+  constructor(failure: SchemaFailure) {
+    super(failure.message);
+    this.name = "SchemaRefused";
+    this.failure = failure;
+  }
+}
+
+function unwrap<T>(result: SchemaResult<T>): T {
+  if (!result.ok) {
+    throw new SchemaRefused(result.error);
+  }
+
+  return result.value;
+}
+
+const decodeSchemaBytes = <T>(schema: Parameters<typeof decodeSchemaBytesResult<T>>[0], bytes: Uint8Array): T =>
+  unwrap(decodeSchemaBytesResult(schema, bytes));
+
+const encodeSchemaBytes = <T>(schema: Parameters<typeof encodeSchemaBytesResult<T>>[0], value: T): Uint8Array =>
+  unwrap(encodeSchemaBytesResult(schema, value));
+
+const fromWireJsonValue = <T>(schema: Parameters<typeof fromWireJsonValueResult<T>>[0], raw: unknown): T =>
+  unwrap(fromWireJsonValueResult(schema, raw));
+
+const toWireJsonValue = (schema: Parameters<typeof toWireJsonValueResult>[0], value: unknown): unknown =>
+  unwrap(toWireJsonValueResult(schema, value));
 
 const SAMPLE_WF_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 const SAMPLE_CHILD_UUID = "01945a2b-7c3d-7e8f-9a0b-999999999999";
@@ -31,7 +63,7 @@ describe("h.* primitive and composite schemas", () => {
     const intSchema = h.int();
     const floatSchema = h.float();
     const boolSchema = h.bool();
-    const dateSchema = h.date();
+    const instantSchema = h.instant();
     const noneSchema = h.none();
 
     assert.equal(decodeSchemaBytes(strSchema, encodeSchemaBytes(strSchema, "hello")), "hello");
@@ -40,12 +72,12 @@ describe("h.* primitive and composite schemas", () => {
     assert.equal(decodeSchemaBytes(boolSchema, encodeSchemaBytes(boolSchema, true)), true);
     assert.equal(decodeSchemaBytes(noneSchema, encodeSchemaBytes(noneSchema, null)), null);
 
-    const instant = new Date("2026-06-15T12:30:45.123Z");
-    const revivedDate = decodeSchemaBytes(dateSchema, encodeSchemaBytes(dateSchema, instant));
+    const instant = Instant.fromDate(new Date("2026-06-15T12:30:45.123Z"));
+    const revivedInstant = decodeSchemaBytes(instantSchema, encodeSchemaBytes(instantSchema, instant));
 
-    assert.ok(revivedDate instanceof Date);
-    assert.equal(revivedDate.toISOString(), instant.toISOString());
-    assert.equal(checkSchemaBytes(dateSchema, encodeSchemaBytes(dateSchema, instant)), null);
+    assert.equal(revivedInstant.epochMicroseconds, instant.epochMicroseconds);
+    assert.equal(revivedInstant.toDate().toISOString(), "2026-06-15T12:30:45.123Z");
+    assert.equal(checkSchemaBytes(instantSchema, encodeSchemaBytes(instantSchema, instant)), null);
   });
 
   it("round-trips array, optional, enumOf, and nested object schemas", () => {
@@ -54,7 +86,7 @@ describe("h.* primitive and composite schemas", () => {
       count: h.int(),
       score: h.float(),
       active: h.bool(),
-      createdAt: h.date(),
+      createdAt: h.instant(),
       status: h.enumOf(["OPEN", "CLOSED", "PENDING"]),
       tags: h.array(h.string()),
       note: h.optional(h.string()),
@@ -66,7 +98,7 @@ describe("h.* primitive and composite schemas", () => {
       count: 3,
       score: 98.5,
       active: true,
-      createdAt: new Date("2026-07-01T00:00:00.000Z"),
+      createdAt: Instant.fromDate(new Date("2026-07-01T00:00:00.000Z")),
       status: "OPEN" as const,
       tags: ["vip", "rush"],
       note: "handle with care",
@@ -92,35 +124,36 @@ describe("h.* primitive and composite schemas", () => {
     assert.equal(revivedWithoutNote.id, "ord-1");
   });
 
-  it("rejects invalid primitive and composite values with SchemaValidationError", () => {
-    assert.throws(() => toWireJsonValue(h.string(), 123), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.int(), 1.5), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.int(), Number.MAX_SAFE_INTEGER + 1), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.int(), "42"), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.float(), Number.NaN), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.float(), Number.POSITIVE_INFINITY), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.float(), Number.NEGATIVE_INFINITY), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.bool(), "true"), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.date(), new Date("invalid-date")), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.date(), "not-a-date"), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.none(), undefined), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(h.none(), 0), SchemaValidationError);
+  it("refuses invalid primitive and composite values with a named failure", () => {
+    assert.throws(() => toWireJsonValue(h.string(), 123), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.int(), 1.5), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.int(), Number.MAX_SAFE_INTEGER + 1), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.int(), "42"), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.float(), Number.NaN), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.float(), Number.POSITIVE_INFINITY), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.float(), Number.NEGATIVE_INFINITY), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.bool(), "true"), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.instant(), new Date("invalid-date")), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.instant(), new Date("2026-01-01T00:00:00Z")), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.instant(), "not-a-date"), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.none(), undefined), SchemaRefused);
+    assert.throws(() => toWireJsonValue(h.none(), 0), SchemaRefused);
 
     const statusSchema = h.enumOf(["A", "B"]);
 
-    assert.throws(() => toWireJsonValue(statusSchema, "C"), SchemaValidationError);
-    assert.throws(() => fromWireJsonValue(statusSchema, 1), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(statusSchema, "C"), SchemaRefused);
+    assert.throws(() => fromWireJsonValue(statusSchema, 1), SchemaRefused);
 
     const arrSchema = h.array(h.int());
 
-    assert.throws(() => toWireJsonValue(arrSchema, "not-an-array"), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(arrSchema, [1, 2.5]), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(arrSchema, "not-an-array"), SchemaRefused);
+    assert.throws(() => toWireJsonValue(arrSchema, [1, 2.5]), SchemaRefused);
 
     const objSchema = h.object({ requiredName: h.string(), count: h.int() });
 
-    assert.throws(() => toWireJsonValue(objSchema, null), SchemaValidationError);
-    assert.throws(() => toWireJsonValue(objSchema, []), SchemaValidationError);
-    assert.throws(() => fromWireJsonValue(objSchema, { requiredName: "x" }), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(objSchema, null), SchemaRefused);
+    assert.throws(() => toWireJsonValue(objSchema, []), SchemaRefused);
+    assert.throws(() => fromWireJsonValue(objSchema, { requiredName: "x" }), SchemaRefused);
 
     const invalidCheck = checkSchemaBytes(
       objSchema,
@@ -171,7 +204,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
   const chargeTask = defineTask({
     name: "charge",
     input: h.object({ orderId: h.string() }),
-      output: h.object({ chargeId: h.string(), chargedAt: h.date() }),
+      output: h.object({ chargeId: h.string(), chargedAt: h.instant() }),
       errors: [NotFound, Declined] as const,
     execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
     timeout: Duration.seconds(30),
@@ -202,7 +235,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (okOutcome.kind === "COMPLETED") {
       assert.equal(okOutcome.value.chargeId, "ch_1");
-      assert.ok(okOutcome.value.chargedAt instanceof Date);
+      assert.ok(isInstant(okOutcome.value.chargedAt));
     }
 
     const declaredVoid = fromWireJsonValue(outcomeSchema, {
@@ -479,11 +512,84 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
   it("refuses an end hook input text of another format version or of the other subject", () => {
     assert.throws(
       () => fromWireJsonValue(h.runEndHookInput(orderWf), { end_hook_input: 1, subject: "RUN_END" }),
-      { name: "SchemaValidationError" },
+      SchemaRefused,
     );
     assert.throws(
       () => fromWireJsonValue(h.stepEndHookInput(orderWf), { end_hook_input: 2, subject: "RUN_END" }),
-      { name: "SchemaValidationError" },
+      SchemaRefused,
     );
+  });
+});
+
+describe("the unmet end join of a failed child graph, as the core writes it", () => {
+  it("reads the members that did not complete and how many from the data of the error object", () => {
+    const wfOutcomeSchema = h.nodeOutcome(
+      defineDurableFunction({
+        name: "unmet_join_wf",
+        version: 1,
+        input: h.none(),
+        output: h.int(),
+        execution: "SHARED_ASYNC",
+        queue: Queue("default", { priority: 1 }),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(1),
+      }),
+    );
+
+    const outcome = fromWireJsonValue(wfOutcomeSchema, {
+      kind: "err",
+      code: "END_JOIN_NOT_MET",
+      message: "end join not met (1 members did not complete)",
+      data: { not_completed_node_ids: ["only"], total_not_completed: 1, primary_error_code: null, primary_error_message: null },
+      ended_at: "2026-06-15T12:30:45.000000Z",
+      cancel_cause: null,
+      deadline_cause: null,
+    }) as unknown as {
+      readonly kind: string;
+      readonly reason: { readonly kind: string; readonly notCompleted: readonly string[]; readonly total: number };
+    };
+
+    assert.equal(outcome.kind, "NOT_COMPLETED");
+    assert.equal(outcome.reason.kind, "END_JOIN_NOT_MET");
+    assert.deepEqual(outcome.reason.notCompleted, ["only"]);
+    assert.equal(outcome.reason.total, 1);
+  });
+});
+
+describe("a node that has not ended, as the core writes it", () => {
+  it("is a NODE_NOT_ENDED outcome that names the node", () => {
+    const task = defineTask({
+      name: "not_ended_task",
+      input: h.none(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      queue: Queue("default", { priority: 1 }),
+      timeout: Duration.seconds(5),
+      retry: Retry.none(),
+      retention: Retention.days(1),
+    });
+
+    const outcome = fromWireJsonValue(h.nodeOutcome(task), { kind: "not_ended", node_id: "slow" }) as unknown as {
+      readonly kind: string;
+      readonly node: string;
+    };
+
+    assert.equal(outcome.kind, "NODE_NOT_ENDED");
+    assert.equal(outcome.node, "slow");
+  });
+
+  it("with no node name is refused as a missing member", () => {
+    const task = defineTask({
+      name: "not_ended_task_two",
+      input: h.none(),
+      output: h.int(),
+      execution: "SHARED_ASYNC",
+      queue: Queue("default", { priority: 1 }),
+      timeout: Duration.seconds(5),
+      retry: Retry.none(),
+      retention: Retention.days(1),
+    });
+
+    assert.throws(() => fromWireJsonValue(h.nodeOutcome(task), { kind: "not_ended" }), SchemaRefused);
   });
 });

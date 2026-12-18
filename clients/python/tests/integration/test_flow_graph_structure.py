@@ -617,13 +617,6 @@ async def test_a_task_that_reads_the_value_of_a_parent_waits_for_that_parent_and
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        'a task that reads the outcome of a member that an any join left unended gets an outcome it can read: '
-        "the core stores {'kind': 'not_ended'}; the client has no branch for it and the task ends UNHANDLED_EXCEPTION (CodecError)"
-    ),
-)
 async def test_an_any_join_task_that_reads_the_outcome_of_a_member_that_has_not_ended_gets_an_outcome_it_can_read(
     db_url: str,
 ) -> None:

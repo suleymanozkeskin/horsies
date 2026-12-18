@@ -39,7 +39,9 @@ import {
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
+import { parseJsonText } from "./json_text.ts";
 import { notCompleted, completed } from "./schema.ts";
+import type { SchemaFailure } from "./schema.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { durationToMicros } from "./units.ts";
 import { HorsiesDefect } from "./results.ts";
@@ -462,7 +464,10 @@ export function decodeSlotValue<T>(
   codec: ValueCodec | undefined,
   role: CodecRole,
   root: CodecRoot,
-): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly erased: true } {
+):
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly erased: true }
+  | { readonly ok: false; readonly unreadable: SchemaFailure } {
   const unwrapped = unwrapStoredValueBytes(bytes, codec, role, root);
 
   if (!unwrapped.ok) {
@@ -473,7 +478,9 @@ export function decodeSlotValue<T>(
     return { ok: true, value: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValue(unwrapped.bytes) as unknown as T };
   }
 
-  return { ok: true, value: decodeSchemaBytes(schema, unwrapped.bytes) };
+  const decoded = decodeSchemaBytes(schema, unwrapped.bytes);
+
+  return decoded.ok ? decoded : { ok: false, unreadable: decoded.error };
 }
 
 /** How a run ended: its value, a declared error, or an end with no output. */
@@ -507,6 +514,10 @@ export function decodeRunEndFromWire<O, E>(
 
       if (decoded.ok) {
         return completed(decoded.value);
+      }
+
+      if ("unreadable" in decoded) {
+        throw new HorsiesDefect("wire_convert.runEnd", `the stored output does not decode: ${decoded.unreadable.message}`);
       }
     }
 
@@ -570,11 +581,9 @@ export function decodeRunEndFromWire<O, E>(
         >;
       }
 
-      try {
-        parsedData = JSON.parse(UTF8_DECODER.decode(unwrapped.bytes));
-      } catch {
-        parsedData = undefined;
-      }
+      const parsed = parseJsonText(UTF8_DECODER.decode(unwrapped.bytes));
+
+      parsedData = parsed.ok ? parsed.value : undefined;
     }
   } else if (isUntyped && declaredErrors.length === 0) {
     const isBuiltIn = isKnownBuiltInOrWfFailureCode(code);
@@ -585,8 +594,14 @@ export function decodeRunEndFromWire<O, E>(
     }
   }
 
+  const revived = reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors, endedAt, ledger);
+
+  if (!revived.ok) {
+    throw new HorsiesDefect("wire_convert.runEnd", `the stored error data does not decode: ${revived.error.message}`);
+  }
+
   // SAFETY: declared/system error union matches the validated error payload.
-  return reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors, endedAt, ledger) as RunEnd<O, E>;
+  return revived.value as RunEnd<O, E>;
 }
 
 const KNOWN_WF_FAILURE_CODES: ReadonlySet<string> = new Set([

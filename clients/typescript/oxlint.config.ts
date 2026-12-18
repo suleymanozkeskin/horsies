@@ -47,6 +47,8 @@ export default defineConfig({
       // values at the I/O boundary and narrow them with `typeof`.
       files: [
         "horsies/src/v9/schema.ts",
+        "horsies/src/v9/json_text.ts",
+        "horsies/src/v9/value_kinds.ts",
         "horsies/src/v9/wire_convert.ts",
         "horsies/src/v9/results.ts",
         "horsies/src/v9/caller_tx.ts",

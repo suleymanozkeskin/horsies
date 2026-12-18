@@ -1,0 +1,83 @@
+// A schedule input that does not fit its target is refused at `create` and `check` with
+// `SCHEDULE_INPUT_DOES_NOT_FIT`, and is never compiled into a made-up input.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  check,
+  Definitions,
+  Duration,
+  h,
+  Horsies,
+  implement,
+  ok,
+  Queue,
+  Retention,
+  Retry,
+  Schedule,
+  SchedulePattern,
+  defineTask,
+} from "../../horsies/src/index.ts";
+
+const queue = Queue("default", { priority: 1 });
+
+const taskDef = defineTask({
+  name: "schedule_input_task",
+  input: h.object({ id: h.string() }),
+  output: h.object({ done: h.bool() }),
+  execution: "SHARED_ASYNC",
+  cancelGrace: Duration.seconds(5),
+  queue,
+  timeout: Duration.seconds(30),
+  retry: Retry.none(),
+  retention: Retention.days(7),
+});
+
+const taskImpl = implement(taskDef, async () => ok({ done: true }));
+
+function definitionsWithInput(input: unknown) {
+  return Definitions({
+    tasks: [taskImpl],
+    schedules: [
+      Schedule({
+        name: "nightly",
+        target: taskDef,
+        // SAFETY: the test gives an input of the wrong type on purpose.
+        input: input as { readonly id: string },
+        pattern: SchedulePattern.daily({ hour: 2, minute: 0 }),
+        timezone: "UTC",
+        catchUp: 1,
+      }),
+    ],
+  });
+}
+
+describe("a schedule input that does not fit its target", () => {
+  it("is refused by check with SCHEDULE_INPUT_DOES_NOT_FIT", () => {
+    const res = check(definitionsWithInput({ id: 5 }));
+
+    assert.equal(res.kind, "ERR");
+    assert.deepEqual(
+      res.error.problems.map((p) => p.code),
+      ["SCHEDULE_INPUT_DOES_NOT_FIT"],
+    );
+  });
+
+  it("is refused by create with SCHEDULE_INPUT_DOES_NOT_FIT", () => {
+    const res = Horsies.create(definitionsWithInput({ id: 5 }), {
+      database: { url: "postgresql://postgres@127.0.0.1:1/never_connected" },
+      refuseSendsAndStarts: false,
+    });
+
+    assert.equal(res.kind, "ERR");
+    assert.deepEqual(
+      res.error.problems.map((p) => p.code),
+      ["SCHEDULE_INPUT_DOES_NOT_FIT"],
+    );
+  });
+
+  it("passes check when the input fits", () => {
+    assert.equal(check(definitionsWithInput({ id: "a" })).kind, "OK");
+  });
+});

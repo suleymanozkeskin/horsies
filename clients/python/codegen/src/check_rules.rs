@@ -20,7 +20,8 @@ pub const CHECK_RULES_MODULE_FILE: &str = "check_rules.py";
 const PRELUDE: &str = "from __future__ import annotations\n\n\
 from dataclasses import dataclass\n\
 from typing import Final, Literal\n\n\
-from horsies._catalog.catalog import CheckProblemCode\n\n\
+from horsies._catalog.catalog import CheckProblemCode\n\
+from horsies._reasons import HorsiesDefect\n\n\
 __all__ = ['BodyScanFloors', 'CHECK_RULES', 'CheckRule', 'FloorEntry', 'LanguageFloor', 'rule_of']\n\n\n\
 @dataclass(frozen=True)\n\
 class FloorEntry:\n\
@@ -93,11 +94,11 @@ pub fn render_check_rules_module() -> String {
     text.push_str(")\n\n\n");
     text.push_str(
         "def rule_of(code: CheckProblemCode) -> CheckRule:\n\
-\x20   \"\"\"The rule of a client check code. Raises `KeyError` for a code that no client produces.\"\"\"\n\
+\x20   \"\"\"The rule of a client check code. A code that no client produces is a `HorsiesDefect`.\"\"\"\n\
 \x20   for rule in CHECK_RULES:\n\
 \x20       if rule.code is code:\n\
 \x20           return rule\n\
-\x20   raise KeyError(code)\n",
+\x20   raise HorsiesDefect('check rules', f'no client check rule has the code {code.value}')\n",
     );
     text
 }

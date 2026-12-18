@@ -123,7 +123,7 @@ def main(argv: list[str]) -> int:
         return 2
     imports = _generated_imports(async_tree, blocking_tree, 'horsies._context', 'horsies._blocking')
     (package / '_context_calls.py').write_text(
-        context_bodies.PRELUDE + '\n' + imports + '\n\n\n' + async_text + '\n\n' + blocking_text
+        context_bodies.PRELUDE + '\n' + imports + '\n\n\n' + context_bodies.POSTLUDE + '\n\n\n' + async_text + '\n\n' + blocking_text
     )
     return 0
 

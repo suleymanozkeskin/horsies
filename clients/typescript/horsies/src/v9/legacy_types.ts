@@ -130,6 +130,13 @@ import type {
   SignalDefinition,
   SignalRefusedWorkflowRunEnding,
   Signature,
+  Instant,
+  PlainDate,
+  PlainTime,
+  PlainDateTime,
+  Uuid,
+  Decimal,
+  JsonValue,
   Started,
   StepEndHookInput,
   StepLimitReached,
@@ -407,8 +414,17 @@ export interface hNamespace {
   /** A finite number. */
   float(): Schema<number>;
   bool(): Schema<boolean>;
-  /** An instant (a `Date`). */
-  date(): Schema<Date>;
+  int64(): Schema<bigint>;
+  instant(): Schema<Instant>;
+  plainDate(): Schema<PlainDate>;
+  plainTime(): Schema<PlainTime>;
+  plainDateTime(): Schema<PlainDateTime>;
+  bytes(): Schema<Uint8Array>;
+  uuid(): Schema<Uuid>;
+  decimal(): Schema<Decimal>;
+  json(): Schema<JsonValue>;
+  map<T>(value: Schema<T>): Schema<ReadonlyMap<string, T>>;
+  intEnumOf<const V extends readonly [number, ...number[]]>(values: V): Schema<V[number]>;
   /** An empty (`null`) value (for tasks, workflows, or fields with no payload). */
   none(): Schema<null>;
   array<T>(item: Schema<T>): Schema<readonly T[]>;

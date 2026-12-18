@@ -252,7 +252,9 @@ export type InvalidCallCode =
   | "WAIT_ALL_SIGNAL_NOT_EARLY"
   | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS"
+  | "CALLER_TRANSACTION_NOT_OPEN"
+  | "TEXT_NOT_UTF8";
 
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
  * retryable attempt codes; the `DEADLINE_PASSED_*` codes are attempt history and never retried.
@@ -2257,6 +2259,11 @@ export interface Completed<T = unknown> extends Outcome<"COMPLETED"> {
 export interface NotCompleted<Why extends RunEndReason = RunEndReason> extends Outcome<"NOT_COMPLETED"> {
   readonly reason: Why;
 }
+/** A graph node that had not ended when a task read its outcome. A member of an any-of join that the join left unended
+ * is read this way: the task runs without waiting for the member. `node` names it. */
+export interface NodeNotEnded extends Outcome<"NODE_NOT_ENDED"> {
+  readonly node: string;
+}
 /** `maxWait` passed (or was zero) and the run is still open. `state`: the state of the run then. */
 export interface StillOpen<S extends TaskRunStateCode | WorkflowRunStateCode = TaskRunStateCode | WorkflowRunStateCode>
   extends Outcome<"STILL_OPEN"> {
@@ -3084,6 +3091,54 @@ export interface Signature<I, O, X extends AnyErrorDefinition = never> {
   readonly errors?: readonly X[] | undefined;
 }
 
+/** An instant in whole microseconds since 1970-01-01T00:00:00Z, in the years 1 to 9999. A `Date` holds milliseconds,
+ * so an `Instant` carries the microseconds that the stored form keeps. */
+export interface Instant {
+  readonly [brand]: "Instant";
+  readonly epochMicroseconds: bigint;
+  /** The `Date` of the instant: the microseconds below one millisecond are dropped (rounded down). */
+  toDate(): Date;
+  /** The stored text form (`2026-08-12T09:10:12.654321Z`), so that `JSON.stringify` of a value writes the instant as text. */
+  toJSON(): string;
+}
+export declare const Instant: {
+  /** Throws `HorsiesDefect` for a count outside the years 1 to 9999. */
+  fromEpochMicroseconds(count: bigint): Instant;
+  /** Throws `HorsiesDefect` for an invalid `Date` or a `Date` outside the years 1 to 9999. */
+  fromDate(date: Date): Instant;
+};
+/** A calendar date with no zone: year 1 to 9999, month 1 to 12, a day that exists. */
+export interface PlainDate {
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+}
+/** A time of day with no zone: hour 0 to 23, minute 0 to 59, second 0 to 59, microsecond 0 to 999,999. */
+export interface PlainTime {
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+  readonly microsecond: number;
+}
+/** A date and a time of day with no zone. */
+export interface PlainDateTime {
+  readonly date: PlainDate;
+  readonly time: PlainTime;
+}
+/** A uuid in the hyphenated form (`0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b`). */
+export type Uuid = `${string}-${string}-${string}-${string}-${string}`;
+/** The exact text of a finite decimal number: a sign, digits, a point and an exponent (`1.10`, `-0.5`, `1E+3`). */
+export type Decimal = string;
+/** A JSON value. A whole number above the safe range is a `bigint`. */
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | bigint
+  | string
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
+
 export declare const h: {
   string(): Schema<string>;
   /** A whole number from -2^53 + 1 to 2^53 - 1. */
@@ -3091,14 +3146,34 @@ export declare const h: {
   /** A finite number. */
   float(): Schema<number>;
   bool(): Schema<boolean>;
-  /** An instant (a `Date`). */
-  date(): Schema<Date>;
+  /** A whole number from -2^63 to 2^63 - 1, as a `bigint`. */
+  int64(): Schema<bigint>;
+  /** An instant in the years 1 to 9999, with its microseconds. */
+  instant(): Schema<Instant>;
+  /** A calendar date with no zone. */
+  plainDate(): Schema<PlainDate>;
+  /** A time of day with no zone. */
+  plainTime(): Schema<PlainTime>;
+  /** A date and a time of day with no zone. */
+  plainDateTime(): Schema<PlainDateTime>;
+  /** Bytes, stored as base64 text. */
+  bytes(): Schema<Uint8Array>;
+  /** A uuid in the hyphenated form; a read gives it in lower case. */
+  uuid(): Schema<Uuid>;
+  /** An exact decimal number, carried as its text. */
+  decimal(): Schema<Decimal>;
+  /** Any JSON value. */
+  json(): Schema<JsonValue>;
+  /** An object with any string keys and one value type; it keeps the order of its entries. */
+  map<T>(value: Schema<T>): Schema<ReadonlyMap<string, T>>;
   /** No value (`null`), for a task or a field with no payload. */
   none(): Schema<null>;
   array<T>(item: Schema<T>): Schema<readonly T[]>;
   /** A field that may be absent. */
   optional<T>(value: Schema<T>): Schema<T | undefined>;
   enumOf<const V extends readonly [string, ...string[]]>(values: V): Schema<V[number]>;
+  /** One of these whole numbers, stored as a JSON integer. */
+  intEnumOf<const V extends readonly [number, ...number[]]>(values: V): Schema<V[number]>;
   object<S extends { readonly [field: string]: Schema<unknown> }>(
     fields: S,
   ): Schema<{ readonly [K in keyof S]: SchemaValue<S[K]> }>;
@@ -4340,7 +4415,11 @@ export declare function QuorumOf(minCompleted: number, members: readonly JoinMem
 type GraphNodeEndReason = NodeEndReason | NodeSkipped | EndJoinNotMet;
 /** How a graph node ended, as the input of another node gets it. `N`: its run-end reasons (a graph child node adds
  * `EndJoinNotMet`). */
-export type NodeOutcome<O, E, N extends RunEndReason = NodeEndReason | NodeSkipped> = Completed<O> | E | NotCompleted<N>;
+export type NodeOutcome<O, E, N extends RunEndReason = NodeEndReason | NodeSkipped> =
+  | Completed<O>
+  | E
+  | NotCompleted<N>
+  | NodeNotEnded;
 
 /** A node that runs a task or a child workflow. */
 export interface WorkNode<O, E, N extends RunEndReason = NodeEndReason | NodeSkipped> extends Node {
@@ -5473,7 +5552,7 @@ export type OutcomeKind =
   | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS"
   | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
   | "MAYBE_COMMITTED" | "MAYBE_CREATED" | "MAYBE_FIRED" | "MAYBE_READ" | "MAYBE_REGISTERED" | "MAYBE_REMOVED"
-  | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NOT_APPLIED"
+  | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NODE_NOT_ENDED" | "NOT_APPLIED"
   | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
@@ -5533,7 +5612,7 @@ export type SendKeyedDeploy =
 export type SendKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type SendKeyedFaults =
   | TransientError<SendKeyedTransient> | DeployError<SendKeyedDeploy> | InvalidCall<SendKeyedInvalid>;
 
@@ -5581,7 +5660,7 @@ export type SendBatchKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION";
+  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "TEXT_NOT_UTF8";
 export type SendBatchKeyedFaults =
   | TransientError<SendBatchKeyedTransient> | DeployError<SendBatchKeyedDeploy> | InvalidCall<SendBatchKeyedInvalid>;
 
@@ -5624,7 +5703,7 @@ export type StartKeyedDeploy =
 export type StartKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type StartKeyedFaults =
   | TransientError<StartKeyedTransient> | DeployError<StartKeyedDeploy> | InvalidCall<StartKeyedInvalid>;
 
@@ -5671,7 +5750,7 @@ export type StartBatchKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION";
+  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "TEXT_NOT_UTF8";
 export type StartBatchKeyedFaults =
   | TransientError<StartBatchKeyedTransient> | DeployError<StartBatchKeyedDeploy> | InvalidCall<StartBatchKeyedInvalid>;
 
@@ -5690,7 +5769,7 @@ export type SignalDeploy =
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "RUN_VALUE_UNREADABLE";
 export type SignalInvalid =
-  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type SignalFaults = TransientError<SignalTransient> | DeployError<SignalDeploy> | InvalidCall<SignalInvalid>;
 
 // profile signal_or_start
@@ -5711,7 +5790,7 @@ export type SignalOrStartDeploy =
 export type SignalOrStartInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_NOT_UTF8";
 export type SignalOrStartFaults =
   | TransientError<SignalOrStartTransient> | DeployError<SignalOrStartDeploy> | InvalidCall<SignalOrStartInvalid>;
 
@@ -5731,7 +5810,7 @@ export type RerunTaskDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF";
-export type RerunTaskInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+export type RerunTaskInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type RerunTaskFaults =
   | TransientError<RerunTaskTransient> | DeployError<RerunTaskDeploy> | InvalidCall<RerunTaskInvalid>;
 
@@ -5753,7 +5832,7 @@ export type RerunTaskKeyedDeploy =
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type RerunTaskKeyedInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type RerunTaskKeyedFaults =
   | TransientError<RerunTaskKeyedTransient> | DeployError<RerunTaskKeyedDeploy> | InvalidCall<RerunTaskKeyedInvalid>;
 
@@ -5772,7 +5851,7 @@ export type RerunWorkflowDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
-export type RerunWorkflowInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+export type RerunWorkflowInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type RerunWorkflowFaults =
   | TransientError<RerunWorkflowTransient> | DeployError<RerunWorkflowDeploy> | InvalidCall<RerunWorkflowInvalid>;
 
@@ -5793,7 +5872,7 @@ export type RerunWorkflowKeyedDeploy =
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type RerunWorkflowKeyedInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type RerunWorkflowKeyedFaults =
   | TransientError<RerunWorkflowKeyedTransient> | DeployError<RerunWorkflowKeyedDeploy>
   | InvalidCall<RerunWorkflowKeyedInvalid>;
@@ -6023,7 +6102,7 @@ export type CommandDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
-export type CommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+export type CommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type CommandFaults = TransientError<CommandTransient> | DeployError<CommandDeploy> | InvalidCall<CommandInvalid>;
 
 // profile command_request_end
@@ -6040,7 +6119,7 @@ export type CommandRequestEndDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
 export type CommandRequestEndInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type CommandRequestEndFaults =
   | TransientError<CommandRequestEndTransient> | DeployError<CommandRequestEndDeploy>
   | InvalidCall<CommandRequestEndInvalid>;
@@ -6058,23 +6137,23 @@ export type CommandMoveVersionDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "WORKFLOW_VERSION_NOT_REGISTERED";
-export type CommandMoveVersionInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE";
+export type CommandMoveVersionInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type CommandMoveVersionFaults =
   | TransientError<CommandMoveVersionTransient> | DeployError<CommandMoveVersionDeploy>
   | InvalidCall<CommandMoveVersionInvalid>;
 
 // profile recorded_command
-export type RecordedCommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+export type RecordedCommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type RecordedCommandFaults = InvalidCall<RecordedCommandInvalid>;
 
 // profile recorded_request_end
 export type RecordedRequestEndInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type RecordedRequestEndFaults = InvalidCall<RecordedRequestEndInvalid>;
 
 // profile recorded_move_version
-export type RecordedMoveVersionInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE";
+export type RecordedMoveVersionInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type RecordedMoveVersionFaults = InvalidCall<RecordedMoveVersionInvalid>;
 
 // profile read_state
@@ -6090,7 +6169,7 @@ export type ReadStateDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadStateInvalid = "NAME_INVALID";
+export type ReadStateInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type ReadStateFaults =
   | TransientError<ReadStateTransient> | DeployError<ReadStateDeploy> | InvalidCall<ReadStateInvalid>;
 
@@ -6121,7 +6200,7 @@ export type ReadValueDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadValueInvalid = "NAME_INVALID";
+export type ReadValueInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type ReadValueFaults =
   | TransientError<ReadValueTransient> | DeployError<ReadValueDeploy> | InvalidCall<ReadValueInvalid>;
 
@@ -6138,7 +6217,7 @@ export type ReadPublishedDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadPublishedInvalid = "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED";
+export type ReadPublishedInvalid = "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8";
 export type ReadPublishedFaults =
   | TransientError<ReadPublishedTransient> | DeployError<ReadPublishedDeploy> | InvalidCall<ReadPublishedInvalid>;
 
@@ -6155,7 +6234,7 @@ export type ReadPagesDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadPagesInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST";
+export type ReadPagesInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "TEXT_NOT_UTF8";
 export type ReadPagesFaults =
   | TransientError<ReadPagesTransient> | DeployError<ReadPagesDeploy> | InvalidCall<ReadPagesInvalid>;
 
@@ -6172,7 +6251,7 @@ export type ReadStepDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadStepInvalid = "NAME_INVALID" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN";
+export type ReadStepInvalid = "NAME_INVALID" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "TEXT_NOT_UTF8";
 export type ReadStepFaults =
   | TransientError<ReadStepTransient> | DeployError<ReadStepDeploy> | InvalidCall<ReadStepInvalid>;
 
@@ -6189,7 +6268,7 @@ export type ReadEndHooksDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadEndHooksInvalid = "NAME_INVALID" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN";
+export type ReadEndHooksInvalid = "NAME_INVALID" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "TEXT_NOT_UTF8";
 export type ReadEndHooksFaults =
   | TransientError<ReadEndHooksTransient> | DeployError<ReadEndHooksDeploy> | InvalidCall<ReadEndHooksInvalid>;
 
@@ -6207,7 +6286,7 @@ export type WaitRunDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitRunInvalid =
-  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type WaitRunFaults = TransientError<WaitRunTransient> | DeployError<WaitRunDeploy> | InvalidCall<WaitRunInvalid>;
 
 // profile wait_change
@@ -6224,7 +6303,7 @@ export type WaitChangeDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitChangeInvalid =
-  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type WaitChangeFaults =
   | TransientError<WaitChangeTransient> | DeployError<WaitChangeDeploy> | InvalidCall<WaitChangeInvalid>;
 
@@ -6243,7 +6322,7 @@ export type WaitPublishedDeploy =
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitPublishedInvalid =
   | "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type WaitPublishedFaults =
   | TransientError<WaitPublishedTransient> | DeployError<WaitPublishedDeploy> | InvalidCall<WaitPublishedInvalid>;
 
@@ -6261,7 +6340,7 @@ export type WaitOutputDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitOutputInvalid =
-  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type WaitOutputFaults =
   | TransientError<WaitOutputTransient> | DeployError<WaitOutputDeploy> | InvalidCall<WaitOutputInvalid>;
 
@@ -6295,7 +6374,7 @@ export type RunForKeyDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type RunForKeyInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+export type RunForKeyInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type RunForKeyFaults =
   | TransientError<RunForKeyTransient> | DeployError<RunForKeyDeploy> | InvalidCall<RunForKeyInvalid>;
 
@@ -6331,7 +6410,7 @@ export type ListRunsDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
 export type ListRunsInvalid =
   | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "NAME_INVALID" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS";
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type ListRunsFaults =
   | TransientError<ListRunsTransient> | DeployError<ListRunsDeploy> | InvalidCall<ListRunsInvalid>;
 
@@ -6347,7 +6426,7 @@ export type TxSendDeploy =
 export type TxSendInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "CALLER_TRANSACTION_NOT_OPEN";
 export type TxSendCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6378,7 +6457,7 @@ export type TxSendKeyedDeploy =
 export type TxSendKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxSendKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6402,7 +6481,7 @@ export type TxSendBatchInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION";
+  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALLER_TRANSACTION_NOT_OPEN";
 export type TxSendBatchCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6426,7 +6505,7 @@ export type TxSendBatchKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION";
+  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxSendBatchKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6449,7 +6528,7 @@ export type TxStartDeploy =
 export type TxStartInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "CALLER_TRANSACTION_NOT_OPEN";
 export type TxStartCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6472,7 +6551,7 @@ export type TxStartKeyedDeploy =
 export type TxStartKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxStartKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6496,7 +6575,7 @@ export type TxStartBatchInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
   | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "TEXT_SIZE_OUT_OF_RANGE" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxStartBatchCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6515,7 +6594,7 @@ export type TxSignalDeploy =
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "CALLER_CONNECTION_OTHER_DATABASE";
 export type TxSignalInvalid =
-  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxSignalCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6538,7 +6617,7 @@ export type TxSignalOrStartDeploy =
 export type TxSignalOrStartInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxSignalOrStartCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6556,7 +6635,7 @@ export type TxRerunDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
-export type TxRerunInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+export type TxRerunInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxRerunCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6576,7 +6655,7 @@ export type TxRerunKeyedDeploy =
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
 export type TxRerunKeyedInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type TxRerunKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6596,7 +6675,7 @@ export type OutboxCallInvalid =
   | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION"
-  | "APP_DATABASE_NOT_IN_CONFIG";
+  | "APP_DATABASE_NOT_IN_CONFIG" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
 export type OutboxCallCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6615,7 +6694,7 @@ export type ApplyRefusedDeploy =
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
 export type ApplyRefusedInvalid =
-  | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED" | "NAME_INVALID";
+  | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type ApplyRefusedFaults = DeployError<ApplyRefusedDeploy> | InvalidCall<ApplyRefusedInvalid>;
 
 // profile schedule_create
@@ -6634,7 +6713,7 @@ export type ScheduleCreateDeploy =
   | "VALUE_CODEC_REFUSED";
 export type ScheduleCreateInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
-  | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type ScheduleCreateFaults =
   | TransientError<ScheduleCreateTransient> | DeployError<ScheduleCreateDeploy> | InvalidCall<ScheduleCreateInvalid>;
 
@@ -6654,7 +6733,7 @@ export type ScheduleChangeDeploy =
   | "VALUE_CODEC_REFUSED" | "SCHEDULE_NOT_REGISTERED";
 export type ScheduleChangeInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
-  | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type ScheduleChangeFaults =
   | TransientError<ScheduleChangeTransient> | DeployError<ScheduleChangeDeploy> | InvalidCall<ScheduleChangeInvalid>;
 
@@ -6671,7 +6750,7 @@ export type ScheduleCommandDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED";
-export type ScheduleCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE";
+export type ScheduleCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type ScheduleCommandFaults =
   | TransientError<ScheduleCommandTransient> | DeployError<ScheduleCommandDeploy> | InvalidCall<ScheduleCommandInvalid>;
 
@@ -6691,7 +6770,7 @@ export type ScheduleFireDeploy =
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED";
 export type ScheduleFireInvalid =
   | "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "NOT_A_FIRE_TIME_OF_PATTERN";
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "NOT_A_FIRE_TIME_OF_PATTERN" | "TEXT_NOT_UTF8";
 export type ScheduleFireFaults =
   | TransientError<ScheduleFireTransient> | DeployError<ScheduleFireDeploy> | InvalidCall<ScheduleFireInvalid>;
 
@@ -6708,7 +6787,7 @@ export type ScheduleReadDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED";
-export type ScheduleReadInvalid = "NAME_INVALID";
+export type ScheduleReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type ScheduleReadFaults =
   | TransientError<ScheduleReadTransient> | DeployError<ScheduleReadDeploy> | InvalidCall<ScheduleReadInvalid>;
 
@@ -6727,7 +6806,7 @@ export type ScheduleFiresDeploy =
   | "SCHEDULE_TARGET_NOT_REGISTERED";
 export type ScheduleFiresInvalid =
   | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS";
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type ScheduleFiresFaults =
   | TransientError<ScheduleFiresTransient> | DeployError<ScheduleFiresDeploy> | InvalidCall<ScheduleFiresInvalid>;
 
@@ -6743,7 +6822,7 @@ export type QueueReadDeploy =
   | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "QUEUE_NOT_REGISTERED";
-export type QueueReadInvalid = "NAME_INVALID";
+export type QueueReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type QueueReadFaults =
   | TransientError<QueueReadTransient> | DeployError<QueueReadDeploy> | InvalidCall<QueueReadInvalid>;
 
@@ -6759,7 +6838,7 @@ export type QueueCommandDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "QUEUE_NOT_REGISTERED";
-export type QueueCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE";
+export type QueueCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type QueueCommandFaults =
   | TransientError<QueueCommandTransient> | DeployError<QueueCommandDeploy> | InvalidCall<QueueCommandInvalid>;
 
@@ -6775,7 +6854,7 @@ export type LimitReadDeploy =
   | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_LIMIT_NOT_REGISTERED";
-export type LimitReadInvalid = "NAME_INVALID";
+export type LimitReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type LimitReadFaults =
   | TransientError<LimitReadTransient> | DeployError<LimitReadDeploy> | InvalidCall<LimitReadInvalid>;
 
@@ -6793,7 +6872,7 @@ export type LimitListDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_LIMIT_NOT_REGISTERED";
 export type LimitListInvalid =
   | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "RUN_LIMIT_HAS_NO_KEY_FIELD"
-  | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type LimitListFaults =
   | TransientError<LimitListTransient> | DeployError<LimitListDeploy> | InvalidCall<LimitListInvalid>;
 
@@ -6809,7 +6888,7 @@ export type LimitCommandDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "RUN_LIMIT_NOT_REGISTERED";
-export type LimitCommandInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
+export type LimitCommandInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type LimitCommandFaults =
   | TransientError<LimitCommandTransient> | DeployError<LimitCommandDeploy> | InvalidCall<LimitCommandInvalid>;
 
@@ -6827,7 +6906,7 @@ export type FeedRegisterDeploy =
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
 export type FeedRegisterInvalid =
   | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS"
-  | "FEED_START_POSITION_OUT_OF_RANGE";
+  | "FEED_START_POSITION_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type FeedRegisterFaults =
   | TransientError<FeedRegisterTransient> | DeployError<FeedRegisterDeploy> | InvalidCall<FeedRegisterInvalid>;
 
@@ -6843,7 +6922,7 @@ export type FeedUnregisterDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
-export type FeedUnregisterInvalid = "NAME_INVALID";
+export type FeedUnregisterInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type FeedUnregisterFaults =
   | TransientError<FeedUnregisterTransient> | DeployError<FeedUnregisterDeploy> | InvalidCall<FeedUnregisterInvalid>;
 
@@ -6860,7 +6939,7 @@ export type FeedReadDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
 export type FeedReadInvalid =
-  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
 export type FeedReadFaults =
   | TransientError<FeedReadTransient> | DeployError<FeedReadDeploy> | InvalidCall<FeedReadInvalid>;
 
@@ -6891,7 +6970,7 @@ export type OpsRegisteredWorkflowDeploy =
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "NAME_NEVER_REGISTERED"
   | "WORKFLOW_VERSION_NOT_REGISTERED";
-export type OpsRegisteredWorkflowInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE";
+export type OpsRegisteredWorkflowInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type OpsRegisteredWorkflowFaults =
   | TransientError<OpsRegisteredWorkflowTransient> | DeployError<OpsRegisteredWorkflowDeploy>
   | InvalidCall<OpsRegisteredWorkflowInvalid>;
@@ -6908,7 +6987,7 @@ export type OpsDrainDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
-export type OpsDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE";
+export type OpsDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type OpsDrainFaults =
   | TransientError<OpsDrainTransient> | DeployError<OpsDrainDeploy> | InvalidCall<OpsDrainInvalid>;
 
@@ -7064,27 +7143,27 @@ export type RecordedSendFaults = InvalidCall<RecordedSendInvalid>;
 export type RecordedSendKeyedInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type RecordedSendKeyedFaults = InvalidCall<RecordedSendKeyedInvalid>;
 
 // profile recorded_signal
 export type RecordedSignalInvalid =
-  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID";
+  | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type RecordedSignalFaults = InvalidCall<RecordedSignalInvalid>;
 
 // profile recorded_signal_or_start
 export type RecordedSignalOrStartInvalid =
   | "INPUT_REFUSED" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED" | "TEXT_SIZE_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_NOT_UTF8";
 export type RecordedSignalOrStartFaults = InvalidCall<RecordedSignalOrStartInvalid>;
 
 // profile recorded_read
-export type RecordedReadInvalid = "NAME_INVALID";
+export type RecordedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
 export type RecordedReadFaults = InvalidCall<RecordedReadInvalid>;
 
 // profile recorded_published
-export type RecordedPublishedInvalid = "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED";
+export type RecordedPublishedInvalid = "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8";
 export type RecordedPublishedFaults = InvalidCall<RecordedPublishedInvalid>;
 
 // profile recorded_value

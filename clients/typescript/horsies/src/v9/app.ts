@@ -1,6 +1,10 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { childLaunchArguments } from "./child_flag.ts";
+import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { whileRunning } from "./detached_failures.ts";
+import { scheduleProblems } from "./schedule_checks.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -188,7 +192,7 @@ import {
 } from "../api/write_outcomes.ts";
 import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
-import { HorsiesDefect, isWireReason, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeInvalidCall, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
 import {
   checkSchemaBytes,
   completed,
@@ -198,6 +202,9 @@ import {
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
+import { parseStoredJson } from "./json_text.ts";
+import { schemaOk } from "./schema.ts";
+import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
   createFeed,
@@ -208,6 +215,7 @@ import {
   decodeWorkflowRunEventRaw,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
+import { firstTextNotUtf8, hasLoneSurrogate, onceKeyText, type TextNotUtf8 } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
 import {
   dateToMicros,
@@ -229,6 +237,7 @@ import type {
   DurableRunRef,
   GraphRunRef,
   NotRead,
+  DeployError,
   OutputPosition,
   PageOptions,
   RunEndReason,
@@ -399,8 +408,54 @@ function convertNativeProblems(
 // Static check
 // =============================================================================
 
+/**
+ * The problems of the configuration texts that are not valid UTF-16 (a lone surrogate cannot be written as UTF-8), as a
+ * non-empty list, or `undefined` when they have none. Pure.
+ */
+function textProblemsOfConfig(
+  databaseUrl: string,
+  workerName: string | undefined,
+): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const found: ConfigProblem[] = [];
+
+  if (hasLoneSurrogate(databaseUrl)) {
+    found.push({
+      severity: "PROBLEM",
+      code: "DATABASE_URL_MALFORMED",
+      subject: checkSubject("database.url"),
+      detail: "the database URL holds a lone surrogate, which is not text",
+    });
+  }
+
+  if (workerName !== undefined && hasLoneSurrogate(workerName)) {
+    found.push({
+      severity: "PROBLEM",
+      code: "NAME_INVALID",
+      subject: checkSubject("worker.name"),
+      detail: "the worker name holds a lone surrogate, which is not text",
+    });
+  }
+
+  const [first, ...rest] = found;
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
+/** The problems of the code schedules as a non-empty list, or `undefined` when they have none. Pure. */
+export function firstScheduleProblems(definitions: Definitions): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const [first, ...rest] = scheduleProblems(definitions);
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
+  const refused = firstScheduleProblems(definitions);
+
+  if (refused !== undefined) {
+    return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
+  }
+
   const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
   if (serialized instanceof DurationNotWholeMicroseconds) {
@@ -435,16 +490,48 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 // Task / DB step / Durable result encoding for native callbacks
 // =============================================================================
 
+/** A body end that the client refuses to encode: the body gave a value that does not fit. No value is stored. */
+interface WireFailure {
+  readonly ok: false;
+  readonly message: string;
+}
+
+function wireFailure(message: string): WireFailure {
+  return { ok: false, message };
+}
+
+/** The end of an attempt whose stored input does not decode into the input type. No body runs. */
+export function storedInputUnreadableAnswer(failure: SchemaFailure): NativeTaskAnswer {
+  return {
+    kind: "DECLARED_ERROR",
+    errorCode: "STORED_INPUT_UNREADABLE",
+    errorMessage: `the stored input does not read as the input type: ${failure.message}`,
+  };
+}
+
+/** The end of a body whose return value does not fit its declared type or cannot be encoded. Nothing is stored. */
+function returnTypeMismatchAnswer(message: string): NativeTaskAnswer {
+  return { kind: "DECLARED_ERROR", errorCode: "RETURN_TYPE_MISMATCH", errorMessage: message };
+}
+
+/** The end of a body that returned no `ok(...)` or `err(...)`. */
+function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
+  return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
+}
+
 function extractDeclaredErrorForWire(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
-): {
-  readonly errorCode: string;
-  readonly errorMessage: string | null;
-  readonly errorData: Uint8Array | null;
-} {
+):
+  | {
+      readonly ok: true;
+      readonly errorCode: string;
+      readonly errorMessage: string | null;
+      readonly errorData: Uint8Array | null;
+    }
+  | WireFailure {
   if (errorValue === null || typeof errorValue !== "object") {
-    throw new TypeError("declared error value must be an object with a string `kind`");
+    return wireFailure("declared error value must be an object with a string `kind`");
   }
 
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
@@ -452,7 +539,7 @@ function extractDeclaredErrorForWire(
   const code = record["kind"];
 
   if (typeof code !== "string" || code.length === 0) {
-    throw new TypeError("declared error value is missing string `kind`");
+    return wireFailure("declared error value is missing string `kind`");
   }
 
   // SAFETY: declared/system error union matches the validated error payload.
@@ -473,14 +560,20 @@ function extractDeclaredErrorForWire(
   let errorData: Uint8Array | null = null;
 
   if (matched?._dataSchema !== undefined) {
-    errorData = encodeSchemaBytes(matched._dataSchema, payloadFields);
+    const encoded = encodeSchemaBytes(matched._dataSchema, payloadFields);
+
+    if (!encoded.ok) {
+      return wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
+    }
+
+    errorData = encoded.value;
   } else if (hasExtraFields) {
     errorData = UTF8_ENCODER.encode(JSON.stringify(payloadFields));
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
 
-  return { errorCode: code, errorMessage: msg, errorData };
+  return { ok: true, errorCode: code, errorMessage: msg, errorData };
 }
 
 /** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. */
@@ -501,10 +594,7 @@ export function encodeTaskResultToNativeAnswer(
   }
 
   if (result === null || typeof result !== "object") {
-    return {
-      kind: "UNHANDLED",
-      message: `task body must return ok(...) or err(...), got ${typeof result}`,
-    };
+    return returnNotATaskResultAnswer(`task body must return ok(...) or err(...), got ${typeof result}`);
   }
 
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
@@ -513,14 +603,25 @@ export function encodeTaskResultToNativeAnswer(
   if (rec["kind"] === "OK") {
     const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
 
-    return { kind: "OK", output: outBytes };
+    if (!outBytes.ok) {
+      return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}`);
+    }
+
+    return { kind: "OK", output: outBytes.value };
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const { errorCode, errorMessage, errorData } = extractDeclaredErrorForWire(
-      rec["error"],
-      declaredErrors,
-    );
+    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+
+    if (!declared.ok) {
+      return returnTypeMismatchAnswer(declared.message);
+    }
+
+    const { errorCode, errorMessage, errorData } = declared;
+
+    if (!declaredErrors.some((definition) => definition.code === errorCode)) {
+      return returnTypeMismatchAnswer(`the task does not declare the error code ${errorCode}`);
+    }
 
     return {
       kind: "DECLARED_ERROR",
@@ -530,10 +631,7 @@ export function encodeTaskResultToNativeAnswer(
     };
   }
 
-  return {
-    kind: "UNHANDLED",
-    message: "task body returned an invalid TaskResult",
-  };
+  return returnNotATaskResultAnswer("task body returned an invalid TaskResult");
 }
 
 function encodeDurableResultToNativeAnswer(
@@ -589,14 +687,21 @@ function encodeDurableResultToNativeAnswer(
   if (rec["kind"] === "OK") {
     const output = encodeSchemaBytes(outputSchema, rec["value"]);
 
-    return { kind: "COMPLETED", output };
+    if (!output.ok) {
+      throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}`);
+    }
+
+    return { kind: "COMPLETED", output: output.value };
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const { errorCode, errorMessage, errorData } = extractDeclaredErrorForWire(
-      rec["error"],
-      declaredErrors,
-    );
+    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+
+    if (!declared.ok) {
+      throw new HorsiesDefect("durable body", declared.message);
+    }
+
+    const { errorCode, errorMessage, errorData } = declared;
 
     return {
       kind: "FAILED",
@@ -708,9 +813,16 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
           const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
+          const taskRunId = unwrapSync("attemptMetadata", () => inv.attempt.metadata()).taskRunId;
+
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-            const result = await impl._body(attempt, decodedInput);
+
+            if (!decodedInput.ok) {
+              return storedInputUnreadableAnswer(decodedInput.error);
+            }
+
+            const result = await whileRunning(taskRunId, () => impl._body(attempt, decodedInput.value));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -746,7 +858,12 @@ export function createHostCallbacks(
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-            const result = await impl._body(tx, decodedInput);
+
+            if (!decodedInput.ok) {
+              return storedInputUnreadableAnswer(decodedInput.error);
+            }
+
+            const result = await impl._body(tx, decodedInput.value);
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -785,7 +902,12 @@ export function createHostCallbacks(
           try {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
             const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
-            const result = await impl._durableBody(ctx, decodedInput);
+
+            if (!decodedInput.ok) {
+              throw new HorsiesDefect(`workflow ${inv.workflowName}`, `the stored input does not decode: ${decodedInput.error.message}`);
+            }
+
+            const result = await impl._durableBody(ctx, decodedInput.value);
 
             return encodeDurableResultToNativeAnswer(
               result,
@@ -826,12 +948,17 @@ export function createHostCallbacks(
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+
+            if (!decodedInput.ok) {
+              throw new HorsiesDefect(`graph ${inv.workflowName}`, `the stored input does not decode: ${decodedInput.error.message}`);
+            }
+
             const origin = parseOriginJson(inv.originJson);
             const rootOrigin = parseOriginJson(inv.rootOriginJson);
 
             const blueprintJson = buildGraphBlueprintJson(
               impl._graphBody,
-              decodedInput,
+              decodedInput.value,
               origin,
               rootOrigin,
             );
@@ -1290,6 +1417,16 @@ function notReadOfRefusal(meta: Uint8Array, call: string, ledger: LedgerSlot): N
 }
 
 /** `NOT_READ` of a read whose length of time has a part below one microsecond: the reason is `InvalidCall`. */
+/** `NOT_READ` of a read whose key or name text UTF-8 cannot encode: the reason is `InvalidCall(TEXT_NOT_UTF8)`. */
+function notReadOfTextNotUtf8(refused: TextNotUtf8, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
+  return makeOutcome(
+    "NOT_READ",
+    { reason: makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field) },
+    ledger,
+    subject,
+  );
+}
+
 function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
   return makeOutcome(
     "NOT_READ",
@@ -1304,6 +1441,21 @@ function notReadErased(call: CallName, ledger: LedgerSlot): NotRead<ValueErased>
   return makeOutcome("NOT_READ", { reason: makeValueErased(call) }, ledger, call);
 }
 
+/** `NOT_READ` of a read whose stored value does not decode into its declared type: `RUN_VALUE_UNREADABLE`. */
+function notReadUnreadable(call: CallName, failure: SchemaFailure, ledger: LedgerSlot): NotRead<DeployError<"RUN_VALUE_UNREADABLE">> {
+  return makeOutcome("NOT_READ", { reason: makeValueUnreadable(call, failure) }, ledger, call);
+}
+
+/** `COMPLETED` of a stored value, or the `NOT_READ` answer for a value that does not decode. */
+function completedOrUnreadable(decoded: SchemaResult<unknown>, call: CallName, ledger: LedgerSlot): unknown {
+  return decoded.ok ? completed(decoded.value) : notReadUnreadable(call, decoded.error, ledger);
+}
+
+/** The outcome of a failed end, or the `NOT_READ` answer for stored error data that does not decode. */
+function outcomeOrUnreadable(decoded: SchemaResult<unknown>, call: CallName, ledger: LedgerSlot): unknown {
+  return decoded.ok ? decoded.value : notReadUnreadable(call, decoded.error, ledger);
+}
+
 /** `STILL_OPEN` of a wait that timed out: the run is in `state`. */
 function stillOpen<S extends TaskRunStateCode | WorkflowRunStateCode>(state: S, call: string, ledger: LedgerSlot): StillOpen<S> {
   return makeOutcome("STILL_OPEN", { state }, ledger, call);
@@ -1314,7 +1466,7 @@ function parseErrorData(dataBytes: Uint8Array | null): unknown {
     return undefined;
   }
 
-  return JSON.parse(UTF8_DECODER.decode(dataBytes));
+  return parseStoredJson(UTF8_DECODER.decode(dataBytes), "error data");
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
@@ -1328,9 +1480,9 @@ function decodeDeclaredOrSystemErrorOutcome(
   isUntyped: boolean,
   call: CallName,
   ledger: LedgerSlot,
-): unknown {
+): SchemaResult<unknown> {
   if (isUntyped) {
-    return makeEncodedErrorV9(code, dataBytes);
+    return schemaOk(makeEncodedErrorV9(code, dataBytes));
   }
 
   return reviveDeclaredOrSystemError(code, message ?? "", parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
@@ -1369,7 +1521,7 @@ function decodeTaskWaitEnd(
       return completed(makeEncodedValueV9(raw));
     }
 
-    return completed(decodeSchemaBytes(outputSchema, raw));
+    return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
   }
 
   if (end.outcome === "CANCELLED") {
@@ -1395,7 +1547,11 @@ function decodeTaskWaitEnd(
   const dataBytes = end.errorData !== null && end.errorData.kind === "decoded" ? end.errorData.value : null;
 
   if (end.cause.kind === "declared_error") {
-    return decodeDeclaredOrSystemErrorOutcome(end.cause.error.code, end.errorMessage, dataBytes, declaredErrors, endedAt, isUntyped, "WAIT", ledger);
+    return outcomeOrUnreadable(
+      decodeDeclaredOrSystemErrorOutcome(end.cause.error.code, end.errorMessage, dataBytes, declaredErrors, endedAt, isUntyped, "WAIT", ledger),
+      "WAIT",
+      ledger,
+    );
   }
 
   if (end.cause.kind === "built_in") {
@@ -1430,7 +1586,7 @@ function decodeWorkflowWaitEnd(
         return completed(makeEncodedValueV9(raw));
       }
 
-      return completed(decodeSchemaBytes(outputSchema, raw));
+      return completedOrUnreadable(decodeSchemaBytes(outputSchema, raw), "WAIT", ledger);
     }
 
     case "failed": {
@@ -1440,7 +1596,11 @@ function decodeWorkflowWaitEnd(
 
       const dataBytes = end.data !== null && end.data.kind === "decoded" ? end.data.value : null;
 
-      return decodeDeclaredOrSystemErrorOutcome(end.code, end.message, dataBytes, declaredErrors, microsToDate(end.endedAt), isUntyped, "WAIT", ledger);
+      return outcomeOrUnreadable(
+        decodeDeclaredOrSystemErrorOutcome(end.code, end.message, dataBytes, declaredErrors, microsToDate(end.endedAt), isUntyped, "WAIT", ledger),
+        "WAIT",
+        ledger,
+      );
     }
 
     case "system_failure": {
@@ -1520,6 +1680,19 @@ function attemptEndText(end: AttemptCompleted | AttemptFailed | AttemptEndedByHo
   }
 }
 
+/** The decoded outcome of a step: its value was erased by the codec, it does not decode, or it is the outcome. */
+type StepOutcomeDecoded =
+  | { readonly erased: true }
+  | { readonly erased: false; readonly unreadable: true; readonly failure: SchemaFailure }
+  | { readonly erased: false; readonly unreadable: false; readonly outcome: unknown };
+
+function stepCompleted(decoded: SchemaResult<unknown>): StepOutcomeDecoded {
+  return decoded.ok
+    ? { erased: false, unreadable: false, outcome: completed(decoded.value) }
+    : { erased: false, unreadable: true, failure: decoded.error };
+}
+
+
 function decodeStepOutcome(
   out: ReadStepAnsOutcome | null,
   stepEndedAt: Date | null,
@@ -1527,9 +1700,9 @@ function decodeStepOutcome(
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   call: CallName,
-): { readonly erased: true } | { readonly erased: false; readonly outcome: unknown } {
+): StepOutcomeDecoded {
   if (out === null) {
-    return { erased: false, outcome: undefined };
+    return { erased: false, unreadable: false, outcome: undefined };
   }
 
   const endedAtOfStep = (): Date => {
@@ -1546,7 +1719,7 @@ function decodeStepOutcome(
         return { erased: true };
       }
 
-      return { erased: false, outcome: completed(decodeSchemaBytes(outputSchema, out.value.value)) };
+      return stepCompleted(decodeSchemaBytes(outputSchema, out.value.value));
     case "failed": {
       if (out.data !== null && out.data.kind === "erased") {
         return { erased: true };
@@ -1554,10 +1727,9 @@ function decodeStepOutcome(
 
       const dataBytes = out.data !== null && out.data.kind === "decoded" ? out.data.value : null;
 
-      return {
-        erased: false,
-        outcome: decodeDeclaredOrSystemErrorOutcome(out.code, out.message, dataBytes, declaredErrors, endedAtOfStep(), false, call, undefined),
-      };
+      const revived = decodeDeclaredOrSystemErrorOutcome(out.code, out.message, dataBytes, declaredErrors, endedAtOfStep(), false, call, undefined);
+
+      return revived.ok ? { erased: false, unreadable: false, outcome: revived.value } : { erased: false, unreadable: true, failure: revived.error };
     }
 
     case "signal_consumed": {
@@ -1567,24 +1739,25 @@ function decodeStepOutcome(
 
       const raw = out.payload !== null && out.payload.kind === "decoded" ? out.payload.value : UTF8_ENCODER.encode("null");
 
-      return { erased: false, outcome: completed(decodeSchemaBytes(outputSchema, raw)) };
+      return stepCompleted(decodeSchemaBytes(outputSchema, raw));
     }
 
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause = out.code.kind === "built_in" ? out.code.code : out.code.cause;
 
-      return { erased: false, outcome: endedWith("SYSTEM_FAILURE", code, out.message ?? "", endedAtOfStep(), call, undefined) };
+      return { erased: false, unreadable: false, outcome: endedWith("SYSTEM_FAILURE", code, out.message ?? "", endedAtOfStep(), call, undefined) };
     }
 
     case "cancelled":
-      return { erased: false, outcome: endedWith("CANCELLED", out.cause, "the step was cancelled", endedAtOfStep(), call, undefined) };
+      return { erased: false, unreadable: false, outcome: endedWith("CANCELLED", out.cause, "the step was cancelled", endedAtOfStep(), call, undefined) };
 
     case "deadline_passed":
-      return { erased: false, outcome: endedWith("DEADLINE_PASSED", out.cause, "the deadline of the step passed", endedAtOfStep(), call, undefined) };
+      return { erased: false, unreadable: false, outcome: endedWith("DEADLINE_PASSED", out.cause, "the deadline of the step passed", endedAtOfStep(), call, undefined) };
 
     case "end_join_not_met":
       return {
         erased: false,
+        unreadable: false,
         outcome: notCompleted(
           {
             kind: "END_JOIN_NOT_MET" as const,
@@ -1605,6 +1778,7 @@ function decodeStepOutcome(
     case "node_skipped":
       return {
         erased: false,
+        unreadable: false,
         outcome: notCompleted(
           {
             kind: "NODE_SKIPPED" as const,
@@ -1621,6 +1795,7 @@ function decodeStepOutcome(
     case "child_step_released":
       return {
         erased: false,
+        unreadable: false,
         outcome: notCompleted(
           {
             kind: "CHILD_STEP_RELEASED" as const,
@@ -1991,7 +2166,7 @@ export function serializeAppConfigForBridge(
       launch: {
         command: {
           program: process.execPath,
-          args: process.argv.slice(1),
+          args: childLaunchArguments(process.argv),
         },
         preload: null,
         log_level: "INFO",
@@ -2307,11 +2482,29 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "SEND", notUtf8.message, notUtf8.field);
+    }
+
+    const optionRefusal = firstSendOptionRefusal(sendOptions);
+
+    if (optionRefusal !== undefined) {
+      return notWritten(spec, optionRefusal.code, "SEND", optionRefusal.message, optionRefusal.field);
+    }
+
     let inputBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
-      inputBytes = encodeSchemaBytes(def._signature.input, input);
+      const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
+
+      if (!encodedInputBytes.ok) {
+        return notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input");
+      }
+
+      inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return notWritten(spec, "INPUT_REFUSED", "SEND", err, "input");
@@ -2379,11 +2572,23 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(key) });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "START", notUtf8.message, notUtf8.field);
+    }
+
     let inputBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
-      inputBytes = encodeSchemaBytes(def._signature.input, input);
+      const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
+
+      if (!encodedInputBytes.ok) {
+        return notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input");
+      }
+
+      inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return notWritten(spec, "INPUT_REFUSED", "START", err, "input");
@@ -2457,8 +2662,20 @@ export function createHorsiesApp(
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
     for (const item of items) {
+      const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
+
+      if (notUtf8 !== undefined) {
+        return notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field);
+      }
+
       try {
-        const inputBytes = encodeSchemaBytes(def._signature.input, item.input);
+        const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
+
+        if (!encodedInputBytes.ok) {
+          return notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "items");
+        }
+
+        const inputBytes = encodedInputBytes.value;
         const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
@@ -2525,8 +2742,20 @@ export function createHorsiesApp(
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
     for (const item of items) {
+      const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
+
+      if (notUtf8 !== undefined) {
+        return notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field);
+      }
+
       try {
-        const inputBytes = encodeSchemaBytes(def._signature.input, item.input);
+        const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
+
+        if (!encodedInputBytes.ok) {
+          return notWritten(spec, "INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "items");
+        }
+
+        const inputBytes = encodedInputBytes.value;
         const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
@@ -2608,10 +2837,22 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const notUtf8 = firstTextNotUtf8({ matchKey: sigOptions?.matchKey, dedupKey: sigOptions?.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "SIGNAL", notUtf8.message, notUtf8.field);
+    }
+
     let payloadBytes: Uint8Array;
 
     try {
-      payloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
+      const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
+
+      if (!encodedPayloadBytes.ok) {
+        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", encodedPayloadBytes.error.message, "payload");
+      }
+
+      payloadBytes = encodedPayloadBytes.value;
     } catch (err) {
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", err, "payload");
     }
@@ -2672,19 +2913,37 @@ export function createHorsiesApp(
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
 
+    const notUtf8 = firstTextNotUtf8({ key: onceKeyText(sosOptions.key), matchKey: sosOptions.matchKey, dedupKey: sosOptions.dedupKey });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field);
+    }
+
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
-      inputBytes = encodeSchemaBytes(wfDef._signature.input, input);
+      const encodedInputBytes = encodeSchemaBytes(wfDef._signature.input, input);
+
+      if (!encodedInputBytes.ok) {
+        return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
+      }
+
+      inputBytes = encodedInputBytes.value;
       runLimit = encodeRunLimitOption(wfDef._runLimit, input);
     } catch (err) {
       return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", err, "input");
     }
 
     try {
-      payloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
+      const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
+
+      if (!encodedPayloadBytes.ok) {
+        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
+      }
+
+      payloadBytes = encodedPayloadBytes.value;
     } catch (err) {
       return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", err, "payload");
     }
@@ -2773,6 +3032,12 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
+    const notUtf8 = firstTextNotUtf8({ reason: rerunOptions.reason, key: onceKeyText(rerunOptions.key) });
+
+    if (notUtf8 !== undefined) {
+      return notWritten(spec, "TEXT_NOT_UTF8", "RERUN", notUtf8.message, notUtf8.field);
+    }
 
     const rerunKey = encodingDurations(() => encodeOnceOption(rerunOptions.key));
 
@@ -2980,6 +3245,12 @@ export function createHorsiesApp(
       key: string,
     ): Promise<never> {
       const isTask = definition.kind === "TASK";
+      const notUtf8 = firstTextNotUtf8({ key });
+
+      if (notUtf8 !== undefined) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfTextNotUtf8(notUtf8, "RUN_FOR_KEY", "app.runForKey", ledger) as never;
+      }
 
       const call = isTask
         ? encodeTaskRunForKey({ task: definition.name, key })
@@ -3218,14 +3489,22 @@ export function createHorsiesApp(
 
       const after = pubOptions.after;
 
-      const seen = (value: Uint8Array, token: string, skipped: number): never =>
+      const seen = (value: Uint8Array, token: string, skipped: number): never => {
+        const decoded = decodeSchemaBytes(pubInternal._schema, value);
+
+        if (!decoded.ok) {
+          // SAFETY: the answer is the `NOT_READ` outcome of the overload.
+          return notReadUnreadable("WAIT_PUBLISHED", decoded.error, ledger) as never;
+        }
+
         // SAFETY: the answer is `SEEN` of the overload.
-        makeOutcome(
+        return makeOutcome(
           "SEEN",
-          { value: decodeSchemaBytes(pubInternal._schema, value), token: makeChangeToken(token), skipped },
+          { value: decoded.value, token: makeChangeToken(token), skipped },
           undefined,
           "app.waitPublished",
         ) as never;
+      };
 
       // SAFETY: the answer is `NO_NEW_VALUE_YET` of the overload.
       const noNewValue = (state: TaskRunStateCode | WorkflowRunStateCode): never =>
@@ -3301,10 +3580,17 @@ export function createHorsiesApp(
       const ans = decodeWaitReplyAnswer(reply.meta, reply.values);
 
       if (ans.kind === "replied") {
-        const value =
+        const decodedReply =
           internal._replySchema !== undefined
             ? decodeSchemaBytes(internal._replySchema, ans.value)
-            : makeEncodedValueV9(ans.value);
+            : schemaOk<unknown>(makeEncodedValueV9(ans.value));
+
+        if (!decodedReply.ok) {
+          // SAFETY: the answer is the `NOT_READ` outcome of the call.
+          return notReadUnreadable("WAIT_REPLY", decodedReply.error, ledger) as never;
+        }
+
+        const value = decodedReply.value;
 
         // SAFETY: the answer is `REPLIED` of the call.
         return makeOutcome("REPLIED", { value }, undefined, "app.waitReply") as never;
@@ -3451,10 +3737,17 @@ export function createHorsiesApp(
 
         const raw = decodeReadTaskInputAnswer(reply.meta, reply.values);
 
-        const value =
+        const decodedInput =
           meta.isUntyped || meta.inputSchema === undefined
-            ? makeEncodedValueV9(raw)
+            ? schemaOk<unknown>(makeEncodedValueV9(raw))
             : decodeSchemaBytes(meta.inputSchema, raw);
+
+        if (!decodedInput.ok) {
+          // SAFETY: the answer is the `NOT_READ` outcome of the call.
+          return notReadUnreadable("INPUT", decodedInput.error, ledger) as never;
+        }
+
+        const value = decodedInput.value;
 
         // SAFETY: the answer is `FOUND` of the call.
         return makeOutcome("FOUND", { value }, undefined, "app.input") as never;
@@ -3471,10 +3764,17 @@ export function createHorsiesApp(
 
       const raw = decodeReadWorkflowInputAnswer(reply.meta, reply.values);
 
-      const value =
+      const decodedInput =
         meta.isUntyped || meta.inputSchema === undefined
-          ? makeEncodedValueV9(raw)
+          ? schemaOk<unknown>(makeEncodedValueV9(raw))
           : decodeSchemaBytes(meta.inputSchema, raw);
+
+      if (!decodedInput.ok) {
+        // SAFETY: the answer is the `NOT_READ` outcome of the call.
+        return notReadUnreadable("INPUT", decodedInput.error, ledger) as never;
+      }
+
+      const value = decodedInput.value;
 
       // SAFETY: the answer is `FOUND` of the call.
       return makeOutcome("FOUND", { value }, undefined, "app.input") as never;
@@ -3485,10 +3785,22 @@ export function createHorsiesApp(
       const pubInternal = published as unknown as PublishedValueInternal<V>;
 
       // SAFETY: each branch makes `NOT_PUBLISHED_YET` or `PUBLISHED`, outcomes that `published` gives.
-      const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never =>
-        ans.kind === "not_published_yet" || ans.value === undefined
-          ?             (makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never)
-          :             (makeOutcome("PUBLISHED", { value: decodeSchemaBytes(pubInternal._schema, ans.value) }, undefined, "app.published") as never);
+      const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never => {
+        if (ans.kind === "not_published_yet" || ans.value === undefined) {
+          // SAFETY: the answer is `NOT_PUBLISHED_YET` of the call.
+          return makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never;
+        }
+
+        const decoded = decodeSchemaBytes(pubInternal._schema, ans.value);
+
+        if (!decoded.ok) {
+          // SAFETY: the answer is the `NOT_READ` outcome of the call.
+          return notReadUnreadable("PUBLISHED", decoded.error, ledger) as never;
+        }
+
+        // SAFETY: the answer is `PUBLISHED` of the call.
+        return makeOutcome("PUBLISHED", { value: decoded.value }, undefined, "app.published") as never;
+      };
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
@@ -3677,6 +3989,11 @@ export function createHorsiesApp(
       if (decoded.erased) {
         // SAFETY: the answer is the `NOT_READ` outcome of the overload.
         return notReadErased("STEP", ledger) as never;
+      }
+
+      if (decoded.unreadable) {
+        // SAFETY: the answer is the `NOT_READ` outcome of the overload.
+        return notReadUnreadable("STEP", decoded.failure, ledger) as never;
       }
 
       const state: StepState<O, E> = {
@@ -3997,6 +4314,18 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
+    const refusedSchedules = firstScheduleProblems(definitions);
+
+    if (refusedSchedules !== undefined) {
+      return makeErr(invalidConfig(refusedSchedules, "CREATE"), undefined, "Horsies.create");
+    }
+
+    const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
+
+    if (refusedTexts !== undefined) {
+      return makeErr(invalidConfig(refusedTexts, "CREATE"), undefined, "Horsies.create");
+    }
+
     const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
 
     if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {

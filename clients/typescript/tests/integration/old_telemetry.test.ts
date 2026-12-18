@@ -1,0 +1,210 @@
+// What a producer shows to OpenTelemetry: the trace id of the caller's active span on the run that a send, a start and a
+// rerun make, and the producer metrics of the catalog (`horsies.task.sent`, `horsies.task.send.duration`). The stub says
+// `traceId` "comes from the caller's active OpenTelemetry span when the run was sent", and the catalog names the two
+// metrics with `recorder: producer`. Each case that 0.9.0 does not keep is a `test.failing`: bun fails it when it starts
+// to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, test } from "bun:test";
+
+import * as otel from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { AggregationTemporality, MeterProvider, MetricReader, type ResourceMetrics } from "@opentelemetry/sdk-metrics";
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
+
+import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { Definitions, defineGraph, defineTask, implement, Retention, AllOf } from "../../horsies/src/index.ts";
+import { err, ok } from "../../horsies/src/v9/results.ts";
+import { h } from "../../horsies/src/v9/schema.ts";
+import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
+import { Duration } from "../../horsies/src/v9/units.ts";
+import { withTempDatabase } from "../support/pg.ts";
+
+requireDevAddon();
+
+class CollectReader extends MetricReader {
+  constructor() {
+    super({ aggregationTemporalitySelector: () => AggregationTemporality.CUMULATIVE });
+  }
+
+  protected override async onForceFlush(): Promise<void> {
+    return undefined;
+  }
+
+  protected override async onShutdown(): Promise<void> {
+    return undefined;
+  }
+}
+
+let reader: CollectReader;
+
+beforeEach(() => {
+  reader = new CollectReader();
+  otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  otel.propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+  otel.trace.setGlobalTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: new InMemorySpanExporter() })] }));
+  otel.metrics.setGlobalMeterProvider(new MeterProvider({ readers: [reader] }));
+});
+
+afterEach(() => {
+  otel.trace.disable();
+  otel.metrics.disable();
+  otel.propagation.disable();
+  otel.context.disable();
+});
+
+const Work = defineTask({
+  name: "old_tel_work",
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+  retention: Retention.days(1),
+});
+
+const Fails = defineTask({
+  name: "old_tel_fails",
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+  retention: Retention.days(1),
+});
+
+const Flow = defineGraph({
+  name: "old_tel_flow",
+  version: 1,
+  input: h.int(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+  retention: Retention.days(1),
+});
+
+const FLOW_BODY = implement(Flow, {
+  checkInputs: [1],
+  build(g, input) {
+    const only = g.task("only", Work, input);
+
+    return g.end({ output: only, completesWhen: AllOf([only]) });
+  },
+});
+
+async function withRuntime<T>(label: string, fn: (runtime: TestRuntime) => Promise<T>): Promise<T> {
+  return withTempDatabase(label, async (url) => {
+    const created = await TestRuntime.create(
+      Definitions({
+        tasks: [implement(Work, async (_a, i) => ok(i)), implement(Fails, async () => err({ kind: "X" }) as never)],
+        workflows: [FLOW_BODY],
+      }),
+      { url },
+    );
+
+    assert.equal(created.kind, "OK");
+
+    if (created.kind !== "OK") {
+      throw new Error("the test runtime was not created");
+    }
+
+    try {
+      return await fn(created.value);
+    } finally {
+      await created.value.close();
+    }
+  });
+}
+
+/** Runs `call` inside a caller span; gives the trace id of that span and what the call answered. */
+async function inCallerSpan<R>(call: () => Promise<R>): Promise<{ readonly traceId: string; readonly answer: R }> {
+  const span = otel.trace.getTracer("caller").startSpan("caller");
+  const answer = await otel.context.with(otel.trace.setSpan(otel.context.active(), span), call);
+
+  span.end();
+
+  return { traceId: span.spanContext().traceId, answer };
+}
+
+async function collected(): Promise<ResourceMetrics> {
+  return (await reader.collect()).resourceMetrics;
+}
+
+function metricNames(metrics: ResourceMetrics): string[] {
+  return metrics.scopeMetrics.flatMap((scope) => scope.metrics.map((metric) => metric.descriptor.name));
+}
+
+describe("the trace id of the caller's span", () => {
+  test.failing("a send inside a span gives the run the trace id of that span (the state has no trace id)", async () => {
+    await withRuntime("oldtel1", async (runtime) => {
+      const { traceId, answer } = await inCallerSpan(async () => runtime.app.send(Work, 1 as never));
+      const sent = answer as unknown as { readonly kind: string; readonly run: never };
+
+      assert.equal(sent.kind, "SENT");
+
+      const state = (await runtime.app.state(sent.run)) as unknown as { readonly kind: string; readonly value: { readonly traceId?: string } };
+
+      assert.equal(state.value.traceId, traceId);
+    });
+  });
+
+  test.failing("a start inside a span gives the workflow run the trace id of that span (the state has no trace id)", async () => {
+    await withRuntime("oldtel2", async (runtime) => {
+      const { traceId, answer } = await inCallerSpan(async () => runtime.app.start(Flow as never, 1 as never));
+      const started = answer as unknown as { readonly kind: string; readonly run: never };
+
+      assert.equal(started.kind, "STARTED");
+
+      const state = (await runtime.app.state(started.run)) as unknown as { readonly value: { readonly traceId?: string } };
+
+      assert.equal(state.value.traceId, traceId);
+    });
+  });
+
+  test("a send with no active span gives the run no trace id", async () => {
+    await withRuntime("oldtel3", async (runtime) => {
+      const sent = (await runtime.app.send(Work, 1 as never)) as unknown as { readonly kind: string; readonly run: never };
+      const state = (await runtime.app.state(sent.run)) as unknown as { readonly value: { readonly traceId?: string } };
+
+      assert.equal(sent.kind, "SENT");
+      assert.equal(state.value.traceId, undefined);
+    });
+  });
+});
+
+describe("the producer metrics of the catalog", () => {
+  test.failing("a send that the core takes is one point of horsies.task.sent with the result ok (no metric is recorded)", async () => {
+    await withRuntime("oldtel4", async (runtime) => {
+      const sent = (await runtime.app.send(Work, 1 as never)) as unknown as { readonly kind: string };
+
+      assert.equal(sent.kind, "SENT");
+      assert.ok(metricNames(await collected()).includes("horsies.task.sent"));
+    });
+  });
+
+  test.failing("a send has a point of horsies.task.send.duration with the bucket bounds of the catalog (no metric is recorded)", async () => {
+    await withRuntime("oldtel5", async (runtime) => {
+      await runtime.app.send(Work, 1 as never);
+      assert.ok(metricNames(await collected()).includes("horsies.task.send.duration"));
+    });
+  });
+
+  test.failing("a start that the core takes is a point of horsies.workflow.started and of horsies.workflow.start.duration (no metric is recorded)", async () => {
+    await withRuntime("oldtel7", async (runtime) => {
+      const started = (await runtime.app.start(Flow, 1 as never)) as unknown as { readonly kind: string };
+      const names = metricNames(await collected());
+
+      assert.equal(started.kind, "STARTED");
+      assert.ok(names.includes("horsies.workflow.started"));
+      assert.ok(names.includes("horsies.workflow.start.duration"));
+    });
+  });
+
+  test("a refusal before the database records no point of horsies.task.sent", async () => {
+    await withRuntime("oldtel6", async (runtime) => {
+      const refused = (await runtime.app.send(Work, 1 as never, { priority: 0 } as never)) as unknown as { readonly kind: string };
+
+      assert.equal(refused.kind, "NOT_SENT");
+      assert.equal(metricNames(await collected()).includes("horsies.task.sent"), false);
+    });
+  });
+});

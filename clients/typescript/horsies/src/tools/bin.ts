@@ -4,6 +4,7 @@
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { childFlagIndex } from "../v9/child_flag.ts";
 import { processToolDeps, runTool } from "./run.ts";
 import type { Definitions, Horsies } from "../v9/types.ts";
 
@@ -53,7 +54,9 @@ async function run(): Promise<number> {
   const childMode = checkChildMode(process.argv);
 
   if (childMode.mode === "CHILD") {
-    const modulePath = args.find((a) => !a.startsWith("-"));
+    const flagIndex = childFlagIndex(process.argv) ?? process.argv.length;
+    // The arguments before the flag are the ones of the worker command: `worker <module>`.
+    const modulePath = process.argv.slice(2, flagIndex).filter((a) => !a.startsWith("-"))[1];
 
     if (modulePath === undefined || childMode.socketFd === undefined || childMode.workerPid === undefined) {
       process.stderr.write("horsies child process: missing module path, socket fd, or worker pid\n");

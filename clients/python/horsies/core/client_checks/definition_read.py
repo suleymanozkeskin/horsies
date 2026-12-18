@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any, cast, get_origin
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies.core.client_checks.subject import HostSubject, host_problem, workflow_subject
-from horsies.core.codec import CodecError, check_wire_type, decode_bytes, encode_value, unwrap_type
+from horsies._outcomes import Err
+from horsies.core.codec import check_wire_type, decode_bytes, encode_value, unwrap_type
 
 if TYPE_CHECKING:
     from horsies._definitions import DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, Schedule, Task
@@ -144,15 +145,23 @@ def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, object
 
 def _check_schedule_host(sched: Schedule, problems: list[dict[str, object]]) -> None:
     subject = HostSubject('SCHEDULE', name=sched._name)
-    try:
-        raw = encode_value(sched._input)
-        decode_bytes(raw, sched._target._input_type)
-    except (CodecError, ValueError, TypeError) as err:
+    encoded = encode_value(sched._input)
+    if isinstance(encoded, Err):
         problems.append(
             host_problem(
                 CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT,
                 subject,
-                f'schedule input does not fit target {sched._target.name!r}: {err}',
+                f'schedule input does not fit target {sched._target.name!r}: {encoded.error.message}',
+            )
+        )
+        return
+    decoded = decode_bytes(encoded.value, sched._target._input_type)
+    if isinstance(decoded, Err):
+        problems.append(
+            host_problem(
+                CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT,
+                subject,
+                f'schedule input does not fit target {sched._target.name!r}: {decoded.error.message}',
             )
         )
 

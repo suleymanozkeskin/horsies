@@ -5,12 +5,13 @@
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake, staticInputJsonOf } from "./graph.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { durableStepTargets } from "./wait_targets.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
+import { parseJsonText } from "./json_text.ts";
 import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { durationToMicros } from "./units.ts";
@@ -573,22 +574,22 @@ export function serializeDefinitions(
             index: checkInputIndex,
           } as const;
 
-          let checkInputBytes: Uint8Array;
+          const encodedCheckInput = encodeSchemaBytes(graphDef._signature.input, checkInput);
 
-          try {
-            checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
-          } catch (err) {
+          if (!encodedCheckInput.ok) {
             hostProblemsDto.push(
               ...toHostProblemDtos([
                 {
                   code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
                   subject: checkInputSubject,
-                  detail: err instanceof Error ? err.message : String(err),
+                  detail: encodedCheckInput.error.message,
                 },
               ]),
             );
             continue;
           }
+
+          const checkInputBytes = encodedCheckInput.value;
 
           try {
             const blueprintJson = buildGraphBlueprintJson(
@@ -678,8 +679,24 @@ export function serializeDefinitions(
 
   function processSchedule(sched: ScheduleInternal): void {
     const target = sched._target;
-    const inputBytes = encodeSchemaBytes(target._signature.input, sched._input);
-    const inputUtf8 = UTF8_DECODER.decode(inputBytes);
+    const encodedInput = encodeSchemaBytes(target._signature.input, sched._input);
+
+    if (!encodedInput.ok) {
+      // The schedule is not compiled: `create` and `check` refuse on this problem, and no input is made up.
+      hostProblemsDto.push(
+        ...toHostProblemDtos([
+          {
+            code: "SCHEDULE_INPUT_DOES_NOT_FIT",
+            subject: { kind: "SCHEDULE", name: sched.name },
+            detail: `schedule input does not fit target ${JSON.stringify(target.name)}: ${encodedInput.error.message}`,
+          },
+        ]),
+      );
+
+      return;
+    }
+
+    const inputUtf8 = UTF8_DECODER.decode(encodedInput.value);
     const retention = sched._retention ?? target._retention ?? defs._defaultRetention;
 
     addRetention(target.kind === "TASK" ? "TASK" : "WORKFLOW", retention);
@@ -794,9 +811,16 @@ function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplement
   }
 
   try {
+    const parsedInput = parseJsonText(run.inputJson);
+    const revivedInput = parsedInput.ok ? fromWireJsonValue(graph._signature.input, parsedInput.value) : parsedInput;
+
+    if (!revivedInput.ok) {
+      return "NOT_FOLLOWED";
+    }
+
     const blueprint = buildGraphBlueprintJson(
       impl._graphBody,
-      fromWireJsonValue(graph._signature.input, JSON.parse(run.inputJson)),
+      revivedInput.value,
       { kind: "SENT_BY_CALLER" },
       { kind: "SENT_BY_CALLER" },
     );
@@ -845,8 +869,14 @@ function childNestingProblems(impls: readonly WorkflowImplementationInternal[]):
     }
 
     for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
+      const encodedInput = encodeSchemaBytes(graph._signature.input, checkInput);
+
+      if (!encodedInput.ok) {
+        continue; // `check` reports a check input that does not encode as GRAPH_CHECK_INPUT_DOES_NOT_ENCODE
+      }
+
       const walked = walkChildNesting(
-        { workflowName: graph.name, version: graph.version, inputJson: staticInputJsonOf(checkInput) },
+        { workflowName: graph.name, version: graph.version, inputJson: UTF8_DECODER.decode(encodedInput.value) },
         (run) => childStartsOfRun(run, impls),
       );
 

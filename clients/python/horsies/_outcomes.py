@@ -787,6 +787,14 @@ class NotCompleted[R: RunEndReason = RunEndReason](metaclass=FailedOutcomeKind):
         object.__setattr__(self, 'reason', reason)
 
 @final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+class NodeNotEnded:
+    """A graph node that had not ended when a task read its outcome. A member of an any-of join that the join left
+    unended is read this way: the task runs without waiting for the member. `node` names it."""
+    __match_args__ = ('node',)
+    node: str
+
+@final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class StillOpen[S = TaskRunStateCode | WorkflowRunStateCode]:
     """`max_wait` passed and the run is still open. `state` is its state then."""
@@ -1348,7 +1356,7 @@ type GraphChildOutcome[T] = ChildOutcome[T, Never] | NotCompleted[EndJoinNotMet]
 
 '`ctx.run_child` of a graph.'
 
-type NodeOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]] | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped]
+type NodeOutcome[T, E] = Completed[T] | E | NotCompleted[SystemFailure[NodeEndFailure]] | NotCompleted[Cancelled[NodeEndCancel]] | NotCompleted[DeadlinePassed[NodeEndDeadline]] | NotCompleted[NodeSkipped] | NodeNotEnded
 
 'The outcome of a graph node that runs a task or a durable function.'
 

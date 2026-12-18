@@ -1,6 +1,6 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
-import { checkSubject, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
 import { DEFAULT_WAKE_UP_CRASH_LIMIT } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
@@ -14,7 +14,7 @@ import {
   encodeTestRunUntilIdle,
   encodeTestStep,
 } from "../_catalog/wire_test_runtime.ts";
-import { createHorsiesApp, createHostCallbacks, encodeTaskResultToNativeAnswer } from "./app.ts";
+import { createHorsiesApp, createHostCallbacks, firstScheduleProblems, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -235,7 +235,12 @@ function buildTestRuntimeInstance(
 
         try {
           const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-          const result = await dbStandIn(tx, decodedInput);
+
+          if (!decodedInput.ok) {
+            return storedInputUnreadableAnswer(decodedInput.error);
+          }
+
+          const result = await dbStandIn(tx, decodedInput.value);
 
           return encodeTaskResultToNativeAnswer(
             result,
@@ -269,7 +274,12 @@ function buildTestRuntimeInstance(
 
       try {
         const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
-        const result = await taskStandIn(attempt, decodedInput);
+
+        if (!decodedInput.ok) {
+          return storedInputUnreadableAnswer(decodedInput.error);
+        }
+
+        const result = await taskStandIn(attempt, decodedInput.value);
 
         return encodeTaskResultToNativeAnswer(
           result,
@@ -375,6 +385,12 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
+    const refusedSchedules = firstScheduleProblems(definitions);
+
+    if (refusedSchedules !== undefined) {
+      return makeErr(invalidConfig(refusedSchedules, "TEST_RUNTIME"), undefined, "TestRuntime.create");
+    }
+
     const serialized = encodingDurations(() => serializeDefinitions(definitions, { parseProgram: parseWithAcorn }));
 
     if (serialized instanceof DurationNotWholeMicroseconds) {

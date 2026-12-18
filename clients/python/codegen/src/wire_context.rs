@@ -144,6 +144,7 @@ fn render_imports() -> String {
         "from horsies._catalog.wire_common import (\n\
          \x20   WireDecodeError,\n\
          \x20   WireDecoder,\n\
+         \x20   WireEncodeError,\n\
          \x20   WireEncoder,\n\
          \x20   decode_answer_envelope,\n\
          )\n\n",
